@@ -1,0 +1,21 @@
+import { defineConfig } from "@playwright/test";
+
+const baseURL = "http://127.0.0.1:18741";
+
+export default defineConfig({
+  testDir: "./tests",
+  workers: 1,
+  use: { baseURL },
+  webServer: {
+    command: "uv run --locked --directory ../backend python -m uvicorn browser_service:app --app-dir tests --host 127.0.0.1 --port 18741",
+    url: baseURL + "/api/health",
+    reuseExistingServer: false,
+    env: {
+      OPENAI_BASE_URL: baseURL + "/model",
+      OPENAI_MODEL: "browser-test",
+      OPENAI_API_KEY: "browser-test-only",
+      NO_PROXY: "127.0.0.1,localhost",
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
+  },
+});

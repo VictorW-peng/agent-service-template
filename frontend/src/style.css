@@ -1,0 +1,21 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #fafbf8; color: #21302c; font-family: "Source Sans 3", "Microsoft YaHei", sans-serif; }
+.shell { max-width: 1040px; height: 100dvh; display: flex; flex-direction: column; margin: auto; padding: 0 clamp(16px, 4vw, 48px); }
+header { display: flex; align-items: center; justify-content: space-between; min-height: 72px; border-bottom: 1px solid #dce2db; }
+.brand, .speaker { font-weight: 650; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.mark { display: inline-grid; place-items: center; height: 30px; width: 30px; background: #225d4b; color: white; border-radius: 9px; font: italic bold 24px Georgia, serif; }
+.large { width: 54px; height: 54px; border-radius: 16px; font-size: 43px; }
+main { flex: 1; min-height: 0; overflow: auto; }
+.welcome { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+h1 { font-size: clamp(28px, 4vw, 42px); margin: 20px 0 0; }
+.welcome p { color: #566861; margin: 10px 0 22px; }
+article, form { width: min(100%, 720px); margin-inline: auto; }
+article { padding: 20px 0; overflow-wrap: anywhere; }
+.question { background: #e1eee5; width: fit-content; max-width: 85%; margin: 0 0 22px auto; padding: 10px 16px; border-radius: 16px 16px 4px 16px; white-space: pre-wrap; }
+.speaker { color: #275f50; font-size: 14px; }
+.answer, pre { white-space: pre-wrap; line-height: 1.7; }
+small, details { color: #52645e; font-size: 13px; }
+summary { margin: 10px 0; cursor: pointer; }
+form { display: flex; align-items: flex-end; gap: 10px; background: white; border: 1px solid #a8b9af; padding: 10px; border-radius: 16px; margin-block: 12px max(18px, env(safe-area-inset-bottom)); }
+form:focus-within { outline: 2px solid #628d7c; outline-offset: 2px; }

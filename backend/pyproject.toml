@@ -1,0 +1,19 @@
+[project]
+name = "agent-service-template"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "agentscope==2.0.12",
+    "fastapi",
+    "openai",
+    "pydantic",
+    "uvicorn",
+    "python-dotenv",
+]
+
+[dependency-groups]
+dev = ["httpx"]
+
+[tool.agentos]
+model-protocol = "openai-chat-completions"
+local-tools = ["get_current_time"]
