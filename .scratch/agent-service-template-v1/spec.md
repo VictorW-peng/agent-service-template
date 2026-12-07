@@ -1,5 +1,7 @@
 # 通用 Agent 服务模板首版需求规格
 
+对应设计见[首版设计](design.md)。
+
 Status: ready-for-agent
 
 ## Problem Statement

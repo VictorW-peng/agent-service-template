@@ -2,6 +2,8 @@
 
 通用 Agent 服务的起始工程。业务团队可以在分支上扩展，也可以将本目录作为新仓库根目录独立维护。前后端分开开发，页面和 API 共用同一个 Agent 后端。
 
+模板具备和已规划的能力见[一级功能清单](docs/feature-catalog.md)。
+
 ## 本机启动
 
 准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，填写模型服务的三个参数。环境中同名变量优先，修改后重启后端。
@@ -54,4 +56,4 @@ Invoke-RestMethod http://127.0.0.1:8000/api/runs -Method Post -ContentType 'appl
 
 失败时可用页面或 API 返回的运行 ID 查后端日志。若看到「模型回答未完整结束」，可检查上游是否送达正常结束原因，或是否触发了输出上限、内容过滤。
 
-业务派生工程可从 `backend/app/agent.py` 修改提示词和登记工具，在 `frontend/src/` 调整页面。工程结构、模型配置及验收要求见[首版设计](docs/design.md)。领域用语见[术语表](docs/GLOSSARY.md)。
+业务派生工程可从 `backend/app/agent.py` 修改提示词和登记工具，在 `frontend/src/` 调整页面。工程结构、模型配置及验收要求见[首版设计](.scratch/agent-service-template-v1/design.md)。领域用语见[术语表](docs/GLOSSARY.md)。
