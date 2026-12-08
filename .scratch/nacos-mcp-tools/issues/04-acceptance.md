@@ -12,6 +12,10 @@ Blocked by: 01（现场运行身份无权读取配置）
 
 ## 验证记录
 
+对照此前设计联调的原始请求，运行身份 `agent` 用密码登录后，通过 `accessToken` 请求头成功读取同一 Data ID（HTTP 200、业务码 0），并查询到 `langchain-docs@1.0.0` 的 3 个登记工具。该次测试止于服务发现。本次用相同身份、组和 Data ID 复测，HTTPX 直连和使用环境网络设置均返回 HTTP 403、业务码 10001。现有记录无法确定有效权限发生变化的原因。
+
+评审修复和可配置组名集成后，在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，38 项通过。新增验证包括同一运行 ID 的业务与模型分派、调用超时、同版实例恢复、默认审计输出和显式名单的登记差异。
+
 2026-12-08，在 Windows 工作树运行，后端复用项目现有虚拟环境。七个跨模块用例通过 FastAPI 生命周期与运行 API，使用真实的注册解析、工具目录、MCP 分派和 AgentScope 工具循环；Nacos HTTP、MCP 会话及模型 HTTP 边界使用测试替身。独立的传输测试另起本机 MCP 端点，验证 streamable HTTP 与 SSE 的列举和调用。
 
 | 目录 | 实际命令 | 结果 |
