@@ -2,7 +2,7 @@
 
 Status: needs-info
 
-Blocked by: 待提供业务仅批准一项工具的真实绑定，或由用户确认取消该项。
+Blocked by: 同一 Data ID 的单工具绑定中，模型名单超出业务授权范围，等待发布有效绑定。
 
 负责人：集成验收。依据[规格](../spec.md)与[设计](../design.md)。
 
@@ -11,7 +11,7 @@ Blocked by: 待提供业务仅批准一项工具的真实绑定，或由用户�
 - [x] 真实发现和调用。运行身份 `agent` 读取 `public / DEFAULT_GROUP / agent-service-template`，解析 `langchain-docs@1.0.0`。登记与端点均列出 3 个工具，传输为 Streamable HTTP。
 - [x] 实际授权隔离。业务可调用 `search_docs_by_lang_chain` 和 `submit_feedback`，模型可见的远程工具只有搜索。业务请求未授权的 `query_docs_filesystem_docs_by_lang_chain` 收到本地 `ToolCallError`。
 - [x] 业务运行 `58e90dc20cf84c32bd5a56a9d40dd015` 实际搜索 LangGraph 的 thread_id，返回文档标题、链接和段落。通过 FastAPI TestClient 调用真实 `POST /api/runs`，运行 `390d789102b247699ce3e635b0bcf3b6` 调用远程搜索和本地时钟，回答说明 thread_id 如何关联检查点，并给出 Python 和 JavaScript 的持久化文档链接。
-- [ ] 规格指定的“登记至少两项、业务仅批准一项”仍待相应真实绑定。当前绑定的业务授权为两项。
+- [ ] 单工具授权复验。再次读取同一 Data ID，`tools` 只含 `submit_feedback`，`modelTools` 只含 `search_docs_by_lang_chain`。注册适配器读取成功并记录 `modelTools exceeds approved tools`，跳过该服务。本次未取得有效的单工具调用结果。
 
 ## 验证记录
 
