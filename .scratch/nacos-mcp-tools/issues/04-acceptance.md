@@ -1,19 +1,21 @@
 # 集成与真实环境验收
 
-Status: needs-info
+Status: done
 
-Blocked by: 同一 Data ID 的单工具绑定中，模型名单超出业务授权范围，等待发布有效绑定。
+Blocked by: 无
 
 负责人：集成验收。依据[规格](../spec.md)与[设计](../design.md)。
 
 - [x] 已将前十项离线验收逐项记录到[规格验收清单](../spec.md#验收清单)。
 - [x] 已记录实际命令、环境、运行 ID、脱敏结果及未验项。
 - [x] 真实发现和调用。运行身份 `agent` 读取 `public / DEFAULT_GROUP / agent-service-template`，解析 `langchain-docs@1.0.0`。登记与端点均列出 3 个工具，传输为 Streamable HTTP。
-- [x] 实际授权隔离。业务可调用 `search_docs_by_lang_chain` 和 `submit_feedback`，模型可见的远程工具只有搜索。业务请求未授权的 `query_docs_filesystem_docs_by_lang_chain` 收到本地 `ToolCallError`。
+- [x] 早期双工具绑定的授权隔离。业务可调用 `search_docs_by_lang_chain` 和 `submit_feedback`，模型可见的远程工具只有搜索。业务请求未授权的 `query_docs_filesystem_docs_by_lang_chain` 收到本地 `ToolCallError`。
 - [x] 业务运行 `58e90dc20cf84c32bd5a56a9d40dd015` 实际搜索 LangGraph 的 thread_id，返回文档标题、链接和段落。通过 FastAPI TestClient 调用真实 `POST /api/runs`，运行 `390d789102b247699ce3e635b0bcf3b6` 调用远程搜索和本地时钟，回答说明 thread_id 如何关联检查点，并给出 Python 和 JavaScript 的持久化文档链接。
-- [ ] 单工具授权复验。再次读取同一 Data ID，`tools` 只含 `submit_feedback`，`modelTools` 只含 `search_docs_by_lang_chain`。注册适配器读取成功并记录 `modelTools exceeds approved tools`，跳过该服务。本次未取得有效的单工具调用结果。
+- [x] 单工具授权复验。运行身份读取同一 Data ID，`tools` 仅批准 `search_docs_by_lang_chain`，省略的 `modelTools` 继承该名单。3 项登记工具中仅搜索出现在业务目录和模型远程工具清单。`submit_feedback` 和 `query_docs_filesystem_docs_by_lang_chain` 均在业务分派前被拒绝。业务运行 `f80062ac4b0a4fdd839a48aff6f47925` 返回 Threads 文档标题、链接和正文。模型运行 `97a0735dc9324ee38857ec3fb8bdcd22` 经 `POST /api/runs` 调用搜索，根据结果说明 thread_id 如何关联检查点，并给出持久化文档链接。
 
 ## 验证记录
+
+单工具复验中，两次真实搜索触及原先共用的 5 秒预算。执行上限调整至 20 秒后，后端运行 `uv run --locked python -m unittest discover -s tests`，38 项通过。发现仍限时 5 秒，本次启动一度发现超时，后台恢复后在同一进程完成了上述调用。
 
 更新授权后的首轮连接曾触发 5 秒发现超时，服务按设计返回工具不可用提示。随后以相同代码和绑定启动，完成上述真实调用。
 
