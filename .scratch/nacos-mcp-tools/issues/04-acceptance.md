@@ -2,17 +2,22 @@
 
 Status: needs-info
 
-Blocked by: 01（现场运行身份无权读取配置）
+Blocked by: 待提供业务仅批准一项工具的真实绑定，或由用户确认取消该项。
 
 负责人：集成验收。依据[规格](../spec.md)与[设计](../design.md)。
 
 - [x] 已将前十项离线验收逐项记录到[规格验收清单](../spec.md#验收清单)。
 - [x] 已记录实际命令、环境、运行 ID、脱敏结果及未验项。
-- [ ] 真实 Nacos/MCP 联调。沿用 [01 的现场记录](01-registry.md)：本机现有环境使用密码登录成功，读取 `public / DEFAULT_GROUP / agent-service-template` 返回 HTTP 403、业务码 10001。当前无法核对登记版本、工具范围及隔离，也未取得真实 MCP 返回、模型回答和运行 ID。管理员对照读取成功。继续验收前须确认业务身份能读这份配置，并修正 `langchain-docs` 中超出 `tools` 的 `modelTools`。
+- [x] 真实发现和调用。运行身份 `agent` 读取 `public / DEFAULT_GROUP / agent-service-template`，解析 `langchain-docs@1.0.0`。登记与端点均列出 3 个工具，传输为 Streamable HTTP。
+- [x] 实际授权隔离。业务可调用 `search_docs_by_lang_chain` 和 `submit_feedback`，模型可见的远程工具只有搜索。业务请求未授权的 `query_docs_filesystem_docs_by_lang_chain` 收到本地 `ToolCallError`。
+- [x] 业务运行 `58e90dc20cf84c32bd5a56a9d40dd015` 实际搜索 LangGraph 的 thread_id，返回文档标题、链接和段落。通过 FastAPI TestClient 调用真实 `POST /api/runs`，运行 `390d789102b247699ce3e635b0bcf3b6` 调用远程搜索和本地时钟，回答说明 thread_id 如何关联检查点，并给出 Python 和 JavaScript 的持久化文档链接。
+- [ ] 规格指定的“登记至少两项、业务仅批准一项”仍待相应真实绑定。当前绑定的业务授权为两项。
 
 ## 验证记录
 
-对照此前设计联调的原始请求，运行身份 `agent` 用密码登录后，通过 `accessToken` 请求头成功读取同一 Data ID（HTTP 200、业务码 0），并查询到 `langchain-docs@1.0.0` 的 3 个登记工具。该次测试止于服务发现。本次用相同身份、组和 Data ID 复测，HTTPX 直连和使用环境网络设置均返回 HTTP 403、业务码 10001。现有记录无法确定有效权限发生变化的原因。
+更新授权后的首轮连接曾触发 5 秒发现超时，服务按设计返回工具不可用提示。随后以相同代码和绑定启动，完成上述真实调用。
+
+对照此前设计联调的原始请求，运行身份 `agent` 用密码登录后，通过 `accessToken` 请求头成功读取同一 Data ID（HTTP 200、业务码 0），并查询到 `langchain-docs@1.0.0` 的 3 个登记工具。该次测试止于服务发现。更新角色与权限前，用相同身份、组和 Data ID 复测，HTTPX 直连和使用环境网络设置均返回 HTTP 403、业务码 10001。现有记录无法确定有效权限发生变化的原因。
 
 评审修复和可配置组名集成后，在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，38 项通过。新增验证包括同一运行 ID 的业务与模型分派、调用超时、同版实例恢复、默认审计输出和显式名单的登记差异。
 
