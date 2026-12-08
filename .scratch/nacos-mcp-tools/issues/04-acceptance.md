@@ -1,11 +1,22 @@
 # 集成与真实环境验收
 
-Status: ready-for-agent
+Status: needs-info
 
-Blocked by: 01、02、03
+Blocked by: 01（现场运行身份无权读取配置）
 
 负责人：集成验收。依据[规格](../spec.md)与[设计](../design.md)。
 
-按 spec.md 验收清单补足跨模块回归，并通过现有 .env 的只读工具执行真实联调。
+- [x] 已将前十项离线验收逐项记录到[规格验收清单](../spec.md#验收清单)。
+- [x] 已记录实际命令、环境、运行 ID、脱敏结果及未验项。
+- [ ] 真实 Nacos/MCP 联调。沿用 [01 的现场记录](01-registry.md)：本机现有环境使用密码登录成功，读取指定 Data ID 返回 HTTP 403、业务码 10001。当前无法核对登记版本、工具范围及隔离，也未取得真实 MCP 返回、模型回答和运行 ID。待运行身份获得该环境配置的读权限后继续。
 
-- [ ] 记录实际命令、环境、运行 ID、脱敏结果及未验项。
+## 验证记录
+
+2026-12-08，在 Windows 工作树运行，后端复用项目现有虚拟环境。七个跨模块用例通过 FastAPI 生命周期与运行 API，使用真实的注册解析、工具目录、MCP 分派和 AgentScope 工具循环；Nacos HTTP、MCP 会话及模型 HTTP 边界使用测试替身。独立的传输测试另起本机 MCP 端点，验证 streamable HTTP 与 SSE 的列举和调用。
+
+| 目录 | 实际命令 | 结果 |
+|---|---|---|
+| backend | `uv run --locked --offline python -m unittest discover -s tests` | 32/32 通过，覆盖 7 个跨模块场景。 |
+| frontend | `npm run test:e2e` | 集成分支 TypeScript 检查、Vite 构建成功，Playwright 5/5 通过。 |
+
+可控模型在运行中请求设备状态和工单。设备端点返回错误，工单返回记录 7，两种响应均保留工单并指出设备结果无法核实。普通响应运行 ID 为 `0c9183c074744f4fb79b3edfe52c0a2e`，流式响应为 `c9bb9294b56d4b96865853efb8b17436`。随后单独查询工单成功，运行 ID 为 `0fd7d8c6a41142cc9f24d49f698e8867`。以上均为离线测试运行。

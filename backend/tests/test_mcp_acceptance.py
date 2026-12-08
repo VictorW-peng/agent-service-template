@@ -1,0 +1,236 @@
+import json
+import os
+from contextlib import asynccontextmanager, contextmanager
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+import httpx
+from mcp.types import CallToolResult, TextContent, Tool
+
+from app.main import app
+from app.tools.catalog import ToolCallError, open_catalog
+from app.tools.nacos import NacosRegistry
+from test_runs import model_stream, with_model
+
+
+SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+
+
+class AcceptanceTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {
+            "NACOS_BASE_URL": "https://registry.test", "NACOS_NAMESPACE_ID": "plant",
+            "NACOS_AUTH_MODE": "none",
+        }))
+        self.policies = {"general": {"equipment": "1.2"},
+                         "limited": {"equipment": {"version": "1.2", "tools": ["status"]}}}
+        self.definitions = {"equipment/1.2": ["status", "alarms"], "orders/2": ["order"]}
+        self.listed = {key: dict.fromkeys(names, SCHEMA) for key, names in self.definitions.items()}
+        self.discovered = []
+        self.calls = []
+        self.visible = []
+        self.failed_calls = set()
+        self.offline = set()
+
+    def registry_response(self, request):
+        query = request.url.params
+        if request.url.path.endswith("/config"):
+            data = {"content": json.dumps(self.policies[query["dataId"]])}
+        else:
+            service, version = query["mcpName"], query["version"]
+            key = f"{service}/{version}"
+            self.discovered.append(key)
+            data = {"name": service, "version": version, "namespaceId": "plant",
+                    "protocol": "mcp-streamable",
+                    "backendEndpoints": [{"address": "fixture.test", "port": 443,
+                                          "protocol": "https", "path": "/" + key}],
+                    "toolSpec": {"tools": [{"name": n, "inputSchema": SCHEMA} for n in self.definitions[key]]}}
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    @asynccontextmanager
+    async def connect(self, endpoint):
+        key = httpx.URL(endpoint.url).path.lstrip("/")
+        if key in self.offline:
+            raise ConnectionError()
+        async def list_tools(cursor):
+            tools = [Tool(name=n, input_schema=schema) for n, schema in self.listed[key].items()]
+            return SimpleNamespace(tools=tools, next_cursor=None)
+
+        async def call_tool(name, arguments):
+            self.calls.append((key, name, arguments))
+            failed = name in self.failed_calls
+            text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
+            return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed)
+        yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
+
+    def model_response(self, request):
+        payload = json.loads(request.content)
+        history = payload["messages"]
+        if history[-1]["role"] == "tool":
+            answer = " ".join(json.dumps(m["content"], ensure_ascii=False) for m in history if m["role"] == "tool")
+            return model_stream({"role": "assistant", "content": answer}, "stop")
+        self.visible.append({t["function"]["name"] for t in payload["tools"]})
+        names = self.requested_tools
+        calls = [{"index": i, "id": f"call-{i}", "type": "function",
+                  "function": {"name": name, "arguments": '{"id":7}'}}
+                 for i, name in enumerate(names)]
+        return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
+
+    @contextmanager
+    def agent(self, data_id, *, respond=None, recovery_interval=30):
+        def catalog():
+            registry = NacosRegistry(transport=httpx.MockTransport(self.registry_response))
+            return open_catalog(registry=registry, recovery_interval=recovery_interval)
+        with patch("app.main.open_catalog", catalog), patch("app.tools.mcp_transport.connect", self.connect):
+            with with_model(respond or self.model_response, data_id=data_id) as client:
+                yield client
+
+    def ask(self, client, question, stream=False, *, requested_tools=None):
+        self.requested_tools = requested_tools if requested_tools is not None else question.split()
+        response = client.post("/api/runs", json={"messages": [{"role": "user", "content": question}]},
+                               headers={"Accept": "text/event-stream" if stream else "application/json"})
+        self.assertEqual(response.status_code, 200, response.text)
+        if stream:
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            self.assertEqual(events[-1]["type"], "done")
+            return events[-1]["answer"]
+        return response.json()["answer"]
+
+    def test_data_id_limits_dispatch_and_upgrades_only_after_restart(self):
+        with self.agent("general") as client:
+            self.assertEqual(self.discovered, ["equipment/1.2"])
+            self.assertIn("equipment/1.2/alarms 7", self.ask(client, "alarms"))
+            self.assertEqual(self.visible[-1], {"get_current_time", "status", "alarms"})
+            self.definitions["equipment/1.3"] = ["status", "alarms", "events"]
+            self.listed["equipment/1.3"] = dict.fromkeys(self.definitions["equipment/1.3"], SCHEMA)
+            self.policies["general"] = {"equipment": "1.3", "orders": "2"}
+            self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+            self.assertNotIn("events", self.visible[-1])
+        with self.agent("general") as client:
+            answer = self.ask(client, "events order")
+            self.assertIn("equipment/1.3/events 7", answer)
+            self.assertIn("orders/2/order 7", answer)
+        with self.agent("limited") as client:
+            self.calls.clear()
+            self.ask(client, "alarms status")
+            self.assertEqual(self.visible[-1], {"get_current_time", "status"})
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+
+    def test_next_run_restores_only_registered_and_compatible_tools(self):
+        self.definitions["equipment/1.2"].append("events")
+        with self.agent("general") as client:
+            self.ask(client, "status alarms")
+            self.assertEqual(self.visible[-1], {"get_current_time", "status", "alarms"})
+            self.listed["equipment/1.2"].update(events=SCHEMA, extra=SCHEMA, alarms={"type": "object"})
+            self.calls.clear()
+            with self.assertLogs("app.tools.catalog", level="WARNING") as logs:
+                answer = self.ask(client, "events status extra alarms")
+            self.assertEqual(self.visible[-1], {"get_current_time", "status", "events"})
+            self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
+            self.assertIn("equipment/1.2/events 7", answer)
+            for name in ("extra", "alarms"):
+                self.assertTrue(any("mismatch" in line and f"tool={name}" in line for line in logs.output))
+
+    def test_model_subset_does_not_limit_business_calls(self):
+        self.policies["workflow"] = {"equipment": {"version": "1.2", "tools": ["status", "alarms"],
+                                                   "modelTools": ["alarms"]}}
+        with self.agent("workflow") as client, self.assertLogs("app.tools.catalog", level="INFO") as logs:
+            async def inspect():
+                run = await app.state.catalog.for_run("inspection-7")
+                result = await run.call("equipment", "status", {"id": 8})
+                self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
+                for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
+                    with self.assertRaises(ToolCallError):
+                        await run.call("equipment", name, args)
+            client.portal.call(inspect)
+            self.ask(client, "status alarms")
+            self.assertEqual(self.visible[-1], {"get_current_time", "alarms"})
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
+                                         ("equipment/1.2", "alarms", {"id": 7})])
+            self.assertTrue(any("run=inspection-7 source=business" in line and "status=success" in line for line in logs.output))
+            self.assertTrue(any("source=model" in line and "tool=alarms status=success" in line for line in logs.output))
+
+    def test_unavailable_equipment_preserves_orders_and_recovers_in_background(self):
+        recovered = Event()
+        self.policies["general"] = {"equipment": {"version": "1.2", "tools": "*", "description": "设备状态"},
+                                    "orders": "2"}
+        self.offline.add("equipment/1.2")
+        connect = self.connect
+
+        @asynccontextmanager
+        async def observe_recovery(endpoint):
+            async with connect(endpoint) as session:
+                if endpoint.url.endswith("equipment/1.2"):
+                    recovered.set()
+                yield session
+
+        def respond(request):
+            messages = json.loads(request.content)["messages"]
+            if self.offline and "设备与工单" in json.dumps(messages, ensure_ascii=False):
+                self.assertIn("设备状态", json.dumps(messages[0]["content"], ensure_ascii=False))
+                if messages[-1]["role"] == "tool":
+                    self.assertIn("orders/2/order 7", str(messages[-1]["content"]))
+                    return model_stream({"role": "assistant", "content": "工单 7 已查到，设备状态无法核实。"}, "stop")
+            return self.model_response(request)
+
+        with patch.object(self, "connect", observe_recovery), self.assertLogs("app.tools.catalog", "WARNING") as logs:
+            with self.agent("general", respond=respond, recovery_interval=0.05) as client:
+                self.assertEqual(self.ask(client, "设备与工单", requested_tools=["order"]), "工单 7 已查到，设备状态无法核实。")
+                self.assertEqual(self.visible[-1], {"get_current_time", "order"})
+                self.assertIn("orders/2/order 7", self.ask(client, "order"))
+                self.offline.clear()
+                self.assertTrue(recovered.wait(2))
+                self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+        self.assertTrue(any("service=equipment version=1.2 reason=ConnectionError" in line for line in logs.output))
+
+    def test_mcp_call_failure_preserves_verified_order_for_json_and_sse(self):
+        self.policies["general"]["orders"] = "2"
+        self.failed_calls.add("status")
+        with self.agent("general") as client:
+            for stream in (False, True):
+                with self.subTest(stream=stream):
+                    answer = self.ask(client, "status order", stream=stream)
+                    self.assertIn("equipment/status 无法核实结果", answer)
+                    self.assertIn("orders/2/order 7", answer)
+                    self.assertNotIn("upstream detail", answer)
+            self.assertIn("orders/2/order 7", self.ask(client, "order"))
+
+    def test_business_only_and_invalid_policies_fail_closed_for_model(self):
+        for model_tools, business_allowed in [([], True), (["alarms"], False)]:
+            with self.subTest(model_tools=model_tools):
+                self.policies["workflow"] = {"equipment": {"version": "1.2", "tools": ["status"],
+                                                           "modelTools": model_tools}}
+                self.calls.clear()
+                with self.agent("workflow") as client:
+                    self.ask(client, "status alarms")
+                    self.assertEqual(self.visible[-1], {"get_current_time"})
+                    self.assertEqual(self.calls, [])
+                    async def inspect():
+                        run = await app.state.catalog.for_run("business-only")
+                        if business_allowed:
+                            result = await run.call("equipment", "status", {"id": 9})
+                            self.assertEqual(result.content[0].text, "equipment/1.2/status 9")
+                        else:
+                            with self.assertRaises(ToolCallError):
+                                await run.call("equipment", "status", {"id": 9})
+                    client.portal.call(inspect)
+
+    def test_unreadable_policy_or_wrong_registration_never_dispatches(self):
+        registry_response = self.registry_response
+        for failure in ("unreadable", "wrong_version"):
+            def reply(request):
+                if failure == "unreadable":
+                    return httpx.Response(403, json={"code": 10001})
+                response = registry_response(request)
+                if request.url.path.endswith("/mcp"):
+                    data = response.json()
+                    data["data"]["version"] = "1.3"
+                    return httpx.Response(200, json=data)
+                return response
+            with self.subTest(failure=failure), patch.object(self, "registry_response", reply):
+                with self.agent("general") as client:
+                    self.ask(client, "status")
+                    self.assertEqual(self.visible[-1], {"get_current_time"})
+                    self.assertEqual(self.calls, [])

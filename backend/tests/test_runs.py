@@ -27,12 +27,12 @@ def model_stream(delta: dict, finish: str | None) -> httpx.Response:
 
 
 @contextmanager
-def with_model(respond):
+def with_model(respond, *, data_id=""):
     def test_client(**kwargs):
         return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
 
     env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
-           "OPENAI_BASE_URL": "http://test.invalid/v1", "NACOS_MCP_POLICY_DATA_ID": ""}
+           "OPENAI_BASE_URL": "http://test.invalid/v1", "NACOS_MCP_POLICY_DATA_ID": data_id}
     with patch.dict(os.environ, env), patch("openai.AsyncClient", test_client), TestClient(app) as client:
         yield client
 
