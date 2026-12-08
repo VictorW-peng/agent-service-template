@@ -8,4 +8,5 @@ Blocked by: 无
 
 settings.py、tools/nacos.py 以及 pyproject、uv.lock。NacosRegistry() 为异步上下文，configured 属性指示有 Data ID，await read_bindings() 返回 dict[str, Binding]（单项错误记录且隔离），await resolve(binding) 返回 Endpoint。Binding 具备 name, version, tools, model_tools（None 代表全部，否则 frozenset）, description。Endpoint 具备 url, transport（streamable_http/sse）, headers, schemas（原名到输入 JSON Schema）。
 
-- [ ] 验证真实响应格式、身份、固定版本、两层授权解析和凭据来源。
+- [x] 离线验证 Nacos 3.3.1 配置内容、服务详情和工具元数据格式，校验同一身份、固定版本、两层授权及凭据来源。后端运行 `uv run --locked --offline python -m unittest discover -s tests`，11 项通过，其中 6 项为注册发现测试；`uv lock --check --offline` 通过。
+- [ ] 真实响应格式：现场密码登录 HTTP 200，返回 accessToken、tokenTtl。该身份访问配置的 Data ID 返回 HTTP 403、业务码 10001（authorization failed）。未取得成功的配置与 MCP 记录，待授权后验证。
