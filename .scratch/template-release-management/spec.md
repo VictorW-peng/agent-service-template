@@ -1,12 +1,14 @@
 # 模板版本与发布
 
-Status: in-progress
+Status: done
 
 模板维护者从远端 main 选择已验证提交发布功能版本。GitHub 默认分支 stable 提供最新正式版，业务团队通过 Use this template 创建独立仓库并保留创建版本与当前基线。业务团队审查并合入模板差异，自行打业务版本标签、交付可部署镜像。
 
 已有能力、规划能力以及每个正式版本的变更说明独立维护。完整操作步骤见[发布指南](../../docs/releases/README.md)，仓库边界见[架构决策](../../docs/adr/0001-independent-template-releases.md)。
 
 ## 验收
+
+2026-12-08，用户确认本机验证完成，关闭本规格。
 
 - [x] 在本地独立 Git 仓库核对指定 main 历史提交、标签冲突、发布中断后重试和 stable 指向。GitHub Release 接口由测试替身提供。
 - GitHub 实网建仓与发布验收已由用户取消。
