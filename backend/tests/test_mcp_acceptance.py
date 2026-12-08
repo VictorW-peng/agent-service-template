@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 from mcp.types import CallToolResult, TextContent, Tool
 
+from app.agent import run_agent
 from app.main import app
 from app.tools.catalog import ToolCallError, open_catalog
 from app.tools.nacos import NacosRegistry
@@ -79,10 +80,10 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, recovery_interval=30):
+    def agent(self, data_id, *, respond=None, recovery_interval=30, discovery_timeout=5):
         def catalog():
             registry = NacosRegistry(transport=httpx.MockTransport(self.registry_response))
-            return open_catalog(registry=registry, recovery_interval=recovery_interval)
+            return open_catalog(registry=registry, recovery_interval=recovery_interval, discovery_timeout=discovery_timeout)
         with patch("app.main.open_catalog", catalog), patch("app.tools.mcp_transport.connect", self.connect):
             with with_model(respond or self.model_response, data_id=data_id) as client:
                 yield client
@@ -136,21 +137,28 @@ class AcceptanceTests(TestCase):
     def test_model_subset_does_not_limit_business_calls(self):
         self.policies["workflow"] = {"equipment": {"version": "1.2", "tools": ["status", "alarms"],
                                                    "modelTools": ["alarms"]}}
-        with self.agent("workflow") as client, self.assertLogs("app.tools.catalog", level="INFO") as logs:
-            async def inspect():
-                run = await app.state.catalog.for_run("inspection-7")
-                result = await run.call("equipment", "status", {"id": 8})
-                self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
-                for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
-                    with self.assertRaises(ToolCallError):
-                        await run.call("equipment", name, args)
-            client.portal.call(inspect)
-            self.ask(client, "status alarms")
+        async def workflow(model, messages, run):
+            result = await run.call("equipment", "status", {"id": 8})
+            self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
+            for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", name, args)
+            async for event in run_agent(model, messages, run):
+                yield event
+
+        with self.agent("workflow") as client, self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
+            self.requested_tools = ["status", "alarms"]
+            with patch("app.main.run_agent", workflow):
+                response = client.post("/api/runs", json={"messages": [{"role": "user", "content": "设备巡检"}]})
+            self.assertEqual(response.status_code, 200, response.text)
+            run_id = response.json()["run_id"]
             self.assertEqual(self.visible[-1], {"get_current_time", "alarms"})
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
                                          ("equipment/1.2", "alarms", {"id": 7})])
-            self.assertTrue(any("run=inspection-7 source=business" in line and "status=success" in line for line in logs.output))
-            self.assertTrue(any("source=model" in line and "tool=alarms status=success" in line for line in logs.output))
+            for source, tool, status in [("business", "status", "success"), ("model", "status", "denied"),
+                                         ("model", "alarms", "success")]:
+                audit = f"run={run_id} source={source} service=equipment version=1.2 tool={tool} status={status}"
+                self.assertTrue(any(audit in line for line in logs.output), logs.output)
 
     def test_unavailable_equipment_preserves_orders_and_recovers_in_background(self):
         recovered = Event()
@@ -184,6 +192,96 @@ class AcceptanceTests(TestCase):
                 self.assertTrue(recovered.wait(2))
                 self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
         self.assertTrue(any("service=equipment version=1.2 reason=ConnectionError" in line for line in logs.output))
+
+    def test_same_version_discovery_skips_stalled_instance_and_checks_origin_before_sending_credentials(self):
+        import asyncio
+
+        self.policies["general"]["equipment"] = {
+            "version": "1.2", "tools": "*", "credentialOrigin": "https://fixture.test",
+            "headersFromEnv": {"Authorization": "MCP_TEST_AUTH"},
+        }
+        registry_response, connect = self.registry_response, self.connect
+        visited = []
+
+        def reply(request):
+            response = registry_response(request)
+            if request.url.path.endswith("/mcp"):
+                body = response.json()
+                endpoints = body["data"]["backendEndpoints"]
+                endpoints[:0] = [dict(endpoints[0], address="unapproved.test"),
+                                 dict(endpoints[0], path="/stalled")]
+                return httpx.Response(200, json=body)
+            return response
+
+        @asynccontextmanager
+        async def replicas(endpoint):
+            self.assertEqual(httpx.URL(endpoint.url).host, "fixture.test")
+            self.assertEqual(endpoint.headers, {"Authorization": "private-test-key"})
+            visited.append(httpx.URL(endpoint.url).path)
+            if endpoint.url.endswith("/stalled"):
+                await asyncio.Event().wait()
+            async with connect(endpoint) as session:
+                yield session
+
+        with patch.dict(os.environ, MCP_TEST_AUTH="private-test-key"), patch.object(self, "registry_response", reply):
+            with patch.object(self, "connect", replicas), self.agent("general", discovery_timeout=0.3) as client:
+                self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+                self.assertEqual(visited.count("/stalled"), 1)
+                self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+                self.assertEqual(self.discovered, ["equipment/1.2"])
+
+    def test_missing_pinned_version_recovers_without_retrying_denied_service(self):
+        self.policies["general"]["orders"] = "2"
+        recovered = Event()
+        attempts = []
+        registry_response = self.registry_response
+
+        def reply(request):
+            if request.url.path.endswith("/mcp"):
+                service = request.url.params["mcpName"]
+                attempts.append((service, request.url.params["version"]))
+                if service == "orders":
+                    return httpx.Response(403, json={"code": 10001})
+                if attempts.count(("equipment", "1.2")) == 1:
+                    return httpx.Response(404, json={"code": 50000})
+                recovered.set()
+            return registry_response(request)
+
+        with patch.object(self, "registry_response", reply), self.agent("general", recovery_interval=0.02) as client:
+            self.assertTrue(recovered.wait(1))
+            self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+            self.assertCountEqual(attempts, [("equipment", "1.2"), ("orders", "2"), ("equipment", "1.2")])
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+
+    def test_stalled_tool_relisting_or_execution_preserves_verified_order(self):
+        import asyncio
+
+        self.policies["general"]["orders"] = "2"
+        connect = self.connect
+
+        for stream, stage in [(False, "list_tools"), (True, "call_tool")]:
+            equipment_sessions = 0
+
+            @asynccontextmanager
+            async def stalls(endpoint):
+                nonlocal equipment_sessions
+                async with connect(endpoint) as session:
+                    if endpoint.url.endswith("/equipment/1.2"):
+                        equipment_sessions += 1
+                        if equipment_sessions == 3:
+                            async def stalled(*args, **kwargs):
+                                await asyncio.sleep(0.3)
+                                raise AssertionError("call exceeded the short endpoint timeout")
+                            setattr(session if stage == "list_tools" else session.session, stage, stalled)
+                    yield session
+
+            with self.subTest(stream=stream, stage=stage), patch.object(self, "connect", stalls):
+                with self.agent("general", discovery_timeout=0.06) as client:
+                    answer = self.ask(client, "order status", stream=stream)
+                    self.assertIn("equipment/status 无法核实结果", answer)
+                    self.assertIn("orders/2/order 7", answer)
+                    self.ask(client, "order")
+                    self.assertNotIn("status", self.visible[-1])
 
     def test_mcp_call_failure_preserves_verified_order_for_json_and_sse(self):
         self.policies["general"]["orders"] = "2"

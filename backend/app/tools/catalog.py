@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 
+from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolBase, ToolChunk, Toolkit, ToolResponse
@@ -23,6 +24,7 @@ from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
 
 
 logger = logging.getLogger(__name__)
+audit_logger = logging.getLogger("uvicorn.error.mcp_audit")
 
 
 def _reason(exc):
@@ -98,11 +100,19 @@ class RunToolkit(Toolkit):
         self.remote = {tool.name: tool for tool in remote}
         self.run = run
 
+    async def check_tool_available(self, tool_name, activated_groups):
+        try:
+            return await super().check_tool_available(tool_name, activated_groups)
+        except ToolNotFoundError:
+            # AgentScope rejects unknown model names before it enters call_tool.
+            self.run.audit_denied_model_call(tool_name)
+            raise
+
     async def call_tool(self, tool_call, state):
         tool = self.remote.get(tool_call.name)
         if tool is None:
             if tool_call.name != self.local_name:
-                self.run.audit("-", "-", tool_call.name, "model", "denied")
+                self.run.audit_denied_model_call(tool_call.name)
             async for item in super().call_tool(tool_call, state):
                 yield item
             return
@@ -121,6 +131,14 @@ class RunTools:
         self.run_id = run_id
         self.targets = {}
         self.unavailable = list(catalog.unavailable())
+        self.origins = defaultdict(list)
+        for service, binding in catalog.bindings.items():
+            endpoint = catalog.endpoints.get(service)
+            known_names = set(binding.tools or ()) | set(binding.model_tools or ())
+            if endpoint is not None:
+                known_names.update(endpoint.schemas)
+            for name in known_names:
+                self.origins[name].append(binding)
         models = defaultdict(list)
         for service, targets in catalog.targets.items():
             for name, target in targets.items():
@@ -143,8 +161,16 @@ class RunTools:
         self.remote_model_names = frozenset(tool.name for tool in remote)
         self.toolkit = RunToolkit(local, remote, self)
 
+    def audit_denied_model_call(self, name):
+        candidates = self.origins.get(name)
+        if candidates:
+            for binding in candidates:
+                self.audit(binding.name, binding.version, name, "model", "denied")
+        else:
+            self.audit("-", "-", name, "model", "denied")
+
     def audit(self, service, version, name, source, status):
-        logger.info("MCP call run=%s source=%s service=%s version=%s tool=%s status=%s",
+        audit_logger.info("MCP call run=%s source=%s service=%s version=%s tool=%s status=%s",
                     self.run_id, source, service, version, name, status)
 
     async def call(self, service, name, arguments):
@@ -169,7 +195,8 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
             try:
-                result = await self.catalog.transport.call(target.endpoint, name, arguments)
+                async with asyncio.timeout(self.catalog.discovery_timeout):
+                    result = await self.catalog.transport.call(target.endpoint, name, arguments)
             except ToolCallError:
                 raise
             except Exception as exc:
@@ -246,9 +273,20 @@ class Catalog:
         binding = self.bindings[service]
         epoch = self.epoch[service]
         try:
-            async with asyncio.timeout(self.discovery_timeout):
-                endpoint = self.endpoints.get(service) or await self.registry.resolve(binding)
-                listed = await self.transport.list_tools(endpoint)
+            async with asyncio.timeout(self.discovery_timeout) as budget:
+                endpoint = self.endpoints.get(service)
+                candidates = [endpoint] if endpoint is not None else await self.registry.resolve(binding)
+                for index, candidate in enumerate(candidates):
+                    remaining = budget.when() - asyncio.get_running_loop().time()
+                    try:
+                        async with asyncio.timeout(remaining / (len(candidates) - index)):
+                            listed = await self.transport.list_tools(candidate)
+                    except Exception:
+                        if index + 1 == len(candidates):
+                            raise
+                        continue
+                    endpoint = candidate
+                    break
                 targets = self.match(service, binding, endpoint, listed)
         except Exception as exc:
             if self.epoch[service] == epoch:
@@ -264,7 +302,7 @@ class Catalog:
         counts = Counter(tool.name for tool in listed)
         for tool in listed:
             schema = endpoint.schemas.get(tool.name)
-            if binding.tools is not None and tool.name not in binding.tools:
+            if schema is not None and binding.tools is not None and tool.name not in binding.tools:
                 continue
             try:
                 if schema is None or counts[tool.name] != 1:

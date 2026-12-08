@@ -19,7 +19,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.endpoint = SimpleNamespace(schemas={"status": SCHEMA, "alarms": SCHEMA})
         self.registry = SimpleNamespace(configured=True,
             read_bindings=AsyncMock(return_value={"equipment": self.binding}),
-            resolve=AsyncMock(return_value=self.endpoint))
+            resolve=AsyncMock(return_value=[self.endpoint]))
         self.transport = SimpleNamespace(
             list_tools=AsyncMock(return_value=[Tool(name=n, input_schema=SCHEMA)
                                                for n in ["status", "alarms", "extra"]]),
@@ -27,6 +27,15 @@ class CatalogTests(IsolatedAsyncioTestCase):
 
     def catalog(self, **kwargs):
         return open_catalog(registry=nullcontext(self.registry), transport=self.transport, **kwargs)
+
+    async def test_explicit_approval_reports_unregistered_endpoint_tools(self):
+        self.binding.tools = {"status"}
+        async with self.catalog() as catalog:
+            with self.assertLogs("app.tools.catalog", "WARNING") as logs:
+                run = await catalog.for_run("inspect")
+            self.assertTrue(any("version=1.2 tool=extra" in line for line in logs.output))
+            self.assertFalse(any("tool=alarms" in line for line in logs.output))
+            self.assertEqual(await run.call("equipment", "status", {"id": 2}), RESULT)
 
     async def test_model_whitelist_and_business_dispatch(self):
         async with self.catalog() as catalog:
@@ -85,13 +94,16 @@ class CatalogTests(IsolatedAsyncioTestCase):
         from agentscope.state import AgentState
         async with self.catalog() as catalog:
             run = await catalog.for_run("run-99")
-            with self.assertLogs("app.tools.catalog", level="INFO") as logs:
+            with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
                 for name, raw, state in [("status", '{"id":1}', "error"),
                                          ("alarms", '{"id":"123"}', "error"),
                                          ("alarms", '{"id":123}', "success")]:
                     call = ToolCallBlock(id="call", name=name, input=raw)
                     result = [item async for item in run.toolkit.call_tool(call, AgentState())][-1]
                     self.assertEqual(result.state, state)
+            self.assertTrue(any("source=model service=equipment version=1.2 tool=status status=denied" in line
+                                for line in logs.output))
+            self.assertNotIn("123", "\n".join(logs.output))
             self.transport.call.assert_awaited_once_with(self.endpoint, "alarms", {"id":123})
             self.assertTrue(any("run-99" in line and "model" in line and "alarms" in line
                                 and "success" in line for line in logs.output))
@@ -130,6 +142,13 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async with self.catalog() as catalog:
             run = await catalog.for_run("collision")
             self.assertFalse(run.remote_model_names)
+            from agentscope.exception import ToolNotFoundError
+            with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs, self.assertRaises(ToolNotFoundError):
+                await run.toolkit.check_tool_available("status", [])
+            self.assertCountEqual(
+                [line.split("service=")[1] for line in logs.output],
+                ["equipment version=1.2 tool=status status=denied", "orders version=1.2 tool=status status=denied"],
+            )
             self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["get_current_time"])
             for service in ["equipment", "orders"]:
                 self.assertEqual(await run.call(service, "get_current_time", {"id": 2}), RESULT)
@@ -169,6 +188,24 @@ class CatalogTests(IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(0.01)
             self.assertEqual(self.registry.read_bindings.await_count, 2)
+
+    async def test_call_timeout_marks_service_offline_and_recovers_without_replay(self):
+        import asyncio
+
+        async def stall(endpoint, name, arguments):
+            await asyncio.sleep(0.3)
+            return RESULT
+
+        self.transport.call.side_effect = stall
+        async with self.catalog(discovery_timeout=0.03, recovery_interval=0.15) as catalog:
+            run = await catalog.for_run("first")
+            with self.assertRaisesRegex(ToolCallError, "无法核实"):
+                await run.call("equipment", "status", {"id": 2})
+            self.assertFalse((await catalog.for_run("offline")).remote_model_names)
+            async with asyncio.timeout(2):
+                while not (await catalog.for_run("recovery")).remote_model_names:
+                    await asyncio.sleep(0.02)
+            self.transport.call.assert_awaited_once()
 
     async def test_list_timeout_does_not_disable_local_tools_or_delay_the_next_run(self):
         import asyncio

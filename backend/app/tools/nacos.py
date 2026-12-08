@@ -142,7 +142,15 @@ class NacosRegistry:
             raise RegistryError("Nacos connection failed", retryable=True) from None
         status = response.status_code
         if not 200 <= status < 300:
-            raise RegistryError(f"Nacos HTTP {status}", retryable=status >= 500 or status in (408, 429))
+            retryable = status >= 500 or status in (408, 429)
+            if status == 404 and path == "/v3/client/ai/mcp":
+                try:
+                    error = response.json()
+                except ValueError:
+                    error = None
+                # Nacos 3.3.1 MCP_SERVER_NOT_FOUND / MCP_SEVER_VERSION_NOT_FOUND.
+                retryable = isinstance(error, dict) and error.get("code") in (50000, 50001)
+            raise RegistryError(f"Nacos HTTP {status}", retryable=retryable)
         try:
             result = response.json()
         except ValueError:
@@ -190,7 +198,7 @@ class NacosRegistry:
                                name, value.get("version") if isinstance(value, dict) else None, exc)
         return bindings
 
-    async def resolve(self, binding: Binding) -> Endpoint:
+    async def resolve(self, binding: Binding) -> list[Endpoint]:
         record = await self._get("/v3/client/ai/mcp", mcpName=binding.name, version=binding.version)
         if not isinstance(record, dict):
             raise RegistryError("invalid service record")
@@ -209,10 +217,21 @@ class NacosRegistry:
         transport = {"mcp-streamable": "streamable_http", "mcp-sse": "sse"}.get(str(protocol))
         if not transport:
             raise RegistryError("unsupported MCP protocol")
-        if not isinstance(endpoints, list) or not endpoints or not isinstance(endpoints[0], dict):
+        if not isinstance(endpoints, list) or not endpoints:
             raise RegistryError("remote endpoint unavailable", retryable=True)
-        endpoint_url = _endpoint_url(endpoints[0])
-        return Endpoint(endpoint_url, transport, _headers(binding, endpoint_url), _schemas(record.get("toolSpec")))
+        schemas = _schemas(record.get("toolSpec"))
+        candidates = []
+        for index, entry in enumerate(endpoints):
+            try:
+                if not isinstance(entry, dict):
+                    raise RegistryError("invalid registered endpoint")
+                url = _endpoint_url(entry)
+                candidates.append(Endpoint(url, transport, _headers(binding, url), schemas))
+            except RegistryError as exc:
+                logger.warning("MCP endpoint excluded service=%s version=%s reason=%s", binding.name, binding.version, exc)
+                if not candidates and index + 1 == len(endpoints):
+                    raise
+        return candidates
 
 
 def _endpoint_url(endpoint):

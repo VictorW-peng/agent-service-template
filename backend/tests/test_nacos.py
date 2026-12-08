@@ -79,7 +79,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
 
         async with NacosRegistry(transport=httpx.MockTransport(reply)) as registry:
             binding = (await registry.read_bindings())["equipment"]
-            endpoint = await registry.resolve(binding)
+            endpoint, = await registry.resolve(binding)
             self.assertEqual(endpoint.url, "https://gateway.test/department/mcp")
             self.assertEqual(endpoint.transport, "streamable_http")
             self.assertEqual(endpoint.headers, {})
@@ -89,7 +89,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(key=key), patch.dict(record, {key: wrong}), self.assertRaises(RegistryError):
                     await registry.resolve(binding)
             record.update(frontendEndpoints=[], protocol="mcp-sse")
-            endpoint = await registry.resolve(binding)
+            endpoint, = await registry.resolve(binding)
             self.assertEqual(endpoint.url, "https://backend.test/query")
             self.assertEqual(endpoint.transport, "sse")
 
@@ -111,7 +111,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
 
         async with NacosRegistry(transport=httpx.MockTransport(reply)) as registry:
             binding = (await registry.read_bindings())["alpha"]
-            self.assertEqual((await registry.resolve(binding)).headers, {"Authorization": "endpoint-only"})
+            self.assertEqual((await registry.resolve(binding))[0].headers, {"Authorization": "endpoint-only"})
             for change in ({"port": 8443}, {"protocol": "http"}, {"address": "other.test"}):
                 with patch.dict(endpoint, change), self.assertRaises(RegistryError):
                     await registry.resolve(binding)
