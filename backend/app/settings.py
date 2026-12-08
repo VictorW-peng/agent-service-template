@@ -26,6 +26,7 @@ class NacosSettings:
     def __init__(self):
         self.base_url = os.getenv("NACOS_BASE_URL", "").strip().rstrip("/")
         self.namespace = os.getenv("NACOS_NAMESPACE_ID", "").strip()
+        self.config_group = os.getenv("NACOS_CONFIG_GROUP", "").strip() or "DEFAULT_GROUP"
         self.data_id = os.getenv("NACOS_MCP_POLICY_DATA_ID", "").strip()
         self.auth_mode = os.getenv("NACOS_AUTH_MODE", "").strip()
         self.username = os.getenv("NACOS_USERNAME", "")

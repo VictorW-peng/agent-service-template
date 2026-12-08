@@ -44,6 +44,15 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bindings["chat"].tools, {"a", "b"})
         self.assertEqual(bindings["chat"].model_tools, {"b"})
 
+    async def test_read_bindings_uses_configured_group(self):
+        def reply(request):
+            self.assertEqual(request.url.params["groupName"], "TEAM_GROUP")
+            return httpx.Response(200, json={"code": 0, "data": {"content": "{}"}})
+
+        with patch.dict(os.environ, {"NACOS_CONFIG_GROUP": "TEAM_GROUP"}):
+            async with NacosRegistry(transport=httpx.MockTransport(reply)) as registry:
+                self.assertEqual(await registry.read_bindings(), {})
+
     async def test_only_the_registered_version_and_enabled_tools_reach_the_frontend(self):
         record = {
             "name": "equipment", "namespaceId": "plant", "versionDetail": {"version": "1.3"},
