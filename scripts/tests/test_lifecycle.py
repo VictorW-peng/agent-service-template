@@ -146,14 +146,22 @@ class Lifecycle(unittest.TestCase):
         image = f"{registry}/{app_name}:1.0.0"
         full = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST") == "1"
         project = Path(__file__).resolve().parents[2]
+        shutil.copy2(project / "build.env.example", ".")
         if full:
             shutil.copy2(project / "Dockerfile", ".")
             shutil.copy2(project / ".dockerignore", ".")
+            Path("scripts").mkdir()
+            shutil.copy2(project / "scripts/package_sources.py", "scripts")
             for folder in ("frontend", "backend"):
                 shutil.copytree(project / folder, folder, ignore=shutil.ignore_patterns(
                     ".venv", "node_modules", "__pycache__", "dist", "test-results", "*.tsbuildinfo", ".env*"))
         else:
-            Path("Dockerfile").write_text("FROM scratch\nCOPY application.json /application.json\n")
+            Path("Dockerfile").write_text("FROM scratch\nARG PIP_INDEX_URL\nARG NPM_CONFIG_REGISTRY\n"
+                                          "LABEL test.pypi=$PIP_INDEX_URL test.npm=$NPM_CONFIG_REGISTRY\n"
+                                          "COPY application.json /application.json\n")
+            Path(".gitignore").write_text("/build.env\n")
+            Path("build.env").write_text("PIP_INDEX_URL=http://packages.lan/simple\n"
+                                         "NPM_CONFIG_REGISTRY=http://packages.lan/npm/\n")
         self.declaration("0.1.0")
         base = self.commit("template")
         baseline = {"version": "0.1.0", "commit": base}
@@ -165,6 +173,11 @@ class Lifecycle(unittest.TestCase):
         args = Namespace(tag="v1.0.0", registry=registry, push="TEST_IMAGE_REGISTRY" in os.environ,
                          output=str(self.directory))
         release.application_release(args)
+        if not full:
+            labels = json.loads(subprocess.check_output(release.docker(
+                "image", "inspect", "--format", "{{json .Config.Labels}}", image)))
+            self.assertEqual(labels["test.pypi"], os.getenv("PIP_INDEX_URL") or "http://packages.lan/simple")
+            self.assertEqual(labels["test.npm"], os.getenv("NPM_CONFIG_REGISTRY") or "http://packages.lan/npm/")
         def identity():
             return subprocess.check_output(release.docker("image", "inspect", "--format", "{{.Id}}", image))
         built = identity()

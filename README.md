@@ -16,19 +16,32 @@ OPENAI_API_KEY=your-api-key
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。仅启动页面、查看健康状态或运行自测时可以不配置模型。
 
-在第一个终端启动后端。
+### 依赖下载源
+
+| 目录 | 项目配置 | 默认源 | 本机安装 |
+| --- | --- | --- | --- |
+| `frontend/` | [.npmrc](frontend/.npmrc) 中的 `registry` | npmmirror | `npm install`；按锁文件安装用 `npm ci` |
+| `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `uv sync`；校验锁文件用 `uv sync --locked` |
+
+切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 执行 `uv sync`，让 uv 更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
+
+Compose 和发布脚本默认使用上述配置。仅需为构建机换源时，复制根目录的 [build.env.example](build.env.example) 为 `build.env`，取消所需配置项的注释并填写地址。构建时同名环境变量优先于 `build.env`。
+
+### 启动开发服务
+
+在第一个终端从仓库根目录安装依赖并启动后端。
 
 ```sh
 cd backend
-uv sync --locked
+uv sync
 uv run --locked uvicorn app.main:app --port 8000
 ```
 
-在第二个终端启动前端。
+在第二个终端从同一目录安装依赖并启动前端。
 
 ```sh
 cd frontend
-npm ci
+npm install
 npm run dev
 ```
 
@@ -50,7 +63,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/runs -Method Post -ContentType 'appl
 
 从模板根目录执行 `docker compose up --build -d`。默认入口为 `http://127.0.0.1:8080`，通过该入口的 `/api/health` 可查后端版本。在测试主机需要对指定网络开放时设置 `BIND_ADDRESS` 和 `PORT`。容器中的 `OPENAI_BASE_URL` 应指向后端容器可以访问的模型地址。
 
-后端离线回归在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests`。测试使用固定的协议响应验证 Agent 循环和本地工具。前端在 `frontend/` 执行 `npm run build` 检查类型并构建静态文件。
+安装依赖后，后端离线回归在 `backend/` 执行 `uv run --no-sync python -m unittest discover -s tests`。测试使用固定的协议响应验证 Agent 循环和本地工具。前端在 `frontend/` 执行 `npm run build` 检查类型并构建静态文件。
 
 浏览器回归在 `frontend/` 执行 `npm run test:e2e`。首次运行先安装项目锁定版本对应的 Chromium（`npx playwright install chromium`）。回归通过本机 18741 端口临时启动真实后端和确定性模型端点，验证增量可见、追问、刷新与新对话隔离、截断失败和工具结果。测试使用单独的模型配置。
 

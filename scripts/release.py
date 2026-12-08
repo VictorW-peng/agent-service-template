@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
 
+from package_sources import package_sources
 from template import git, read, run, tag_version
 
 
@@ -126,12 +126,8 @@ def application_release(args):
         run(*docker("pull", image))
     elif not exists:
         flags = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
-        for key in ("PIP_INDEX_URL", "NPM_CONFIG_REGISTRY"):
-            if address := os.getenv(key):
-                parsed = urlsplit(address)
-                if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
-                    raise ValueError(f"{key} must be a credential-free package index URL")
-                flags.extend(["--build-arg", f"{key}={address}"])
+        for key, address in package_sources(Path.cwd()).items():
+            flags.extend(["--build-arg", f"{key}={address}"])
         # Only the tagged tree can enter the build, including on a dirty host with ignored files.
         with subprocess.Popen(["git", "archive", "--format=tar", commit], stdout=subprocess.PIPE) as archive:
             run(*docker("build", "--provenance=false", *flags, "-t", image, "-"), stdin=archive.stdout)

@@ -1,4 +1,5 @@
 .env
+/build.env
 .idea/
 .venv/
 __pycache__/
