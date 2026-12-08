@@ -5,14 +5,15 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "agentscope==2.0.12",
     "fastapi",
+    "httpx",
+    "jsonschema",
+    "mcp",
+    "referencing",
     "openai",
     "pydantic",
     "uvicorn",
     "python-dotenv",
 ]
-
-[dependency-groups]
-dev = ["httpx"]
 
 [tool.agentos]
 model-protocol = "openai-chat-completions"
