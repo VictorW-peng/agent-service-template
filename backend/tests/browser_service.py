@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from fastapi.responses import StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from app.site import AgentSite
 
 from app.main import app
 
@@ -57,4 +57,4 @@ async def completion(payload: dict):
 
 
 dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-app.mount("/", StaticFiles(directory=dist, html=True))
+app.mount("/", AgentSite(directory=dist, html=True))

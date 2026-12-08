@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -13,7 +14,8 @@ from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .agent import IncompleteModelReply, ToolExecutionError, create_model, run_agent
-from .settings import PROJECT, missing_settings
+from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
+from .site import AgentSite
 
 
 @asynccontextmanager
@@ -60,7 +62,7 @@ class RunRequest(BaseModel):
 @app.get("/api/health")
 def health(request: Request):
     return {"status": "ok", "app": PROJECT["name"], "version": PROJECT["version"],
-            "model_configured": not request.app.state.missing}
+            "model_configured": not request.app.state.missing, "template_version": TEMPLATE_VERSION}
 
 
 @app.post("/api/runs")
@@ -111,3 +113,7 @@ async def create_run(body: RunRequest, request: Request):
             return {"run_id": run_id, "answer": item["answer"], "tools": tools}
         elif item["type"] == "error":
             return JSONResponse({"run_id": run_id, "error": item["error"]}, status_code=item["status"])
+
+
+if site := os.getenv("AGENT_SITE"):
+    app.mount("/", AgentSite(directory=site, html=True))

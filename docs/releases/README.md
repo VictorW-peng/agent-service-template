@@ -1,0 +1,31 @@
+# 模板与业务应用发布
+
+所有示例从仓库根目录运行。脚本需要 Python 3.9 以上、Git；模板发布另需已登录且具备发布及设置默认分支权限的 GitHub CLI。镜像命令需要 Docker Engine、Buildx。Windows 可设置环境变量 `AGENT_DOCKER_WSL=1`，使用默认 WSL 发行版的 Docker 和登录状态。
+
+## 发布模板
+
+1. 面向 `main` 提发布准备 PR。更新根目录 `template.json` 中的版本、已有功能清单。复制[发布说明模板](template.md)到 [notes/](notes/)，文件名与 Git tag 一致，例如 `v0.2.0.md`。每条一句，只保留适用条目；需要调整配置或部署方式时补充升级提示。
+2. 验证选定提交。稳定版按主、次、修订号分别表示破坏性变化、兼容新增和兼容修复；在 `0.x` 阶段，有破坏性变化至少升次版本并写明迁移方法。
+3. 运行 `python scripts/release.py template v0.1.0 --commit <已验证提交>`。脚本核对远端 main，依次发布 tag、GitHub Release、stable 分支并设置默认分支。失败时用原版本、原提交重跑。正式 tag 固定，后续修订使用新版本。
+
+## 创建和升级业务应用
+
+1. 在 GitHub 模板页点 **Use this template**，仅复制默认分支。克隆新仓库，运行 `python scripts/template.py init quality-agent 0.1.0`，提交生成的 `application.json`。初始化核对首次提交的文件树及当时复制的模板声明。先初始化，再开始业务定制。
+2. 在干净的业务升级分支运行 `python scripts/template.py upgrade v0.2.0`。本机需要模板读取权限。工具在私有引用中获取标签，使用上一次完整采纳的模板作为合并基线。修改过同一区域的文件在工作区解决冲突，按处理结果使用 git add 或 git rm。
+3. 检查业务定制，完成后端、前端及部署回归。在同一分支、同一次提交之前运行 `python scripts/template.py finish`，然后将适配代码及基线变更一起提交 PR。若要放弃，先保留有价值的修改，在专用升级分支恢复工作区及索引至开始提交，然后移除 `git rev-parse --git-path template-upgrade.json` 所示的本次状态文件。单独摘取修复时只记录来源。
+
+## 发布应用
+
+构建默认从 PyPI 和 npm 安装锁定依赖。内部构建机可用环境变量 `PIP_INDEX_URL` 和 `NPM_CONFIG_REGISTRY` 指定可读的包镜像地址。构建参数仅适合公开地址，凭据应由构建环境管理。
+
+在 `application.json` 更新应用版本并提交。为该提交打业务 tag 并检出；打包命令要求当前提交与该 tag 相同，工作区干净。前后端包版本由包管理工具使用。发布镜像仓库应配置正式标签不可覆盖，防止并发发布者覆盖同名版本。先通过 Docker 登录目标仓库。
+
+```sh
+python scripts/release.py app v0.1.0 --registry registry.example.com/team --push --output ../delivery
+```
+
+命令交付 `registry.example.com/team/quality-agent:0.1.0` 和 `quality-agent-0.1.0.tar.gz`。可单独使用任一交付参数。输出目录放在仓库外。推送或导出中断后，在相同 tag 重跑；保留已构建的本地镜像，或从已发布的同版镜像恢复。再次构建产生不同内容时应发布新的修订版。
+
+## 部署正式镜像
+
+现场准备 Docker Engine、Compose、部署用的 `compose.yaml` 和 `.env`，设置 `AGENT_IMAGE` 为完整镜像名。联网现场执行 `docker compose pull`，离线现场执行 `docker load -i quality-agent-0.1.0.tar.gz`。然后运行 `docker compose up --no-build --pull never -d`。回滚时指定之前的业务版本并重新启动。健康接口报告应用版本及模板基线，镜像标签还记录业务提交和模板提交。

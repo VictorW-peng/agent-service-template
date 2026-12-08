@@ -1,8 +1,8 @@
 # agent-service-template
 
-通用 Agent 服务的起始工程。业务团队可以在分支上扩展，也可以将本目录作为新仓库根目录独立维护。前后端分开开发，页面和 API 共用同一个 Agent 后端。
+通用 Agent 服务的起始工程。业务团队通过 GitHub **Use this template** 从最新正式版创建独立仓库。前后端分开开发，部署时页面和 API 共用同一镜像。
 
-模板具备和已规划的能力见[一级功能清单](docs/feature-catalog.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
+参阅[已有功能清单](docs/feature-catalog.md)、[规划功能清单](docs/planned-features.md)和[逐版发布说明](docs/releases/notes/)。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
 ## 本机启动
 

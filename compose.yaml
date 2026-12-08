@@ -1,17 +1,13 @@
 services:
-  backend:
-    build: ./backend
+  app:
+    image: ${AGENT_IMAGE:-agent-service-template:local}
+    build: .
     env_file: .env
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8000"
     healthcheck:
       test: ["CMD", ".venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/api/health', timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-  frontend:
-    build: ./frontend
-    depends_on:
-      backend:
-        condition: service_healthy
-    ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:80"
