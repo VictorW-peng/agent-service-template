@@ -197,7 +197,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
             return RESULT
 
         self.transport.call.side_effect = stall
-        async with self.catalog(discovery_timeout=0.03, recovery_interval=0.15) as catalog:
+        async with self.catalog(call_timeout=0.03, recovery_interval=0.15) as catalog:
             run = await catalog.for_run("first")
             with self.assertRaisesRegex(ToolCallError, "无法核实"):
                 await run.call("equipment", "status", {"id": 2})

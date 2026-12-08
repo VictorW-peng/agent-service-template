@@ -80,10 +80,10 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, recovery_interval=30, discovery_timeout=5):
+    def agent(self, data_id, *, respond=None, recovery_interval=30, **timeouts):
         def catalog():
             registry = NacosRegistry(transport=httpx.MockTransport(self.registry_response))
-            return open_catalog(registry=registry, recovery_interval=recovery_interval, discovery_timeout=discovery_timeout)
+            return open_catalog(registry=registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.main.open_catalog", catalog), patch("app.tools.mcp_transport.connect", self.connect):
             with with_model(respond or self.model_response, data_id=data_id) as client:
                 yield client
@@ -276,7 +276,7 @@ class AcceptanceTests(TestCase):
                     yield session
 
             with self.subTest(stream=stream, stage=stage), patch.object(self, "connect", stalls):
-                with self.agent("general", discovery_timeout=0.06) as client:
+                with self.agent("general", call_timeout=0.06) as client:
                     answer = self.ask(client, "order status", stream=stream)
                     self.assertIn("equipment/status 无法核实结果", answer)
                     self.assertIn("orders/2/order 7", answer)

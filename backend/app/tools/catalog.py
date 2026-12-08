@@ -195,7 +195,7 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
             try:
-                async with asyncio.timeout(self.catalog.discovery_timeout):
+                async with asyncio.timeout(self.catalog.call_timeout):
                     result = await self.catalog.transport.call(target.endpoint, name, arguments)
             except ToolCallError:
                 raise
@@ -212,7 +212,7 @@ class RunTools:
 
 
 class Catalog:
-    def __init__(self, registry, transport, discovery_timeout):
+    def __init__(self, registry, transport, discovery_timeout, call_timeout):
         self.registry = registry
         self.transport = transport
         self.endpoints = {}
@@ -222,6 +222,7 @@ class Catalog:
         self.failed = {}
         self.epoch = Counter()
         self.discovery_timeout = discovery_timeout
+        self.call_timeout = call_timeout
         self.policy_failed = False
         self.retry_policy = False
 
@@ -332,11 +333,11 @@ class Catalog:
 
 
 @asynccontextmanager
-async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30, discovery_timeout=5):
+async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30, discovery_timeout=5, call_timeout=20):
     if registry is None:
         registry = NacosRegistry(settings)
     async with registry as client:
-        catalog = Catalog(client, transport or MCPTransport(), discovery_timeout)
+        catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout)
         recovery = None
         try:
             await catalog.discover()
