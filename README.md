@@ -2,7 +2,7 @@
 
 通用 Agent 服务的起始工程。业务团队可以在分支上扩展，也可以将本目录作为新仓库根目录独立维护。前后端分开开发，页面和 API 共用同一个 Agent 后端。
 
-模板具备和已规划的能力见[一级功能清单](docs/feature-catalog.md)。参与模板开发时，按[SDD开发流程](docs/sdd-workflow.md)澄清需求、实现和验收。
+模板具备和已规划的能力见[一级功能清单](docs/feature-catalog.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
 ## 本机启动
 
