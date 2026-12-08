@@ -14,6 +14,7 @@ export default defineConfig({
       OPENAI_BASE_URL: baseURL + "/model",
       OPENAI_MODEL: "browser-test",
       OPENAI_API_KEY: "browser-test-only",
+      NACOS_MCP_POLICY_DATA_ID: "",
       NO_PROXY: "127.0.0.1,localhost",
       PYTHONDONTWRITEBYTECODE: "1",
     },

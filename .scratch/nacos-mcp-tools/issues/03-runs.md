@@ -1,6 +1,6 @@
 # 接入生命周期与运行入口
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 无
 
@@ -8,4 +8,4 @@ Blocked by: 无
 
 main.py、agent.py 与运行入口测试。使用 02 的 open_catalog()、for_run(run_id)、toolkit、unavailable、call，测试可注入替身。
 
-- [ ] 验证首次发现、两种响应、部分回答、超时和原有本地能力。
+- [x] 以可控目录和模型运行 `test_runs.py`，8 项测试通过。验证 lifespan 在首个请求前开启目录、两种响应保留工单结果并说明设备状态无法核实、目录刷新计入 90 秒总超时，以及原有本地时钟、追问与截断处理。完整目录和注册适配器合入后的全量回归由 04 记录。
