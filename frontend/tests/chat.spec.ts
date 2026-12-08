@@ -5,6 +5,15 @@ async function ask(page: Page, question: string) {
   await page.getByRole("button", { name: "发送" }).click();
 }
 
+test("page navigation falls back to HTML and missing API and assets return 404", async ({ page, request }) => {
+  await page.goto("/conversation/example");
+  await expect(page.getByRole("textbox")).toBeVisible();
+  expect((await request.get("/api/missing")).status()).toBe(404);
+  expect((await request.get("/assets/missing.js")).status()).toBe(404);
+  const health = await (await request.get("/api/health")).json();
+  expect(health.template_version).toMatch(/^\d+\.\d+\.\d+$/);
+});
+
 test("streaming, follow-up, new chat and refresh", async ({ page, request }) => {
   await page.goto("/");
   await ask(page, "HOLD_STREAM");

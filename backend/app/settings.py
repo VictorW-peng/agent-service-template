@@ -1,14 +1,17 @@
 from pathlib import Path
 import os
-import tomllib
+import json
 
 from dotenv import load_dotenv
 
 
 BACKEND = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND.parent / ".env")
-with (BACKEND / "pyproject.toml").open("rb") as manifest:
-    PROJECT = tomllib.load(manifest)["project"]
+TEMPLATE = json.loads((BACKEND.parent / "template.json").read_text(encoding="utf-8"))
+application = BACKEND.parent / "application.json"
+PROJECT = (json.loads(application.read_text(encoding="utf-8")) if application.exists()
+           else {"name": "agent-service-template-backend", "version": TEMPLATE["version"]})
+TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
 
