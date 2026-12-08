@@ -174,7 +174,7 @@ class NacosRegistry:
         if not self.configured:
             return {}
         data = await self._get("/v3/client/cs/config", dataId=self.settings.data_id,
-                               groupName="AGENT_MCP")
+                               groupName="DEFAULT_GROUP")
         try:
             policy = json.loads(data["content"])
         except (ValueError, TypeError, KeyError):

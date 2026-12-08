@@ -23,7 +23,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["accessToken"], "read-only")
             self.assertEqual(request.url.path, "/nacos/v3/client/cs/config")
             self.assertEqual(dict(request.url.params), {
-                "namespaceId": "plant", "groupName": "AGENT_MCP", "dataId": "agent.json",
+                "namespaceId": "plant", "groupName": "DEFAULT_GROUP", "dataId": "agent.json",
             })
             policy = {
                 "dedicated": "1.0", "flow": {"version": "2", "tools": "*", "modelTools": []},

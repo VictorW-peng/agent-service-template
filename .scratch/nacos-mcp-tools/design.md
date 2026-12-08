@@ -33,7 +33,7 @@ Nacos 3.3.1 的 MCP Client API 按命名空间、服务名、版本查询，入�
 
 | 数据 | 字段与规则 |
 |---|---|
-| 环境绑定 | 每个 Agent、每个环境使用一项 Nacos 普通配置。配置与服务均位于该环境的命名空间；配置组固定为 `AGENT_MCP`，Data ID 由部署指定。内容是以服务名为键的 JSON 对象。字符串值表示批准整个精确版本；对象值须显式给出 `version` 和 `tools`（名称数组或 `"*"`）。对象可带业务用途说明 `description`。空对象表示未接入远程服务；空工具数组批准零项。拒绝浮动版本，注册中心返回的版本须与配置匹配。 |
+| 环境绑定 | 每个 Agent、每个环境使用一项 Nacos 普通配置。配置与服务均位于该环境的命名空间；配置组固定为 `DEFAULT_GROUP`，Data ID 由部署指定。内容是以服务名为键的 JSON 对象。字符串值表示批准整个精确版本；对象值须显式给出 `version` 和 `tools`（名称数组或 `"*"`）。对象可带业务用途说明 `description`。空对象表示未接入远程服务；空工具数组批准零项。拒绝浮动版本，注册中心返回的版本须与配置匹配。 |
 | 凭据 | Nacos 读权限和 MCP 业务调用凭据分别配置。MCP 服务可在绑定中指定 `headersFromEnv`（请求头名到环境变量名）和 `credentialOrigin`（允许接收凭据的协议、主机、端口）。配置仅允许发布方写入，运行账号只读本应用的 Data ID。仅可引用为 MCP 端点专设的凭据变量，禁止引用模型或 Nacos 凭据；端点来源不匹配或凭据缺失时禁用该绑定。 |
 | 进程状态 | 每项依赖保留服务名、获准版本、登记定义、上次成功解析的端点、本轮可用工具和不可用原因。整项服务不可达时退出请求刷新队列，进入后台恢复。部分工具缺失或定义不符时，其他工具照常参与请求刷新。状态只在进程内保存。 |
 
@@ -61,10 +61,10 @@ Nacos 3.3.1 的 MCP Client API 按命名空间、服务名、版本查询，入�
 | `NACOS_AUTH_MODE` | 联调必填 | 填 `none`、`password` 或 `access_token`。空值表示尚未配置。 |
 | `NACOS_USERNAME`、`NACOS_PASSWORD` | `password` | 对该命名空间和 MCP 资源有读取权限的账号、密码。 |
 | `NACOS_ACCESS_TOKEN` | `access_token` | Nacos 签发的有效 token 原值。使用此模式时，凭据到期后须由部署方更新。 |
-| `NACOS_MCP_POLICY_DATA_ID` | 接入 MCP 时必填 | 填 Nacos 配置中心里本应用的 Data ID，例如 `equipment-agent.mcp.json`。由部署方建在目标 namespace 的 `AGENT_MCP` 组。账号须能读取这一项配置及所需 MCP 服务。 |
+| `NACOS_MCP_POLICY_DATA_ID` | 接入 MCP 时必填 | 填 Nacos 配置中心里本应用的 Data ID，例如 `equipment-agent.mcp.json`。由部署方建在目标 namespace 的 `DEFAULT_GROUP` 组。账号须能读取这一项配置及所需 MCP 服务。 |
 | `MCP_SERVICE_AUTH_VALUE` | 绑定显式引用且 MCP 端点需要凭据时 | Agent 连接和调用这个 MCP 端点时使用的 HTTP 请求头值。若服务要求 Bearer 鉴权，填完整的 `Bearer <令牌>`；若要求 API Key，填对应值并按服务约定指定头名。此变量只发往绑定允许的 MCP 来源。无需端点鉴权时留空。 |
 
-**Nacos 配置示例。** 在目标 namespace 的 `AGENT_MCP` 组中发布该 Data ID。示例中巡检流程可显式查询设备状态，聊天模型只能自主查询设备报警。工单服务沿用省略 `modelTools` 的写法，两个入口均可查询工单。联调直接从实际登记的工具中核对哪些已获准、哪些未获准。配置发布权限留给部署方。
+**Nacos 配置示例。** 在目标 namespace 的 `DEFAULT_GROUP` 组中发布该 Data ID。示例中巡检流程可显式查询设备状态，聊天模型只能自主查询设备报警。工单服务沿用省略 `modelTools` 的写法，两个入口均可查询工单。联调直接从实际登记的工具中核对哪些已获准、哪些未获准。配置发布权限留给部署方。
 
 ```json
 {
@@ -86,7 +86,7 @@ Nacos 3.3.1 的 MCP Client API 按命名空间、服务名、版本查询，入�
 
 ## 关键流程
 
-1. **启动发现。** 已设置 Data ID 时，先请求 `GET {NACOS_BASE_URL}/v3/client/cs/config`，按 `namespaceId + groupName=AGENT_MCP + dataId` 读取并解析配置内容；未设置 Data ID 的应用跳过此步。配置未发布、无权读取或内容整体无效时禁用远程能力，本地能力继续工作。注册中心查询还须以当前 Agent 身份通过服务级访问检查。逐项读取配置中选定的服务，显式携带 `namespaceId`、`mcpName` 和 `version` 请求 `GET {NACOS_BASE_URL}/v3/client/ai/mcp`。检查 HTTP 状态、业务 `code`、返回的服务名、命名空间及版本；离线或禁用的定义不参与装配。读取 `toolSpec.tools` 和对应用暴露的远程端点，用登记的协议、地址、端口、路径建立连接。优先使用暴露的 frontend endpoint；直连发布使用其明确登记且可调用的 backend endpoint。只消费远程 HTTP MCP，端点缺失或传输与客户端不兼容时记录具体原因。命名空间、分组、端口、MCP URL 不从服务名猜测。[Nacos Client API](https://nacos.io/en/docs/latest/manual/user/open-api/) · [3.3.1 端点数据模型](https://github.com/alibaba/nacos/blob/3.3.1/api/src/main/java/com/alibaba/nacos/api/ai/model/mcp/McpEndpointInfo.java)
+1. **启动发现。** 已设置 Data ID 时，先请求 `GET {NACOS_BASE_URL}/v3/client/cs/config`，按 `namespaceId + groupName=DEFAULT_GROUP + dataId` 读取并解析配置内容；未设置 Data ID 的应用跳过此步。配置未发布、无权读取或内容整体无效时禁用远程能力，本地能力继续工作。注册中心查询还须以当前 Agent 身份通过服务级访问检查。逐项读取配置中选定的服务，显式携带 `namespaceId`、`mcpName` 和 `version` 请求 `GET {NACOS_BASE_URL}/v3/client/ai/mcp`。检查 HTTP 状态、业务 `code`、返回的服务名、命名空间及版本；离线或禁用的定义不参与装配。读取 `toolSpec.tools` 和对应用暴露的远程端点，用登记的协议、地址、端口、路径建立连接。优先使用暴露的 frontend endpoint；直连发布使用其明确登记且可调用的 backend endpoint。只消费远程 HTTP MCP，端点缺失或传输与客户端不兼容时记录具体原因。命名空间、分组、端口、MCP URL 不从服务名猜测。[Nacos Client API](https://nacos.io/en/docs/latest/manual/user/open-api/) · [3.3.1 端点数据模型](https://github.com/alibaba/nacos/blob/3.3.1/api/src/main/java/com/alibaba/nacos/api/ai/model/mcp/McpEndpointInfo.java)
 2. **凭据处理。** 账号模式向同一根地址下的 `/v3/auth/user/login` 提交表单，按返回的 `tokenTtl` 复用并更新 token；查询请求使用 `accessToken` 头。Nacos 凭据只发送到 Nacos。MCP 使用自身绑定的请求头，验证 TLS，禁止向跨源重定向转发凭据。启动和请求日志保留原因分类、服务、版本及运行标识，过滤密钥和带凭据的 URL。[Nacos OpenAPI 鉴权](https://nacos.io/en/docs/latest/manual/user/auth/)
 3. **契约核对。** 分别按名称取该 Agent 在配置中批准的工具范围、Nacos 登记且启用的工具、端点实际列出的工具的交集。核对输入 Schema，忽略对象键顺序；对 `required`、`enum` 等无序集合按内容比对。约束不同或无法确认兼容时隔离该工具。远程与本地、不同远程服务的模型工具名称如有冲突，在模型 Toolkit 中保留本地工具，排除有歧义的远程项并记录两方来源。业务入口按服务名和工具原名定位，不同服务的同名工具仍可准确分派，避免 SDK 静默覆盖。
 4. **一次请求。** 为健康服务并行列举当前端点工具，核对已绑定的版本定义并构造本轮工具集。并发请求可合并同一服务正在进行的发现；发布完整结果后再供调用方读取，迟到的旧结果不能覆盖新状态。保留已核对的远程工具对象或绑定到同一端点和定义的调用包装。未知名称、未授权名称和已判定失效的调用在分派处终止。不会因新请求或同名工具把在途调用改派到另一版本。沿用当前运行的总超时，再给每项发现设较短超时，避免单个远端耗尽整轮预算。

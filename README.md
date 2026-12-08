@@ -20,7 +20,7 @@ OPENAI_API_KEY=your-api-key
 
 每个 Agent 在每个环境维护一份 Nacos 配置。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)以 `langchain-docs` 的 `1.0.0` 版本为例。当前可先准备配置，后端读取和调用能力待实现。
 
-1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。示例服务所在的命名空间为 `public`。新建或编辑 JSON 配置，组名填 `AGENT_MCP`，Data ID 使用本 Agent 的配置名，例如 `docs-agent.mcp.json`。
+1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。示例服务所在的命名空间为 `public`。新建或编辑 JSON 配置，组名填 `DEFAULT_GROUP`，Data ID 使用本 Agent 的配置名，例如 `docs-agent.mcp.json`。
 2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
 3. 在根目录 `.env` 填写对应的 `NACOS_NAMESPACE_ID` 和 `NACOS_MCP_POLICY_DATA_ID`，以及 Nacos 连接信息和读取凭据。已有配置可继续使用原 Data ID。Agent 按配置的服务名和版本从注册中心解析端点，后续修改绑定按设计在重启时生效。
 
