@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from .agent import IncompleteModelReply, ToolExecutionError, create_model, run_agent
 from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
+from .tools.catalog import open_catalog
 
 
 @asynccontextmanager
@@ -24,7 +25,9 @@ async def lifespan(app: FastAPI):
     model = None if app.state.missing else create_model()
     app.state.model = model
     try:
-        yield
+        async with open_catalog() as catalog:
+            app.state.catalog = catalog
+            yield
     finally:
         if model is not None:
             await model.client.close()
@@ -32,6 +35,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=PROJECT["name"], version=PROJECT["version"], lifespan=lifespan)
 logger = logging.getLogger(__name__)
+RUN_TIMEOUT_SECONDS = 90
 
 
 class UserTurn(BaseModel):
@@ -80,14 +84,15 @@ async def create_run(body: RunRequest, request: Request):
 
     async def events() -> AsyncIterator[dict]:
         try:
-            async with asyncio.timeout(90):
-                async for item in run_agent(request.app.state.model, messages):
+            async with asyncio.timeout(RUN_TIMEOUT_SECONDS):
+                run_tools = await request.app.state.catalog.for_run(run_id)
+                async for item in run_agent(request.app.state.model, messages, run_tools):
                     yield {**item, "run_id": run_id}
         except Exception as error:
             logger.warning("Run %s failed (%s)", run_id, type(error).__name__)
             status = 502
             if isinstance(error, (TimeoutError, APITimeoutError)):
-                status, detail = 504, "模型调用超时。"
+                status, detail = 504, "本次请求超时。"
             elif isinstance(error, (AuthenticationError, PermissionDeniedError)):
                 detail = "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
             elif isinstance(error, ToolExecutionError):

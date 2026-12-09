@@ -7,10 +7,8 @@ from agentscope.credential import OpenAICredential
 from agentscope.event import TextBlockDeltaEvent, ToolResultEndEvent, ToolResultStartEvent, ToolResultTextDeltaEvent
 from agentscope.message import Msg
 from agentscope.model import OpenAIChatModel
-from agentscope.permission import PermissionBehavior, PermissionDecision
-from agentscope.tool import FunctionTool, Toolkit
 
-from .tools.clock import get_current_time
+from .tools.catalog import RunTools
 
 
 class ToolExecutionError(RuntimeError):
@@ -55,29 +53,35 @@ def create_model() -> OpenAIChatModel:
     )
 
 
-async def run_agent(model: OpenAIChatModel, messages: list[Msg]) -> AsyncIterator[dict]:
+async def run_agent(model: OpenAIChatModel, messages: list[Msg], tools: RunTools) -> AsyncIterator[dict]:
     agent = Agent(
         name="assistant",
         system_prompt=(
             "Answer the user's question in their language. For the current date or time, "
-            "call get_current_time and answer using the returned UTC timestamp."
+            "call get_current_time and answer using the returned UTC timestamp. "
+            "If a question depends on an unavailable or failed tool, state which fact could "
+            "not be verified and retain facts confirmed by other tools. For unrelated questions, "
+            "answer normally."
+            + ("\nUnavailable capabilities this run:\n" + "\n".join(tools.unavailable)
+               if tools.unavailable else "")
         ),
         model=model,
-        toolkit=Toolkit(tools=[FunctionTool(
-            get_current_time,
-            is_read_only=True,
-            permission=PermissionDecision(PermissionBehavior.ALLOW, "Read the UTC clock"),
-        )]),
+        toolkit=tools.toolkit,
     )
+    local_clock_calls = set()
     async for event in agent.reply_stream(messages, yield_final_msg=True):
         if isinstance(event, TextBlockDeltaEvent):
             yield {"type": "text", "text": event.delta}
         elif isinstance(event, ToolResultStartEvent):
+            if event.tool_call_name == "get_current_time":
+                local_clock_calls.add(event.tool_call_id)
             yield {"type": "tool", "name": event.tool_call_name, "id": event.tool_call_id}
         elif isinstance(event, ToolResultTextDeltaEvent):
             yield {"type": "tool_output", "text": event.delta, "id": event.tool_call_id}
-        elif isinstance(event, ToolResultEndEvent) and event.state != "success":
-            raise ToolExecutionError("Local tool did not complete")
+        elif isinstance(event, ToolResultEndEvent) and event.tool_call_id in local_clock_calls:
+            local_clock_calls.remove(event.tool_call_id)
+            if event.state != "success":
+                raise ToolExecutionError("Local clock did not complete")
         elif isinstance(event, Msg):
             if event.finished_reason != "completed":
                 raise RuntimeError("Agent reply did not complete")

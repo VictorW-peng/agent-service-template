@@ -1,0 +1,7 @@
+{
+  "langchain-docs": {
+    "version": "1.0.0",
+    "tools": ["search_docs_by_lang_chain", "submit_feedback"],
+    "modelTools": ["search_docs_by_lang_chain"]
+  }
+}

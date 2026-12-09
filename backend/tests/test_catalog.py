@@ -1,0 +1,564 @@
+import asyncio
+from contextlib import nullcontext
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import ANY, AsyncMock
+
+from mcp.types import CallToolResult, Tool
+
+from app.tools.catalog import open_catalog, ToolCallError
+from app.tools.nacos import Binding, Endpoint, RegistryError
+
+
+SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+RESULT = CallToolResult(content=[], structured_content={"status": "ok"})
+
+
+class CatalogTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.binding = Binding("equipment", "1.2", None, frozenset({"alarms"}), "设备查询")
+        self.endpoint = Endpoint("https://example.test/mcp", "streamable_http", {},
+                                 {"status": SCHEMA, "alarms": SCHEMA})
+        self.registry = SimpleNamespace(configured=True, namespace="test",
+            watch_bindings=AsyncMock(return_value=SimpleNamespace(aclose=AsyncMock())),
+            watch_service=AsyncMock(side_effect=lambda key, callback: SimpleNamespace(aclose=AsyncMock())),
+            read_bindings=AsyncMock(return_value={"equipment": self.binding}),
+            resolve=AsyncMock(return_value=[self.endpoint]))
+        self.transport = SimpleNamespace(
+            list_tools=AsyncMock(return_value=[Tool(name=n, input_schema=SCHEMA)
+                                               for n in ["status", "alarms", "extra"]]),
+            call=AsyncMock(return_value=RESULT))
+
+    def catalog(self, **kwargs):
+        return open_catalog(registry=nullcontext(self.registry), transport=self.transport, **kwargs)
+
+    async def publish(self, bindings, event="changed"):
+        self.registry.read_bindings.return_value = bindings
+        await self.registry.watch_bindings.await_args.args[0](event)
+
+    async def wait_for(self, condition):
+        async with asyncio.timeout(1):
+            while not condition():
+                await asyncio.sleep(0)
+
+    async def test_same_address_rollback_retires_old_watch_and_snapshot(self):
+        watches = [SimpleNamespace(aclose=AsyncMock()) for _ in range(3)]
+        self.registry.watch_service.side_effect = watches
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("old")
+            old_notify = self.registry.watch_service.await_args.args[1]
+            for index, version in enumerate(["1.3", "1.2"]):
+                await self.publish({"equipment": replace(self.binding, version=version)})
+                await self.wait_for(lambda: self.registry.resolve.await_count == index + 2)
+                await self.wait_for(lambda: watches[index].aclose.await_count == 1)
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", "alarms", {"id": 1})
+            await old_notify()
+            await asyncio.sleep(0)
+            self.assertEqual(self.registry.resolve.await_count, 3)
+            await self.publish({})
+            await self.wait_for(lambda: watches[2].aclose.await_count == 1)
+            self.assertFalse((await catalog.for_run("empty")).remote_model_names)
+            self.transport.call.assert_not_awaited()
+
+    async def test_model_revocation_during_session_setup_preserves_business_access(self):
+        from agentscope.message import ToolCallBlock
+        from agentscope.state import AgentState
+
+        ready, release = asyncio.Event(), asyncio.Event()
+        sent = []
+
+        async def dispatch(endpoint, name, arguments, *, before_send):
+            ready.set()
+            await release.wait()
+            before_send()
+            sent.append(arguments)
+            return RESULT
+
+        self.transport.call.side_effect = dispatch
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("old")
+
+            async def model_call():
+                block = ToolCallBlock(id="call", name="alarms", input='{"id":1}')
+                return [item async for item in run.toolkit.call_tool(block, AgentState())][-1]
+
+            pending = asyncio.create_task(model_call())
+            await asyncio.wait_for(ready.wait(), 1)
+            reads = self.registry.read_bindings.await_count
+            await self.publish({"equipment": replace(self.binding, model_tools=frozenset())})
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
+            release.set()
+            self.assertEqual((await pending).state, "error")
+            self.assertEqual(await run.call("equipment", "alarms", {"id": 2}), RESULT)
+            reads = self.registry.read_bindings.await_count
+            await self.publish({"equipment": replace(self.binding, tools=frozenset(), model_tools=None)})
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 3})
+            self.assertEqual(sent, [{"id": 2}])
+            self.registry.watch_service.assert_awaited_once()
+
+    async def test_next_run_respects_rollback_to_listener_baseline_without_a_second_event(self):
+        narrow = {"equipment": replace(self.binding, model_tools=frozenset())}
+        self.registry.read_bindings.return_value = narrow
+        async with self.catalog() as catalog:
+            self.assertFalse((await catalog.for_run("baseline")).remote_model_names)
+            await self.publish({"equipment": self.binding})
+            await self.wait_for(lambda: self.registry.resolve.await_count == 2)
+            self.assertIn("alarms", (await catalog.for_run("wider")).remote_model_names)
+            # The SDK still compares against the narrow policy and sees no change.
+            self.registry.read_bindings.return_value = narrow
+            self.assertFalse((await catalog.for_run("rollback")).remote_model_names)
+
+    async def test_dispatch_shares_policy_read_and_blocks_denial_without_a_notification(self):
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("selected")
+            self.registry.read_bindings.reset_mock()
+            self.registry.read_bindings.side_effect = RegistryError("Nacos access denied")
+            results = await asyncio.gather(*(run.call("equipment", "alarms", {"id": n})
+                                             for n in range(2)), return_exceptions=True)
+            self.assertTrue(all(isinstance(result, ToolCallError) for result in results))
+            self.registry.read_bindings.assert_awaited_once()
+            self.registry.resolve.assert_awaited_once()
+            self.transport.call.assert_not_awaited()
+            self.assertFalse((await catalog.for_run("blocked")).remote_model_names)
+
+    async def test_dispatch_rechecks_registration_once_and_fails_closed_without_a_notification(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+
+        async def denied(binding):
+            ready.set()
+            await release.wait()
+            raise RegistryError("permission denied")
+
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("recheck")
+            self.registry.resolve.side_effect = denied
+            calls = [asyncio.create_task(run.call("equipment", "alarms", {"id": n})) for n in range(2)]
+            await asyncio.wait_for(ready.wait(), 1)
+            release.set()
+            results = await asyncio.gather(*calls, return_exceptions=True)
+            self.assertTrue(all(isinstance(result, ToolCallError) for result in results))
+            self.assertEqual(self.registry.resolve.await_count, 2)
+            self.transport.call.assert_not_awaited()
+            self.assertFalse((await catalog.for_run("isolated")).remote_model_names)
+
+    async def test_same_version_events_supersede_failed_check_and_coalesce(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        changed = replace(self.endpoint, url="https://example.test/v2")
+
+        async def resolve(binding):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+                raise RegistryError("old error")
+            return [changed]
+
+        async with self.catalog() as catalog:
+            old = await catalog.for_run("old")
+            self.registry.resolve.side_effect = resolve
+            notify = self.registry.watch_service.await_args.args[1]
+            await notify()
+            await asyncio.wait_for(started.wait(), 1)
+            await notify()
+            await notify()
+            release.set()
+            await self.wait_for(lambda: self.transport.list_tools.await_args.args[0] == changed)
+            self.assertEqual(self.registry.resolve.await_count, 3)
+            with self.assertRaises(ToolCallError):
+                await old.call("equipment", "alarms", {"id": 4})
+            new = await catalog.for_run("new")
+            self.assertEqual(await new.call("equipment", "alarms", {"id": 4}), RESULT)
+            self.assertEqual(self.transport.call.await_args.args[0], changed)
+
+    async def test_disconnection_preserves_verified_calls_until_reconnect_or_explicit_denial(self):
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("trusted")
+            notify = self.registry.watch_service.await_args.args[1]
+            await self.publish({}, "disconnected")
+            await notify("disconnected")
+            self.registry.read_bindings.side_effect = RegistryError("disconnected", transient=True)
+            self.registry.resolve.side_effect = TimeoutError()
+            self.assertEqual(await run.call("equipment", "alarms", {"id": 1}), RESULT)
+            self.registry.read_bindings.side_effect = None
+            self.registry.resolve.side_effect = None
+            await self.publish({"equipment": self.binding}, "reconnected")
+            await self.wait_for(lambda: self.registry.resolve.await_count >= 3)
+            self.registry.read_bindings.side_effect = RegistryError("access denied")
+            reads = self.registry.read_bindings.await_count
+            await self.publish({})
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 2})
+            self.transport.call.assert_awaited_once()
+            self.assertFalse((await catalog.for_run("offline")).remote_model_names)
+
+    async def test_config_outage_allows_only_surviving_verified_tools_until_resync(self):
+        self.registry.read_bindings.return_value = {"equipment": replace(self.binding, model_tools=None)}
+        async with self.catalog() as catalog:
+            original = await catalog.for_run("trusted")
+            self.assertEqual(original.remote_model_names, {"status", "alarms"})
+            self.registry.read_bindings.side_effect = RegistryError("disconnected", transient=True)
+            await catalog.policy_changed("disconnected")
+            updated = replace(self.endpoint, schemas={"status": SCHEMA, "extra": SCHEMA})
+            self.registry.resolve.return_value = [updated]
+            await self.registry.watch_service.await_args.args[1]()
+            await self.wait_for(lambda: catalog.services["equipment"].endpoint == updated)
+            offline = await catalog.for_run("fallback")
+            self.assertEqual(offline.remote_model_names, {"status"})
+            for run, name in [(original, "alarms"), (offline, "extra")]:
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", name, {"id": 1})
+            self.assertEqual(await offline.call("equipment", "status", {"id": 1}), RESULT)
+            self.transport.call.assert_awaited_once()
+            self.registry.read_bindings.side_effect = None
+            await catalog.policy_changed("reconnected")
+            await self.wait_for(lambda: "extra" in catalog.services["equipment"].targets)
+            self.assertEqual((await catalog.for_run("online")).remote_model_names, {"status", "extra"})
+
+    async def test_policy_timeout_does_not_add_previously_missing_endpoint_tool(self):
+        self.transport.list_tools.return_value = [Tool(name="status", input_schema=SCHEMA)]
+        async with self.catalog() as catalog:
+            self.registry.read_bindings.side_effect = TimeoutError()
+            self.transport.list_tools.return_value.append(Tool(name="alarms", input_schema=SCHEMA))
+            run = await catalog.for_run("timeout")
+            self.assertFalse(run.remote_model_names)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 1})
+
+    async def test_widening_approval_requires_a_fresh_registration_and_live_contract(self):
+        self.registry.read_bindings.return_value = {
+            "equipment": replace(self.binding, tools=frozenset({"status"}), model_tools=frozenset())
+        }
+        async with self.catalog() as catalog:
+            self.registry.resolve.return_value = [replace(self.endpoint, schemas={"status": SCHEMA})]
+            await self.publish({"equipment": self.binding})
+            await self.wait_for(lambda: self.registry.read_bindings.await_count == 2)
+            run = await catalog.for_run("expanded")
+            self.assertNotIn("alarms", run.remote_model_names)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 1})
+            self.registry.watch_service.assert_awaited_once()
+
+    async def test_changed_credential_reference_invalidates_old_snapshot_even_with_equal_headers(self):
+        async with self.catalog() as catalog:
+            old = await catalog.for_run("old")
+            changed = replace(self.binding, credential_origin="https://example.test",
+                              headers_from_env={"Authorization": "MCP_NEW"})
+            await self.publish({"equipment": changed})
+            await self.wait_for(lambda: self.transport.list_tools.await_count >= 3)
+            with self.assertRaises(ToolCallError):
+                await old.call("equipment", "alarms", {"id": 1})
+            self.transport.call.assert_not_awaited()
+
+    async def test_failed_subscription_callback_cannot_drive_recovered_watch(self):
+        async def subscribe(key, notify):
+            if self.registry.watch_service.await_count == 1:
+                raise TimeoutError()
+            return SimpleNamespace(aclose=AsyncMock())
+
+        self.registry.watch_service.side_effect = subscribe
+        async with self.catalog(recovery_interval=0.02) as catalog:
+            await self.wait_for(lambda: self.registry.resolve.await_count == 1)
+            self.assertIn("alarms", (await catalog.for_run("restored")).remote_model_names)
+            stale = self.registry.watch_service.await_args_list[0].args[1]
+            await stale()
+            await asyncio.sleep(0)
+            self.assertEqual(self.registry.resolve.await_count, 1)
+
+    async def test_binding_and_tool_changes_are_audited_without_credentials(self):
+        self.registry.settings = SimpleNamespace(config_group="group", data_id="agent")
+        self.registry.resolve.return_value = [replace(self.endpoint, headers={"Authorization": "secret"})]
+        with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+            async with self.catalog():
+                await self.publish({})
+                await self.wait_for(lambda: self.registry.read_bindings.await_count == 2)
+        records = "\n".join(logs.output)
+        self.assertIn("namespace=test group=group data_id=agent event=startup", records)
+        self.assertIn("service=equipment version=1.2", records)
+        self.assertIn("business=['alarms', 'status'] model=['alarms']", records)
+        self.assertIn("event=removed", records)
+        self.assertNotIn("secret", records)
+
+    async def test_already_sent_call_finishes_under_original_version_after_upgrade(self):
+        sent, release = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(endpoint, name, arguments, *, before_send):
+            before_send()
+            sent.set()
+            await release.wait()
+            return RESULT
+
+        self.transport.call.side_effect = dispatch
+        async with self.catalog() as catalog:
+            old = await catalog.for_run("outgoing")
+            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+                call = asyncio.create_task(old.call("equipment", "status", {"id": 5}))
+                await asyncio.wait_for(sent.wait(), 1)
+                await self.publish({"equipment": replace(self.binding, version="1.3")})
+                await self.wait_for(lambda: self.registry.watch_service.await_count == 2)
+                release.set()
+                self.assertEqual(await call, RESULT)
+            self.assertIn("version=1.2 tool=status status=success", "\n".join(logs.output))
+            self.transport.call.assert_awaited_once()
+
+    async def test_startup_does_not_block_local_tools_on_slow_subscription_cleanup(self):
+        cleanup, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_watch(key, notify):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleanup.set()
+                await release.wait()
+
+        self.registry.watch_service.side_effect = slow_watch
+        async with asyncio.timeout(0.5):
+            async with self.catalog(discovery_timeout=0.03) as catalog:
+                release.set()
+                await cleanup.wait()
+                run = await catalog.for_run("local")
+                self.assertFalse(run.remote_model_names)
+                self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
+                                 ["get_current_time"])
+
+    async def test_stalled_config_check_preserves_verified_call_but_cannot_mask_ai_denial(self):
+        async def stalled():
+            await asyncio.Event().wait()
+
+        async with self.catalog(discovery_timeout=0.05) as catalog:
+            run = await catalog.for_run("trusted")
+            self.registry.read_bindings.side_effect = stalled
+            async with asyncio.timeout(1):
+                self.assertEqual(await run.call("equipment", "status", {"id": 1}), RESULT)
+                self.registry.resolve.side_effect = RegistryError("permission denied")
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", "status", {"id": 2})
+            self.transport.call.assert_awaited_once()
+
+    async def test_stalled_registration_uses_only_previously_verified_tools(self):
+        async def stalled(binding):
+            await asyncio.Event().wait()
+
+        async with self.catalog(discovery_timeout=0.05) as catalog:
+            run = await catalog.for_run("fallback")
+            self.registry.resolve.side_effect = stalled
+            self.assertEqual(await run.call("equipment", "status", {"id": 1}), RESULT)
+            self.transport.call.assert_awaited_once()
+
+    async def test_startup_discards_superseded_read_and_closes_both_watches(self):
+        watch = SimpleNamespace(aclose=AsyncMock())
+
+        async def read():
+            if self.registry.read_bindings.await_count == 1:
+                notify = self.registry.watch_bindings.await_args.args[0]
+                await notify()
+                await notify()
+                return {"equipment": replace(self.binding, version="old")}
+            return {"equipment": self.binding}
+
+        async def subscribe(key, notify):
+            await notify()
+            return watch
+
+        self.registry.read_bindings.side_effect = read
+        self.registry.watch_service.side_effect = subscribe
+        async with self.catalog() as catalog:
+            self.assertEqual(self.registry.read_bindings.await_count, 2)
+            self.assertIn("alarms", (await catalog.for_run("initial")).remote_model_names)
+            self.registry.watch_service.assert_awaited_once_with(("test", "equipment", "1.2"), ANY)
+            self.registry.resolve.assert_awaited_once_with(self.binding)
+        self.registry.watch_bindings.return_value.aclose.assert_awaited_once()
+        watch.aclose.assert_awaited_once()
+
+    async def test_explicit_approval_reports_unregistered_endpoint_tools(self):
+        self.registry.read_bindings.return_value["equipment"] = replace(self.binding, tools=frozenset({"status"}))
+        async with self.catalog() as catalog:
+            with self.assertLogs("app.tools.catalog", "WARNING") as logs:
+                run = await catalog.for_run("inspect")
+            self.assertTrue(any("version=1.2 tool=extra" in line for line in logs.output))
+            self.assertFalse(any("tool=alarms" in line for line in logs.output))
+            self.assertEqual(await run.call("equipment", "status", {"id": 2}), RESULT)
+
+    async def test_model_whitelist_and_business_dispatch(self):
+        async with self.catalog() as catalog:
+            self.registry.resolve.assert_awaited_once_with(self.binding)
+            run = await catalog.for_run("r1")
+            schemas = await run.toolkit.get_tool_schemas()
+            self.assertEqual({s["function"]["name"] for s in schemas}, {"get_current_time", "alarms"})
+            result = await run.call("equipment", "status", {"id": 2})
+            self.assertEqual(result.structured_content, {"status": "ok"})
+            for name, args in [("extra", {}), ("status", {"id": "2"})]:
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", name, args)
+            self.transport.call.assert_awaited_once_with(self.endpoint, "status", {"id": 2}, before_send=ANY)
+
+    async def test_only_matching_contracts_recover_and_old_requests_cannot_call_revoked_tools(self):
+        schema = {"type": "object", "required": ["a", "b"],
+                  "properties": {"a": {"enum": [1, 2]}, "b": {"const": [1, 2]}}}
+        reordered = {"properties": {"b": {"const": [1, 2]}, "a": {"enum": [2, 1]}},
+                     "type": "object", "required": ["b", "a"]}
+        self.endpoint.schemas["alarms"] = schema
+        self.transport.list_tools.return_value = [Tool(name="alarms", input_schema=reordered)]
+        async with self.catalog() as catalog:
+            first = await catalog.for_run("first")
+            self.assertIn("alarms", first.remote_model_names)
+            reordered["properties"]["b"]["const"] = [2, 1]
+            self.transport.list_tools.return_value = [Tool(name="alarms", input_schema=reordered)]
+            second = await catalog.for_run("second")
+            self.assertNotIn("alarms", second.remote_model_names)
+            with self.assertRaises(ToolCallError):
+                await first.call("equipment", "alarms", {"a": 1, "b": [1, 2]})
+            self.transport.list_tools.return_value = [Tool(name="alarms", input_schema=schema)]
+            third = await catalog.for_run("third")
+            self.assertIn("alarms", third.remote_model_names)
+
+
+    async def test_background_recovery_uses_original_version_without_waiting_for_a_run(self):
+        recovered = asyncio.Event()
+        async def available(endpoint):
+            recovered.set()
+            return [Tool(name="alarms", input_schema=SCHEMA)]
+        self.transport.list_tools.side_effect = ConnectionError("private-url")
+        async with self.catalog(recovery_interval=0.02) as catalog:
+            broken = await catalog.for_run("broken")
+            self.assertIn("设备查询", " ".join(broken.unavailable))
+            self.assertEqual(self.registry.resolve.await_count, 1)
+            self.transport.list_tools.side_effect = available
+            await asyncio.wait_for(recovered.wait(), 2)
+            restored = await catalog.for_run("restored")
+            self.assertIn("alarms", restored.remote_model_names)
+            self.assertEqual([args.args[0].version for args in self.registry.resolve.await_args_list], ["1.2", "1.2"])
+
+
+    async def test_model_dispatch_checks_exact_input_and_logs_safe_results(self):
+        from agentscope.message import ToolCallBlock
+        from agentscope.state import AgentState
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("run-99")
+            with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
+                for name, raw, state in [("status", '{"id":1}', "error"),
+                                         ("alarms", '{"id":"123"}', "error"),
+                                         ("alarms", '{"id":123}', "success")]:
+                    call = ToolCallBlock(id="call", name=name, input=raw)
+                    result = [item async for item in run.toolkit.call_tool(call, AgentState())][-1]
+                    self.assertEqual(result.state, state)
+            self.assertTrue(any("source=model service=equipment version=1.2 tool=status status=denied" in line
+                                for line in logs.output))
+            self.assertNotIn("123", "\n".join(logs.output))
+            self.transport.call.assert_awaited_once_with(self.endpoint, "alarms", {"id":123}, before_send=ANY)
+            self.assertTrue(any("run-99" in line and "model" in line and "alarms" in line
+                                and "success" in line for line in logs.output))
+
+
+    async def test_concurrent_refresh_cannot_restore_service_invalidated_by_a_call(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        async def slow(endpoint):
+            started.set()
+            await release.wait()
+            return [Tool(name="alarms", input_schema=SCHEMA)]
+        async with self.catalog() as catalog:
+            first = await catalog.for_run("first")
+            self.transport.list_tools.side_effect = slow
+            previous = self.transport.list_tools.await_count
+            runs = [asyncio.create_task(catalog.for_run(str(n))) for n in range(3)]
+            await asyncio.wait_for(started.wait(), 1)
+            self.transport.call.side_effect = ConnectionError("sensitive detail")
+            with self.assertLogs("app.tools.catalog") as logs, self.assertRaises(ToolCallError) as error:
+                await first.call("equipment", "alarms", {"id": 2})
+            self.assertNotIn("sensitive", str(error.exception) + str(logs.output))
+            release.set()
+            for run in await asyncio.gather(*runs):
+                self.assertFalse(run.remote_model_names)
+            self.assertEqual(self.transport.list_tools.await_count - previous, 1)
+
+    async def test_model_collisions_keep_local_tool_and_service_qualified_business_calls(self):
+        self.binding = replace(self.binding, model_tools=None)
+        self.registry.read_bindings.return_value["equipment"] = self.binding
+        other = replace(self.binding, name="orders")
+        self.registry.read_bindings.return_value[other.name] = other
+        self.endpoint.schemas["get_current_time"] = SCHEMA
+        self.transport.list_tools.return_value.append(Tool(name="get_current_time", input_schema=SCHEMA))
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("collision")
+            self.assertFalse(run.remote_model_names)
+            from agentscope.exception import ToolNotFoundError
+            with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs, self.assertRaises(ToolNotFoundError):
+                await run.toolkit.check_tool_available("status", [])
+            self.assertCountEqual(
+                [line.split("service=")[1] for line in logs.output],
+                ["equipment version=1.2 tool=status status=denied", "orders version=1.2 tool=status status=denied"],
+            )
+            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["get_current_time"])
+            for service in ["equipment", "orders"]:
+                self.assertEqual(await run.call(service, "get_current_time", {"id": 2}), RESULT)
+
+    async def test_business_tool_failure_keeps_other_tools_of_same_service_available(self):
+        self.transport.call.side_effect = [CallToolResult(content=[], is_error=True), RESULT]
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("report")
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "status", {"id": 3})
+            self.assertEqual(await run.call("equipment", "alarms", {"id": 3}), RESULT)
+            self.assertEqual(self.transport.call.await_count, 2)
+
+
+    async def test_unresolvable_external_schema_does_not_advertise_an_unverifiable_tool(self):
+        schema = {"type": "object", "properties": {"q": {"$ref": "https://schema.invalid/args.json"}}}
+        self.endpoint.schemas["alarms"] = schema
+        self.transport.list_tools.return_value = [Tool(name="alarms", input_schema=schema)]
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("refs")
+            self.assertFalse(run.remote_model_names)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {})
+
+
+    async def test_first_policy_connection_failure_recovers_without_reloading_a_healthy_policy(self):
+
+        policy = {"equipment": self.binding}
+        self.registry.read_bindings.side_effect = RegistryError("connection failed", retryable=True)
+        async with self.catalog(recovery_interval=0.01) as catalog:
+            self.assertEqual((await catalog.for_run("initial")).unavailable, ["远程工具配置暂不可用"])
+            self.registry.read_bindings.assert_awaited_once()
+            self.registry.read_bindings.side_effect = None
+            self.registry.read_bindings.return_value = policy
+            async with asyncio.timeout(1):
+                while True:
+                    run = await catalog.for_run("restored")
+                    if "alarms" in run.remote_model_names:
+                        break
+                    await asyncio.sleep(0.01)
+            reads = self.registry.read_bindings.await_count
+            await asyncio.sleep(0.04)
+            self.assertEqual(self.registry.read_bindings.await_count, reads)
+
+    async def test_call_timeout_marks_service_offline_and_recovers_without_replay(self):
+
+        async def stall(endpoint, name, arguments, *, before_send):
+            before_send()
+            await asyncio.sleep(0.3)
+            return RESULT
+
+        self.transport.call.side_effect = stall
+        async with self.catalog(call_timeout=0.03, recovery_interval=0.15) as catalog:
+            run = await catalog.for_run("first")
+            with self.assertRaisesRegex(ToolCallError, "无法核实"):
+                await run.call("equipment", "status", {"id": 2})
+            self.assertFalse((await catalog.for_run("offline")).remote_model_names)
+            async with asyncio.timeout(2):
+                while not (await catalog.for_run("recovery")).remote_model_names:
+                    await asyncio.sleep(0.02)
+            self.transport.call.assert_awaited_once()
+
+    async def test_list_timeout_does_not_disable_local_tools_or_delay_the_next_run(self):
+        async def stalled(endpoint):
+            await asyncio.Event().wait()
+        self.transport.list_tools.side_effect = stalled
+        async with self.catalog(discovery_timeout=0.02) as catalog:
+            run = await catalog.for_run("offline")
+            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
+                             ["get_current_time"])
+            self.assertEqual(self.transport.list_tools.await_count, 1)

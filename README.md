@@ -16,6 +16,26 @@ OPENAI_API_KEY=your-api-key
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。仅启动页面、查看健康状态或运行自测时可以不配置模型。
 
+### 为业务 Agent 准备 Nacos MCP 配置
+
+每个 Agent 在每个环境维护一份 Nacos 配置。后端用 `nacos-sdk-python==3.2.0` 监听配置，订阅指定版本，并通过 MCP 客户端核对实际工具。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)
+
+1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。新建或编辑 JSON 配置，本次联调使用 `public / AGENT_GROUP / agent-service-template`（命名空间 / Group / Data ID）。其他部署按实际配置填写这三项。
+2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
+3. 在根目录 `.env` 填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空只启用本地工具。
+
+简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。两条路径都只能使用登记启用、实际列出且输入契约一致的工具。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
+
+在页面修改版本并发布即可升级或回滚。Agent 仅订阅指定版本，收到变更后重新核对。发布 `{}` 或删除配置会撤销全部远程绑定，重新发布即可恢复。撤权生效后，旧对话也会在发送前检查权限，已发出的调用可完成。临时断连期间，各进程可沿用本进程上次验证通过的授权，重连后重新核对。冷启动取不到可信配置时仅提供本地工具。
+
+#### SDK 连接与迁移
+
+- `NACOS_BASE_URL` 填客户端 HTTP 地址，包含实际上下文，如 `http://nacos.example.test:8858/nacos`。从后端所在网络放通主端口及主端口加 1000 的客户端 gRPC 端口，示例为 8858 和 9858。代理也需转发 gRPC。当前适配器会拒绝 HTTPS 地址，使用 HTTPS 代理的部署需先提供获准的 SDK 连接入口。
+- `NACOS_AUTH_MODE=password` 通过 `NACOS_USERNAME` 和 `NACOS_PASSWORD` 指定可读取配置和 MCP 登记的同一账号。原 `access_token` 部署需迁移到账号模式，SDK 负责登录和续期。仅在服务端允许匿名时显式选 `none`。
+- MCP 端点凭据独立配置。在服务绑定对象中同时加入 `"headersFromEnv":{"Authorization":"MCP_SERVICE_AUTH_VALUE"}` 与 `"credentialOrigin":"https://tools.example.test"`，把完整请求头值填入后端环境。仅支持 `MCP_*` 引用，目标协议、主机和端口均需匹配。
+- 每个进程使用一个配置客户端，每个获准服务版本各用一个 AI 客户端。SDK 在每轮服务查询后等待约 10 秒，实际更新还需加上网络和工具核对时间。排查时按实例、配置位置、服务版本及运行 ID 关联变更和调用记录。
+- SDK 可能漏报配置回滚和读取被拒。首次取得有效配置后，应用在每轮展示工具前和每次远程调用前都通过 SDK 复读该 Data ID。调用还会核对选定版本的登记。并发请求共享进行中的查询，配置和版本查询各最多等待 5 秒，健康空闲时应用不会定时拉取。配置读取被明确拒绝时立即停用全部远程工具。
+
 ### 依赖下载源
 
 | 目录 | 项目配置 | 默认源 | 本机安装 |
