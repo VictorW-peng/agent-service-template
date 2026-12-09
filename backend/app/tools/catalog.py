@@ -68,8 +68,7 @@ class Target:
     def matches(self, binding, endpoint):
         schema = endpoint.schemas.get(self.definition.name)
         return (self.binding.version == binding.version
-                and self.binding.credential_origin == binding.credential_origin
-                and self.binding.headers_from_env == binding.headers_from_env
+                and self.binding.same_credentials(binding)
                 and self.endpoint.url == endpoint.url
                 and self.endpoint.transport == endpoint.transport
                 and self.endpoint.headers == endpoint.headers
@@ -237,6 +236,8 @@ class RunTools:
             if not valid:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
+            await self.catalog.verify_policy()
+            before_send()
             check = self.catalog.recheck(state)
             _, pending = await asyncio.wait([check], timeout=self.catalog.discovery_timeout)
             if pending:
@@ -276,6 +277,7 @@ class Catalog:
         self.policy_watch = None
         self.policy_task = None
         self.revision = 0
+        self.applied_revision = 0
         self.closed = False
         self.tasks = set()
         self.retiring = set()
@@ -332,8 +334,21 @@ class Catalog:
         if event == "reconnected":
             self.resync = True
         self.revision += 1
+        self.ensure_policy_read()
+
+    def ensure_policy_read(self):
         if self.policy_task is None or self.policy_task.done():
             self.policy_task = self.spawn(self.read_policy())
+        return self.policy_task
+
+    async def verify_policy(self):
+        # Listener failures can be silent. Share one authoritative read across callers.
+        check = self.ensure_policy_read()
+        _, pending = await asyncio.wait([check], timeout=self.discovery_timeout)
+        if pending:
+            logger.warning("MCP policy check timed out, retaining verified bindings")
+        else:
+            check.result()
 
     async def read_policy(self):
         try:
@@ -359,6 +374,12 @@ class Catalog:
             logger.warning("MCP binding discovery failed reason=%s", _reason(exc))
             return
         self.policy_failed = self.retry_policy = False
+        if self.applied_revision == self.revision and not self.resync:
+            # Routine checks must not retry unrelated offline or denied services.
+            if bindings == {name: state.binding for name, state in self.services.items()}:
+                return
+            self.revision += 1
+        self.applied_revision = self.revision
         self.apply_bindings(bindings)
         self.resync = False
         audit_logger.info("MCP bindings applied instance=%s revision=%s services=%s",
@@ -404,8 +425,7 @@ class Catalog:
         state.binding = binding
         state.verified = False
         state.candidates = []
-        if (previous.headers_from_env != binding.headers_from_env
-                or previous.credential_origin != binding.credential_origin):
+        if not previous.same_credentials(binding):
             state.endpoint = None
             state.targets.clear()
             return
@@ -597,6 +617,9 @@ class Catalog:
                         self.recheck(state)
 
     async def for_run(self, run_id):
+        # A rollback to the SDK listener's previous digest may not emit an event.
+        if self.applied_revision:
+            await self.verify_policy()
         await asyncio.gather(*(asyncio.shield(self.refresh(state))
                                for state in self.services.values() if state.endpoint is not None))
         return RunTools(self, run_id)

@@ -412,8 +412,9 @@ class AcceptanceTests(TestCase):
         with self.agent("general") as client:
             changed = self.registry.listeners["general"]
             client.portal.call(changed, "disconnected")
-            self.policies["general"] = {"equipment": replace(EQUIPMENT, tools=frozenset({"alarms"}))}
+            self.policies["general"] = RegistryError("disconnected", transient=True)
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+            self.policies["general"] = {"equipment": replace(EQUIPMENT, tools=frozenset({"alarms"}))}
             client.portal.call(changed, "reconnected")
             client.portal.call(wait_for_tools, app.state.catalog, "alarms")
             self.calls.clear()

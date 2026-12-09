@@ -62,6 +62,10 @@ class Binding:
     credential_origin: str = ""
     headers_from_env: dict[str, str] = field(default_factory=dict, repr=False)
 
+    def same_credentials(self, other: "Binding") -> bool:
+        return (self.credential_origin == other.credential_origin
+                and self.headers_from_env == other.headers_from_env)
+
 
 @dataclass(frozen=True)
 class Endpoint:
@@ -246,6 +250,7 @@ class NacosRegistry:
                     rpc = proxy.rpc_client
                 if login is not None and not (await login):
                     raise RegistryError("Nacos login returned no token")
+                watch.rpc = rpc
                 await rpc.register_connection_listener(watch)
                 yield watch
         except BaseException:
@@ -340,7 +345,7 @@ class NacosRegistry:
             raise RegistryError("missing service subscription")
         param = GetMcpServerParam(mcp_name=binding.name, version=binding.version)
         # Without a live connection the SDK reports missing capabilities (501).
-        if not watch.client.grpc_client_proxy.rpc_client.is_running():
+        if not watch.rpc.is_running():
             raise RegistryError("Nacos AI connection interrupted", transient=True)
         with _sdk_errors():
             response = await watch.client.get_mcp_server(param)

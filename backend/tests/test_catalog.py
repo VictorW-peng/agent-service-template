@@ -86,17 +86,44 @@ class CatalogTests(IsolatedAsyncioTestCase):
 
             pending = asyncio.create_task(model_call())
             await asyncio.wait_for(ready.wait(), 1)
+            reads = self.registry.read_bindings.await_count
             await self.publish({"equipment": replace(self.binding, model_tools=frozenset())})
-            await self.wait_for(lambda: self.registry.read_bindings.await_count == 2)
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
             release.set()
             self.assertEqual((await pending).state, "error")
             self.assertEqual(await run.call("equipment", "alarms", {"id": 2}), RESULT)
+            reads = self.registry.read_bindings.await_count
             await self.publish({"equipment": replace(self.binding, tools=frozenset(), model_tools=None)})
-            await self.wait_for(lambda: self.registry.read_bindings.await_count == 3)
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
             with self.assertRaises(ToolCallError):
                 await run.call("equipment", "alarms", {"id": 3})
             self.assertEqual(sent, [{"id": 2}])
             self.registry.watch_service.assert_awaited_once()
+
+    async def test_next_run_respects_rollback_to_listener_baseline_without_a_second_event(self):
+        narrow = {"equipment": replace(self.binding, model_tools=frozenset())}
+        self.registry.read_bindings.return_value = narrow
+        async with self.catalog() as catalog:
+            self.assertFalse((await catalog.for_run("baseline")).remote_model_names)
+            await self.publish({"equipment": self.binding})
+            await self.wait_for(lambda: self.registry.resolve.await_count == 2)
+            self.assertIn("alarms", (await catalog.for_run("wider")).remote_model_names)
+            # The SDK still compares against the narrow policy and sees no change.
+            self.registry.read_bindings.return_value = narrow
+            self.assertFalse((await catalog.for_run("rollback")).remote_model_names)
+
+    async def test_dispatch_shares_policy_read_and_blocks_denial_without_a_notification(self):
+        async with self.catalog() as catalog:
+            run = await catalog.for_run("selected")
+            self.registry.read_bindings.reset_mock()
+            self.registry.read_bindings.side_effect = RegistryError("Nacos access denied")
+            results = await asyncio.gather(*(run.call("equipment", "alarms", {"id": n})
+                                             for n in range(2)), return_exceptions=True)
+            self.assertTrue(all(isinstance(result, ToolCallError) for result in results))
+            self.registry.read_bindings.assert_awaited_once()
+            self.registry.resolve.assert_awaited_once()
+            self.transport.call.assert_not_awaited()
+            self.assertFalse((await catalog.for_run("blocked")).remote_model_names)
 
     async def test_dispatch_rechecks_registration_once_and_fails_closed_without_a_notification(self):
         ready, release = asyncio.Event(), asyncio.Event()
@@ -152,15 +179,17 @@ class CatalogTests(IsolatedAsyncioTestCase):
             notify = self.registry.watch_service.await_args.args[1]
             await self.publish({}, "disconnected")
             await notify("disconnected")
+            self.registry.read_bindings.side_effect = RegistryError("disconnected", transient=True)
             self.registry.resolve.side_effect = TimeoutError()
             self.assertEqual(await run.call("equipment", "alarms", {"id": 1}), RESULT)
-            self.assertEqual(self.registry.read_bindings.await_count, 1)
+            self.registry.read_bindings.side_effect = None
             self.registry.resolve.side_effect = None
             await self.publish({"equipment": self.binding}, "reconnected")
             await self.wait_for(lambda: self.registry.resolve.await_count >= 3)
             self.registry.read_bindings.side_effect = RegistryError("access denied")
+            reads = self.registry.read_bindings.await_count
             await self.publish({})
-            await self.wait_for(lambda: self.registry.read_bindings.await_count == 3)
+            await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
             with self.assertRaises(ToolCallError):
                 await run.call("equipment", "alarms", {"id": 2})
             self.transport.call.assert_awaited_once()
@@ -262,6 +291,20 @@ class CatalogTests(IsolatedAsyncioTestCase):
                 self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
                                  ["get_current_time"])
 
+    async def test_stalled_config_check_preserves_verified_call_but_cannot_mask_ai_denial(self):
+        async def stalled():
+            await asyncio.Event().wait()
+
+        async with self.catalog(discovery_timeout=0.05) as catalog:
+            run = await catalog.for_run("trusted")
+            self.registry.read_bindings.side_effect = stalled
+            async with asyncio.timeout(1):
+                self.assertEqual(await run.call("equipment", "status", {"id": 1}), RESULT)
+                self.registry.resolve.side_effect = RegistryError("permission denied")
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", "status", {"id": 2})
+            self.transport.call.assert_awaited_once()
+
     async def test_stalled_registration_uses_only_previously_verified_tools(self):
         async def stalled(binding):
             await asyncio.Event().wait()
@@ -290,8 +333,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.registry.read_bindings.side_effect = read
         self.registry.watch_service.side_effect = subscribe
         async with self.catalog() as catalog:
-            self.assertIn("alarms", (await catalog.for_run("initial")).remote_model_names)
             self.assertEqual(self.registry.read_bindings.await_count, 2)
+            self.assertIn("alarms", (await catalog.for_run("initial")).remote_model_names)
             self.registry.watch_service.assert_awaited_once_with(("test", "equipment", "1.2"), ANY)
             self.registry.resolve.assert_awaited_once_with(self.binding)
         self.registry.watch_bindings.return_value.aclose.assert_awaited_once()
@@ -443,16 +486,21 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_first_policy_connection_failure_recovers_without_reloading_a_healthy_policy(self):
 
         policy = {"equipment": self.binding}
-        self.registry.read_bindings.side_effect = [RegistryError("connection failed", retryable=True), policy]
+        self.registry.read_bindings.side_effect = RegistryError("connection failed", retryable=True)
         async with self.catalog(recovery_interval=0.01) as catalog:
             self.assertEqual((await catalog.for_run("initial")).unavailable, ["远程工具配置暂不可用"])
+            self.registry.read_bindings.assert_awaited_once()
+            self.registry.read_bindings.side_effect = None
+            self.registry.read_bindings.return_value = policy
             async with asyncio.timeout(1):
                 while True:
                     run = await catalog.for_run("restored")
                     if "alarms" in run.remote_model_names:
                         break
                     await asyncio.sleep(0.01)
-            self.assertEqual(self.registry.read_bindings.await_count, 2)
+            reads = self.registry.read_bindings.await_count
+            await asyncio.sleep(0.04)
+            self.assertEqual(self.registry.read_bindings.await_count, reads)
 
     async def test_call_timeout_marks_service_offline_and_recovers_without_replay(self):
 
