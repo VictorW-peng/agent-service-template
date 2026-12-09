@@ -50,9 +50,9 @@
 
 | 字段 | 规则与迁移 |
 |---|---|
-| `NACOS_BASE_URL` | 填可达的 Nacos 客户端根地址，如 `http://nacos.example.test:8858/nacos`。拆出 `host:port` 和 `context_path` 传给 SDK，保留根路径及自定义上下文语义。按协议配置 TLS 并校验证书。SDK 无法表达的 HTTPS、代理或端口映射须明确报错，禁止降级为明文。 |
+| `NACOS_BASE_URL` | 填可达的 Nacos 客户端根地址，如 `http://nacos.example.test:8858/nacos`。拆出 `host:port` 和 `context_path` 传给 SDK，保留根路径及自定义上下文语义。3.2.0 的 gRPC TLS 需要独立证书配置，现有环境变量无法完整表达。适配器拒绝 HTTPS 地址，禁止降级为明文。 |
 | `NACOS_NAMESPACE_ID` | 配置与 AI 客户端使用相同命名空间 ID，现场为 `public`。 |
-| `NACOS_CONFIG_GROUP`、`NACOS_MCP_POLICY_DATA_ID` | 现场为 `DEFAULT_GROUP`、`agent-service-template`。空白组名取 `DEFAULT_GROUP`。空白 Data ID 跳过两个 SDK 客户端，只装配本地工具。 |
+| `NACOS_CONFIG_GROUP`、`NACOS_MCP_POLICY_DATA_ID` | 现场为 `AGENT_GROUP`、`agent-service-template`。空白组名取 `DEFAULT_GROUP`。空白 Data ID 跳过两个 SDK 客户端，只装配本地工具。 |
 | `NACOS_AUTH_MODE=password` | 两类客户端都用 `NACOS_USERNAME`、`NACOS_PASSWORD`。现场用 `agent` 读配置和服务。SDK 自行取令牌并续期。 |
 | `NACOS_AUTH_MODE=none` | 仅在部署明确选择且服务端允许匿名读取时使用。鉴权失败时停用受影响的远程能力。 |
 | `NACOS_AUTH_MODE=access_token` | 3.2.0 的 `ClientConfig` 缺少直接注入现成 Nacos token 的公开配置。识别原 `NACOS_ACCESS_TOKEN` 模式并报告迁移提示，由部署方改用获准的账号凭据。禁止把 token 当成 AK/SK 或自动改用匿名身份。 |
@@ -78,9 +78,9 @@
 
 ### 1. 启动、同步与退出
 
-1. `lifespan` 进入 `open_catalog`，先建立本地工具能力。配置了 Data ID 时通过 `NacosConfigService.create_config_service` 建立客户端，注册配置监听，再主动读取一次。监听注册与首次读取之间发生发布时，将读取标为待更新并再次核对。
+1. `lifespan` 进入 `open_catalog`，先建立本地工具能力。配置了 Data ID 时构造 `NacosConfigService` 并启动其 gRPC 代理，注册配置监听，再主动读取一次。监听注册与首次读取之间发生发布时，将读取标为待更新并再次核对。
 2. 同一个配置位置只允许一次读取在途。回调递增读取序号、标记待处理后返回。读取完成时若发现新通知到达，丢弃过时结果并处理最新一次。读取与校验结束后，在事件循环内一次性替换授权并失效旧目标，随后异步连接、退订和列举，网络等待期间其他服务可继续使用。
-3. 通过 `NacosAIService.create_ai_service` 为新增的精确版本建立客户端。先订阅再主动查询。SDK 可能在订阅返回前调用回调，预先登记句柄标识并合并同键事件。首次注册中断时释放部分创建的资源。注册失败且仍获准的服务进入故障恢复队列。
+3. 为新增的精确版本构造 `NacosAIService`，再调用 `start()`。两类客户端均按 SDK 工厂内部顺序分步创建，在等待网络前取得句柄，以便超时或取消时清理。先订阅再主动查询。SDK 可能在订阅返回前调用回调，预先登记句柄标识并合并同键事件。首次注册中断时释放部分创建的资源。注册失败且仍获准的服务进入故障恢复队列。
 4. 初次发现给配置初始化和读取共 5 秒，服务发现并行且每个服务共 5 秒，包含创建、订阅、查询及列举。达到预算后先提供已就绪能力，未完成项后台恢复。配置监听注册失败时记录降级并重建监听，恢复后重新读取。单次工具执行 20 秒，整轮请求含刷新共 90 秒。
 5. 退出时先标记目录关闭，停止接收回调，取消并等待刷新、恢复及未完成的创建任务。移除配置监听，逐个取消服务订阅并关闭客户端。单项清理失败继续处理其他资源。SDK 实例、缓存目录和日志处理器跟随其所有者释放。
 
@@ -146,7 +146,7 @@ SDK 服务回调 `(mcp_id, namespace_id, mcp_name, detail)` 触发受影响版�
 
 ### 10. 真实配置监听与调用
 
-1. 从现有环境读取 `public / DEFAULT_GROUP / agent-service-template`。记录实例、进程启动时间、绑定版本和工具范围。先核实业务账号对配置和 MCP 服务都有读取权限。记录原始配置供页面恢复，验收记录仅保留脱敏字段。
+1. 从现有环境读取 `public / AGENT_GROUP / agent-service-template`。记录实例、进程启动时间、绑定版本和工具范围。先核实业务账号对配置和 MCP 服务都有读取权限。记录原始配置供页面恢复，验收记录仅保留脱敏字段。
 2. 以已批准的 `search_docs_by_lang_chain` 为例，在业务入口和 `POST /api/runs` 分别执行文档搜索。业务方在页面把 `modelTools` 改为 `[]` 并发布，等待该实例记录配置回调与应用完成。下一问核对模型工具清单，业务入口仍可搜索。再恢复原配置，验证模型实际调用及回答。未授权工具在本地拒绝。
 3. 保存两次发布的时间、同一进程标识、回调及目录变化、实际工具范围、运行 ID 和脱敏结果。业务身份全程只读。测试结束在页面核对原有绑定已恢复。
 
