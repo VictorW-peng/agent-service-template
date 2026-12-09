@@ -1,119 +1,169 @@
-# 业务 Agent 发现并调用 Nacos 中的 MCP 工具设计
+# Nacos MCP 工具的官方 SDK 接入与热更新设计
 
-规格：[需求与验收清单](spec.md) · [固定版本绑定决策](../../docs/adr/0002-mcp-service-version-binding.md)
+规格：[spec.md](spec.md) · [ADR 0003](../../docs/adr/0003-nacos-sdk-subscriptions.md) · [术语表](../../docs/GLOSSARY.md)
+
+业务方在 Nacos 页面发布一份 MCP 环境绑定。每个 Agent 进程监听自己的配置，订阅获准版本，在本地维护可用工具目录。配置发布决定**允许用什么**，注册中心决定**该版本登记了什么、端点在哪里**，MCP 端点决定**现在能调用什么**。三者核对通过后，业务代码和模型分别取得获准工具。本文覆盖规格全部 8 个用户故事和 11 项验收。
 
 ## 模块与接口
 
-每个 Agent 在每个环境指定一个 Nacos 配置 Data ID。该配置是本 Agent 选用哪些 MCP 服务、精确版本和工具范围的唯一来源。注册中心提供这些版本的定义和端点。Agent 按请求创建，工具发现、当前状态和故障恢复由应用生命周期管理。
+### 模块分工
 
-| 位置 | 实现设计 |
+| 模块 | 设计与调用方 |
 |---|---|
-| `backend/app/settings.py` | 从 dotenv 读取 Nacos 连接信息、绑定配置 Data ID 和本机凭据引用。Data ID 留空时仅启用本地工具。模型配置与 MCP 配置分别校验。 |
-| `backend/app/tools/catalog.py`（新增） | 提供异步上下文管理器 `open_catalog(settings)` 和 `await catalog.for_run()`。进入上下文时登记本地工具并完成首轮发现，退出时取消并等待恢复任务，关闭客户端。每次运行取得 `tools = await catalog.for_run()`，其中 `tools.call(service, name, arguments)` 供业务流程显式调用，`tools.toolkit` 及对应的不可用能力说明供模型使用；请求处理方无需操作 Nacos、比较 Schema 或管理重试。 |
-| `backend/app/tools/nacos.py`（新增） | 用同一运行身份读取本应用的绑定配置，再提供内部异步查询 `resolve(namespace_id, name, version)`，返回该精确版本的工具定义和远程端点。封装 HTTP 鉴权、响应校验及错误分类。复用现有依赖树中的 `httpx`，实现时将其声明为直接运行依赖并更新锁文件。 |
-| `backend/app/main.py`、`backend/app/agent.py` | 在 FastAPI lifespan 打开工具目录，沿用 `POST /api/runs`。在现有运行超时范围内取得工具集，传给 `run_agent`，把不可用能力加入本轮上下文。保留现有模型配置检查、本地时钟、JSON 回答及 SSE 事件格式。 |
+| `backend/pyproject.toml`、`backend/uv.lock` | 直接依赖 `nacos-sdk-python==3.2.0`，在 Python 3.13 和现有 AgentScope、MCP 依赖下解析并锁定。核对新增的 `a2a-sdk`、gRPC、Protobuf 和 KMS 依赖，验证容器的锁文件导出和安装。 |
+| `backend/app/settings.py` | `NacosSettings` 读取部署环境。连接字段校验和 SDK 参数转换仅在配置了 Data ID 时执行。 |
+| `backend/app/tools/nacos.py` | 保留 `NacosRegistry` 作为生产适配器。封装两类 SDK 客户端、回调、订阅句柄、连接状态及错误分类。复用绑定解析、端点来源和登记工具校验。删除 Nacos 手写 HTTP 请求、登录锁、令牌和过期时间管理。其他模块使用的 HTTP 能力独立保留。 |
+| `backend/app/tools/catalog.py` | `open_catalog` 持有进程级目录和后台任务。`Catalog` 是唯一写入有效绑定、版本和目标的模块。集中处理变更、故障恢复、契约匹配和发送前授权。`RunTools` 保存本轮工具视图。 |
+| `backend/app/tools/mcp_transport.py` | `MCPTransport` 负责 Streamable HTTP、SSE 连接、分页列举与单次执行。连接后核对实时契约，再执行目录提供的发送前检查。 |
+| `backend/app/main.py`、`backend/app/agent.py` | 复用 FastAPI `lifespan`、`app.state.catalog`、`POST /api/runs` 和 `run_agent`。每轮生成 AgentScope Toolkit，普通与流式响应共用同一工具路径。 |
 
-**装配方式。** 直接给 AgentScope 的 `Toolkit(mcps=...)` 传客户端可以动态列举工具，但 SDK 在准备模型描述和执行时都可能重新枚举。若端点临时多出 C，两次枚举之间就可能改变可调用集合。设计采用请求级工具集：先列举远端工具、按登记契约与授权筛选，按服务名和工具原名保存通过核对的调用对象，再将满足 `modelTools` 的对象适配到 `Toolkit(tools=...)`。通用业务调用入口只交给业务代码，不能注册为模型工具。两条入口复用同一批调用对象。每次成功刷新都按两层范围重新筛选。[AgentScope 2.0.12 Toolkit](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/tool/_toolkit.py) · [MCPClient](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/mcp/_mcp_client.py)
+### 调用接口
+
+外部接缝沿用 `async with open_catalog(...) as catalog`。每个请求调用 `await catalog.for_run(run_id)`。业务流程用 `await run_tools.call(service, name, arguments)` 取得 MCP 结果或处理 `ToolCallError`，模型只接触 `run_tools.toolkit`。业务通用调用入口由应用代码持有。请求无需管理 SDK 连接和订阅。
+
+内部接缝继续使用 `open_catalog(registry=..., transport=...)` 注入真实适配器或测试替身。注册适配器扩展以下异步接口，SDK 类型限定在适配器内。
+
+| 接口 | 实现与约束 |
+|---|---|
+| `watch_bindings(on_change) → Watch` | 用 `NacosConfigService.add_listener` 监听唯一的 Data ID 和 Group。异步回调只标记配置待核对。 |
+| `read_bindings() → dict[str, Binding]` | 用 `get_config(ConfigParam(data_id=..., group=...))` 读取当前内容并校验。空绑定、无效内容、读取被拒和暂时断连须能区分。 |
+| `watch_service(key, on_change) → Watch` | 用 `NacosAIService.subscribe_mcp_server(SubscribeMcpServerParam(...))` 订阅精确版本。每个句柄保存原 SDK 实例、参数及同一个回调对象。 |
+| `resolve(binding) → list[Endpoint]` | 用 `get_mcp_server(GetMcpServerParam(mcp_name=..., version=...))` 主动确认指定版本，返回带登记定义和凭据约束的候选端点。 |
+| `Watch.aclose()`、`NacosRegistry.__aexit__` | 幂等地失效句柄，分别调用 `remove_listener`、`unsubscribe_mcp_server`，最后 `shutdown`。部分创建失败时也按已取得的资源逆序清理。 |
+
+配置和服务回调统一投递“需要重新核对”的信号。目录通过上述读取接口取得最新状态。这样即使回调缺少可排序的服务端版本号，早到或晚到的旧内容也无法直接覆盖新授权。监听断开和重连事件同样投递给目录，注明配置连接或具体服务及句柄标识。
+
+### SDK 版本与兼容性
+
+基线为 Nacos Server 3.3.1、Python 3.13 和官方包 3.2.0。包内导入路径为 `v2.nacos`。以下约束按 3.2.0 发布包核对，升级时重跑适配器测试。[官方发行包](https://pypi.org/project/nacos-sdk-python/3.2.0/)
+
+- **配置监听。** 该版实际调用 `listener(tenant, group, data_id, content)`。按目标三元组绑定回调并核验身份。先监听再主动读，首次加载不依赖一次初始通知。SDK 使用 gRPC 变更通知并自行核对监听状态。[配置回调](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/config/model/config.py) · [配置监听实现](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/config/remote/config_grpc_client_proxy.py)
+- **MCP 订阅。** 3.2.0 内部为已订阅的服务版本发起 gRPC 查询，每轮后等待 10 秒，详情变化时执行异步回调。生效时间还取决于网络和工具核对。SDK 内部会记录查询异常，部分失败不会传给业务回调。应用不再增加健康配置或全量服务的定时扫描。[订阅缓存实现](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/ai/model/cache/mcp_server_info_cache.py)
+- **回滚与重新订阅。** 此版取消订阅时停止更新任务，重新订阅同一键命中缓存时可能跳过任务创建。采用每进程一个配置客户端、每个有效服务版本一个独立 AI 客户端。版本移除后关闭对应客户端，再次绑定时新建实例。只改授权时复用原订阅。代价是每个活跃服务版本各占一条 AI 连接和更新任务。实现时检查客户端关闭、日志处理器及任务数能否回落。[订阅与取消实现](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/ai/remote/ai_grpc_client_proxy.py)
+- **重连通知。** 3.2.0 的高层配置与 AI 接口缺少统一重连回调。将版本相关访问集中在适配器内，配置端通过 `grpc_client_proxy.fetch_rpc_client(0)`、AI 端通过 `grpc_client_proxy.rpc_client` 获取现有 RPC 客户端，追加 SDK `register_connection_listener` 监听器，保留内置监听器。只使用本应用指定的单条配置监听。首次连接用主动读取补齐，关闭时先使回调失效。该接缝依赖 SDK 内部结构，升级须验证。[SDK 连接事件](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/transport/rpc_client.py)
 
 ## 数据结构
 
-### 专用服务与共享服务的授权
+### 真实联调填写单
 
-Nacos 3.3.1 的 MCP Client API 按命名空间、服务名、版本查询，入口要求 AI 资源读权限。内置可见性插件按整个 MCP Server 设置 `PRIVATE` 或 `PUBLIC`，覆盖其所有版本。私有资源可通过显式授权共享给指定身份或角色；运行身份还须满足接口读权限。启用内置策略时，新建 MCP 通常默认为公开，部署方应核对实际 scope、Client API 鉴权和可见性插件状态。默认插件将显式可见性授权映射到 `@@visibility/{namespaceId}/{resourceType}/{resourceName}`。业务应用持有只读运行身份，发布者或管理员设置资源 scope 并管理授权。[3.3.1 查询实现](https://github.com/alibaba/nacos/blob/3.3.1/ai/src/main/java/com/alibaba/nacos/ai/controller/McpClientController.java) · [3.3.1 scope 管理](https://github.com/alibaba/nacos/blob/3.3.1/ai/src/main/java/com/alibaba/nacos/ai/controller/McpAdminController.java) · [官方可见性规则](https://nacos.io/en/docs/latest/plugin/visibility-plugin/)
+本机从根目录 `.env` 读取，Compose 使用 `env_file` 注入。地址、身份与配置位置属于进程启动参数。运行期变更发布到该位置的配置内容。实施时同步 [环境变量模板](../../.env.example)、[绑定示例](../../examples/nacos/agent-mcp.example.json) 和 [README](../../README.md#为业务-agent-准备-nacos-mcp-配置)。
 
-| 使用场景 | 管理方式 |
+| 字段 | 规则与迁移 |
 |---|---|
-| 一个 Agent 专用的 MCP | 将服务设为私有，向该 Agent 在此环境的运行身份授予发现权限。在该 Agent 的 Nacos 配置中只写服务名和精确版本即可显式批准整版工具。 |
-| 多个 Agent 共用一个 MCP | 提供方登记一份服务。把需要发现它的 Agent 加入对应读角色，各应用的环境绑定分别批准整版或点名的工具。服务的所有权、端点和工具 Schema 仍由提供方维护。 |
-| 共享服务中有敏感操作 | Nacos 的可见性授权对象是整个 MCP Server。模板按绑定限制模型可见、可分派的工具；真实 `tools/call` 直达 MCP Server，由服务端或已有网关根据调用身份检查工具、操作及数据权限。要使直接访问端点的调用方也受限，必须在该处执行鉴权。 |
+| `NACOS_BASE_URL` | 填可达的 Nacos 客户端根地址，如 `http://nacos.example.test:8858/nacos`。拆出 `host:port` 和 `context_path` 传给 SDK，保留根路径及自定义上下文语义。按协议配置 TLS 并校验证书。SDK 无法表达的 HTTPS、代理或端口映射须明确报错，禁止降级为明文。 |
+| `NACOS_NAMESPACE_ID` | 配置与 AI 客户端使用相同命名空间 ID，现场为 `public`。 |
+| `NACOS_CONFIG_GROUP`、`NACOS_MCP_POLICY_DATA_ID` | 现场为 `DEFAULT_GROUP`、`agent-service-template`。空白组名取 `DEFAULT_GROUP`。空白 Data ID 跳过两个 SDK 客户端，只装配本地工具。 |
+| `NACOS_AUTH_MODE=password` | 两类客户端都用 `NACOS_USERNAME`、`NACOS_PASSWORD`。现场用 `agent` 读配置和服务。SDK 自行取令牌并续期。 |
+| `NACOS_AUTH_MODE=none` | 仅在部署明确选择且服务端允许匿名读取时使用。鉴权失败时停用受影响的远程能力。 |
+| `NACOS_AUTH_MODE=access_token` | 3.2.0 的 `ClientConfig` 缺少直接注入现成 Nacos token 的公开配置。识别原 `NACOS_ACCESS_TOKEN` 模式并报告迁移提示，由部署方改用获准的账号凭据。禁止把 token 当成 AK/SK 或自动改用匿名身份。 |
+| `MCP_SERVICE_AUTH_VALUE` 等 `MCP_*` | 仅在绑定同时声明 `headersFromEnv` 和 `credentialOrigin` 时读取。只对协议、主机、端口完全匹配的端点发送；阻止跨来源转发，禁止引用模型和 Nacos 密钥。 |
 
-每个 Agent 的配置决定要装什么。Nacos 可见性和 Client API 权限决定能读哪些服务。启动时只查询该配置中的名称和精确版本。标签、搜索命中、同一命名空间以及读取公开服务成功都不会自动给应用增加工具。[MCP Registry](https://nacos.io/en/docs/latest/manual/user/ai/mcp-registry/)
+从 Agent 所在网络分别验证登录地址与客户端 gRPC 端口。现场主端口为 8858，默认偏移 +1000 对应 9858。本机曾验证 9858 TCP 可达，且 SDK 3.2.0 使用的 `/v1/auth/users/login` 能用现场业务账号取得令牌。容器连通性、SDK 双客户端的 gRPC 鉴权及订阅仍需实测。SDK 日志在创建客户端前设置为 WARNING 或更高，过滤异常中的令牌、请求头、原始配置与敏感 URL。3.2.0 登录代码会在 INFO 输出令牌，隔离并检查 SDK 自有文件日志。[登录实现](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/transport/auth_client.py)
 
 ### 环境绑定与运行状态
 
-| 数据 | 字段与规则 |
+配置形状遵循[规格的工具授权与调用](spec.md#工具授权与调用)。以服务名为键，将字符串版本简写规范化为精确版本和 `tools="*"`。对象形式复用 `_binding`，校验字段、版本、名称数组和可选的 `description`。省略 `modelTools` 时继承业务范围，显式空数组仅允许业务侧使用，超出显式 `tools` 的名单使该服务失效。`tools=[]` 授权零项。所有状态由各进程独立持有。
+
+| 数据 | 归属与约束 |
 |---|---|
-| 环境绑定 | 每个 Agent、每个环境使用一项 Nacos 普通配置。配置与服务均位于该环境的命名空间；部署通过 `NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID` 指定配置组与 Data ID。内容是以服务名为键的 JSON 对象。字符串值表示批准整个精确版本；对象值须显式给出 `version` 和 `tools`（名称数组或 `"*"`）。对象可带业务用途说明 `description`。空对象表示未接入远程服务；空工具数组批准零项。拒绝浮动版本，注册中心返回的版本须与配置匹配。 |
-| 凭据 | Nacos 读权限和 MCP 业务调用凭据分别配置。MCP 服务可在绑定中指定 `headersFromEnv`（请求头名到环境变量名）和 `credentialOrigin`（允许接收凭据的协议、主机、端口）。配置仅允许发布方写入，运行账号只读本应用的 Data ID。仅可引用为 MCP 端点专设的凭据变量，禁止引用模型或 Nacos 凭据；端点来源不匹配或凭据缺失时禁用该绑定。 |
-| 进程状态 | 每项依赖保留服务名、获准版本、登记定义、上次成功解析的端点、本轮可用工具和不可用原因。整项服务不可达时退出请求刷新队列，进入后台恢复。部分工具缺失或定义不符时，其他工具照常参与请求刷新。状态只在进程内保存。 |
+| `Binding`、`ServiceKey` | 绑定保存精确版本、两层授权、业务描述和凭据引用。订阅键为 `(namespace_id, service, version)`，版本相同且授权改变时复用连接并重新筛选。 |
+| `Watch` | 适配器持有客户端、回调和唯一订阅标识。重新绑定同一版本也分配新标识，区分一次升级前后的同名回调。 |
+| `Catalog` | 保存当前有效绑定、配置读取序号、每个服务的订阅标识、刷新代次、待执行任务、可用目标及故障分类。沿用 `pending`、`epoch` 的合并和失效语义。 |
+| `Endpoint`、`Target` | 按 SDK 返回的 `McpServerDetailInfo` 提取端点、传输方式、启用的工具 Schema。目标关联服务版本、当前端点、工具定义及验证器。凭据禁止进入可打印表示。 |
+| `RunTools` | 固定本轮已展示的模型工具名和业务可选目标，保存调用来源和运行 ID。快照只限定上限，每次调用再查当前授权。 |
 
-### 业务流程与模型分别可以调用什么
-
-| 每项服务的绑定 | 业务入口 | 模型入口 |
-|---|---|---|
-| 精确版本字符串简写 | 该版本已登记、端点核对通过的全部工具 | 同业务入口 |
-| 对象绑定，省略 `modelTools` | `tools` 批准且核对通过的工具 | 同业务入口 |
-| `modelTools: []` | 同上 | 此服务无工具向模型开放 |
-| `modelTools: ["list_alarms"]` | 同上 | 仅在 `list_alarms` 已获准且核对通过时提供它 |
-
-`tools: []` 使两个入口都没有可调用项。配置中的名称均为对应服务的工具原名。`modelTools` 显式填写时须为名称数组；若它包含显式 `tools` 数组以外的名称，或值为 `null` 等错误类型，记录该绑定的配置错误并隔离此服务，其他服务照常。使用 `tools: "*"` 时，运行中按当前固定版本的登记定义、端点实际契约与模型名单取交集，单个工具暂时缺失按原有恢复规则处理。
-
-业务流程可执行 `await tools.call("equipment", "query_device_status", {"device_id": device_id})`，直接取得该工具的 MCP 结果。成功时保留返回内容和可用的结构化数据；拒绝、参数无效、端点故障或 MCP 错误结果均向调用方明确报告失败。巡检流程据此决定终止或继续生成部分报告。模型入口只按本轮 Toolkit 的映射分派，模型请求未知名称时也不能转交给业务入口。两条入口在发送 MCP 请求前都校验授权和具体入参，记录运行标识、调用来源、服务、版本、工具及结果状态。业务代码无需知道端点、凭据或版本号。
-
-### 真实联调填写单
-
-**直接编辑仓库根目录的 `.env`。** 本机后端通过 `load_dotenv` 读取它，Compose 已用 `env_file: .env` 注入容器。[.env.example](../../.env.example) 列出部署字段，配置组预填 `DEFAULT_GROUP`。模型沿用原有的 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`。Compose 修改环境变量后需重新创建应用容器。以下地址和值仅示范格式。
-
-| 字段 | 何时填写 | 填什么 |
-|---|---|---|
-| `NACOS_BASE_URL` | 联调必填 | 从 Agent 主机或容器能访问的 **Client API 根地址**，带协议、端口、实际上下文路径，例如 `https://nacos.example.test/nacos`。填到上下文根即可。 |
-| `NACOS_NAMESPACE_ID` | 联调必填 | MCP 注册所在的命名空间 **ID**，自定义命名空间通常是一串标识；确在公共命名空间时填 `public`。 |
-| `NACOS_AUTH_MODE` | 联调必填 | 填 `none`、`password` 或 `access_token`。空值表示尚未配置。 |
-| `NACOS_USERNAME`、`NACOS_PASSWORD` | `password` | 对该命名空间和 MCP 资源有读取权限的账号、密码。 |
-| `NACOS_ACCESS_TOKEN` | `access_token` | Nacos 签发的有效 token 原值。使用此模式时，凭据到期后须由部署方更新。 |
-| `NACOS_CONFIG_GROUP` | 默认 `DEFAULT_GROUP` | 填配置列表中该 Data ID 所在的 Group。本机联调显式填写 `DEFAULT_GROUP`。 |
-| `NACOS_MCP_POLICY_DATA_ID` | 接入 MCP 时必填 | 填 Nacos 配置中心里本应用的 Data ID，例如 `equipment-agent.mcp.json`。本机联调使用 `agent-service-template`。账号须能读取这一项配置及所需 MCP 服务。 |
-| `MCP_SERVICE_AUTH_VALUE` | 绑定显式引用且 MCP 端点需要凭据时 | Agent 连接和调用这个 MCP 端点时使用的 HTTP 请求头值。若服务要求 Bearer 鉴权，填完整的 `Bearer <令牌>`；若要求 API Key，填对应值并按服务约定指定头名。此变量只发往绑定允许的 MCP 来源。无需端点鉴权时留空。 |
-
-**Nacos 配置示例。** 在 `NACOS_NAMESPACE_ID` 和 `NACOS_CONFIG_GROUP` 指定的位置发布该 Data ID。示例中巡检流程可显式查询设备状态，聊天模型只能自主查询设备报警。工单服务沿用省略 `modelTools` 的写法，两个入口均可查询工单。联调直接从实际登记的工具中核对哪些已获准、哪些未获准。配置发布权限留给部署方。
-
-```json
-{
-  "equipment": {
-    "version": "1.2.0",
-    "tools": ["query_device_status", "list_alarms"],
-    "modelTools": ["list_alarms"]
-  },
-  "work-orders": {
-    "version": "2.4.1",
-    "tools": ["query_order"]
-  }
-}
-```
-
-需要端点凭据时，在对应对象增加 `"credentialOrigin": "https://mcp.example.test"` 和 `"headersFromEnv": {"Authorization": "MCP_SERVICE_AUTH_VALUE"}`。若批准整个带鉴权的服务，则在同一对象中写 `"tools": "*"`。不同服务可引用各自专设的凭据变量。配置中只保存引用；端点实际的地址、路径和工具定义仍由 MCP 注册记录提供。
-
-真实联调直接启动填写的 Data ID 对应的 Agent。按这份配置选用已获准的只读工具验证业务入口，再按模型范围经现有运行入口提问。模型名单为空时验证该服务对模型不可见。业务对象等必填参数取自本次可用的测试样例，随请求传入。
+配置客户端每次启动使用独立的空缓存目录，设置 `disable_use_config_cache=True`，结束时在客户端关闭后回收。SDK 会优先读取 failover 文件，单独关闭普通快照回退仍有风险。运行中只从本进程最近一次可信结果回退，禁止复用其他进程、上次启动或已撤销的授权。[配置读取实现](https://github.com/nacos-group/nacos-sdk-python/blob/3.2.0/v2/nacos/config/nacos_config_service.py)
 
 ## 关键流程
 
-1. **启动发现。** 已设置 Data ID 时，先请求 `GET {NACOS_BASE_URL}/v3/client/cs/config`，按 `namespaceId + groupName + dataId`（`groupName` 取自 `NACOS_CONFIG_GROUP`，未设置或为空时使用 `DEFAULT_GROUP`） 读取并解析配置内容；未设置 Data ID 的应用跳过此步。配置未发布、无权读取或内容整体无效时禁用远程能力，本地能力继续工作。注册中心查询还须以当前 Agent 身份通过服务级访问检查。逐项读取配置中选定的服务，显式携带 `namespaceId`、`mcpName` 和 `version` 请求 `GET {NACOS_BASE_URL}/v3/client/ai/mcp`。检查 HTTP 状态、业务 `code`、返回的服务名、命名空间及版本；离线或禁用的定义不参与装配。读取 `toolSpec.tools` 和对应用暴露的远程端点，用登记的协议、地址、端口、路径建立连接。优先使用暴露的 frontend endpoint；直连发布使用其明确登记且可调用的 backend endpoint。只消费远程 HTTP MCP，端点缺失或传输与客户端不兼容时记录具体原因。命名空间、分组、端口、MCP URL 不从服务名猜测。[Nacos Client API](https://nacos.io/en/docs/latest/manual/user/open-api/) · [3.3.1 端点数据模型](https://github.com/alibaba/nacos/blob/3.3.1/api/src/main/java/com/alibaba/nacos/api/ai/model/mcp/McpEndpointInfo.java)
-2. **凭据处理。** 账号模式向同一根地址下的 `/v3/auth/user/login` 提交表单，按返回的 `tokenTtl` 复用并更新 token；查询请求使用 `accessToken` 头。Nacos 凭据只发送到 Nacos。MCP 使用自身绑定的请求头，验证 TLS，禁止向跨源重定向转发凭据。启动和请求日志保留原因分类、服务、版本及运行标识，过滤密钥和带凭据的 URL。[Nacos OpenAPI 鉴权](https://nacos.io/en/docs/latest/manual/user/auth/)
-3. **契约核对。** 分别按名称取该 Agent 在配置中批准的工具范围、Nacos 登记且启用的工具、端点实际列出的工具的交集。核对输入 Schema，忽略对象键顺序；对 `required`、`enum` 等无序集合按内容比对。约束不同或无法确认兼容时隔离该工具。远程与本地、不同远程服务的模型工具名称如有冲突，在模型 Toolkit 中保留本地工具，排除有歧义的远程项并记录两方来源。业务入口按服务名和工具原名定位，不同服务的同名工具仍可准确分派，避免 SDK 静默覆盖。
-4. **一次请求。** 为健康服务并行列举当前端点工具，核对已绑定的版本定义并构造本轮工具集。并发请求可合并同一服务正在进行的发现；发布完整结果后再供调用方读取，迟到的旧结果不能覆盖新状态。保留已核对的远程工具对象或绑定到同一端点和定义的调用包装。未知名称、未授权名称和已判定失效的调用在分派处终止。不会因新请求或同名工具把在途调用改派到另一版本。沿用当前运行的总超时，再给每项发现设较短超时，避免单个远端耗尽整轮预算。
-5. **故障回答。** 首次发现失败时，以绑定中的业务说明或服务名说明受影响的能力。整份配置不可读时，仅说明远程工具配置暂不可用。已有登记定义时可补充获准工具的业务用途。仅把脱敏的能力说明交给模型。远程调用失败时向 Agent 返回带工具名和业务限制的失败结果，让模型能继续使用其他工具。调整现有“工具失败即抛出本地工具错误”的分支，区分远程失败与原有本地错误。普通响应和流式响应都要能完成部分回答。例：工单号已查到、设备状态查询失败时，保留工单号并明确设备当前状态无法核实。
-6. **后台恢复与升版。** 对暂时不可达的依赖，每个进程维护一个低频恢复循环（建议初值 30 秒），对同一服务合并重试。启动时若因连接故障未取得配置，恢复时先读本应用 Data ID。已有绑定的依赖重新查询原获准精确版本、重新列举并核对，成功后原子替换可用状态。从服务端返回的授权拒绝、业务错误不重放业务调用。缺少部署绑定等静态配置错误等待更正配置并重新启动。关闭应用时等待后台任务和在用资源释放。绑定配置是应用自定义的装配策略，由配置中心分发。首版按已确认的启动生效语义：配置修改后重新部署或重启；不在运行中切换版本。即时拒绝已经拿到端点的调用由 MCP 服务端或网关执行。
+### 1. 启动、同步与退出
+
+1. `lifespan` 进入 `open_catalog`，先建立本地工具能力。配置了 Data ID 时通过 `NacosConfigService.create_config_service` 建立客户端，注册配置监听，再主动读取一次。监听注册与首次读取之间发生发布时，将读取标为待更新并再次核对。
+2. 同一个配置位置只允许一次读取在途。回调递增读取序号、标记待处理后返回。读取完成时若发现新通知到达，丢弃过时结果并处理最新一次。读取与校验结束后，在事件循环内一次性替换授权并失效旧目标，随后异步连接、退订和列举，网络等待期间其他服务可继续使用。
+3. 通过 `NacosAIService.create_ai_service` 为新增的精确版本建立客户端。先订阅再主动查询。SDK 可能在订阅返回前调用回调，预先登记句柄标识并合并同键事件。首次注册中断时释放部分创建的资源。注册失败且仍获准的服务进入故障恢复队列。
+4. 初次发现给配置初始化和读取共 5 秒，服务发现并行且每个服务共 5 秒，包含创建、订阅、查询及列举。达到预算后先提供已就绪能力，未完成项后台恢复。配置监听注册失败时记录降级并重建监听，恢复后重新读取。单次工具执行 20 秒，整轮请求含刷新共 90 秒。
+5. 退出时先标记目录关闭，停止接收回调，取消并等待刷新、恢复及未完成的创建任务。移除配置监听，逐个取消服务订阅并关闭客户端。单项清理失败继续处理其他资源。SDK 实例、缓存目录和日志处理器跟随其所有者释放。
+
+### 2. 在页面发布绑定
+
+`Catalog` 对完整配置求差异，先提交权限收窄和旧目标失效，再异步核对新增能力。每个服务同一时间合并相同代次的请求刷新与事件刷新。任一任务提交结果前比较当前订阅标识和代次，丢弃过时的成功或失败。回调只设置待处理标记，避免在 SDK 回调内等待自身退订。
+
+| 页面操作 | 目录与订阅的变化 |
+|---|---|
+| 新增或恢复绑定 | 只订阅新选定的版本。核对成功后同时更新业务目标和模型可见范围。 |
+| 只调整 `tools` 或 `modelTools` | 立即按新范围缩减可用目标。已核对且仍获准的目标继续可用。新增授权完成登记、实时契约核对后开放。未变的服务复用原状态。 |
+| `1.0.0 → 1.0.1` | 先使旧版本失效，退订旧版本，独立订阅和验证新版。新版不可用时只隔离该服务。回滚按同一流程重新绑定。仅注册中心 `latest` 变化时继续使用原精确版本。 |
+| 移除、清空或删除 | 移除对应业务与模型目标，取消相关订阅。`{}` 或成功查询确认内容为空时清空远程目录，继续监听原 Data ID，支持重新发布。 |
+| 无效配置 | 收到不可解析的整份内容时关闭远程分派并保留配置监听。可解析的对象中只隔离非法条目。日志区分空配置、解析失败和访问被拒。 |
+
+### 3. 同一版本的登记变化与端点变化
+
+SDK 服务回调 `(mcp_id, namespace_id, mcp_name, detail)` 触发受影响版本的核对。校验订阅身份，重新按精确版本查询登记。任何已确认撤销的端点或工具立即失效。相同登记重复通知时复用等价目标，避免打断正在准备的调用。
+
+1. 校验 `namespaceId`、`name`、`versionDetail.version` 和可选的 `version`。身份矛盾、服务禁用、版本下线时隔离该项。优先使用已暴露的 `frontendEndpoints` 及其传输协议，只有无前端端点时才选择 `backendEndpoints`。候选按剩余发现预算分摊超时，逐个检查协议、路径和凭据来源。
+2. 从 `toolSpec.tools` 和 `toolsMeta` 排除禁用、重名、缺少合法 Schema 的工具。调用 `MCPTransport.list_tools` 取得实际列表，复用 `contracts_match` 和 `checked_validator`。按配置批准、登记启用和端点可用三者的交集生成目标。单项不匹配保留其他有效工具。
+3. `for_run` 刷新已连接 MCP 端点的实际列表，捕获仅在端点发生的消失和恢复。对临时不可达的服务，由后台按原绑定重试。现有 30 秒间隔仅用于故障恢复。SDK 内部订阅查询可能吞掉下线或拒绝异常，因此在**实际调用选中的服务**时增加一次有界的 SDK 精确版本复核，同键并发合并。发现登记变化时先失效相关目标，再重新核对。明确拒绝或版本不存在时拦截该调用。健康空闲时应用没有定时全量查询任务。
+
+### 4. 业务调用、模型调用与撤权
+
+`RunTools` 用服务名和工具原名定位业务目标。模型只获得 `modelTools` 允许的唯一名称，重名时保留本地工具，排除有歧义的远程项。业务入口按服务名区分同名工具。模型构造未提供的工具名时按现有 `RunToolkit` 拒绝并审计。
+
+两条路径共用 `RunTools._call`。先检查本轮目标、当前来源权限和参数，再执行选中版本的复核。`MCPTransport.call(endpoint, name, arguments, *, before_send)` 在会话建立、分页列举和契约核对后，同步调用 `before_send()`，紧接着发起一次 `client.session.call_tool`。在确认分派与调用 SDK 之间没有其他异步准备步骤。
+
+- 最终检查重新读取目录，比较本轮与当前的服务、版本、订阅标识、端点、凭据来源和契约，校验当前工具授权。模型还要检查当前模型名单与名称唯一性。只比较端点对象会漏掉同一 URL 换版及仅收窄模型权限的情况。
+- 已撤权、变更目标或参数不合法时，在本地返回 `ToolCallError`，模型路径转换为失败的工具结果。调用前拒绝不会把健康服务标记为离线。旧请求不得自动改投新版本或新地址。已交给 MCP 会话发送的调用允许完成，结果和日志按实际发出的版本归属。
+- 连接与执行故障按服务隔离，旧任务失败须验证代次再更新目录。保留工具自身返回的业务失败与传输失败的区别。恢复时只重新发现和列举，业务调用最多发送一次。普通及流式回答通过 `tools.unavailable` 和失败结果说明无法核实的事项，保留已取得的结果。
+
+### 5. 断连回退与重连
+
+| 观察到的情况 | 可用范围与恢复动作 |
+|---|---|
+| 冷启动无法取得可信配置 | 提供本地工具。连接暂时失败时后台恢复 SDK 客户端和监听，取得有效配置后装配。 |
+| 已运行，配置连接暂时中断 | 沿用本进程上次有效授权，仍检查 MCP 端点。记录进入回退的时间。重连后立即读取该 Data ID，再按最新绑定复核服务列表。 |
+| 单个 AI 连接中断 | 只允许该版本上次核对通过、仍在当前绑定范围内且实际端点可用的工具。重连后复核该版本。配置侧在此期间的撤权优先。 |
+| 两类连接同时恢复 | 先核对配置，再核对仍获准的版本。以当前句柄去重，缺失的监听或订阅重新建立。新旧回调交错时只有当前代次可提交。 |
+| 明确的鉴权拒绝、删除、下线、契约失效 | 立即停用对应范围，清除可回退目标。仅受影响服务进入隔离。重新获得可信配置与登记后才能恢复；权限恢复后可通过配置重新发布或重新建立连接触发核对。 |
+
+每次更新记录实例标识、命名空间、分组、Data ID、进程内变更序号、来源、版本、受影响工具、失败分类及恢复状态。调用记录复用 `run_id`、来源、服务名、实际版本、工具名和结果分类。未发送的拒绝记录请求选择的版本。运维可按实例和序号串联一次变更前后的调用，日志过滤原始参数、密钥和工具响应正文。
 
 ## 测试设计
 
-沿用 `backend/tests/test_runs.py` 的 FastAPI `TestClient` 和模型 HTTP 测试替身。观测实际发出的工具 Schema、MCP 请求、日志、JSON 与 SSE 回答；只有“是否在首次提问前发现”需要在 lifespan 已启动且尚未发请求时检查外部查询。各场景对应[规格验收清单](spec.md#验收清单)。
+沿用 [规格验收清单](spec.md#验收清单) 的顺序。`backend/tests/test_nacos.py` 和 `test_mcp_acceptance.py` 中模拟 Nacos HTTP 报文的部分改为可控 SDK 适配器。端到端离线测试保留真实目录、MCP 分派、AgentScope 循环、FastAPI 生命周期及模型请求捕获。用事件屏障暂停查询、连接和调用，按指定次序释放，避免依赖固定等待时间。
 
-| 规格验收项 | 测试与判据 |
+| 验收项 | 测试接缝与观察结果 |
 |---|---|
-| 首次发现与本地工具；授权与调用 | 启动时记录 Nacos 查询的服务名、命名空间、固定版本；旧应用不访问注册中心且能查时钟。覆盖专用服务简写、共享服务按工具授权、两个运行身份读取同一服务但获准工具不同、无绑定、配置读取被拒、服务发现被拒和版本不符。令模型尝试调用 B，断言端点未收到该调用。 |
-| 业务显式调用与模型自主调用；配置兼容 | 使用同一运行上下文。以两项设备工具的配置示例为基准，先在无模型调用时执行状态查询，再让测试模型尝试查询状态和报警。检查收到的 Schema、实际 MCP 调用及来源记录，验证只有业务调用能查询状态。覆盖省略、空数组、整版简写、非法子集、两入口参数错误，以及业务查询失败时报告流程获得明确的失败结果。 |
-| 已登记工具恢复；端点与登记不符 | 可控 MCP 依次返回 A/B、A/B/C；分别以登记含 C 和不含 C 运行。下一次成功刷新能恢复登记的 C，端点多出的 C 或契约漂移的 B 被排除，A 正常。并发提问核对各自的调用目标。 |
-| 固定版本升级 | 同时提供两个按版本可区分的端点，在原进程发布新版后继续命中旧端点。保持应用镜像和 Data ID 相同，只编辑对应 Nacos 配置中的版本并增加另一个服务，重启后验证新版本和新增服务可用。另一 Agent 的配置独立生效。 |
-| 接入失败与部分回答；执行中故障 | 覆盖启动不可达、列表超时、远程 MCP 业务失败和连接中断。检查传给模型的失败信息和成功工具结果，分别经 JSON/SSE 检查部分回答与无关提问。脚本模型验证错误信息传递；真实提问另核对模型确实按业务事实回答。 |
-| 后台恢复 | 用可控重试间隔恢复同版端点，验证没有用户请求时也能开始恢复。随后请求调用成功，故障期间请求不等待重连，退出 lifespan 后停止恢复。 |
-| 真实 Nacos/MCP 联调（必验） | 使用已配置的真实服务。核对版本、登记工具、端点实际工具和 Agent 可见工具。用业务调用入口执行已批准的查询，再经 `POST /api/runs` 核对模型只可调用实际向其开放的工具；按实际绑定分别记录可验证的场景，核对实际调用、返回数据与最终回答，记录脱敏结果及运行 ID。对只批准部分工具的服务，从登记定义中找出未授权项，核实模型看不到它。如果当前绑定只包含整服务授权，仍可验证真实调用；真实环境的工具隔离场景保持待验。 |
+| 1 官方 SDK | `test_nacos.py` 覆盖 SDK 参数、认证模式、缓存隔离、登录失败、回调参数顺序、直接查询与退订。检查依赖锁和运行路径，模拟 SDK 不可用时验证无手写 Nacos HTTP 兜底。 |
+| 2 启动与关闭 | `open_catalog` 在无 Data ID、启动窗口内发布、超时及部分创建失败下反复进入和退出，核对本地时钟、首轮目录、有效句柄数、任务及日志处理器。 |
+| 3 配置热更新 | 同一 `TestClient` 中新增、移除、清空、删除、重建，另开不同 Data ID 的目录核对隔离。统计空闲时应用主动发起的调用，单独记录 SDK 自身流量。 |
+| 4 版本隔离和回滚 | 将 `test_data_id_limits_dispatch_and_upgrades_only_after_restart` 改为在同一生命周期发布、升版、回滚，再触发原版本新通知。覆盖同 URL、旧回调迟到及新版不可用。 |
+| 5 服务订阅 | 保持绑定内容一致，改变登记端点或启用状态，核对回调、重新列举和实际调用目标。模拟 SDK 查询失败未投递回调，通过分派复核拦截下线版本。 |
+| 6 两种调用路径 | `test_catalog.py` 与 `test_mcp_transport.py` 覆盖授权矩阵、名称冲突、非法参数、凭据来源、两种传输和契约变化。比较模型收到的定义、业务结果和实际请求次数。 |
+| 7 撤权与并发 | 在模型选取后、会话列举期间和已发送后分别撤权。验证仅撤模型权限仍允许业务调用，移除工具拦截两条路径。模拟重复发布、乱序完成、旧任务失败和快速回滚。 |
+| 8 断连回退 | 注入旧快照、冷启动失败、运行中断连、断连期间撤权、恢复顺序颠倒和明确拒绝。核对重连收敛，已失效的目标无法复活。 |
+| 9 局部故障 | `test_runs.py` 和集成用例核对 5/20/90 秒预算、JSON 与 SSE 部分回答、其他服务可用、恢复后下一问成功、旧调用未被重放及日志脱敏。 |
 
-默认后端回归继续在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests`。真实联调单独显式运行，使用现有可复用环境。尚未取得真实结果时，规格的联调项保持未勾选。
+在 `backend/` 执行 `uv lock --check`、`uv run --locked python -m unittest discover -s tests`。按 [README](../../README.md) 的部署入口验证 Python 3.13 镜像内的 SDK 导入、登录、gRPC 连接、重启清理及只读身份。离线回归使用测试替身，真实验收单独记录。
+
+### 10. 真实配置监听与调用
+
+1. 从现有环境读取 `public / DEFAULT_GROUP / agent-service-template`。记录实例、进程启动时间、绑定版本和工具范围。先核实业务账号对配置和 MCP 服务都有读取权限。记录原始配置供页面恢复，验收记录仅保留脱敏字段。
+2. 以已批准的 `search_docs_by_lang_chain` 为例，在业务入口和 `POST /api/runs` 分别执行文档搜索。业务方在页面把 `modelTools` 改为 `[]` 并发布，等待该实例记录配置回调与应用完成。下一问核对模型工具清单，业务入口仍可搜索。再恢复原配置，验证模型实际调用及回答。未授权工具在本地拒绝。
+3. 保存两次发布的时间、同一进程标识、回调及目录变化、实际工具范围、运行 ID 和脱敏结果。业务身份全程只读。测试结束在页面核对原有绑定已恢复。
+
+### 11. 真实注册订阅与升版
+
+1. 在可受控变更的获准服务上保持 Data ID 内容与版本不变，通过页面改变可恢复的登记端点或实例状态。记录 SDK 服务回调、登记查询、工具核对及随后的真实调用，再恢复原状态。分别记录 SDK 实际通知延迟和目录就绪时间。
+2. 在核实两个版本均在线后，用 `langchain-docs` 验证 `1.0.0 → 1.0.1 → 1.0.0`。每次只在配置中心改业务 Agent 的绑定，核对订阅键、回调、实际 SDK 详情版本及调用日志。两个版本曾指向同一 URL，验收须有版本证据。回滚后再次验证获准版本的变更可达。
+3. 以上场景分别记录结果。缺少可控实例变更或相应页面权限时，对应项保持待验并说明缺口。只有发布、真实回调、同进程更新和调用证据齐全后，才勾选对应的规格验收项。
 
 ## 待确认问题
 
-- **现场资料待填。** 填写运行所需的 Nacos 地址、命名空间、鉴权和 Data ID；端点需要凭据时再填写对应的本地凭据。联调直接使用该配置选定的服务和工具。
-- **现场差异按需记录。** 若实际环境偏离 3.3.1 基线，或使用企业 OIDC、网关签名、私有 CA、双向 TLS、自定义 SSE 路径，请提供实际版本、鉴权方式及接入说明。私钥、密码和令牌通过本地配置提供。实现时据此核对适配，保持证书验证启用。
+| 项目 | 当前判断及影响 |
+|---|---|
+| 现场同版本变更 | 需在实施联调时确认哪一个已获准的 MCP 服务允许临时调整端点并恢复。仅通过 Data ID 切换两个版本可验证升版，仍需同版本事件验证订阅。 |
+| SDK 兼容性 | 需实测锁定依赖与部署网络、双客户端重连、删除通知、版本下线错误分类及回滚后持续订阅。若现场使用静态 token 或 HTTPS 代理，迁移前须核对 SDK 对应能力和可用的连接方式。 |
+
+评审人、评审日期、工作量待填。评审结论待填。
 
 ## 修订记录
 
@@ -124,3 +174,4 @@ Nacos 3.3.1 的 MCP Client API 按命名空间、服务名、版本查询，入�
 | 2026-12-08 | 将每个 Agent 的服务名、版本和工具范围统一到该环境的一份 Nacos 配置 | 使新增服务和升级版本都只改一处 |
 | 2026-12-08 | 加入业务显式调用入口和可选的 `modelTools`，补充配置示例及双入口验收 | 支持业务流程的必需步骤，并可单独收窄模型自主调用的范围 |
 | 2026-12-08 | 工具发现限时 5 秒，单次远程执行限时 20 秒，整轮请求限时 90 秒 | 真实搜索曾触及发现预算，为查询留出执行时间并保留故障回答时间 |
+| 2026-12-09 | 按官方 SDK 规格重写设计，补充配置监听、精确版本订阅、撤权、断连回退和同进程联调 | 支持业务方通过 Nacos 页面独立发布绑定、升版和回滚 |

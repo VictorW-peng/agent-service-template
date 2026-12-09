@@ -2,11 +2,13 @@
 
 Status: done
 
+> 本工单的完成状态仅适用于首版 HTTP 实现。[官方 SDK 接入规格](../spec.md)单独验收。
+
 Blocked by: 无
 
-负责人：集成验收。依据[规格](../spec.md)与[设计](../design.md)。
+负责人：集成验收。依据[首版设计](../design.md)。
 
-- [x] 已将前十项离线验收逐项记录到[规格验收清单](../spec.md#验收清单)。
+- [x] 首版十项离线验收已完成，命令和结果见下方验证记录。
 - [x] 已记录实际命令、环境、运行 ID、脱敏结果及未验项。
 - [x] 真实发现和调用。运行身份 `agent` 读取 `public / DEFAULT_GROUP / agent-service-template`，解析 `langchain-docs@1.0.0`。登记与端点均列出 3 个工具，传输为 Streamable HTTP。
 - [x] 早期双工具绑定的授权隔离。业务可调用 `search_docs_by_lang_chain` 和 `submit_feedback`，模型可见的远程工具只有搜索。业务请求未授权的 `query_docs_filesystem_docs_by_lang_chain` 收到本地 `ToolCallError`。

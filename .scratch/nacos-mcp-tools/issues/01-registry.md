@@ -2,9 +2,11 @@
 
 Status: done
 
+> 本工单的完成状态仅适用于首版 HTTP 实现。[官方 SDK 接入规格](../spec.md)单独验收。
+
 Blocked by: 无
 
-负责人：后端注册发现。依据[规格](../spec.md)与[设计](../design.md)。
+负责人：后端注册发现。依据[首版设计](../design.md)。
 
 settings.py、tools/nacos.py 以及 pyproject、uv.lock。NacosRegistry() 为异步上下文，configured 属性指示有 Data ID，await read_bindings() 返回 dict[str, Binding]（单项错误记录且隔离），await resolve(binding) 返回同一固定版本的 Endpoint 候选列表。Binding 具备 name, version, tools, model_tools（None 代表全部，否则 frozenset）, description。Endpoint 具备 url, transport（streamable_http/sse）, headers, schemas（原名到输入 JSON Schema）。
 
