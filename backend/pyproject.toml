@@ -3,6 +3,7 @@ name = "agent-service-template-backend"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "aiohttp",
     "agentscope==2.0.12",
     "fastapi",
     "httpx",

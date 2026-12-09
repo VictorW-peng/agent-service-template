@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from aiohttp import ServerDisconnectedError
+from mcp.types import Tool
 from v2.nacos import NacosException
 from v2.nacos.ai.model.ai_response import QueryMcpServerResponse
 from v2.nacos.config.model.config_response import ConfigChangeBatchListenResponse, ConfigQueryResponse
@@ -14,6 +16,7 @@ from v2.nacos.transport.grpc_client import GrpcClient
 from v2.nacos.transport.http_agent import HttpAgent
 from v2.nacos.ai.model.mcp.mcp import McpServerDetailInfo
 
+from app.tools.catalog import ToolCallError, open_catalog
 from app.tools.nacos import NacosRegistry, RegistryError
 
 
@@ -291,26 +294,91 @@ class SDKLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "NACOS_MCP_POLICY_DATA_ID": "agent.json",
         }, clear=True))
 
-    async def test_sdk_clients_release_tasks_handlers_and_caches_after_rollback(self):
-        login = self.enterContext(patch.object(HttpAgent, "request", return_value=(b'{"accessToken":"secret"}', None)))
+    def stub_sdk_network(self):
+        self.login = self.enterContext(patch.object(HttpAgent, "request", return_value=(b'{"accessToken":"secret"}', None)))
         connection = Mock(close=AsyncMock())
         connection.get_connection_ability.return_value = AbilityStatus.SUPPORTED
         self.enterContext(patch.object(GrpcClient, "connect_to_server", return_value=connection))
-        identities = []
+        self.enabled = True
+        self.queries = 0
+        self.identities = []
 
         async def reply(request, timeout):
-            identities.append(request.get_headers().get("accessToken"))
+            self.identities.append(request.get_headers().get("accessToken"))
             if request.get_request_type() == "ConfigBatchListenRequest":
                 return ConfigChangeBatchListenResponse()
             if request.get_request_type() == "ConfigQueryRequest":
                 return ConfigQueryResponse(content='{"equipment":"1.3"}')
+            self.queries += 1
             return QueryMcpServerResponse(mcpServerDetailInfo={
                 "name": "equipment", "namespaceId": "plant", "versionDetail": {"version": "1.3"},
-                "protocol": "mcp-sse", "toolSpec": {"tools": []},
+                "protocol": "mcp-sse", "toolSpec": {
+                    "tools": [{"name": "status", "inputSchema": {"type": "object"}}],
+                    "toolsMeta": {"status": {"enabled": self.enabled}},
+                },
                 "backendEndpoints": [{"protocol": "https", "port": 443, "address": "mcp.test", "path": "/sse"}],
             })
 
         self.enterContext(patch.object(GrpcClient, "request", side_effect=reply))
+
+    async def test_registration_rollback_between_sdk_updates_recovers_without_replaying(self):
+        self.stub_sdk_network()
+        transport = AsyncMock()
+        transport.list_tools.return_value = [Tool(name="status", input_schema={"type": "object"})]
+        async with open_catalog(transport=transport, recovery_interval=0.02) as catalog:
+            run = await catalog.for_run("initial")
+            self.assertEqual(run.remote_model_names, {"status"})
+            self.enabled = False
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "status", {})
+            state = catalog.services["equipment"]
+            await state.pending
+            self.assertFalse(state.targets)
+            self.enabled = True
+            async with asyncio.timeout(1):
+                while not state.targets:
+                    await asyncio.sleep(0.005)
+            self.assertEqual((await catalog.for_run("restored")).remote_model_names, {"status"})
+            transport.call.assert_not_awaited()
+            settled = self.queries
+            await asyncio.sleep(0.08)
+            self.assertEqual(self.queries, settled)
+
+    async def test_password_renewal_rejects_missing_token_on_both_clients(self):
+        self.stub_sdk_network()
+        async with NacosRegistry() as registry:
+            config = await registry.watch_bindings(AsyncMock())
+            binding = (await registry.read_bindings())["equipment"]
+            ai = await registry.watch_service(("plant", "equipment", "1.3"), AsyncMock())
+            for watch, read in [(config, registry.read_bindings), (ai, lambda: registry.resolve(binding))]:
+                auth = watch.client.grpc_client_proxy.nacos_server_connector.auth_client.auth
+                auth.token_expired_time = 0
+                for response in (b'{}', b'{"accessToken":""}', b'{"accessToken":"  "}'):
+                    self.login.return_value = response, None
+                    with self.assertRaises(RegistryError) as caught:
+                        await read()
+                    self.assertFalse(caught.exception.transient)
+                self.login.return_value = b'{"accessToken":"renewed"}', None
+                await read()
+                self.assertEqual(self.identities[-1], "renewed")
+            self.assertEqual(set(self.identities), {"secret", "renewed"})
+
+    async def test_renewal_outage_retains_existing_tools_but_http_denial_revokes(self):
+        self.stub_sdk_network()
+        transport = AsyncMock()
+        transport.list_tools.return_value = [Tool(name="status", input_schema={"type": "object"})]
+        async with open_catalog(transport=transport) as catalog:
+            auth = catalog.policy_watch.client.grpc_client_proxy.nacos_server_connector.auth_client.auth
+            auth.token_expired_time = 0
+            for error in (ConnectionRefusedError(), TimeoutError(), ServerDisconnectedError()):
+                self.login.return_value = None, error
+                self.assertEqual((await catalog.for_run("offline")).remote_model_names, {"status"})
+            self.login.return_value = None, "HTTP error: 403 - Forbidden"
+            self.assertFalse((await catalog.for_run("denied")).remote_model_names)
+            self.assertFalse(catalog.services)
+
+    async def test_sdk_clients_release_tasks_handlers_and_caches_after_rollback(self):
+        self.stub_sdk_network()
         loggers = [logging.getLogger(name) for name in ("config", "naming", "ai")]
         handlers = [list(log.handlers) for log in loggers]
         levels = [(log.level, log.propagate) for log in loggers]
@@ -325,8 +393,8 @@ class SDKLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 endpoint, = await registry.resolve(binding)
                 self.assertEqual(endpoint.url, "https://mcp.test/sse")
                 await watch.aclose()
-        self.assertEqual(set(identities), {"secret"})
-        self.assertEqual(login.call_args.args[0], "registry.test:8858/v1/auth/users/login")
+        self.assertEqual(set(self.identities), {"secret"})
+        self.assertEqual(self.login.call_args.args[0], "registry.test:8858/v1/auth/users/login")
         self.assertEqual([log.handlers for log in loggers], handlers)
         self.assertEqual([(log.level, log.propagate) for log in loggers], levels)
         self.assertEqual(asyncio.all_tasks(), tasks)

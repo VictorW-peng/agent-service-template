@@ -177,6 +177,8 @@ class RunTools:
                 self.origins[name].append(binding)
         models = defaultdict(list)
         for service, state in catalog.services.items():
+            if state.endpoint is None:
+                continue
             for name, target in state.targets.items():
                 self.targets[service, name] = target
                 if target.model_allowed:
@@ -238,12 +240,8 @@ class RunTools:
             status = "failed"
             await self.catalog.verify_policy()
             before_send()
-            check = self.catalog.recheck(state)
-            _, pending = await asyncio.wait([check], timeout=self.catalog.discovery_timeout)
-            if pending:
+            if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
                 logger.warning("MCP registration check timed out service=%s version=%s", service, version)
-            else:
-                check.result()
             before_send()
             epoch = state.epoch
             try:
@@ -296,7 +294,7 @@ class Catalog:
         name = target.definition.name
         state = self.services.get(target.binding.name)
         current = state.targets.get(name) if state else None
-        if (self.closed or current is None or current.watch is not target.watch
+        if (self.closed or current is None or state.endpoint is None or current.watch is not target.watch
                 or not target.matches(state.binding, current.endpoint)):
             return False
         if source == "business":
@@ -341,14 +339,19 @@ class Catalog:
             self.policy_task = self.spawn(self.read_policy())
         return self.policy_task
 
-    async def verify_policy(self):
-        # Listener failures can be silent. Share one authoritative read across callers.
-        check = self.ensure_policy_read()
+    async def wait_for_check(self, check):
+        # A caller timing out must not cancel a check shared with other callers.
         _, pending = await asyncio.wait([check], timeout=self.discovery_timeout)
         if pending:
+            return False
+        check.result()
+        return True
+
+    async def verify_policy(self):
+        # Listener failures can be silent. Share one authoritative read across callers.
+        if not await self.wait_for_check(self.ensure_policy_read()):
+            self.resync = True
             logger.warning("MCP policy check timed out, retaining verified bindings")
-        else:
-            check.result()
 
     async def read_policy(self):
         try:
@@ -495,7 +498,12 @@ class Catalog:
             if changed:
                 state.epoch += 1
                 state.endpoint = None
-                state.targets.clear()
+                # A live AI connection may revoke tools during a policy outage.
+                # Keep only previously approved calls still valid on this registration.
+                state.targets = {
+                    name: target for name, target in state.targets.items()
+                    if self.resync and any(target.matches(state.binding, endpoint) for endpoint in candidates)
+                }
             if changed or state.notified:
                 state.notified = False
                 state.candidates = candidates
@@ -571,11 +579,12 @@ class Catalog:
             changed = state.endpoint != endpoint
             state.endpoint = endpoint
             state.candidates = []
-            if state.verified:
+            if state.verified and not self.resync:
                 state.targets = targets
                 state.retry = False
             else:
-                state.targets = {name: target for name, target in state.targets.items() if name in targets}
+                state.targets = {name: target for name, target in state.targets.items()
+                                 if name in targets and target.matches(binding, endpoint)}
             if (changed or previous.keys() != state.targets.keys()
                     or any(previous[name].model_allowed != target.model_allowed
                            for name, target in state.targets.items())):
@@ -610,7 +619,7 @@ class Catalog:
             if self.retry_policy and self.policy_task.done():
                 await self.policy_changed("retry")
             for state in self.services.values():
-                if state.retry:
+                if state.retry or (state.endpoint is not None and getattr(state.watch, "out_of_sync", False)):
                     if state.endpoint is None:
                         self.refresh(state)
                     else:

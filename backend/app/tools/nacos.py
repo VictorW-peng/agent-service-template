@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from aiohttp import ClientConnectionError
 import grpc
 import httpx
 from v2.nacos import ClientConfig, ConfigParam, NacosConfigService, NacosException
 from v2.nacos.ai.model.ai_param import GetMcpServerParam, SubscribeMcpServerParam
 from v2.nacos.ai.nacos_ai_service import NacosAIService
-from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT
+from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT, SERVER_ERROR
 from v2.nacos.transport.auth_client import AuthClient
 
 from ..settings import NacosSettings
@@ -172,11 +173,42 @@ async def _finish_login(task):
     await asyncio.gather(task, return_exceptions=True)
 
 
+class _LoginTransport:
+    """Preserve network failures before SDK 3.2.0 flattens them into login errors."""
+
+    def __init__(self, http_agent):
+        self.http_agent = http_agent
+
+    async def request(self, *args, **kwargs):
+        response, error = await self.http_agent.request(*args, **kwargs)
+        if isinstance(error, (ClientConnectionError, ConnectionError, TimeoutError)):
+            raise NacosException(CLIENT_DISCONNECT, "Nacos login connection interrupted")
+        # HTTP failures (including 401/403) must never enable offline access.
+        return response, error
+
+
+class _PasswordAuth:
+    """Keep SDK login and renewal, but never let the connector omit a token."""
+
+    def __init__(self, auth: AuthClient):
+        self.auth = auth
+        auth.http_agent = _LoginTransport(auth.http_agent)
+
+    async def get_access_token(self, force_refresh=False):
+        token = await self.auth.get_access_token(force_refresh)
+        if not isinstance(token, str) or not token.strip():
+            self.auth.access_token = None
+            raise NacosException(SERVER_ERROR, "get access token failed")
+        return token
+
+
 class Watch:
     def __init__(self, on_change):
         self.on_change = on_change
         self.resources = AsyncExitStack()
         self.active = True
+        self.subscribed_detail = None
+        self.out_of_sync = False
 
     async def on_disconnect(self):
         if self.active:
@@ -233,10 +265,17 @@ class NacosRegistry:
                 watch.client = _new_client(factory, config, watch.resources)
                 login = next((task for task in asyncio.all_tasks() - before
                               if task.get_coro().cr_code is AuthClient.get_access_token.__code__), None)
+                proxy = watch.client.grpc_client_proxy
+                # Keep the guards installed until the SDK and its login task have stopped.
+                if config.username:
+                    connector = proxy.nacos_server_connector
+                    auth = connector.auth_client
+                    watch.resources.callback(setattr, auth, "http_agent", auth.http_agent)
+                    watch.resources.callback(setattr, connector, "auth_client", auth)
+                    connector.auth_client = _PasswordAuth(auth)
                 if login is not None:
                     watch.resources.push_async_callback(_finish_login, login)
                 watch.resources.push_async_callback(watch.client.shutdown)
-                proxy = watch.client.grpc_client_proxy
                 if key is None:
                     # Wake the SDK queue rather than waiting for its 5s timeout.
                     watch.resources.callback(proxy.execute_config_listen_channel.put_nowait, None)
@@ -248,8 +287,10 @@ class NacosRegistry:
                     watch.resources.push_async_callback(proxy.redo_service.start_redo_task)
                     await watch.client.start()
                     rpc = proxy.rpc_client
-                if login is not None and not (await login):
-                    raise RegistryError("Nacos login returned no token")
+                if login is not None:
+                    token = await login
+                    if not isinstance(token, str) or not token.strip():
+                        raise RegistryError("Nacos login returned no token")
                 watch.rpc = rpc
                 await rpc.register_connection_listener(watch)
                 yield watch
@@ -332,6 +373,7 @@ class NacosRegistry:
             async def listener(mcp_id, tenant, service, detail):
                 if (watch.active and (tenant, service) == (namespace, name)
                         and detail.versionDetail and detail.versionDetail.version == version):
+                    watch.subscribed_detail = detail
                     await on_change()
 
             param = SubscribeMcpServerParam(mcp_name=name, version=version, subscribe_callback=listener)
@@ -351,6 +393,9 @@ class NacosRegistry:
             response = await watch.client.get_mcp_server(param)
         if response is None:
             raise RegistryError("missing service record", retryable=True)
+        # Direct reads do not advance the SDK subscription cache. A rollback
+        # to its last value can therefore be silent, even with no callable tools.
+        watch.out_of_sync = watch.subscribed_detail is not None and response != watch.subscribed_detail
         record = response.model_dump(exclude_none=True)
         detail = record.get("versionDetail") or {}
         if not isinstance(detail, dict):

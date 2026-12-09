@@ -195,6 +195,39 @@ class CatalogTests(IsolatedAsyncioTestCase):
             self.transport.call.assert_awaited_once()
             self.assertFalse((await catalog.for_run("offline")).remote_model_names)
 
+    async def test_config_outage_allows_only_surviving_verified_tools_until_resync(self):
+        self.registry.read_bindings.return_value = {"equipment": replace(self.binding, model_tools=None)}
+        async with self.catalog() as catalog:
+            original = await catalog.for_run("trusted")
+            self.assertEqual(original.remote_model_names, {"status", "alarms"})
+            self.registry.read_bindings.side_effect = RegistryError("disconnected", transient=True)
+            await catalog.policy_changed("disconnected")
+            updated = replace(self.endpoint, schemas={"status": SCHEMA, "extra": SCHEMA})
+            self.registry.resolve.return_value = [updated]
+            await self.registry.watch_service.await_args.args[1]()
+            await self.wait_for(lambda: catalog.services["equipment"].endpoint == updated)
+            offline = await catalog.for_run("fallback")
+            self.assertEqual(offline.remote_model_names, {"status"})
+            for run, name in [(original, "alarms"), (offline, "extra")]:
+                with self.assertRaises(ToolCallError):
+                    await run.call("equipment", name, {"id": 1})
+            self.assertEqual(await offline.call("equipment", "status", {"id": 1}), RESULT)
+            self.transport.call.assert_awaited_once()
+            self.registry.read_bindings.side_effect = None
+            await catalog.policy_changed("reconnected")
+            await self.wait_for(lambda: "extra" in catalog.services["equipment"].targets)
+            self.assertEqual((await catalog.for_run("online")).remote_model_names, {"status", "extra"})
+
+    async def test_policy_timeout_does_not_add_previously_missing_endpoint_tool(self):
+        self.transport.list_tools.return_value = [Tool(name="status", input_schema=SCHEMA)]
+        async with self.catalog() as catalog:
+            self.registry.read_bindings.side_effect = TimeoutError()
+            self.transport.list_tools.return_value.append(Tool(name="alarms", input_schema=SCHEMA))
+            run = await catalog.for_run("timeout")
+            self.assertFalse(run.remote_model_names)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 1})
+
     async def test_widening_approval_requires_a_fresh_registration_and_live_contract(self):
         self.registry.read_bindings.return_value = {
             "equipment": replace(self.binding, tools=frozenset({"status"}), model_tools=frozenset())
