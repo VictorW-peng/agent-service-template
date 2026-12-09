@@ -1,10 +1,11 @@
 import asyncio
 import json
 import logging
+import os
 import re
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 
 from agentscope.exception import ToolNotFoundError
@@ -30,6 +31,10 @@ audit_logger = logging.getLogger("uvicorn.error.mcp_audit")
 def _reason(exc):
     # Registry failures carry only their category. Transport exceptions may contain credentials.
     return str(exc) if isinstance(exc, RegistryError) else type(exc).__name__
+
+
+def _transient(exc):
+    return isinstance(exc, TimeoutError) or isinstance(exc, RegistryError) and getattr(exc, "transient", False)
 
 
 def checked_validator(schema):
@@ -58,6 +63,37 @@ class Target:
     endpoint: Endpoint
     definition: Tool
     validator: Validator
+    watch: object
+
+    def matches(self, binding, endpoint):
+        schema = endpoint.schemas.get(self.definition.name)
+        return (self.binding.version == binding.version
+                and self.binding.credential_origin == binding.credential_origin
+                and self.binding.headers_from_env == binding.headers_from_env
+                and self.endpoint.url == endpoint.url
+                and self.endpoint.transport == endpoint.transport
+                and self.endpoint.headers == endpoint.headers
+                and schema is not None and contracts_match(self.definition.input_schema, schema))
+
+    @property
+    def model_allowed(self):
+        return self.binding.model_tools is None or self.definition.name in self.binding.model_tools
+
+
+@dataclass
+class Service:
+    binding: Binding
+    watch: object | None = None
+    endpoint: Endpoint | None = None
+    targets: dict[str, Target] = field(default_factory=dict)
+    pending: asyncio.Task | None = None
+    checking: asyncio.Task | None = None
+    candidates: list[Endpoint] = field(default_factory=list)
+    epoch: int = 0
+    retry: bool = False
+    dirty: bool = False
+    notified: bool = False
+    verified: bool = False
 
 
 class ModelTool(ToolBase):
@@ -132,19 +168,19 @@ class RunTools:
         self.targets = {}
         self.unavailable = list(catalog.unavailable())
         self.origins = defaultdict(list)
-        for service, binding in catalog.bindings.items():
-            endpoint = catalog.endpoints.get(service)
+        for service, state in catalog.services.items():
+            binding = state.binding
+            endpoint = state.endpoint
             known_names = set(binding.tools or ()) | set(binding.model_tools or ())
             if endpoint is not None:
                 known_names.update(endpoint.schemas)
             for name in known_names:
                 self.origins[name].append(binding)
         models = defaultdict(list)
-        for service, targets in catalog.targets.items():
-            for name, target in targets.items():
+        for service, state in catalog.services.items():
+            for name, target in state.targets.items():
                 self.targets[service, name] = target
-                allowed = target.binding.model_tools
-                if allowed is None or name in allowed:
+                if target.model_allowed:
                     models[name].append(target)
         local = FunctionTool(get_current_time, is_read_only=True,
                              permission=PermissionDecision(PermissionBehavior.ALLOW, "Read the UTC clock"))
@@ -178,13 +214,20 @@ class RunTools:
 
     async def _call(self, service, name, arguments, source):
         target = self.targets.get((service, name))
-        current = self.catalog.targets.get(service, {}).get(name)
-        binding = self.catalog.bindings.get(service)
+        state = self.catalog.services.get(service)
+        binding = target.binding if target else self.catalog.binding_for(service)
         version = binding.version if binding else "-"
         status = "denied"
-        try:
-            if target is None or current is None or current.endpoint is not target.endpoint:
+
+        def before_send():
+            nonlocal status
+            if (target is None or not self.catalog.authorized(target, source)
+                    or source == "model" and name not in self.remote_model_names):
+                status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。")
+
+        try:
+            before_send()
             status = "invalid_arguments"
             try:
                 json.dumps(arguments, allow_nan=False)
@@ -194,14 +237,23 @@ class RunTools:
             if not valid:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
+            check = self.catalog.recheck(state)
+            _, pending = await asyncio.wait([check], timeout=self.catalog.discovery_timeout)
+            if pending:
+                logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+            else:
+                check.result()
+            before_send()
+            epoch = state.epoch
             try:
                 async with asyncio.timeout(self.catalog.call_timeout):
-                    result = await self.catalog.transport.call(target.endpoint, name, arguments)
+                    result = await self.catalog.transport.call(target.endpoint, name, arguments,
+                                                               before_send=before_send)
             except ToolCallError:
                 raise
             except Exception as exc:
-                if self.catalog.endpoints.get(service) is target.endpoint:
-                    self.catalog.offline(service, exc)
+                if self.catalog.services.get(service) is state and state.epoch == epoch:
+                    self.catalog.offline(state, exc)
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
             if result.is_error:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
@@ -215,68 +267,269 @@ class Catalog:
     def __init__(self, registry, transport, discovery_timeout, call_timeout):
         self.registry = registry
         self.transport = transport
-        self.endpoints = {}
-        self.targets = {}
-        self.bindings = {}
-        self.pending = {}
-        self.failed = {}
-        self.epoch = Counter()
+        self.services: dict[str, Service] = {}
         self.discovery_timeout = discovery_timeout
         self.call_timeout = call_timeout
         self.policy_failed = False
+        self.resync = False
         self.retry_policy = False
+        self.policy_watch = None
+        self.policy_task = None
+        self.revision = 0
+        self.closed = False
+        self.tasks = set()
+        self.retiring = set()
+
+    def spawn(self, coro):
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    def binding_for(self, service):
+        state = self.services.get(service)
+        return state.binding if state else None
+
+    def authorized(self, target, source):
+        name = target.definition.name
+        state = self.services.get(target.binding.name)
+        current = state.targets.get(name) if state else None
+        if (self.closed or current is None or current.watch is not target.watch
+                or not target.matches(state.binding, current.endpoint)):
+            return False
+        if source == "business":
+            return True
+        candidates = [other.targets[name] for other in self.services.values()
+                      if name in other.targets and other.targets[name].model_allowed]
+        return len(candidates) == 1 and candidates[0] is current
 
     def unavailable(self):
         if self.policy_failed:
             yield "远程工具配置暂不可用"
-        for name, binding in self.bindings.items():
-            if name in self.failed:
+        for name, state in self.services.items():
+            binding = state.binding
+            if state.endpoint is None:
                 if binding.model_tools != frozenset() and binding.tools != frozenset():
                     yield binding.description or name
                 continue
-            endpoint = self.endpoints.get(name)
-            if endpoint is not None:
-                approved = binding.tools if binding.tools is not None else endpoint.schemas.keys()
-                missing = set(approved) - self.targets[name].keys()
-                if binding.model_tools is not None:
-                    missing.intersection_update(binding.model_tools)
-                yield from sorted(missing)
+            approved = binding.tools if binding.tools is not None else state.endpoint.schemas.keys()
+            missing = set(approved) - state.targets.keys()
+            if binding.model_tools is not None:
+                missing.intersection_update(binding.model_tools)
+            yield from sorted(missing)
 
-    async def discover(self):
-        if not self.registry.configured:
+    async def policy_changed(self, event="changed"):
+        if self.closed:
             return
+        settings = getattr(self.registry, "settings", None)
+        audit_logger.info("MCP bindings instance=%s namespace=%s group=%s data_id=%s event=%s revision=%s",
+                          os.getpid(), self.registry.namespace, getattr(settings, "config_group", "-"),
+                          getattr(settings, "data_id", "-"), event, self.revision + 1)
+        if event == "disconnected":
+            self.resync = True
+            logger.warning("MCP configuration disconnected, retaining verified bindings")
+            return
+        if event == "reconnected":
+            self.resync = True
+        self.revision += 1
+        if self.policy_task is None or self.policy_task.done():
+            self.policy_task = self.spawn(self.read_policy())
+
+    async def read_policy(self):
         try:
             async with asyncio.timeout(self.discovery_timeout):
-                self.bindings = await self.registry.read_bindings()
+                if self.policy_watch is None:
+                    self.policy_watch = await self.registry.watch_bindings(self.policy_changed)
+                while True:
+                    revision = self.revision
+                    try:
+                        bindings = await self.registry.read_bindings()
+                    except Exception:
+                        if revision != self.revision:
+                            continue
+                        raise
+                    if revision == self.revision:
+                        break
         except Exception as exc:
-            self.policy_failed = True
+            if not _transient(exc):
+                self.apply_bindings({})
+            self.policy_failed = not self.services
+            self.resync = True
             self.retry_policy = getattr(exc, "retryable", True)
             logger.warning("MCP binding discovery failed reason=%s", _reason(exc))
             return
         self.policy_failed = self.retry_policy = False
-        await asyncio.gather(*(self.refresh(name) for name in self.bindings))
+        self.apply_bindings(bindings)
+        self.resync = False
+        audit_logger.info("MCP bindings applied instance=%s revision=%s services=%s",
+                          os.getpid(), self.revision, len(bindings))
 
-    def offline(self, service, exc):
-        self.epoch[service] += 1
-        self.endpoints.pop(service, None)
-        self.targets.pop(service, None)
-        self.failed[service] = getattr(exc, "retryable", True)
+    def audit_service(self, state, event):
+        model = sorted(name for name, target in state.targets.items() if target.model_allowed)
+        audit_logger.info("MCP catalog instance=%s revision=%s event=%s service=%s version=%s "
+                          "epoch=%s business=%s model=%s", os.getpid(), self.revision, event,
+                          state.binding.name, state.binding.version, state.epoch, sorted(state.targets), model)
+
+    def apply_bindings(self, bindings):
+        for name, state in list(self.services.items()):
+            binding = bindings.get(name)
+            if binding is None or binding.version != state.binding.version:
+                del self.services[name]
+                state.epoch += 1
+                state.targets.clear()
+                self.audit_service(state, "removed")
+                task = asyncio.create_task(self.retire(state))
+                self.retiring.add(task)
+                task.add_done_callback(self.retiring.discard)
+        for name, binding in bindings.items():
+            state = self.services.get(name)
+            if state is None:
+                state = self.services[name] = Service(binding)
+                self.refresh(state)
+                continue
+            if state.binding != binding:
+                self.restrict(state, binding)
+                self.audit_service(state, "restricted")
+            elif not self.resync and state.endpoint is not None:
+                continue
+            if state.watch is None:
+                state.epoch += 1
+                state.dirty = True
+                self.refresh(state)
+            else:
+                self.recheck(state, notified=True)
+
+    def restrict(self, state, binding):
+        previous = state.binding
+        state.binding = binding
+        state.verified = False
+        state.candidates = []
+        if (previous.headers_from_env != binding.headers_from_env
+                or previous.credential_origin != binding.credential_origin):
+            state.endpoint = None
+            state.targets.clear()
+            return
+        # New permissions become visible only after both registration and listing succeed.
+        retained = {}
+        for name, target in state.targets.items():
+            if binding.tools is not None and name not in binding.tools:
+                continue
+            if binding.model_tools is not None and name not in binding.model_tools:
+                target = replace(target, binding=binding)
+            retained[name] = target
+        state.targets = retained
+
+    async def retire(self, state):
+        if state.pending is not None:
+            await asyncio.gather(state.pending, return_exceptions=True)
+        await self.unsubscribe(state.watch)
+
+    async def unsubscribe(self, watch):
+        if watch is not None:
+            try:
+                await watch.aclose()
+            except Exception as exc:
+                logger.warning("MCP unsubscribe failed reason=%s", _reason(exc))
+
+    def offline(self, state, exc):
+        state.epoch += 1
+        state.endpoint = None
+        state.candidates = []
+        state.targets.clear()
+        state.retry = getattr(exc, "retryable", True)
+        self.audit_service(state, "offline")
         logger.warning("MCP discovery failed service=%s version=%s reason=%s",
-                       service, self.bindings[service].version, _reason(exc))
+                       state.binding.name, state.binding.version, _reason(exc))
 
-    async def refresh(self, service):
-        task = self.pending.get(service)
-        if task is None or task.done():
-            task = self.pending[service] = asyncio.create_task(self._refresh(service))
-        await asyncio.shield(task)
+    def recheck(self, state, *, notified=False):
+        if notified:
+            state.epoch += 1
+            state.notified = True
+        if state.checking is None or state.checking.done():
+            state.checking = self.spawn(self.check_registration(state))
+        return state.checking
 
-    async def _refresh(self, service):
-        binding = self.bindings[service]
-        epoch = self.epoch[service]
+    async def check_registration(self, state):
+        while self.services.get(state.binding.name) is state:
+            epoch = state.epoch
+            try:
+                async with asyncio.timeout(self.discovery_timeout):
+                    candidates = await self.registry.resolve(state.binding)
+            except Exception as exc:
+                if state.epoch != epoch:
+                    continue
+                state.notified = False
+                if _transient(exc) and state.endpoint is not None:
+                    state.retry = True
+                    state.verified = False
+                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s",
+                                   state.binding.name, state.binding.version, _reason(exc))
+                else:
+                    self.offline(state, exc)
+                return
+            if state.epoch != epoch:
+                continue
+            state.retry = False
+            state.verified = True
+            changed = state.endpoint not in candidates
+            if changed:
+                state.epoch += 1
+                state.endpoint = None
+                state.targets.clear()
+            if changed or state.notified:
+                state.notified = False
+                state.candidates = candidates
+                state.dirty = True
+                self.refresh(state)
+            return
+
+    def refresh(self, state):
+        if state.pending is None or state.pending.done():
+            state.pending = self.spawn(self._refresh(state))
+        return state.pending
+
+    async def _refresh(self, state):
+        while self.services.get(state.binding.name) is state:
+            state.dirty = False
+            await self.discover(state)
+            if not state.dirty:
+                return
+
+    async def subscribe(self, state):
+        binding = state.binding
+        watch = None
+
+        async def changed(event="changed"):
+            if self.closed or watch is None or self.services.get(binding.name) is not state:
+                return
+            self.audit_service(state, event)
+            if event == "disconnected":
+                state.verified = False
+                logger.warning("MCP subscription disconnected service=%s version=%s",
+                               binding.name, binding.version)
+            else:
+                self.recheck(state, notified=True)
+
+        key = (self.registry.namespace, binding.name, binding.version)
+        watch = await self.registry.watch_service(key, changed)
+        state.watch = watch
+
+    async def discover(self, state):
+        binding = state.binding
+        epoch = state.epoch
         try:
             async with asyncio.timeout(self.discovery_timeout) as budget:
-                endpoint = self.endpoints.get(service)
-                candidates = [endpoint] if endpoint is not None else await self.registry.resolve(binding)
+                if state.watch is None:
+                    await self.subscribe(state)
+                endpoint = state.endpoint
+                candidates = [endpoint] if endpoint is not None else state.candidates
+                if not candidates:
+                    candidates = await self.registry.resolve(binding)
+                    if epoch != state.epoch:
+                        return
+                    state.verified = True
+                if not candidates:
+                    raise RegistryError("no active endpoint", retryable=True)
                 for index, candidate in enumerate(candidates):
                     remaining = budget.when() - asyncio.get_running_loop().time()
                     try:
@@ -288,17 +541,29 @@ class Catalog:
                         continue
                     endpoint = candidate
                     break
-                targets = self.match(service, binding, endpoint, listed)
+                targets = self.match(state, endpoint, listed)
         except Exception as exc:
-            if self.epoch[service] == epoch:
-                self.offline(service, exc)
+            if state.epoch == epoch:
+                self.offline(state, exc)
             return
-        if self.epoch[service] == epoch:
-            self.endpoints[service] = endpoint
-            self.targets[service] = targets
-            self.failed.pop(service, None)
+        if state.epoch == epoch:
+            previous = state.targets
+            changed = state.endpoint != endpoint
+            state.endpoint = endpoint
+            state.candidates = []
+            if state.verified:
+                state.targets = targets
+                state.retry = False
+            else:
+                state.targets = {name: target for name, target in state.targets.items() if name in targets}
+            if (changed or previous.keys() != state.targets.keys()
+                    or any(previous[name].model_allowed != target.model_allowed
+                           for name, target in state.targets.items())):
+                self.audit_service(state, "ready")
 
-    def match(self, service, binding, endpoint, listed):
+    def match(self, state, endpoint, listed):
+        binding = state.binding
+        service = binding.name
         targets = {}
         counts = Counter(tool.name for tool in listed)
         for tool in listed:
@@ -311,7 +576,7 @@ class Catalog:
                 validator = checked_validator(schema)
                 if not contracts_match(schema, tool.input_schema):
                     raise ValueError
-                targets[tool.name] = Target(binding, endpoint, tool, validator)
+                targets[tool.name] = Target(binding, endpoint, tool, validator, state.watch)
             except (SchemaError, TypeError, ValueError, Unresolvable, AttributeError):
                 logger.warning("MCP contract mismatch service=%s version=%s tool=%s", service, binding.version, tool.name)
         expected = set(endpoint.schemas) if binding.tools is None else binding.tools
@@ -322,14 +587,27 @@ class Catalog:
     async def recover(self, interval):
         while True:
             await asyncio.sleep(interval)
-            if self.retry_policy:
-                await self.discover()
-            else:
-                await asyncio.gather(*(self.refresh(s) for s, retry in self.failed.items() if retry))
+            if self.retry_policy and self.policy_task.done():
+                await self.policy_changed("retry")
+            for state in self.services.values():
+                if state.retry:
+                    if state.endpoint is None:
+                        self.refresh(state)
+                    else:
+                        self.recheck(state)
 
     async def for_run(self, run_id):
-        await asyncio.gather(*(self.refresh(service) for service in self.endpoints))
+        await asyncio.gather(*(asyncio.shield(self.refresh(state))
+                               for state in self.services.values() if state.endpoint is not None))
         return RunTools(self, run_id)
+
+    async def close(self):
+        self.closed = True
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.unsubscribe(self.policy_watch)
+        await asyncio.gather(*self.retiring, *(self.unsubscribe(state.watch) for state in self.services.values()))
 
 
 @asynccontextmanager
@@ -338,16 +616,14 @@ async def open_catalog(settings=None, *, registry=None, transport=None, recovery
         registry = NacosRegistry(settings)
     async with registry as client:
         catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout)
-        recovery = None
         try:
-            await catalog.discover()
             if client.configured:
-                recovery = asyncio.create_task(catalog.recover(recovery_interval))
+                await catalog.policy_changed("startup")
+                await asyncio.wait([catalog.policy_task], timeout=discovery_timeout)
+                initial = [state.pending for state in catalog.services.values()]
+                if initial:
+                    await asyncio.wait(initial, timeout=discovery_timeout)
+                catalog.spawn(catalog.recover(recovery_interval))
             yield catalog
         finally:
-            tasks = list(catalog.pending.values())
-            if recovery is not None:
-                tasks.append(recovery)
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await catalog.close()

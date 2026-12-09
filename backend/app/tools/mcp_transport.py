@@ -83,17 +83,20 @@ class MCPTransport:
         async with connect(endpoint) as client:
             return await list_all(client)
 
-    async def call(self, endpoint, name, arguments):
+    async def call(self, endpoint, name, arguments, *, before_send):
         async with connect(endpoint) as client:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
             if len(matches) != 1 or not contracts_match(endpoint.schemas[name], matches[0].input_schema):
-                reason = "工具定义已变更"
+                error = ToolCallError(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:
                     # High-level Client.call_tool can relist and replay on a header mismatch.
+                    before_send()
                     return await client.session.call_tool(name, arguments)
+                except ToolCallError as exc:
+                    error = exc
                 except MCPError:
-                    reason = "端点拒绝了本次调用"
+                    error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
         # Raise outside the SDK task group so this tool failure keeps its own exception type.
-        raise ToolCallError(f"{name} 无法核实结果：{reason}。")
+        raise error

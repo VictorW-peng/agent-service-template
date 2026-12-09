@@ -6,7 +6,7 @@ from unittest import IsolatedAsyncioTestCase
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from app.tools.mcp_transport import MCPTransport
+from app.tools.mcp_transport import MCPTransport, ToolCallError
 
 
 class TransportTests(IsolatedAsyncioTestCase):
@@ -15,8 +15,11 @@ class TransportTests(IsolatedAsyncioTestCase):
             with self.subTest(protocol=protocol):
                 mcp = MCPServer("fixture")
 
+                received = []
+
                 @mcp.tool()
                 def lookup(device: int) -> dict:
+                    received.append(device)
                     return {"device": device}
 
                 app = mcp.streamable_http_app() if protocol == "streamable_http" else mcp.sse_app()
@@ -38,7 +41,13 @@ class TransportTests(IsolatedAsyncioTestCase):
                             tools = await transport.list_tools(endpoint)
                             self.assertEqual([tool.name for tool in tools], ["lookup"])
                             endpoint.schemas = {"lookup": tools[0].input_schema}
-                            result = await transport.call(endpoint, "lookup", {"device": 8})
+                            def deny():
+                                raise ToolCallError("revoked")
+
+                            with self.assertRaisesRegex(ToolCallError, "revoked"):
+                                await transport.call(endpoint, "lookup", {"device": 7}, before_send=deny)
+                            result = await transport.call(endpoint, "lookup", {"device": 8}, before_send=lambda: None)
+                            self.assertEqual(received, [8])
                             self.assertFalse(result.is_error)
                             self.assertIn("8", result.content[0].text)
                     finally:
