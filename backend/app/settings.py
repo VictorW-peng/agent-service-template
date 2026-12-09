@@ -31,4 +31,3 @@ class NacosSettings:
         self.auth_mode = os.getenv("NACOS_AUTH_MODE", "").strip()
         self.username = os.getenv("NACOS_USERNAME", "")
         self.password = os.getenv("NACOS_PASSWORD", "")
-        self.access_token = os.getenv("NACOS_ACCESS_TOKEN", "")
