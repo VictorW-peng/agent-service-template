@@ -36,6 +36,7 @@ export function startRun(input: string, session_id?: string) {
 
 export type Status = "accepted" | "running" | "stopping" | "completed" | "failed" | "stopped" | "interrupted";
 export interface ToolCall {
+  reply_id?: string | null;
   tool_call_id: string;
   name: string;
   source: string;

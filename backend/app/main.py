@@ -111,7 +111,9 @@ async def delete_session(request: Request, sid: str):
 def encode_event(event):
     event = event.copy()
     seq = event.pop("seq")
-    for internal in ("reply_id", "block_index", "error_code"):
+    if not event["type"].startswith("tool."):
+        event.pop("reply_id", None)
+    for internal in ("block_index", "error_code"):
         event.pop(internal, None)
     return (f"id: {event['session_id']}:{seq}\nevent: {event['type']}\n"
             f"data: {json.dumps(event, ensure_ascii=False)}\n\n")

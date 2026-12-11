@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Route } from "@playwright/test";
 
 test("welcome uses application configuration and only creates history on submit", async ({ page }) => {
   let posted: unknown;
@@ -39,6 +39,34 @@ const run = {
   tools: [],
 };
 const snapshot = { ...summary, runs: [run], cursor: "S1:3", context_head_run_id: "R1" };
+
+test("consecutive 11-second session list reads publish each result and coalesce refreshes", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  const reads: Route[] = [];
+  await page.route("**/api/app", (r) =>
+    r.fulfill({ json: { name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/sessions", (r) => { reads.push(r); });
+  await page.goto("/");
+  for (let i = 0; i < 3; i++) {
+    await expect.poll(() => reads.length).toBe(i + 1);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.clock.fastForward(11000);
+    expect(reads).toHaveLength(i + 1);
+    const title = "共享会话 " + (i + 1);
+    await reads[i].fulfill({ json: [{ ...summary, title }] });
+    await expect(page.getByRole("button", { name: title, exact: true })).toBeVisible();
+  }
+  // The third read also crossed a poll. Complete the one pending refresh before the next tick.
+  await expect.poll(() => reads.length).toBe(4);
+  await reads[3].fulfill({ json: [summary] });
+  await expect(page.getByRole("button", { name: summary.title, exact: true })).toBeVisible();
+  expect(reads).toHaveLength(4);
+});
 
 test("a deep link restores Markdown and accepts a follow-up using its session ID", async ({ page }) => {
   let submitted: unknown;
@@ -334,6 +362,77 @@ test("interleaved same-name calls keep separate outputs and failures on their or
   await expect(calls.first()).toContainText("成功");
   await expect(calls.last()).toContainText("C2 error");
   await expect(calls.last()).toContainText("失败");
+});
+
+test("reused tool IDs retain both replies live, after reconnect and after refresh", async ({ page }) => {
+  const initial = { tool_call_id: "call_1", name: "lookup", source: "local", status: "running", output: "a" };
+  const first = { ...initial, reply_id: "A", status: "success", output: "abc" };
+  const second = { ...initial, reply_id: "B", name: "search", source: "mcp", status: "error", output: "b" };
+  const cursors: string[] = [];
+  let reads = 0;
+  let allowReconnect!: () => void;
+  const ready = new Promise<void>((resolve) => { allowReconnect = resolve; });
+  await page.route("**/api/app", (r) =>
+    r.fulfill({ json: { name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/sessions/S1", async (r) => {
+    const read = ++reads;
+    if (read > 1) await ready;
+    const tools = read === 1 ? [initial] : [first, { ...second, output: read === 2 ? "b" : "saved" }];
+    await r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: read === 1 ? "S1:3" : read === 2 ? "S1:9" : "S1:10",
+        active_run_id: read < 3 ? "R1" : null,
+        runs: [{ ...run, status: read < 3 ? "running" : "completed", tools }],
+      },
+    });
+  });
+  await page.route("**/events?*", (r) => {
+    const cursor = new URL(r.request().url()).searchParams.get("after")!;
+    cursors.push(cursor);
+    const frame = (seq: number, type: string, fields: object) =>
+      "id: S1:" + seq + "\nevent: " + type + "\ndata: " +
+      JSON.stringify({ session_id: "S1", run_id: "R1", tool_call_id: "call_1", ...fields }) + "\n\n";
+    let body = ": heartbeat\n\n";
+    if (cursor === "S1:3") {
+      body = frame(4, "tool.output", { reply_id: "A", output: "b" }) +
+        frame(5, "tool.output", { output: "c" }) +
+        frame(6, "tool.started", { reply_id: "B", name: "search", source: "mcp" }) +
+        frame(7, "tool.output", { reply_id: "B", output: "b" }) +
+        frame(8, "tool.finished", { reply_id: "A", status: "success" }) +
+        frame(9, "tool.finished", { reply_id: "B", status: "error" });
+    } else if (cursor === "S1:9") {
+      body = frame(10, "tool.finished", { reply_id: "B", status: "error", output: "saved" });
+    }
+    return r.fulfill({ contentType: "text/event-stream", body });
+  });
+  await page.goto("/chat/S1");
+  await page.getByRole("button", { name: "运行详情" }).click();
+  const cards = page.locator(".details .tool");
+  async function check(expected: string) {
+    await expect(cards).toHaveCount(2);
+    const a = cards.filter({ hasText: "lookup" });
+    await expect(a).toContainText("call_1 · local");
+    await expect(a).toContainText("成功");
+    await expect(a.locator("pre")).toHaveText("abc");
+    const b = cards.filter({ hasText: "search" });
+    await expect(b).toContainText("call_1 · mcp");
+    await expect(b).toContainText("失败");
+    await expect(b.locator("pre")).toHaveText(expected);
+  }
+  try {
+    await check("b");
+  } finally {
+    allowReconnect();
+  }
+  await check("saved");
+  expect(cursors).toContain("S1:9");
+  await page.reload();
+  await page.getByRole("button", { name: "运行详情" }).click();
+  await check("saved");
+  await expect.poll(() => cursors).toContain("S1:10");
 });
 
 test("touch outline jumps to the selected question and a live delta preserves its reading position", async ({

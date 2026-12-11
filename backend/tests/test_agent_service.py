@@ -13,7 +13,7 @@ from openai import AsyncOpenAI, APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
-from app.agent import AgentStopped, IncompleteModelReply, open_agent_service
+from app.agent import AgentStopped, Attempt, IncompleteModelReply, open_agent_service
 from app.tools.catalog import open_catalog
 
 
@@ -196,6 +196,30 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                              {"one": "ONE", "two": "TWO"})
             self.assertEqual({c.args[1]["tool_call_id"] for c in emit.await_args_list if c.args[0] == "tool.finished"},
                              {"one", "two"})
+
+    async def test_sdk_results_keep_their_reply_tool_name_and_source(self):
+        emit = AsyncMock()
+        attempt = Attempt("run", "input", emit)
+        attempt.tools = SimpleNamespace(remote_model_names={"search"})
+        events = [
+            ("first", "TOOL_RESULT_START", {"tool_call_name": "lookup"}),
+            ("second", "TOOL_RESULT_START", {"tool_call_name": "search"}),
+            ("first", "TOOL_RESULT_TEXT_DELTA", {"delta": "A"}),
+            ("second", "TOOL_RESULT_END", {"state": "error", "metadata": {}}),
+            ("first", "TOOL_RESULT_END", {"state": "success", "metadata": {}}),
+        ]
+        for entry, (reply, kind, fields) in enumerate(events):
+            await attempt.event({"_entry_id": str(entry), "type": kind, "reply_id": reply,
+                                 "tool_call_id": "call_1", **fields})
+        self.assertEqual(
+            [(kind, data["reply_id"], data["tool_call_id"], data["name"], data["source"])
+             for kind, data in (call.args for call in emit.await_args_list)],
+            [("tool.started", "first", "call_1", "lookup", "local"),
+             ("tool.started", "second", "call_1", "search", "mcp"),
+             ("tool.output", "first", "call_1", "lookup", "local"),
+             ("tool.finished", "second", "call_1", "search", "mcp"),
+             ("tool.finished", "first", "call_1", "lookup", "local")],
+        )
 
     async def test_model_errors_keep_the_upstream_cause(self):
         def denied(request):

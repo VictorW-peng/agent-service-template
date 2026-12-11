@@ -178,8 +178,8 @@ class Attempt:
         elif kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_RESULT_START":
-                self.tool_names[call] = event["tool_call_name"]
-            tool = self.tool_names[call]
+                self.tool_names[reply, call] = event["tool_call_name"]
+            tool = self.tool_names[reply, call]
             payload.update(tool_call_id=call, name=tool,
                            source="mcp" if tool in getattr(self.tools, "remote_model_names", ()) else "local")
             if kind == "TOOL_RESULT_START":

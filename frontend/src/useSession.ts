@@ -12,9 +12,14 @@ function applyChange(run: Run, type: string, change: Change): Run {
   if (type === "run.started") return { ...run, status: "running" };
   if (type === "run.stopping") return { ...run, status: "stopping" };
   if (!change.tool_call_id) return run;
-  const previous = run.tools.find((tool) => tool.tool_call_id === change.tool_call_id);
+  const calls = run.tools.filter((tool) => tool.tool_call_id === change.tool_call_id);
+  let previous = calls.find((tool) => (tool.reply_id ?? null) === (change.reply_id ?? null));
+  if (!previous && calls.length === 1 && (change.reply_id == null || calls[0].reply_id == null)) {
+    previous = calls[0];
+  }
   const output = change.output ?? change.text;
   const tool: ToolCall = {
+    reply_id: change.reply_id ?? previous?.reply_id,
     tool_call_id: change.tool_call_id,
     name: change.name ?? previous?.name ?? "",
     source: change.source ?? previous?.source ?? "",
