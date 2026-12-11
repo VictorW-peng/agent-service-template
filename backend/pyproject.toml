@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "aiohttp",
-    "agentscope==2.0.12",
+    "agentscope[service,storage-sql]==2.0.12",
     "fastapi",
     "httpx",
     "jsonschema",
@@ -15,8 +15,16 @@ dependencies = [
     "uvicorn",
     "python-dotenv",
     "nacos-sdk-python==3.2.0",
+    "asyncpg>=0.32.0",
+    "sqlalchemy>=2.1.10",
+    "alembic>=1.20.1",
 ]
 
 [tool.agentos]
 model-protocol = "openai-chat-completions"
-local-tools = ["get_current_time"]
+local-tools = []
+
+[dependency-groups]
+dev = [
+    "aiosqlite>=0.22.1",
+]
