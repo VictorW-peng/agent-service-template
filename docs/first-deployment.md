@@ -50,7 +50,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE agent_migrate IN SCHEMA agentscope, agent_app
     GRANT USAGE ON SEQUENCES TO app_agent;
 ```
 
-已有库升级时保留原库和两个版本表。使用原对象所有者作为迁移身份，或由管理员将这两个 schema 及其中表、序列的所有权移交给迁移角色。仅变更 schema 所有者不会转移已有表的所有权。为独立的运行角色执行上面的现有对象授权和默认授权，并核对它未继承所有者角色。生产 DDL 随版本评审，升级前按现场备份流程保留可恢复的备份。
+两组默认授权覆盖首次迁移创建的表和序列。应用使用两个不同的数据库角色时，迁移角色在同一个事务内升级两套 schema，并撤回运行角色对两张 `alembic_version` 表的 INSERT、UPDATE、DELETE，以及对 `agent_app.log_session_event` 的 UPDATE。事务提交后，运行角色可以读取版本号，写入和清理事件。如果运行角色通过其他角色或 PUBLIC 仍保有上述写权限，应用会停止启动，请管理员核对角色继承和授权来源。
+
+已有库升级时保留原库和两个版本表。使用原对象所有者作为迁移身份，或由管理员将这两个 schema 及其中表、序列的所有权移交给迁移角色。变更 schema 所有者后，还须单独处理已有表的所有权。停服期间，为独立的运行角色执行上面的现有对象授权和默认授权，并核对它未继承所有者角色。生产 DDL 随版本评审，升级前按现场备份流程保留可恢复的备份。
 
 ```dotenv
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_RUNTIME_PASSWORD@pg.example.test:5432/ai_agent_prod
@@ -76,4 +78,16 @@ SELECT version_num FROM agentscope.alembic_version;
 SELECT version_num FROM agent_app.alembic_version;
 ```
 
-启动出现 `permission denied for database` 时，先在管理员连接中核对 `current_database()` 和两个 schema 是否存在。迁移某张旧表时权限不足，检查该表所有者。运行阶段缺少表或序列权限，核对既有对象授权，以及创建该对象的角色是否与默认授权中的迁移角色相同。
+正式环境可用同一运行账号核对以下三行的 `can_write` 均为假。
+
+```sql
+SELECT tbl, has_table_privilege(current_user, tbl, blocked)
+         OR has_any_column_privilege(current_user, tbl, blocked_columns) AS can_write
+FROM (VALUES
+    ('agentscope.alembic_version', 'INSERT,UPDATE,DELETE', 'INSERT,UPDATE'),
+    ('agent_app.alembic_version', 'INSERT,UPDATE,DELETE', 'INSERT,UPDATE'),
+    ('agent_app.log_session_event', 'UPDATE', 'UPDATE')
+) AS checks(tbl, blocked, blocked_columns);
+```
+
+启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移阶段出现 `42501` 时，在管理员连接中核对目标数据库、schema 和已有对象的所有者。运行账号校验阶段若报告缺表、版本不符或缺少某项权限，按提示的 schema、表或序列检查。AgentScope 初始化需要对 `agents` 和 `credentials` 执行查询和 upsert，会话读写和删除还需要对 `sessions` 和 `messages` 执行 SELECT、INSERT、UPDATE 和 DELETE。核对创建这些对象的角色与默认授权中的迁移角色一致。
