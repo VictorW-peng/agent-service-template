@@ -6,7 +6,7 @@
 
 ## 本机启动
 
-准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，填写模型参数和 PostgreSQL 连接串。环境中同名变量优先，修改后重启后端。
+按[首次部署准备](docs/first-deployment.md)创建数据库和账号。准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，填写模型参数和 PostgreSQL 连接串。环境中同名变量优先，修改后重启后端。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
@@ -15,7 +15,7 @@ OPENAI_API_KEY=your-api-key
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_test?ssl=require
 ```
 
-地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。服务启动前须完成数据库迁移。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
+地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。后端启动时自动执行数据库迁移。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
 ### 为业务 Agent 准备 Nacos MCP 配置
 
@@ -55,7 +55,6 @@ Compose 和发布脚本默认使用上述配置。仅需为构建机换源时，
 ```sh
 cd backend
 uv sync --locked
-uv run --locked python -m app.migrate
 uv run --locked uvicorn app.main:app --port 8000 --workers 1
 ```
 
@@ -102,15 +101,14 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-使用 PostgreSQL 14 或以上版本和 UTF8 编码。TLS 按部署配置：省略 SSL 模式时优先尝试 TLS，服务器未启用 TLS 时可使用明文连接。可用 `?ssl=disable` 明确使用明文，或用 `?ssl=require` 要求加密、`?ssl=verify-full` 同时验证证书和主机名。部署连接使用 `postgresql+asyncpg`，密码中的保留字符须按 URL 编码。为迁移角色准备 `agentscope` 和 `agent_app` 两个 schema 的建表权限。迁移命令也可在角色具有数据库 CREATE 权限时创建缺少的 schema。运行角色使用 CONNECT、schema USAGE、表 DML 和序列使用权限；后建对象也要授权。连接将搜索路径设为 `agentscope`，会话时区设为 `Asia/Shanghai`。
+首次部署按[首次部署准备](docs/first-deployment.md)配置数据库、账号和授权。开发环境只需运行连接；正式环境同时配置独立的迁移连接。
 
 ```sh
 docker compose build
-docker compose run --rm app .venv/bin/python -m app.migrate
 docker compose up -d --wait
 ```
 
-迁移进程从 `POSTGRESQL_DATABASE_URL` 取得连接。使用独立迁移凭据时，以 `docker compose run --rm -e POSTGRESQL_DATABASE_URL app .venv/bin/python -m app.migrate` 传入当前环境中的迁移连接串，服务的 `.env` 保留运行身份。SDK 和模板各自记录 Alembic 版本。启动时核对版本、表结构和数据库设置，然后将遗留活动运行标记为中断。
+应用在启动时取得数据库迁移锁，依次升级 SDK 和模板的 Alembic 修订，使用运行账号校验后恢复会话。
 
 Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 

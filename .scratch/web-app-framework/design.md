@@ -66,10 +66,10 @@
 
 | 部署环节 | 设计约定 |
 | --- | --- |
-| 配置 | 用户在仓库根目录的 `.env` 填写 `POSTGRESQL_DATABASE_URL`，格式见 [.env.example](../../.env.example)。应用将该值传入 SQLAlchemy 和 AgentScope 官方存储；迁移步骤将对应角色的连接串传给官方 Alembic 配置项 `sqlalchemy.url`。驱动采用 `postgresql+asyncpg`，TLS 按环境选择，默认 prefer，可显式指定 disable、require 或 verify-full，密码中的保留字符做 URL 编码。Compose 通过现有 `env_file` 注入。日志和健康接口不回显连接串。 |
+| 配置 | 用户在仓库根目录的 `.env` 填写 `POSTGRESQL_DATABASE_URL`，格式见 [.env.example](../../.env.example)。应用将该值传入 SQLAlchemy 和 AgentScope 官方存储；正式环境另配 `POSTGRESQL_MIGRATION_URL`，开发环境省略时沿用运行连接。驱动采用 `postgresql+asyncpg`，TLS 按环境选择，默认 prefer，可显式指定 disable、require 或 verify-full，密码中的保留字符做 URL 编码。Compose 通过现有 `env_file` 注入。日志和健康接口不回显连接串。 |
 | 连接生命周期 | FastAPI lifespan 调用 SQLAlchemy `create_async_engine(url)` 创建一个异步引擎。使用 AgentScope 2.0.12 的 `AsyncSQLAlchemyStorage(url, engine=engine, create_tables=False, auto_migrate=False)`，模板表通过 SQLAlchemy `async_sessionmaker(engine)` 访问。两者共享原生连接池，各自划定事务。退出 Agent Service 后由创建方执行 `await engine.dispose()`。[SDK 存储构造函数](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_storage.py) |
-| 角色与 schema | 由库管理员预建两个 schema，分别授予迁移角色建表权限。运行账号仅授予 CONNECT、schema USAGE、所需表 DML 和序列使用权限，后建对象同步授权。SDK 的表名未限定 schema，为运行角色及 SDK 迁移角色在目标库设置默认 `search_path=agentscope`。模板 ORM 与迁移显式限定 `agent_app`。 |
-| 迁移与启动 | 用获准的迁移身份执行锁定版本 SDK 自带的 Alembic 迁移，再执行模板 Alembic 迁移。SDK 版本表落在 `agentscope.alembic_version`，模板通过 `version_table_schema` 使用 `agent_app.alembic_version`。部署步骤单独注入迁移凭据，应用使用运行账号。启动核对两组版本，缺表或版本不匹配时报错。生产变更按规范评审 DDL、备份并明确回退点。[SDK 迁移入口](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_alembic/env.py) |
+| 角色与 schema | 由库管理员预建两个 schema，分别授予迁移角色建表权限。开发环境可在两个 schema 内以同一账号执行迁移和业务读写。正式部署的运行账号仅授予 CONNECT、schema USAGE、所需表 DML 和序列使用权限，后建对象同步授权。SDK 的表名未限定 schema，由应用为运行连接和迁移连接设置 `search_path=agentscope`。模板 ORM 与迁移显式限定 `agent_app`。 |
+| 迁移与启动 | 用获准的迁移身份执行锁定版本 SDK 自带的 Alembic 迁移，再执行模板 Alembic 迁移。SDK 版本表落在 `agentscope.alembic_version`，模板通过 `version_table_schema` 使用 `agent_app.alembic_version`。启动阶段先在事务中取得迁移锁并自动升级，随后关闭迁移连接，使用运行账号核对两组版本，缺表或版本不匹配时报错。生产变更按规范评审 DDL、备份并明确回退点。[SDK 迁移入口](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_alembic/env.py) |
 
 外部服务连接统一使用已有框架或官方客户端。PostgreSQL 由 AgentScope SQL 存储和 SQLAlchemy 管理驱动、连接池与释放，模型、Nacos 和 MCP 复用各自现有 SDK。模板负责配置、业务事务和错误映射，不另写连接器、连接池、重连循环或协议客户端。
 
@@ -98,7 +98,7 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 3. **合并规则。** 每个回复和工具调用都归入对应 `run_id`。同一回复块已有 SDK 终稿时直接采用，事件中覆盖同一内容的增量不再拼接；缺少已落库块时，按事件顺序恢复该块。工具按运行、回复和 `tool_call_id` 配对，从事件补充工具来源；只有开始或部分输出的调用在中断后标为结果未知，并保留已知片段。详情只返回可公开的工具结果。[SDK 消息与工具块](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/message/_base.py)
 4. **重连。** 对外游标携带会话 ID 和模板序号。先注册提交唤醒，再读 `seq > cursor` 的已提交事件；下一轮心跳也检查漏掉的通知。客户端按序号去重。SDK 的进程内回放游标仅用于 SDK 流衔接，重启后的对外订阅从 PostgreSQL 继续。游标失效时发送 `reset` 让客户端重取快照；会话删除时已有订阅收到删除通知后关闭。
 
-- 当前服务的 `messages` 历史和原型用的浏览器存储都没有权威服务端运行 ID，本次从空的 PostgreSQL 会话历史起步。用 Alembic 管理模板新增表，SDK SQL 表使用定版迁移。部署前分别迁移、核对版本，再启动一个应用进程。两组迁移使用独立的版本记录，固定依赖包括 `agentscope[service,storage-sql]==2.0.12`、SQLAlchemy asyncio、Alembic 和 `asyncpg`。部署读取已配置的数据库 URL，工作区配置持久卷。新增依赖（含 service extra 引入的媒体依赖）的镜像增量须在实施时实测。
+- 当前服务的 `messages` 历史和原型用的浏览器存储都没有权威服务端运行 ID，本次从空的 PostgreSQL 会话历史起步。用 Alembic 管理模板新增表，SDK SQL 表使用定版迁移。单个应用进程在启动时自动完成两组迁移和版本核验。两组迁移使用独立的版本记录，固定依赖包括 `agentscope[service,storage-sql]==2.0.12`、SQLAlchemy asyncio、Alembic 和 `asyncpg`。部署读取已配置的数据库 URL，工作区配置持久卷。新增依赖（含 service extra 引入的媒体依赖）的镜像增量须在实施时实测。
 
 ## 关键流程
 
@@ -120,7 +120,7 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 | 已显示文本、已完成或执行中的工具；SDK 尚未写全回复 | 从已提交的事件恢复片段、调用来源和已知结果，未收到终态的调用标为结果未知。中断记录供两个入口继续查询。 | 保留原成功起点，恢复、订阅和查询都不会重调工具。 |
 | SDK 已保存回复或最新状态；模板成功事务尚未提交 | 按绑定的消息 ID 读取已落库内容，并与已提交事件去重；运行仍标中断。 | 沿模板最后确认的成功状态继续，即使 SDK 当前状态已前移。 |
 | 模板成功事务已提交 | 保留原成功记录及其 SDK 消息。即使当时客户端未收到最后通知，也能从游标或快照补读。 | 从该成功运行的快照继续。 |
-- **删除共享历史。** 持会话控制行锁检查活动槽，活动时返回 409。空闲时在事务内标记删除，使会话和所属运行立即不可查询。提交后调用 SDK 会话删除能力并清理约定的会话工作文件。随后清理 `log_session_event` 和 `t_run`（含成功快照），最后移除控制行。SDK 会话尚未创建或已经清理都视为该步骤已完成。进程重启后从删除标记继续执行。并发发送要么先受理使删除返回 409，要么在删除后返回 404。
+- **删除共享历史。** 持会话控制行锁检查活动槽，活动时返回 409。空闲时在事务内标记删除，使会话和所属运行立即不可查询。提交后调用 SDK 会话删除能力并清理约定的会话工作文件。随后按主键顺序清理 `log_session_event` 和 `t_run`（含成功快照），每批最多 1,000 行并单独提交，最后移除控制行。SDK 会话尚未创建或已经清理都视为该步骤已完成。进程重启后从删除标记继续执行。并发发送要么先受理使删除返回 409，要么在删除后返回 404。
 
 ### 3. 后端上下文与旧轮重试
 
@@ -156,8 +156,8 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 
 #### 订阅与阅读状态
 
-- 页面包含会话侧栏、欢迎页、消息列表、输入区与详情区。首载、重新获得焦点、本页提交或删除成功时刷新共享列表；可见期间低频刷新，使另一入口新建或删除的会话也能出现。切换到会话前取消旧读取请求，按选中的 `session_id` 和订阅代次丢弃迟返数据。
-- 先读取选中会话快照，再带游标订阅。一个按 `session_id / run_id / tool_call_id` 更新的前端状态模块同时处理首屏、重连与实时回答。停止按钮只控制所选运行。提交中防双击，服务端 409 时刷新活动状态。网络失败且受理情况未知时先刷新历史，页面不会自动重新提交。
+- 页面包含会话侧栏、欢迎页、消息列表、输入区与详情区。首载、重新获得焦点、本页提交或删除成功时刷新共享列表；可见期间每 10 秒刷新；列表请求最多一个在途，成功响应立即更新，期间积累的刷新信号合并为下一次请求。切换到会话前取消旧读取请求，按选中的 `session_id` 和订阅代次丢弃迟返数据。
+- 先读取选中会话快照，再带游标订阅。一个按 `session_id / run_id / reply_id / tool_call_id` 更新的前端状态模块同时处理首屏、重连与实时回答。停止按钮只控制所选运行。提交中防双击，服务端 409 时刷新活动状态。网络失败且受理情况未知时先刷新历史，页面不会自动重新提交。
 - 会话 A 执行时可去 B 发送，B 只受自己的活动运行约束。用户在底部时跟随文本；向上阅读时提供“回到最新”。Markdown 使用安全渲染，复制保留文本。截断和工具失败在所属运行内提示。移动端抽屉支持关闭、返回焦点和切换后收起。确认共享删除的提示写明影响范围。
 - 详情模块接收运行快照与当前选中的调用；由注册的业务组件消费结构化结果。模板空工具配置隐藏工具示例与无用入口。可选示例只在专门启用的场景展示。只在浏览器保留草稿和最近选择等视图状态；会话、回答和运行状态均可由后端重建。
 
@@ -167,7 +167,7 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 
 ## 测试设计
 
-下表用于正式实现的验收。评审原型已用模拟记录走查桌面和手机尺寸的布局、会话直达、提问目录及逐轮详情。真实服务、PostgreSQL 持久化和前后端联调留待实施后验证。
+下表用于正式实现的验收。评审原型已用模拟记录走查桌面和手机尺寸的布局、会话直达、提问目录及逐轮详情。已有真实服务、PostgreSQL 和前后端联调结果见规格验收记录；复审补充范围及结果记录在对应工单。
 
 | 对应规格 | 测试入口与通过标准 |
 | --- | --- |
