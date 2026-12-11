@@ -1,5 +1,24 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { type AppInfo, type SessionSummary } from "./run";
+
+export const narrow = matchMedia("(max-width: 760px)");
+
+export function drawerKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
+  if (!narrow.matches) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    close();
+  }
+  if (event.key === "Tab") {
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled");
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if ((event.shiftKey && event.target === first) || (!event.shiftKey && event.target === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
+}
 
 const paths = {
   mark: "M3 7 12 2l9 5-9 5z M3 12l9 5 9-5 M3 17l9 5 9-5",
@@ -23,14 +42,20 @@ export function IconButton({
   label,
   onClick,
   disabled = false,
+  autoFocus = false,
+  ref,
 }: {
   name: keyof typeof paths;
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  autoFocus?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
+      ref={ref}
+      autoFocus={autoFocus}
       className="icon-btn"
       type="button"
       aria-label={label}
@@ -73,14 +98,14 @@ export function Sidebar({ app, sessions, selected, open, close, navigate, search
   return (
     <>
       <button className="shade" aria-label="关闭会话栏" onClick={close} />
-      <aside className="sidebar" aria-label="共享会话">
+      <aside className="sidebar" aria-label="共享会话" onKeyDown={(e) => drawerKeys(e, close)}>
         <div className="brand">
           <span className="mark">
             <Icon name="mark" />
           </span>
           <strong>{app?.name}</strong>
           <IconButton label="搜索会话" name="search" onClick={search} />
-          <IconButton label="收起会话栏" name="sidebar" onClick={close} />
+          <IconButton autoFocus={narrow.matches} label="收起会话栏" name="sidebar" onClick={close} />
         </div>
         <button className="new" onClick={() => navigate()}>
           <Icon name="newChat" />

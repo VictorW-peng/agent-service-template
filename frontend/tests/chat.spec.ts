@@ -37,6 +37,10 @@ test("browser and script continue each other's turns and share deletion", async 
   await page.reload();
   await expect(page.locator("article")).toHaveCount(2);
   await completed(page, "browser seed");
+  await page.getByRole("button", { name: "打开提问目录" }).hover();
+  await page.getByRole("button", { name: "第 1 轮：browser seed" }).click();
+  expect(new URL(page.url()).pathname).toBe(path);
+  expect((await (await request.get("/api/sessions/" + sid)).json()).runs).toHaveLength(2);
   await ask(page, "recall");
   await completed(page, "browser seed / recall");
   const snapshot = await (await request.get("/api/sessions/" + sid)).json();

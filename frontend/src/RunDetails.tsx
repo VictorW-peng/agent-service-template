@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { IconButton } from "./Navigation";
+import { drawerKeys, IconButton, narrow } from "./Navigation";
 import type { Run, Status, ToolCall } from "./run";
 
 export const statusLabels: Record<Status, string> = {
@@ -44,10 +44,10 @@ export function RunDetails({
   ];
   if (run.retry_of_run_id) fields.push(["重试来源", run.retry_of_run_id]);
   return (
-    <aside className="details" aria-label="运行详情">
+    <aside className="details" aria-label="运行详情" onKeyDown={(e) => drawerKeys(e, close)}>
       <div className="section-head">
         <h2>运行详情</h2>
-        <IconButton label="关闭详情" name="close" onClick={close} />
+        <IconButton autoFocus={narrow.matches} label="关闭详情" name="close" onClick={close} />
       </div>
       <dl>
         {fields.map(([label, value]) => (

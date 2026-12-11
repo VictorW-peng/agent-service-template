@@ -111,13 +111,21 @@ for (const width of [1280, 390]) {
     await page.route("**/api/app", (route) =>
       route.fulfill({ json: { name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
-    await page.route("**/api/sessions", (route) => route.fulfill({ json: [summary] }));
+    const more = Array.from({ length: 50 }, (_, i) => ({ ...summary, session_id: "extra-" + i, title: "历史 " + i }));
+    await page.route("**/api/sessions", (route) => route.fulfill({ json: [summary, ...more] }));
     await page.route("**/api/sessions/S1", (route) => route.fulfill({ json: { ...snapshot, runs: rounds } }));
     await page.route("**/events?*", (route) =>
       route.fulfill({ contentType: "text/event-stream", body: ": ping\n\n" }),
     );
     await page.goto("/");
     if (width < 600) await page.getByRole("button", { name: "展开会话栏" }).click();
+    const about = page.getByRole("button", { name: "当前应用" });
+    const position = await about.boundingBox();
+    await page.getByRole("button", { name: "历史 49" }).scrollIntoViewIfNeeded();
+    expect(await about.boundingBox()).toEqual(position);
+    await about.click();
+    await expect(page.getByRole("dialog")).toContainText("业务助手");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
     await page.getByRole("button", { name: "搜索会话" }).click();
     await page.getByRole("searchbox", { name: "按标题搜索" }).fill("第一");
     await page.getByRole("dialog").getByRole("button", { name: "第一段会话" }).click();
@@ -128,8 +136,28 @@ for (const width of [1280, 390]) {
     const details = page.getByRole("complementary", { name: "运行详情" });
     await expect(details).toContainText("T1");
     await expect(details).toContainText('"count": 3');
-    await page.getByRole("button", { name: "关闭详情" }).click();
+    const detailButton = page.getByRole("button", { name: "运行详情" }).first();
+    if (width < 600) {
+      await expect(page.getByRole("button", { name: "关闭详情" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(detailButton).toBeFocused();
+      const expand = page.getByRole("button", { name: "展开会话栏" });
+      await expand.click();
+      await expect(page.getByRole("button", { name: "收起会话栏" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(expand).toBeFocused();
+    } else {
+      await page.getByRole("button", { name: "关闭详情" }).click();
+    }
+    await page.getByRole("button", { name: "复制回答" }).first().click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(run.answer);
     const outline = page.getByRole("button", { name: "打开提问目录" });
+    if (width > 600) {
+      await outline.hover();
+      await expect(outline).toHaveAttribute("aria-expanded", "true");
+      await page.locator("header").hover();
+      await expect(outline).toHaveAttribute("aria-expanded", "false");
+    }
     await outline.focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("button", { name: "第 2 轮：继续" })).toBeVisible();
@@ -346,6 +374,12 @@ test("touch outline jumps to the selected question and a live delta preserves it
       });
     });
     await page.goto("/chat/S1");
+    await page.getByRole("button", { name: "打开提问目录" }).tap();
+    await page.locator("header strong").evaluate((el) =>
+      el.addEventListener("pointerdown", (event) => event.preventDefault(), { once: true }),
+    );
+    await page.locator("header strong").tap();
+    await expect(page.getByRole("button", { name: "打开提问目录" })).toHaveAttribute("aria-expanded", "false");
     await page.getByRole("button", { name: "打开提问目录" }).tap();
     await page.getByRole("button", { name: "第 2 轮：问题 2" }).tap();
     const area = page.locator(".scroll");

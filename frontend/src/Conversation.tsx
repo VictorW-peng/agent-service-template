@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Input } from "antd";
 import Markdown from "react-markdown";
-import { Icon } from "./Navigation";
+import { Icon, narrow } from "./Navigation";
 import { Outline } from "./Outline";
 import { RunDetails, statusLabels } from "./RunDetails";
 import { request, runUrl, startRun, type AppInfo, type Session } from "./run";
@@ -22,6 +22,11 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<string>();
+  const detailButton = useRef<HTMLButtonElement>(null);
+  function closeDetail() {
+    setDetail(undefined);
+    if (narrow.matches) detailButton.current?.focus();
+  }
   const [reading, setReading] = useState<string>();
   const [atEnd, setAtEnd] = useState(true);
   const sticky = useRef(true);
@@ -195,7 +200,14 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
                   )}
                   <div className="actions">
                     <small>{statusLabels[r.status]}</small>
-                    <button onClick={() => setDetail(r.run_id)}>运行详情</button>
+                    <button
+                      onClick={(e) => {
+                        detailButton.current = e.currentTarget;
+                        setDetail(r.run_id);
+                      }}
+                    >
+                      运行详情
+                    </button>
                     {r.answer && <button onClick={() => copy(r.answer)}>复制回答</button>}
                     {!["accepted", "running", "stopping"].includes(r.status) && (
                       <button
@@ -253,12 +265,12 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
           <button
             className="shade details-shade"
             aria-label="收起详情"
-            onClick={() => setDetail(undefined)}
+            onClick={closeDetail}
           />
           <RunDetails
             run={selected}
             head={session?.context_head_run_id ?? null}
-            close={() => setDetail(undefined)}
+            close={closeDetail}
             copy={copy}
           />
         </>

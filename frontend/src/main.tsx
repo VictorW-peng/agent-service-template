@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Conversation } from "./Conversation";
-import { IconButton, Modal, Sidebar, Search } from "./Navigation";
+import { IconButton, narrow, Modal, Sidebar, Search } from "./Navigation";
 import { useSession } from "./useSession";
 import { request, sessionUrl, type AppInfo, type SessionSummary } from "./run";
 import "./style.css";
@@ -15,7 +15,7 @@ function sessionAtLocation() {
     return id;
   }
 }
-const narrow = matchMedia("(max-width: 760px)");
+
 
 function Chat() {
   const [app, setApp] = useState<AppInfo>();
@@ -24,6 +24,12 @@ function Chat() {
   const [draftKey, setDraftKey] = useState(0);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [side, setSide] = useState(!narrow.matches);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(side);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !side && narrow.matches) expandButton.current?.focus();
+    wasOpen.current = side;
+  }, [side]);
   const [search, setSearch] = useState(false);
   const [notice, setNotice] = useState("");
   const [appError, setAppError] = useState("");
@@ -149,6 +155,7 @@ function Chat() {
           {!side && (
             <div className="quick">
               <IconButton
+                ref={expandButton}
                 label="展开会话栏"
                 name="sidebar"
                 onClick={() => {
