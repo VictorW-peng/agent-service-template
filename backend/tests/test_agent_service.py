@@ -59,6 +59,9 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             self.assertEqual([b["text"] for b in blocks], ["ok"])
             await service.execute("session1", "run2", "follow up", "input2", state, AsyncMock())
             self.assertIn("marker A", str(requests[-1]["messages"]))
+            await service.delete_session("session1")
+            self.assertIsNone(await service.title("session1"))
+            self.assertEqual(await service.read_replies("session1", [reply_id]), [])
 
     async def test_model_truncation_propagates_to_run(self):
         def respond(request):
