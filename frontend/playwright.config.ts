@@ -6,6 +6,10 @@ export default defineConfig({
   testDir: "./tests",
   testIgnore: "**/contract.spec.ts",
   workers: 1,
+  ...(process.env.BROWSER_TEST_POSTGRESQL_URL && {
+    timeout: 180_000,
+    expect: { timeout: 45_000 },
+  }),
   use: { baseURL },
   webServer: {
     command: "uv run --locked --directory ../backend python -m uvicorn browser_service:app --app-dir tests --host 127.0.0.1 --port 18741",
