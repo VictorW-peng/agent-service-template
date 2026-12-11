@@ -2,6 +2,10 @@
 
 Status: ready-for-agent
 
+负责人：Agent Service 工单实施者（`codex/web-framework-sdk`）。
+
+共享接口：`open_agent_service` 管理 SDK 生命周期。`execute` 接收会话、运行、输入消息和起始状态，通过回调报告事件，成功后返回 SDK 状态。`stop` 接收运行 ID。
+
 Blocked by: 无
 
 设计依据：[前后端设计](../design.md)的「Agent Service 如何接入、工具来源、首次受理、终态与重启」。

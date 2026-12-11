@@ -2,6 +2,10 @@
 
 Status: ready-for-agent
 
+负责人：HTTP 联调工单实施者。
+
+共享接口：将 01 的 `Store` 与 02 的 Agent Service 组合为设计中定义的 HTTP API。对外游标编码为 `session_id:seq`。
+
 Blocked by: 01、02
 
 设计依据：[前后端设计](../design.md)的「模板 HTTP API、关键流程 1–4」。
