@@ -1,7 +1,13 @@
-"""Frozen table definitions shared with the first application migration."""
+"""Create session control, execution attempts and durable events."""
 
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
+
+revision = "0001_runs"
+down_revision = None
+branch_labels = None
+depends_on = None
 
 metadata = sa.MetaData(
     schema="agent_app",
@@ -87,3 +93,12 @@ events = sa.Table(
     sa.UniqueConstraint("session_id", "boot_id", "source_entry_id", name="uk_log_session_event_source"),
     comment="已提交的可恢复会话事件",
 )
+
+
+def upgrade():
+    metadata.create_all(op.get_bind(), checkfirst=False)
+
+
+def downgrade():
+    for table in reversed(metadata.sorted_tables):
+        op.drop_table(table.name, schema="agent_app", if_exists=True)
