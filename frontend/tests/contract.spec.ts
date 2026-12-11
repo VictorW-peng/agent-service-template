@@ -401,10 +401,10 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
         frame(5, "tool.output", { output: "c" }) +
         frame(6, "tool.started", { reply_id: "B", name: "search", source: "mcp" }) +
         frame(7, "tool.output", { reply_id: "B", output: "b" }) +
-        frame(8, "tool.finished", { reply_id: "A", status: "success" }) +
+        frame(8, "tool.finished", { reply_id: "A", name: "search", source: "mcp", status: "success" }) +
         frame(9, "tool.finished", { reply_id: "B", status: "error" });
     } else if (cursor === "S1:9") {
-      body = frame(10, "tool.finished", { reply_id: "B", status: "error", output: "saved" });
+      body = frame(10, "tool.finished", { reply_id: "B", name: "lookup", source: "local", status: "error", output: "saved" });
     }
     return r.fulfill({ contentType: "text/event-stream", body });
   });
