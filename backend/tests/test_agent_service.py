@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -62,6 +63,79 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             await service.delete_session("session1")
             self.assertIsNone(await service.title("session1"))
             self.assertEqual(await service.read_replies("session1", [reply_id]), [])
+
+    async def test_queue_item_is_bound_before_claim_and_targeted_by_stop(self):
+        bound = asyncio.Event()
+        async def emit(kind, data):
+            if kind == "queue.bound" and data["queue_item_id"] == "queued":
+                bound.set()
+
+        async with self.service(None) as service:
+            with patch("app.agent.enqueue_chat_input", AsyncMock(return_value={"id": "queued"})), \
+                 patch("app.agent.delete_chat_input", new_callable=AsyncMock) as remove:
+                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                try:
+                    await asyncio.wait_for(bound.wait(), 1)
+                    await service.stop("r")
+                    with self.assertRaises(AgentStopped):
+                        await run
+                    self.assertEqual(remove.await_args.args[-1], "queued")
+                finally:
+                    if not run.done():
+                        run.cancel()
+                        await asyncio.gather(run, return_exceptions=True)
+
+    async def test_claim_can_precede_enqueue_receipt_and_stop_drains_worker(self):
+        from app.agent import enqueue_chat_input
+        claimed, receipt = asyncio.Event(), asyncio.Event()
+        bindings = []
+
+        async def delayed_receipt(*args):
+            item = await enqueue_chat_input(*args)
+            await receipt.wait()
+            return item
+
+        async def emit(kind, payload):
+            if kind == "queue.bound":
+                bindings.append(payload["queue_item_id"])
+            if kind == "run.started":
+                claimed.set()
+
+        async def held_model(request):
+            await asyncio.Event().wait()
+
+        async with self.service(held_model) as service:
+            with patch("app.agent.enqueue_chat_input", delayed_receipt):
+                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                try:
+                    async with asyncio.timeout(5):
+                        await claimed.wait()
+                        await service.stop("r")
+                        receipt.set()
+                        with self.assertRaises(AgentStopped):
+                            await run
+                finally:
+                    receipt.set()
+                    if not run.done():
+                        run.cancel()
+                        await asyncio.gather(run, return_exceptions=True)
+                self.assertEqual(len(bindings), 2)
+                self.assertEqual(bindings[0], bindings[1])
+
+    async def test_workspace_cleanup_can_resume_after_sdk_record_is_gone(self):
+        async with self.service(None) as service:
+            ws = await service.workspace.get_workspace(service.user, service.agent_id, "removed")
+            root = Path(ws.workdir) / "sessions"
+            target, other = root / "removed", root / "other"
+            target.mkdir(parents=True)
+            other.mkdir()
+            with patch.object(ws.get_backend(), "delete_path", side_effect=OSError("locked")):
+                with self.assertRaises(OSError):
+                    await service.delete_session("removed")
+            self.assertTrue(target.is_dir())
+            await service.delete_session("removed")
+            self.assertFalse(target.exists())
+            self.assertTrue(other.is_dir())
 
     async def test_model_truncation_propagates_to_run(self):
         def respond(request):

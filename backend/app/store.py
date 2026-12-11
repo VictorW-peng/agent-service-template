@@ -161,24 +161,7 @@ class Store:
                 .all()
             )
             refs = {row["id"]: row["run_no"] for row in rows}
-            history = [
-                dict(
-                    session_id=sid,
-                    run_id=row["run_no"],
-                    input=row["input"],
-                    status=NAMES[row["status"]],
-                    base_run_id=refs.get(row["base_run_id"]),
-                    retry_of_run_id=refs.get(row["retry_of_run_id"]),
-                    reply_ids=row["reply_ids"],
-                    answer="",
-                    tools=[],
-                    error=row["error_message"],
-                    error_code=row["error_code"],
-                    created_at=row["created_at"],
-                    finished_at=row["finished_at"],
-                )
-                for row in rows
-            ]
+            history = [self._run_view(sid, row, refs) for row in rows]
             by_run = {row["run_id"]: [] for row in history}
             for event in await conn.execute(self._event_query(session)):
                 by_run[event.run_no].append(event)
@@ -191,6 +174,24 @@ class Store:
                 active_run_id=next((x["run_id"] for x in history if STATUS[x["status"]] <= 3), None),
                 runs=history,
             ), by_run
+
+    @staticmethod
+    def _run_view(sid, row, refs):
+        return dict(
+            session_id=sid,
+            run_id=row["run_no"],
+            input=row["input"],
+            status=NAMES[row["status"]],
+            base_run_id=refs.get(row["base_run_id"]),
+            retry_of_run_id=refs.get(row["retry_of_run_id"]),
+            reply_ids=row["reply_ids"],
+            answer="",
+            tools=[],
+            error=row["error_message"],
+            error_code=row["error_code"],
+            created_at=row["created_at"],
+            finished_at=row["finished_at"],
+        )
 
     async def _lookup(self, conn, rid):
         sid = await conn.scalar(
@@ -265,10 +266,24 @@ class Store:
             return status
 
     async def run(self, rid):
-        async with self.engine.connect() as conn:
-            sid = await self._lookup(conn, rid)
-        view = await self.session(sid)
-        return next(run for run in view["runs"] if run["run_id"] == rid)
+        async with self.engine.begin() as conn:
+            session, row = await self._locked_run(conn, rid)
+            sid = session["session_no"]
+            refs = dict((await conn.execute(
+                sa.select(r.c.id, r.c.run_no).where(
+                    r.c.session_id == session["id"], r.c.id.in_([row["base_run_id"], row["retry_of_run_id"]])
+                )
+            )).all())
+            view = self._run_view(sid, row, refs)
+            events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
+        replies = []
+        if self.read_replies and row["status"] > 3 and row["reply_ids"]:
+            replies = await self.read_replies(sid, row["reply_ids"])
+            # Terminal runs are immutable. A later session revision can add other
+            # runs but cannot change this projection. Deletion must still hide it.
+            await self.revision(sid)
+        project(view, events, replies)
+        return view
 
     async def bind(self, rid, queue_item_id=None, reply_id=None):
         async with self.engine.begin() as conn:
@@ -279,7 +294,8 @@ class Store:
             if queue_item_id is not None:
                 if row["queue_item_id"] not in (None, queue_item_id):
                     raise ValueError("Input already bound to a different queue item")
-                changes["queue_item_id"] = queue_item_id
+                if row["queue_item_id"] is None:
+                    changes["queue_item_id"] = queue_item_id
             if reply_id is not None and reply_id not in row["reply_ids"]:
                 changes["reply_ids"] = [*row["reply_ids"], reply_id]
             if changes:

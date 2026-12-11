@@ -2,6 +2,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
@@ -16,6 +17,7 @@ from agentscope.credential import CredentialBase, OpenAICredential
 from agentscope.message import UserMsg
 from agentscope.model import OpenAIChatModel
 from agentscope.state import AgentState
+from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 
 from .settings import PROJECT
 
@@ -148,7 +150,9 @@ class Attempt:
         value = event.get("value", {})
         name = event.get("name")
         if kind == "CUSTOM" and name in ("chat_input_started", "chat_input_failed", "chat_input_cancelled"):
-            if self.input_id not in value["message_ids"] and value.get("queue_item_id") != self.queue_id:
+            if self.input_id not in value["message_ids"] and (
+                self.queue_id is None or value.get("queue_item_id") != self.queue_id
+            ):
                 return
             if name == "chat_input_started":
                 self.task = asyncio.current_task()
@@ -217,6 +221,19 @@ class AgentService:
         return record.config.name if record else None
 
     async def delete_session(self, sid):
+        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        workspace = await self.workspace.get_workspace(
+            self.user, self.agent_id, sid, record.config.workspace_id if record else None
+        )
+        await workspace.purge_session(agent_id=self.agent_id, session_id=sid)
+        # SDK purge logs file-removal errors. Keep the template tombstone until
+        # we can confirm the local session directory has actually disappeared.
+        try:
+            (Path(workspace.workdir) / DEFAULT_SESSIONS_DIR / sid).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise OSError("Session workspace cleanup incomplete")
         await self.session_service.delete_session(self.user, self.agent_id, sid)
 
     async def read_replies(self, sid, reply_ids):
@@ -254,26 +271,31 @@ class AgentService:
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
                 raise AgentStopped()
-            enqueue = asyncio.create_task(enqueue_chat_input(
-                self.bus, self.user, session_id, self.agent_id, UserMsg("user", input, id=input_message_id)
-            ))
-            try:
-                item = await asyncio.shield(enqueue)
+
+            async def enqueue_and_bind():
+                item = await enqueue_chat_input(
+                    self.bus, self.user, session_id, self.agent_id, UserMsg("user", input, id=input_message_id)
+                )
                 attempt.queue_id = item["id"]
-                if attempt.stopping:
+                await emit("queue.bound", {"queue_item_id": attempt.queue_id})
+
+            enqueue = asyncio.create_task(enqueue_and_bind())
+            try:
+                await asyncio.shield(enqueue)
+                if attempt.stopping and not attempt.started.done():
                     await self._interrupt_attempt(session_id, attempt)
                 task = await asyncio.shield(attempt.started)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, Exception):
                 attempt.stopping = True
-                attempt.queue_id = (await enqueue)["id"]
-                await self._interrupt_attempt(session_id, attempt)
-                if not attempt.task:
-                    try:
-                        await asyncio.shield(attempt.started)
-                    except AgentStopped:
-                        pass
-                if attempt.task:
-                    await asyncio.gather(attempt.task, return_exceptions=True)
+                # Enqueue may already have handed ownership to the SDK. Wait for
+                # its receipt before withdrawing the queued item or joining the worker.
+                await asyncio.gather(enqueue, return_exceptions=True)
+                if attempt.queue_id or attempt.task:
+                    if not attempt.started.done() or attempt.task:
+                        await self._interrupt_attempt(session_id, attempt)
+                    await asyncio.gather(attempt.started, return_exceptions=True)
+                    if attempt.task:
+                        await asyncio.gather(attempt.task, return_exceptions=True)
                 raise
             try:
                 if not await asyncio.shield(task):

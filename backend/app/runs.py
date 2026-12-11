@@ -3,7 +3,9 @@ import logging
 from collections import defaultdict
 from uuid import uuid4
 
+from asyncpg import PostgresError
 from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from .agent import AgentStopped, IncompleteModelReply
 from .store import Missing
@@ -74,13 +76,33 @@ class Runs:
         self.notify(sid)
         return ids
 
+    async def finish(self, rid, status, **details):
+        delay = 0.1
+        while True:
+            try:
+                return await self.store.finish(rid, status, **details)
+            except (DBAPIError, PostgresError) as exc:
+                # asyncpg connection establishment can raise before SQLAlchemy
+                # creates its DBAPI adapter. Both forms carry a PG SQLSTATE.
+                sqlstate = getattr(getattr(exc, "orig", exc), "sqlstate", "") or ""
+                disconnected = isinstance(exc, DBAPIError) and exc.connection_invalidated
+                if not (disconnected or sqlstate.startswith("08") or sqlstate in {"57P01", "57P02", "57P03"}):
+                    raise
+            except (ConnectionError, TimeoutError, PoolTimeout):
+                pass
+            if delay == 0.1:
+                logger.warning("Connection unavailable while finalizing run %s; retrying", rid)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5)
+
     async def execute(self, sid, rid, stopping):
         async def emit(kind, data):
             data = data.copy()
-            entry = data.pop("_entry_id")
             if kind in ("queue.bound", "reply.bound"):
+                data.pop("_entry_id", None)
                 await self.store.bind(rid, **data)
             else:
+                entry = data.pop("_entry_id")
                 await self.store.append(rid, kind, data, boot_id=self.boot_id, source_entry_id=entry)
                 self.notify(sid)
 
@@ -92,7 +114,7 @@ class Runs:
                 state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                    info["base_state"], emit, stopping.is_set)
         except AgentStopped:
-            await self.store.finish(rid, "stopped")
+            await self.finish(rid, "stopped")
         except asyncio.CancelledError:
             await self.store.finish(rid, "interrupted", error_code="service_interrupted",
                                     error_message="服务关闭，运行已中断。")
@@ -100,9 +122,9 @@ class Runs:
         except Exception as exc:
             code, message = failure(exc)
             logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
-            await self.store.finish(rid, "failed", error_code=code, error_message=message)
+            await self.finish(rid, "failed", error_code=code, error_message=message)
         else:
-            await self.store.finish(rid, "completed", state=state)
+            await self.finish(rid, "completed", state=state)
         finally:
             self.notify(sid)
 

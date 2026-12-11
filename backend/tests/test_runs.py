@@ -104,6 +104,55 @@ class RunTests(unittest.TestCase):
             self.assertEqual(session["runs"], [result])
             self.assertTrue(session["cursor"].startswith(ids["session_id"] + ":"))
 
+    def test_terminal_connection_loss_retries_commit_without_replaying_model(self):
+        from unittest.mock import Mock
+        from asyncpg.exceptions import CannotConnectNowError
+        from sqlalchemy.exc import OperationalError
+        model = Mock(side_effect=lambda req: model_stream({"content": "once"}, "stop"))
+        with with_model(model) as client:
+            store = client.app.state.runs.store
+            finish = store.finish
+            attempts = []
+
+            async def disconnect(*args, **kwargs):
+                attempts.append(args)
+                if len(attempts) == 1:
+                    raise ConnectionRefusedError()
+                if len(attempts) == 2:
+                    raise CannotConnectNowError("database is starting")
+                result = await finish(*args, **kwargs)
+                if len(attempts) == 3:
+                    raise OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)
+                return result
+
+            with patch.object(store, "finish", disconnect):
+                ids = client.post("/api/runs", json={"input": "first"}).json()
+                self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+                deadline = time.monotonic() + 2
+                while len(attempts) < 4 and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertEqual(len(attempts), 4)
+                self.assertEqual(model.call_count, 1)
+                events = replay(client, ids["session_id"])
+                self.assertEqual(sum(e["type"] == "run.ended" for e in events), 1)
+
+    def test_shutdown_cancels_finalization_during_database_outage(self):
+        from threading import Event
+        reached = Event()
+        async def offline(*args, **kwargs):
+            reached.set()
+            raise ConnectionRefusedError()
+
+        with with_model(lambda req: model_stream({"content": "ok"}, "stop")) as client:
+            runs = client.app.state.runs
+            with patch.object(runs.store, "finish", offline):
+                ids = client.post("/api/runs", json={"input": "offline"}).json()
+                self.assertTrue(reached.wait(3))
+                client.portal.call(runs.close)
+            self.assertFalse(runs.active)
+            client.portal.call(runs.restore)
+            self.assertEqual(wait_run(client, ids["run_id"])["status"], "interrupted")
+
     def test_contract_and_missing_model(self):
         with with_model(None, OPENAI_API_KEY="", AGENT_DISPLAY_NAME="研发助手", AGENT_SUGGESTIONS="[]") as client:
             self.assertFalse(client.get("/api/health").json()["model_configured"])

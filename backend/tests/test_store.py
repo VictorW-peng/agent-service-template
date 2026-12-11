@@ -87,6 +87,38 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.run(rid))["answer"], "fulltail")
         self.assertEqual((await store.sessions())[0]["title"], "SDK title")
 
+    async def test_polling_one_run_only_reads_its_own_sdk_replies(self):
+        from unittest.mock import AsyncMock
+        read = AsyncMock(return_value=[])
+        store = Store(self.engine, "test", read_replies=read)
+        first = await store.accept("first")
+        sid = first["session_id"]
+        await store.bind(first["run_id"], reply_id="old")
+        await store.finish(first["run_id"], "completed", state={})
+        second = (await store.accept("second", sid))["run_id"]
+        self.assertEqual((await store.run(second))["status"], "accepted")
+        read.assert_not_awaited()
+        await store.bind(second, reply_id="new")
+        await store.finish(second, "completed", state={})
+        self.assertEqual((await store.run(second))["base_run_id"], first["run_id"])
+        read.assert_awaited_once_with(sid, ["new"])
+
+    async def test_sdk_read_cannot_publish_a_concurrently_deleted_run(self):
+        from app.store import Missing
+
+        ids = await self.store.accept("question")
+        rid = ids["run_id"]
+        await self.store.bind(rid, reply_id="reply")
+        await self.store.finish(rid, "completed", state={})
+
+        async def read_after_delete(sid, reply_ids):
+            await self.store.delete(sid)
+            return []
+
+        store = Store(self.engine, "test", read_replies=read_after_delete)
+        with self.assertRaises(Missing):
+            await store.run(rid)
+
     async def test_deleted_history_is_hidden_until_owned_cleanup_finishes(self):
         from app.store import Busy, Missing
 
