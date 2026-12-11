@@ -3,6 +3,7 @@ import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Literal
+from uuid import NAMESPACE_URL, uuid5
 
 from agentscope.agent import Agent
 from agentscope.app import create_app
@@ -192,7 +193,9 @@ class AgentService:
     def __init__(self, storage, bus, catalog, workspace):
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
-        self.agent_id = os.getenv("AGENT_ID") or PROJECT["name"]
+        # SDK SQL uses globally unique record IDs even though reads are owner-scoped.
+        agent_name = os.getenv("AGENT_ID") or PROJECT["name"]
+        self.agent_id = uuid5(NAMESPACE_URL, f"template:{len(self.user)}:{self.user}:{agent_name}").hex
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
 
@@ -214,7 +217,7 @@ class AgentService:
         return record.config.name if record else None
 
     async def delete_session(self, sid):
-        await self.storage.delete_session(self.user, self.agent_id, sid)
+        await self.session_service.delete_session(self.user, self.agent_id, sid)
 
     async def read_replies(self, sid, reply_ids):
         blocks = []
@@ -330,7 +333,7 @@ class AgentService:
 
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog):
-    storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False)
+    storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
     service = AgentService(storage, bus, catalog, workspace)
@@ -339,5 +342,6 @@ async def open_agent_service(engine, database_url, catalog):
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
                      custom_agent_cls=TemplateAgent)
     async with app.router.lifespan_context(app):
+        service.session_service = app.state.session_service
         await service.initialize()
         yield service
