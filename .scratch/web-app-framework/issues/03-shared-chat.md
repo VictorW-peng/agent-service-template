@@ -2,6 +2,10 @@
 
 Status: ready-for-agent
 
+负责人：网页工单实施者（`codex/web-framework-ui`）。
+
+共享接口：页面与后端共用设计中的 HTTP 契约。会话快照含运行列表及游标，SSE 按会话订阅，`run.ended` 触发重新读取终稿。
+
 Blocked by: 无
 
 设计依据：[前后端设计](../design.md)的「模板 HTTP API、共享会话、双向续问与页面实时更新」。

@@ -2,6 +2,10 @@
 
 Status: ready-for-agent
 
+负责人：持久化工单实施者（`codex/web-framework-store`）。
+
+共享接口：`Store` 受理输入并提供会话快照、SDK 派发参数、运行状态变更和持久化事件。SDK 提供按消息 ID 读取终稿与按会话 ID 读取标题的接口。
+
 Blocked by: 无
 
 设计依据：[前后端设计](../design.md)的「数据结构、首次受理、终态与重启」。
