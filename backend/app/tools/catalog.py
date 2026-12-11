@@ -19,7 +19,6 @@ from jsonschema import SchemaError, validators
 from referencing import Registry
 from referencing.jsonschema import specification_with
 
-from .clock import get_current_time
 from .mcp_transport import MCPTransport, ToolCallError, contracts_match
 from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
 
@@ -123,15 +122,16 @@ class ModelTool(ToolBase):
                   for item in result.content]
         if result.structured_content is not None:
             blocks.append(TextBlock(text=json.dumps(result.structured_content, ensure_ascii=False)))
-        return ToolChunk(content=blocks, state=ToolResultState.SUCCESS)
+        return ToolChunk(content=blocks, state=ToolResultState.SUCCESS,
+                         metadata={"structured_content": result.structured_content} if result.structured_content is not None else {})
 
 
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
     def __init__(self, local, remote, run):
-        super().__init__(tools=[local, *remote])
-        self.local_name = local.name
+        super().__init__(tools=[*local.values(), *remote])
+        self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
         self.run = run
 
@@ -146,7 +146,7 @@ class RunToolkit(Toolkit):
     async def call_tool(self, tool_call, state):
         tool = self.remote.get(tool_call.name)
         if tool is None:
-            if tool_call.name != self.local_name:
+            if tool_call.name not in self.local_names:
                 self.run.audit_denied_model_call(tool_call.name)
             async for item in super().call_tool(tool_call, state):
                 yield item
@@ -183,15 +183,14 @@ class RunTools:
                 self.targets[service, name] = target
                 if target.model_allowed:
                     models[name].append(target)
-        local = FunctionTool(get_current_time, is_read_only=True,
-                             permission=PermissionDecision(PermissionBehavior.ALLOW, "Read the UTC clock"))
+        local = catalog.local_tools
         remote = []
         for name, candidates in models.items():
-            if len(candidates) == 1 and name != local.name and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+            if len(candidates) == 1 and name not in local and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
                 remote.append(ModelTool(self, candidates[0]))
             else:
                 origins = [c.binding.name for c in candidates]
-                if name == local.name:
+                if name in local:
                     origins.append("local")
                 logger.warning("MCP model name unavailable tool=%s services=%s", name, origins)
                 self.unavailable.append(name)
@@ -625,6 +624,11 @@ class Catalog:
                     else:
                         self.recheck(state)
 
+    async def public_tools(self):
+        run = await self.for_run("app-info")
+        return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
+                for item in await run.toolkit.get_tool_schemas()]
+
     async def for_run(self, run_id):
         # A rollback to the SDK listener's previous digest may not emit an event.
         if self.applied_revision:
@@ -643,11 +647,18 @@ class Catalog:
 
 
 @asynccontextmanager
-async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30, discovery_timeout=5, call_timeout=20):
+async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30, discovery_timeout=5, call_timeout=20, local_tools=()):
     if registry is None:
         registry = NacosRegistry(settings)
     async with registry as client:
         catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout)
+        catalog.local_tools = {}
+        for function in local_tools:
+            tool = FunctionTool(function, permission=PermissionDecision(PermissionBehavior.ALLOW, "Registered local function"))
+            if tool.name in catalog.local_tools:
+                raise ValueError(f"Duplicate local tool: {tool.name}")
+            catalog.local_tools[tool.name] = tool
+
         try:
             if client.configured:
                 await catalog.policy_changed("startup")

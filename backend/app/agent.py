@@ -1,17 +1,25 @@
+import asyncio
 import os
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from typing import Literal
 
 from agentscope.agent import Agent
-from agentscope.credential import OpenAICredential
-from agentscope.event import TextBlockDeltaEvent, ToolResultEndEvent, ToolResultStartEvent, ToolResultTextDeltaEvent
-from agentscope.message import Msg
+from agentscope.app import create_app
+from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
+from agentscope.app.message_bus import InMemoryMessageBus, MessageBusKeys
+from agentscope.app.storage import (AgentData, AgentRecord, AsyncSQLAlchemyStorage,
+                                   ChatModelConfig, SessionConfig)
+from agentscope.app.workspace_manager import LocalWorkspaceManager
+from agentscope.credential import CredentialBase, OpenAICredential
+from agentscope.message import UserMsg
 from agentscope.model import OpenAIChatModel
+from agentscope.state import AgentState
 
-from .tools.catalog import RunTools
+from .settings import PROJECT
 
 
-class ToolExecutionError(RuntimeError):
+class AgentStopped(Exception):
     pass
 
 
@@ -30,61 +38,306 @@ async def completed_chunks(stream):
 
 
 class CheckedOpenAIChatModel(OpenAIChatModel):
-    # AgentScope 2.0.12 discards the upstream finish_reason during event conversion.
     def _parse_stream_response(self, start_datetime, response):
         @asynccontextmanager
         async def checked_response():
             async with response as stream:
                 yield completed_chunks(stream)
-
         return super()._parse_stream_response(start_datetime, checked_response())
 
 
-def create_model() -> OpenAIChatModel:
-    return CheckedOpenAIChatModel(
-        credential=OpenAICredential(
-            api_key=os.environ["OPENAI_API_KEY"],
-            base_url=os.environ["OPENAI_BASE_URL"],
-        ),
-        model=os.environ["OPENAI_MODEL"],
-        stream=True,
-        max_retries=0,
-        client_kwargs={"timeout": 60.0, "max_retries": 0},
-    )
+_active_attempt = ContextVar("agent_service_attempt")
 
 
-async def run_agent(model: OpenAIChatModel, messages: list[Msg], tools: RunTools) -> AsyncIterator[dict]:
-    agent = Agent(
-        name="assistant",
-        system_prompt=(
-            "Answer the user's question in their language. For the current date or time, "
-            "call get_current_time and answer using the returned UTC timestamp. "
-            "If a question depends on an unavailable or failed tool, state which fact could "
-            "not be verified and retain facts confirmed by other tools. For unrelated questions, "
-            "answer normally."
-            + ("\nUnavailable capabilities this run:\n" + "\n".join(tools.unavailable)
-               if tools.unavailable else "")
-        ),
-        model=model,
-        toolkit=tools.toolkit,
-    )
-    local_clock_calls = set()
-    async for event in agent.reply_stream(messages, yield_final_msg=True):
-        if isinstance(event, TextBlockDeltaEvent):
-            yield {"type": "text", "text": event.delta}
-        elif isinstance(event, ToolResultStartEvent):
-            if event.tool_call_name == "get_current_time":
-                local_clock_calls.add(event.tool_call_id)
-            yield {"type": "tool", "name": event.tool_call_name, "id": event.tool_call_id}
-        elif isinstance(event, ToolResultTextDeltaEvent):
-            yield {"type": "tool_output", "text": event.delta, "id": event.tool_call_id}
-        elif isinstance(event, ToolResultEndEvent) and event.tool_call_id in local_clock_calls:
-            local_clock_calls.remove(event.tool_call_id)
-            if event.state != "success":
-                raise ToolExecutionError("Local clock did not complete")
-        elif isinstance(event, Msg):
-            if event.finished_reason != "completed":
-                raise RuntimeError("Agent reply did not complete")
-            yield {"type": "done", "answer": event.get_text_content()}
+class EnvironmentModel(CheckedOpenAIChatModel):
+    def __init__(self, *, credential, model, parameters):
+        super().__init__(
+            credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
+                                        base_url=os.environ["OPENAI_BASE_URL"]),
+            model=model, parameters=parameters, stream=True, max_retries=0,
+            client_kwargs={"timeout": 60.0, "max_retries": 0},
+        )
+        self.attempt = _active_attempt.get()
+        self.attempt.clients.append(self.client)
+
+    async def _call_api(self, *args, **kwargs):
+        try:
+            return await super()._call_api(*args, **kwargs)
+        except Exception as exc:
+            self.attempt.failure = exc
+            raise
+
+    async def _parse_stream_response(self, *args, **kwargs):
+        try:
+            async for response in super()._parse_stream_response(*args, **kwargs):
+                yield response
+        except Exception as exc:
+            self.attempt.failure = exc
+            raise
+
+
+class EnvironmentCredential(CredentialBase):
+    type: Literal["environment_openai"] = "environment_openai"
+
+    @classmethod
+    def get_chat_model_class(cls):
+        return EnvironmentModel
+
+
+class RunToolBinding:
+    def __init__(self, tools):
+        self.tools = tools
+
+    async def list_tools(self):
+        return []
+
+
+class TemplateAgent(Agent):
+    def __init__(self, **kwargs):
+        middlewares = kwargs["middlewares"]
+        binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
+        middlewares.remove(binding)
+        tools = binding.tools
+        kwargs["toolkit"] = tools.toolkit
+        if tools.unavailable:
+            kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
+        super().__init__(**kwargs)
+
+
+class RunBus(InMemoryMessageBus):
+    def __init__(self):
+        super().__init__()
+        self.bindings = {}
+
+    async def publish(self, key, payload):
+        binding = self.bindings.get(key)
+        if binding and "_entry_id" in payload:
+            await binding.event(payload)
+        await super().publish(key, payload)
+
+
+class Attempt:
+    def __init__(self, run_id, input_id, emit):
+        self.run_id = run_id
+        self.input_id = input_id
+        self.queue_id = None
+        self.sink = emit
+        self.started = asyncio.get_running_loop().create_future()
+        self.task = None
+        self.stopping = False
+        self.reply_ids = []
+        self.seen = set()
+        self.clients = []
+        self.tool_names = {}
+        self.text_indices = {}
+        self.tools = None
+        self.failure = None
+
+    async def event(self, event):
+        entry = event["_entry_id"]
+        if entry in self.seen:
             return
-    raise RuntimeError("Agent stream ended without a final message")
+        async def emit(kind, payload):
+            # A start also binds the queue item. Identify both durable operations.
+            await self.sink(kind, {**payload, "_entry_id": f"{entry}/{kind}"})
+
+        kind = event["type"]
+        reply = event.get("reply_id")
+        payload = {"reply_id": reply}
+        value = event.get("value", {})
+        name = event.get("name")
+        if kind == "CUSTOM" and name in ("chat_input_started", "chat_input_failed", "chat_input_cancelled"):
+            if self.input_id not in value["message_ids"] and value.get("queue_item_id") != self.queue_id:
+                return
+            if name == "chat_input_started":
+                self.task = asyncio.current_task()
+                self.started.set_result(self.task)
+                await emit("queue.bound", {"queue_item_id": value["queue_item_id"]})
+                await emit("run.started", {})
+                if self.stopping:
+                    self.task.cancel()
+            else:
+                self.failure = AgentStopped() if name == "chat_input_cancelled" else RuntimeError("SDK input failed")
+                if not self.started.done():
+                    self.started.set_exception(self.failure)
+        elif kind == "REPLY_START":
+            self.reply_ids.append(reply)
+            self.text_indices[reply] = {}
+            await emit("reply.bound", payload)
+        elif kind == "TEXT_BLOCK_START":
+            indices = self.text_indices[reply]
+            indices[event["block_id"]] = len(indices)
+        elif kind == "TEXT_BLOCK_DELTA":
+            await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
+                                             "text": event["delta"]})
+        elif kind.startswith("TOOL_RESULT_"):
+            call = event["tool_call_id"]
+            if kind == "TOOL_RESULT_START":
+                self.tool_names[call] = event["tool_call_name"]
+            tool = self.tool_names[call]
+            payload.update(tool_call_id=call, name=tool,
+                           source="mcp" if tool in getattr(self.tools, "remote_model_names", ()) else "local")
+            if kind == "TOOL_RESULT_START":
+                await emit("tool.started", payload)
+            elif kind == "TOOL_RESULT_TEXT_DELTA":
+                await emit("tool.output", {**payload, "output": event["delta"]})
+            elif kind == "TOOL_RESULT_END":
+                if "structured_content" in event["metadata"]:
+                    payload["output"] = event["metadata"]["structured_content"]
+                await emit("tool.finished", {**payload, "status": event["state"]})
+        self.seen.add(entry)
+
+
+class AgentService:
+    def __init__(self, storage, bus, catalog, workspace):
+        self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
+        self.user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
+        self.agent_id = os.getenv("AGENT_ID") or PROJECT["name"]
+        self.credential_id = self.agent_id + "-environment"
+        self.active = {}
+
+    async def middlewares(self, user_id, agent_id, session_id):
+        attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
+        _active_attempt.set(attempt)
+        attempt.tools = await self.catalog.for_run(attempt.run_id)
+        return [RunToolBinding(attempt.tools)]
+
+    async def initialize(self):
+        await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
+        data = AgentData(id=self.agent_id, name="assistant",
+                         system_prompt="Answer in the user's language. If a tool is unavailable, explain which facts could not be verified.")
+        data.chat_config.context_config.compression_tool_enabled = False
+        await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
+
+    async def title(self, sid):
+        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        return record.config.name if record else None
+
+    async def delete_session(self, sid):
+        await self.storage.delete_session(self.user, self.agent_id, sid)
+
+    async def read_replies(self, sid, reply_ids):
+        blocks = []
+        for reply in reply_ids:
+            message = await self.storage.get_message(self.user, sid, reply)
+            if message is None:
+                continue
+            text_index = 0
+            for block in message.content:
+                if block.type == "text":
+                    blocks.append(dict(type="text", reply_id=reply, block_index=text_index, text=block.text))
+                    text_index += 1
+                elif block.type == "tool_result":
+                    output = block.output
+                    if isinstance(output, list):
+                        output = "".join(b.text for b in output if b.type == "text")
+                    blocks.append(dict(type="tool", reply_id=reply, tool_call_id=block.id, name=block.name,
+                                       output=block.metadata.get("structured_content", output), status=block.state))
+        return blocks
+
+    async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None):
+        attempt = Attempt(run_id, input_message_id, emit)
+        key = MessageBusKeys.session_events(session_id)
+        self.active[run_id] = (session_id, attempt)
+        self.bus.bindings[key] = attempt
+        try:
+            existing = await self.storage.get_session(self.user, self.agent_id, session_id)
+            workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
+            config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
+                                   chat_model_config=ChatModelConfig(type="environment_openai", model=os.environ["OPENAI_MODEL"],
+                                                                    parameters={}, credential_id=self.credential_id))
+            config.naming.auto = False
+            state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
+            await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
+            if attempt.stopping or (stop_requested and stop_requested()):
+                raise AgentStopped()
+            enqueue = asyncio.create_task(enqueue_chat_input(
+                self.bus, self.user, session_id, self.agent_id, UserMsg("user", input, id=input_message_id)
+            ))
+            try:
+                item = await asyncio.shield(enqueue)
+                attempt.queue_id = item["id"]
+                if attempt.stopping:
+                    await self._interrupt_attempt(session_id, attempt)
+                task = await asyncio.shield(attempt.started)
+            except asyncio.CancelledError:
+                attempt.stopping = True
+                attempt.queue_id = (await enqueue)["id"]
+                await self._interrupt_attempt(session_id, attempt)
+                if not attempt.task:
+                    try:
+                        await asyncio.shield(attempt.started)
+                    except AgentStopped:
+                        pass
+                if attempt.task:
+                    await asyncio.gather(attempt.task, return_exceptions=True)
+                raise
+            try:
+                if not await asyncio.shield(task):
+                    raise RuntimeError("SDK could not confirm reply and state persistence")
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    attempt.stopping = True
+                    if not task.done():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise
+                if not attempt.stopping:
+                    raise RuntimeError("Agent execution interrupted")
+            if attempt.failure:
+                raise attempt.failure
+            if not attempt.reply_ids:
+                if attempt.stopping:
+                    raise AgentStopped()
+                raise RuntimeError("SDK did not persist a reply")
+            for reply in attempt.reply_ids:
+                msg = await self.storage.get_message(self.user, session_id, reply)
+                if msg is None:
+                    raise RuntimeError("SDK reply is missing")
+                if msg.finished_reason == "interrupted":
+                    raise AgentStopped()
+                if msg.finished_reason != "completed":
+                    raise RuntimeError("Model reply did not complete")
+            record = await self.storage.get_session(self.user, self.agent_id, session_id)
+            return record.state.model_dump(mode="json")
+        finally:
+            self.active.pop(run_id)
+            self.bus.bindings.pop(key)
+            for client in attempt.clients:
+                await client.close()
+
+    async def _interrupt_attempt(self, sid, attempt):
+        if attempt.task:
+            if not attempt.task.done() and not attempt.task.cancelling():
+                attempt.task.cancel()
+        elif attempt.queue_id:
+            try:
+                await delete_chat_input(self.bus, self.user, sid, self.agent_id, attempt.queue_id)
+            except LookupError:
+                # Already claimed: chat_input_started checks stopping before generation.
+                return
+            if not attempt.started.done():
+                attempt.started.set_exception(AgentStopped())
+
+    async def stop(self, run_id):
+        active = self.active.get(run_id)
+        if active:
+            sid, attempt = active
+            if not attempt.stopping:
+                attempt.stopping = True
+                await self._interrupt_attempt(sid, attempt)
+
+
+@asynccontextmanager
+async def open_agent_service(engine, database_url, catalog):
+    storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False)
+    bus = RunBus()
+    workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
+    service = AgentService(storage, bus, catalog, workspace)
+    app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
+                     enable_index_worker=False, tool_offload_timeout_secs=None,
+                     extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
+                     custom_agent_cls=TemplateAgent)
+    async with app.router.lifespan_context(app):
+        await service.initialize()
+        yield service

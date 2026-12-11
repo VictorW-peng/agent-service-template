@@ -111,7 +111,7 @@ class AcceptanceTests(TestCase):
         if history[-1]["role"] == "tool":
             answer = " ".join(json.dumps(m["content"], ensure_ascii=False) for m in history if m["role"] == "tool")
             return model_stream({"role": "assistant", "content": answer}, "stop")
-        self.visible.append({t["function"]["name"] for t in payload["tools"]})
+        self.visible.append({t["function"]["name"] for t in payload.get("tools", [])})
         names = self.requested_tools
         calls = [{"index": i, "id": f"call-{i}", "type": "function",
                   "function": {"name": name, "arguments": '{"id":7}'}}
@@ -154,7 +154,7 @@ class AcceptanceTests(TestCase):
         with self.agent("general") as client:
             self.assertEqual(self.registry.discovered, ["equipment/1.2"])
             self.assertIn("equipment/1.2/alarms 7", self.ask(client, "alarms"))
-            self.assertEqual(self.visible[-1], {"get_current_time", "status", "alarms"})
+            self.assertEqual(self.visible[-1], {"status", "alarms"})
             self.endpoints["equipment/1.3"] = [endpoint("equipment/1.2", "status", "events")]
             self.listed["equipment/1.2"]["events"] = SCHEMA
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
@@ -164,7 +164,7 @@ class AcceptanceTests(TestCase):
             self.assertNotIn(("plant", "equipment", "1.2"), self.registry.listeners)
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
                 self.assertIn("equipment/1.2/events 7", self.ask(client, "events"))
-            self.assertEqual(self.visible[-1], {"get_current_time", "status", "events"})
+            self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertIn("version=1.3 tool=events status=success", " ".join(logs.output))
 
             self.policies["general"] = {"equipment": EQUIPMENT}
@@ -202,19 +202,19 @@ class AcceptanceTests(TestCase):
                     client.portal.call(publish, policy, *names)
                     self.calls.clear()
                     self.ask(client, "status alarms order")
-                    self.assertEqual(self.visible[-1], names | {"get_current_time"})
+                    self.assertEqual(self.visible[-1], names)
                     self.assertCountEqual([name for _, name, _ in self.calls], names)
 
     def test_next_run_restores_only_registered_and_compatible_tools(self):
         self.endpoints["equipment/1.2"] = [endpoint("equipment/1.2", "status", "alarms", "events")]
         with self.agent("general") as client:
             self.ask(client, "status alarms")
-            self.assertEqual(self.visible[-1], {"get_current_time", "status", "alarms"})
+            self.assertEqual(self.visible[-1], {"status", "alarms"})
             self.listed["equipment/1.2"].update(events=SCHEMA, extra=SCHEMA, alarms={"type": "object"})
             self.calls.clear()
             with self.assertLogs("app.tools.catalog", level="WARNING") as logs:
                 answer = self.ask(client, "events status extra alarms")
-            self.assertEqual(self.visible[-1], {"get_current_time", "status", "events"})
+            self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
             self.assertIn("equipment/1.2/events 7", answer)
             for name in ("extra", "alarms"):
@@ -239,7 +239,7 @@ class AcceptanceTests(TestCase):
                 response = client.post("/api/runs", json={"messages": [{"role": "user", "content": "设备巡检"}]})
             self.assertEqual(response.status_code, 200, response.text)
             run_id = response.json()["run_id"]
-            self.assertEqual(self.visible[-1], {"get_current_time", "alarms"})
+            self.assertEqual(self.visible[-1], {"alarms"})
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
                                          ("equipment/1.2", "alarms", {"id": 7})])
             for source, tool, status in [("business", "status", "success"), ("model", "status", "denied"),
@@ -298,7 +298,7 @@ class AcceptanceTests(TestCase):
         with patch.object(self, "connect", observe_recovery), self.assertLogs("app.tools.catalog", "WARNING") as logs:
             with self.agent("general", respond=respond, recovery_interval=0.05) as client:
                 self.assertEqual(self.ask(client, "设备与工单", requested_tools=["order"]), "工单 7 已查到，设备状态无法核实。")
-                self.assertEqual(self.visible[-1], {"get_current_time", "order"})
+                self.assertEqual(self.visible[-1], {"order"})
                 self.assertIn("orders/2/order 7", self.ask(client, "order"))
                 self.offline.clear()
                 self.assertTrue(recovered.wait(2))
@@ -419,12 +419,12 @@ class AcceptanceTests(TestCase):
             client.portal.call(wait_for_tools, app.state.catalog, "alarms")
             self.calls.clear()
             self.ask(client, "status alarms")
-            self.assertEqual(self.visible[-1], {"get_current_time", "alarms"})
+            self.assertEqual(self.visible[-1], {"alarms"})
             self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 7})])
 
     def test_unreadable_policy_never_dispatches(self):
         self.policies["general"] = RegistryError("denied")
         with self.agent("general") as client:
             self.ask(client, "status")
-            self.assertEqual(self.visible[-1], {"get_current_time"})
+            self.assertEqual(self.visible[-1], set())
             self.assertEqual(self.calls, [])

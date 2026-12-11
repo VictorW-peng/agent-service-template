@@ -1,6 +1,6 @@
 # 02 通过 Agent Service 执行并恢复上下文
 
-Status: ready-for-agent
+Status: done
 
 负责人：Agent Service 工单实施者（`codex/web-framework-sdk`）。
 
@@ -14,6 +14,16 @@ Blocked by: 无
 
 ## 验收
 
-- [ ] 以官方 SQL 存储和进程内总线运行，成功确认回复和状态均已写入。
-- [ ] 默认零工具、本地可插拔、MCP 发送前复核及多次工具调用按 ID 归属。
-- [ ] 恢复起点状态、按运行停止、真实模型错误和客户端清理。
+- [x] 以官方 SQL 存储和进程内总线运行，成功确认回复和状态均已写入。
+- [x] 默认零工具、本地可插拔、MCP 发送前复核及多次工具调用按 ID 归属。
+- [x] 恢复起点状态、按运行停止、真实模型错误和客户端清理。
+
+
+## 验证记录
+
+在 `backend/` 运行以下命令。
+
+- `uv run --locked python -m unittest discover -s tests -p test_agent_service.py` 通过 5 项。实际启动 SDK 生命周期、官方异步 SQL 存储（SQLite）及内存总线。测试端点收到零工具、可插拔函数、同名两次调用及恢复后的上下文；核对 SDK 回复回读、定向停止、403、请求超时、截断和模型客户端关闭。
+- `uv run --locked python -m unittest discover -s tests -p test_local_tools.py` 通过零注册用例。
+- `uv run --locked python -m unittest discover -s tests -p test_catalog.py` 通过 30 项，覆盖本地名称冲突、MCP 定义与发送前授权复核。
+- PostgreSQL 部署和现场模型联调由工单 05 验收。此处 SDK 测试使用可控模型响应。
