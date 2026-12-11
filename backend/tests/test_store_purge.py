@@ -11,7 +11,7 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.schema_v1 import events, runs, sessions
+from app.db.schema import events, runs, sessions
 from app.store import Store
 
 
