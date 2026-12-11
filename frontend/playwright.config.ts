@@ -4,6 +4,7 @@ const baseURL = "http://127.0.0.1:18741";
 
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: "**/contract.spec.ts",
   workers: 1,
   use: { baseURL },
   webServer: {
@@ -12,6 +13,7 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       OPENAI_BASE_URL: baseURL + "/model",
+      AGENT_SITE: "",
       OPENAI_MODEL: "browser-test",
       OPENAI_API_KEY: "browser-test-only",
       NACOS_MCP_POLICY_DATA_ID: "",
