@@ -19,9 +19,9 @@ def create_engine(url):
     parsed = make_url(url)
     if parsed.drivername != "postgresql+asyncpg":
         raise ValueError("POSTGRESQL_DATABASE_URL requires postgresql+asyncpg")
-    tls = parsed.query.get("ssl", parsed.query.get("sslmode", "require"))
-    if tls not in ("require", "verify-ca", "verify-full"):
-        raise ValueError("PostgreSQL requires an encrypted connection")
+    tls = parsed.query.get("ssl", parsed.query.get("sslmode", "prefer"))
+    if tls not in ("disable", "allow", "prefer", "require", "verify-ca", "verify-full"):
+        raise ValueError("Invalid PostgreSQL SSL mode")
     parsed = parsed.difference_update_query(["ssl", "sslmode"])
     return create_async_engine(
         parsed,
@@ -52,13 +52,12 @@ async def check_server(conn):
         await conn.execute(
             text("""
         SELECT current_setting('server_version_num')::int AS version,
-               current_setting('server_encoding') AS encoding,
-               (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) AS tls
+               current_setting('server_encoding') AS encoding
     """)
         )
     ).one()
-    if row.version < 140000 or row.encoding != "UTF8" or not row.tls:
-        raise RuntimeError("PostgreSQL 14+, UTF8 and TLS are required")
+    if row.version < 140000 or row.encoding != "UTF8":
+        raise RuntimeError("PostgreSQL 14+ and UTF8 are required")
 
 
 async def verify(engine):

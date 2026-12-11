@@ -30,6 +30,8 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("UNIQUE (session_id, boot_id, source_entry_id)", sql)
         self.assertIn("success_state JSONB", sql)
 
-    def test_rejects_unencrypted_database(self):
+    def test_ssl_mode_is_configurable(self):
+        for mode in ("disable", "prefer", "require", "verify-full"):
+            create_engine(f"postgresql+asyncpg://example/db?ssl={mode}")
         with self.assertRaises(ValueError):
-            create_engine("postgresql+asyncpg://example/db?ssl=disable")
+            create_engine("postgresql+asyncpg://example/db?ssl=invalid")

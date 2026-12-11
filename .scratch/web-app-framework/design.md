@@ -66,7 +66,7 @@
 
 | 部署环节 | 设计约定 |
 | --- | --- |
-| 配置 | 用户在仓库根目录的 `.env` 填写 `POSTGRESQL_DATABASE_URL`，格式见 [.env.example](../../.env.example)。应用将该值传入 SQLAlchemy 和 AgentScope 官方存储；迁移步骤将对应角色的连接串传给官方 Alembic 配置项 `sqlalchemy.url`。驱动采用 `postgresql+asyncpg` 并启用 TLS，密码中的保留字符做 URL 编码。Compose 通过现有 `env_file` 注入。日志和健康接口不回显连接串。 |
+| 配置 | 用户在仓库根目录的 `.env` 填写 `POSTGRESQL_DATABASE_URL`，格式见 [.env.example](../../.env.example)。应用将该值传入 SQLAlchemy 和 AgentScope 官方存储；迁移步骤将对应角色的连接串传给官方 Alembic 配置项 `sqlalchemy.url`。驱动采用 `postgresql+asyncpg`，TLS 按环境选择，默认 prefer，可显式指定 disable、require 或 verify-full，密码中的保留字符做 URL 编码。Compose 通过现有 `env_file` 注入。日志和健康接口不回显连接串。 |
 | 连接生命周期 | FastAPI lifespan 调用 SQLAlchemy `create_async_engine(url)` 创建一个异步引擎。使用 AgentScope 2.0.12 的 `AsyncSQLAlchemyStorage(url, engine=engine, create_tables=False, auto_migrate=False)`，模板表通过 SQLAlchemy `async_sessionmaker(engine)` 访问。两者共享原生连接池，各自划定事务。退出 Agent Service 后由创建方执行 `await engine.dispose()`。[SDK 存储构造函数](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_storage.py) |
 | 角色与 schema | 由库管理员预建两个 schema，分别授予迁移角色建表权限。运行账号仅授予 CONNECT、schema USAGE、所需表 DML 和序列使用权限，后建对象同步授权。SDK 的表名未限定 schema，为运行角色及 SDK 迁移角色在目标库设置默认 `search_path=agentscope`。模板 ORM 与迁移显式限定 `agent_app`。 |
 | 迁移与启动 | 用获准的迁移身份执行锁定版本 SDK 自带的 Alembic 迁移，再执行模板 Alembic 迁移。SDK 版本表落在 `agentscope.alembic_version`，模板通过 `version_table_schema` 使用 `agent_app.alembic_version`。部署步骤单独注入迁移凭据，应用使用运行账号。启动核对两组版本，缺表或版本不匹配时报错。生产变更按规范评审 DDL、备份并明确回退点。[SDK 迁移入口](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_alembic/env.py) |

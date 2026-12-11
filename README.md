@@ -102,7 +102,7 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-使用 PostgreSQL 14 或以上版本、UTF8 编码和 TLS。部署连接使用 `postgresql+asyncpg`，密码中的保留字符须按 URL 编码。为迁移角色准备 `agentscope` 和 `agent_app` 两个 schema 的建表权限。迁移命令也可在角色具有数据库 CREATE 权限时创建缺少的 schema。运行角色使用 CONNECT、schema USAGE、表 DML 和序列使用权限；后建对象也要授权。连接将搜索路径设为 `agentscope`，会话时区设为 `Asia/Shanghai`。
+使用 PostgreSQL 14 或以上版本和 UTF8 编码。TLS 按部署配置：省略 SSL 模式时优先尝试 TLS，服务器未启用 TLS 时可使用明文连接。可用 `?ssl=disable` 明确使用明文，或用 `?ssl=require` 要求加密、`?ssl=verify-full` 同时验证证书和主机名。部署连接使用 `postgresql+asyncpg`，密码中的保留字符须按 URL 编码。为迁移角色准备 `agentscope` 和 `agent_app` 两个 schema 的建表权限。迁移命令也可在角色具有数据库 CREATE 权限时创建缺少的 schema。运行角色使用 CONNECT、schema USAGE、表 DML 和序列使用权限；后建对象也要授权。连接将搜索路径设为 `agentscope`，会话时区设为 `Asia/Shanghai`。
 
 ```sh
 docker compose build
