@@ -114,6 +114,7 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 
 ## 定制与验证
 
+- 新增或修改业务表时，在 [SQLAlchemy 表定义](backend/app/db/schema.py) 更新运行时结构，同时在 [Alembic 修订目录](backend/app/db/alembic/versions/) 新增独立脚本，令 `down_revision` 指向当前 head。提交升级、回退及已有数据升级测试。已经部署的修订保留当时的表定义；SDK 表随锁定的 SDK 版本迁移。
 - 通过 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 设置欢迎页。在 `frontend/src/RunDetails.tsx` 的 `toolRenderers` 按工具名登记业务详情组件。
 - 默认模型工具集为空。在应用入口向 `create_app(catalog_factory=...)` 提供调用 `open_catalog(local_tools=[...])` 的工厂即可注册本地函数。可复制 [Python 示例](backend/examples/clock.py)到业务应用。MCP 沿用上文的环境绑定。
 - 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
