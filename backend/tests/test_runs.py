@@ -157,6 +157,47 @@ class RunTests(unittest.TestCase):
             self.assertEqual(client.get("/api/sessions").json(), [])
             self.assertEqual(len(requests), 5)
 
+    def test_failed_and_stopped_old_retries_preserve_original_context(self):
+        from threading import Event
+
+        for outcome in ("failed", "stopped"):
+            with self.subTest(outcome=outcome):
+                received = []
+                waiting = Event()
+
+                async def model(request):
+                    received.append(json.loads(request.content)["messages"])
+                    if len(received) == 4:
+                        if outcome == "failed":
+                            return model_stream({"content": "unfinished"}, "length")
+                        waiting.set()
+                        await asyncio.Event().wait()
+                    return model_stream({"content": f"reply-{len(received)}"}, "stop")
+
+                with with_model(model) as client:
+                    sid = None
+                    history = []
+                    for question in ("marker-A", "marker-B", "marker-C"):
+                        body = {"input": question}
+                        if sid:
+                            body["session_id"] = sid
+                        ids = client.post("/api/runs", json=body).json()
+                        sid = ids["session_id"]
+                        history.append(wait_run(client, ids["run_id"]))
+                    retry = client.post("/api/runs/" + history[1]["run_id"] + "/retry").json()["run_id"]
+                    if outcome == "stopped":
+                        self.assertTrue(waiting.wait(10))
+                        self.assertEqual(client.post("/api/runs/" + retry + "/stop").status_code, 202)
+                    self.assertEqual(wait_run(client, retry)["status"], outcome)
+                    self.assertNotIn("marker-C", str(received[3]))
+                    ids = client.post("/api/runs", json={"session_id": sid, "input": "continue"}).json()
+                    self.assertEqual(wait_run(client, ids["run_id"])["base_run_id"], history[2]["run_id"])
+                    self.assertIn("marker-C", str(received[-1]))
+                    first = client.post("/api/runs/" + history[0]["run_id"] + "/retry").json()
+                    self.assertIsNone(wait_run(client, first["run_id"])["base_run_id"])
+                    self.assertNotIn("marker-B", str(received[-1]))
+                    self.assertNotIn("reply-1", str(received[-1]))
+
     def test_conflict_stop_and_late_stop_are_scoped_to_run(self):
         from threading import Event
         reached = Event()
