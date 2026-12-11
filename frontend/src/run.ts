@@ -20,7 +20,7 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const body = await result.json().catch(() => ({}));
     throw new ApiError(
       result.status,
-      typeof body.error === "string" ? body.error : "请求失败（HTTP " + result.status + "）",
+      typeof body.detail === "string" ? body.detail : "请求失败（HTTP " + result.status + "）",
     );
   }
   return result.status === 204 ? (undefined as T) : result.json();

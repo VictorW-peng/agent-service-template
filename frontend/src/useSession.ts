@@ -18,7 +18,7 @@ function applyChange(run: Run, type: string, change: Change): Run {
     tool_call_id: change.tool_call_id,
     name: change.name ?? previous?.name ?? "",
     source: change.source ?? previous?.source ?? "",
-    status: change.status ?? previous?.status ?? "running",
+    status: change.status ?? (type === "tool.finished" ? "succeeded" : previous?.status ?? "running"),
     output:
       type === "tool.output" && typeof output === "string"
         ? (typeof previous?.output === "string" ? previous.output : "") + output

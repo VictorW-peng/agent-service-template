@@ -8,6 +8,10 @@ test("welcome uses application configuration and only creates history on submit"
     }),
   );
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/sessions/S1", (route) => route.fulfill({ json: snapshot }));
+  await page.route("**/events?*", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: ": ping\n\n" }),
+  );
   await page.route("**/api/runs", (route) => {
     posted = route.request().postDataJSON();
     return route.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } });
@@ -262,7 +266,7 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     ["tool.output", { tool_call_id: "C2", output: "C2 output" }],
     ["tool.output", { tool_call_id: "C1", output: "C1 output" }],
     ["tool.finished", { tool_call_id: "C2", status: "failed", output: "C2 error" }],
-    ["tool.finished", { tool_call_id: "C1", status: "success", output: { value: "C1 result" } }],
+    ["tool.finished", { tool_call_id: "C1", status: "succeeded", output: { value: "C1 result" } }],
   ] as const;
   await page.route("**/api/app", (r) =>
     r.fulfill({ json: { name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
@@ -297,6 +301,62 @@ test("interleaved same-name calls keep separate outputs and failures on their or
   const calls = page.locator(".details .tool");
   await expect(calls).toHaveCount(2);
   await expect(calls.first()).toContainText("C1 result");
+  await expect(calls.first()).toContainText("成功");
   await expect(calls.last()).toContainText("C2 error");
   await expect(calls.last()).toContainText("失败");
+});
+
+test("touch outline jumps to the selected question and a live delta preserves its reading position", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 780 },
+  });
+  try {
+    const page = await context.newPage();
+    const rounds = Array.from({ length: 6 }, (_, i) => ({
+      ...run,
+      run_id: "R" + (i + 1),
+      input: "问题 " + (i + 1),
+      answer: "长回答的内容。".repeat(400),
+      status: i === 5 ? "running" : "completed",
+    }));
+    await page.route("**/api/app", (r) =>
+      r.fulfill({ json: { name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    );
+    await page.route("**/api/sessions", (r) => r.fulfill({ json: [summary] }));
+    await page.route("**/api/sessions/S1", (r) =>
+      r.fulfill({ json: { ...snapshot, active_run_id: "R6", runs: rounds } }),
+    );
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/events?*", async (route) => {
+      await held;
+      await route.fulfill({
+        contentType: "text/event-stream",
+        body: 'id: S1:4\nevent: answer.delta\ndata: {"session_id":"S1","run_id":"R6","text":"尾部增量"}\n\n',
+      });
+    });
+    await page.goto("/chat/S1");
+    await page.getByRole("button", { name: "打开提问目录" }).tap();
+    await page.getByRole("button", { name: "第 2 轮：问题 2" }).tap();
+    const area = page.locator(".scroll");
+    const before = await area.evaluate((el) => el.scrollTop);
+    expect(before).toBeGreaterThan(100);
+    await expect(page.getByRole("button", { name: "返回最新回答" })).toBeVisible();
+    release();
+    await expect(page.locator(".answer").last()).toContainText("尾部增量");
+    expect(await area.evaluate((el) => el.scrollTop)).toBe(before);
+    await page.getByRole("button", { name: "返回最新回答" }).tap();
+    await expect(page.getByRole("button", { name: "返回最新回答" })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/chat\/S1$/);
+  } finally {
+    await context.close();
+  }
 });

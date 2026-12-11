@@ -14,6 +14,7 @@ export const statusLabels: Record<Status, string> = {
 const toolLabels: Record<string, string> = {
   running: "执行中",
   success: "成功",
+  succeeded: "成功",
   completed: "成功",
   failed: "失败",
   unknown: "结果未知",
