@@ -1,6 +1,6 @@
 # 04 打通 HTTP 运行、订阅、停止与重试
 
-Status: in-progress
+Status: needs-info
 
 负责人：HTTP 联调工单实施者。
 
