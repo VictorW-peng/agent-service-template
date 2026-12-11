@@ -10,12 +10,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:e2e": "npm run build && playwright test"
+    "test:e2e": "npm run build && playwright test",
+    "test:contract": "npm run build && playwright test --config playwright.contract.config.ts tests/contract.spec.ts"
   },
   "dependencies": {
     "antd": "6.3.6",
     "react": "19.2.5",
-    "react-dom": "19.2.5"
+    "react-dom": "19.2.5",
+    "react-markdown": "10.1.0"
   },
   "devDependencies": {
     "@playwright/test": "1.59.1",
