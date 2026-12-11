@@ -119,7 +119,7 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 - 通过 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 设置欢迎页。在 `frontend/src/RunDetails.tsx` 的 `toolRenderers` 按工具名登记业务详情组件。
 - 默认模型工具集为空。在应用入口向 `create_app(catalog_factory=...)` 提供调用 `open_catalog(local_tools=[...])` 的工厂即可注册本地函数。可复制 [Python 示例](backend/examples/clock.py)到业务应用。MCP 沿用上文的环境绑定。
 - 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
-- 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互；浏览器联调使用本机后端和可控制输出的模型端点。
+- 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
 - 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。已发布片段随运行保存；只有确认成功的尝试更新后续对话的上下文。
 
 详细数据归属、运行状态和重启窗口见[前后端设计](.scratch/web-app-framework/design.md)。

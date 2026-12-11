@@ -1,6 +1,6 @@
 # 01 持久化受理、查询与恢复
 
-Status: needs-info
+Status: done
 
 负责人：持久化工单实施者（`codex/web-framework-store`）。
 
@@ -14,8 +14,8 @@ Blocked by: 无
 
 ## 验收
 
-- [ ] 真实 PG 预检时，根目录配置的服务在认证前拒绝 TLS 握手，未发送凭据或执行 DDL。版本、角色、双迁移幂等和数据库实物约束待核对。离线已核对 SDK 与模板迁移 head 并编译 PostgreSQL 方言 DDL。
-- [ ] SQLite 离线测试已验证活动槽冲突、旧轮重试起点与成功事务推进指针；实际 PG 并发竞争待执行。在已迁移测试库中通过 `STORE_TEST_POSTGRESQL_URL` 显式指定验收连接，运行 `python -m unittest discover -s tests -p test_store_postgres.py`。
+- [x] PostgreSQL 15.17、UTF8、Asia/Shanghai，app_agent 拥有预建的两个 schema。已核对各表 DML、三个序列 USAGE 和活动运行的部分唯一索引。两次迁移及 Compose 重启后均为 0005_voice_profiles 和 0001_runs。
+- [x] 在真实库同时提交两次续问，仅受理一次，冲突指向同一活动运行。更换连接池、连续恢复两次后，成功指针、文本和游标补读均通过。
 - [x] 离线事务测试已验证已提交文本、未知工具结果、重复恢复、SDK 终稿按块去重、共享删除的查询屏蔽和待清理标记。应用和 SDK 的进程级重启见 04、05 的验收。
 
-离线验证在 `backend/` 执行 `python -m unittest discover -s tests -p "test_store*.py"`，7 项通过，真实 PG 用例因未提供可用 TLS 测试连接跳过。
+在 backend/ 设置 STORE_TEST_POSTGRESQL_URL 后执行 `uv run --locked python -m unittest discover -s tests`，93 项通过，含真实库并发受理与恢复。
