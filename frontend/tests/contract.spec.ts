@@ -265,7 +265,7 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     ["tool.started", { tool_call_id: "C2", name: "lookup", source: "local", status: "running" }],
     ["tool.output", { tool_call_id: "C2", output: "C2 output" }],
     ["tool.output", { tool_call_id: "C1", output: "C1 output" }],
-    ["tool.finished", { tool_call_id: "C2", status: "failed", output: "C2 error" }],
+    ["tool.finished", { tool_call_id: "C2", status: "error", output: "C2 error" }],
     ["tool.finished", { tool_call_id: "C1", status: "succeeded", output: { value: "C1 result" } }],
   ] as const;
   await page.route("**/api/app", (r) =>

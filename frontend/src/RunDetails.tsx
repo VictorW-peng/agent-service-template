@@ -16,6 +16,9 @@ const toolLabels: Record<string, string> = {
   success: "成功",
   succeeded: "成功",
   completed: "成功",
+  error: "失败",
+  denied: "调用被拒绝",
+  interrupted: "已中断",
   failed: "失败",
   unknown: "结果未知",
 };

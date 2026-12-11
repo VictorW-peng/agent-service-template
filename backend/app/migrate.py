@@ -106,6 +106,9 @@ async def upgrade(engine):
 
 
 async def main():
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     engine = create_engine(os.environ["POSTGRESQL_DATABASE_URL"])
     try:
         await upgrade(engine)
