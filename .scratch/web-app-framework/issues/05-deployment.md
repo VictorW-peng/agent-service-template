@@ -1,6 +1,6 @@
 # 05 跨入口验收与部署迁移
 
-Status: ready-for-agent
+Status: done
 
 负责人：跨入口验收工单实施者。
 
@@ -28,4 +28,8 @@ Blocked by: 03、04
 - 真实配置的模型在文件 SQLite 的完整应用路径中完成两轮零工具问答。第二轮凭会话 ID 取回首轮随机标记，核对起始运行 ID 后删除会话。
 - 用相同的 Python 3.13、Node 24 Alpine 基础镜像比较构建。基线 465,274,761 字节，最终功能镜像 689,147,083 字节，增加 213.5 MiB，包含 Agent Service 和 SQL 存储依赖。`docker compose config --quiet` 通过。实际 Compose 容器使用配置的 PostgreSQL 和真实模型，健康接口报告版本 0.1.0，工具列表为空。通过 Chromium 发送带随机标记的首问，执行 `docker compose restart app` 后核对原回答及上下文指针，再以 API 续问。响应包含原标记、起始运行 ID 正确，页面订阅同步收到回答，随后删除会话。
 
-- [ ] 复审补验：独立空库、旧库升级、双账号及 Compose 自动迁移和重启续问。
+- [x] 复审补验：独立空库、旧库升级、双账号及 Compose 自动迁移和重启续问。
+
+2026-12-12　集成代码 4af1ffb。在 backend/ 设置测试库连接后，uv run --locked python -m unittest discover -s tests 106 项全部通过；uv run --locked python tests/check_restart.py --postgres 的 accepted、partial、sdk-saved、committed 全部通过。在 frontend/ 执行 npm run test:contract、npm run test:e2e，生产构建成功，Chromium 契约 13 项、PostgreSQL 端到端 7 项通过。
+
+双账号 Compose 从独立的 PG 15.20 空业务库直接执行 docker compose up -d --wait，未预先运行迁移命令。app_agent 在两个 schema 的 CREATE 均为假，未拥有 schema 或其中的表；两个版本表无 INSERT、UPDATE、DELETE，事件表无 UPDATE。暂时撤销 messages.INSERT 后服务拒绝启动并指明所缺权限，授权恢复后复验通过。页面首问调用真实模型，docker compose restart app 后 API 凭原会话续问取回随机标记，页面同步收到回答，删除成功。既有测试库的 owner 升级在另一个会话中复验，详见工单 01。

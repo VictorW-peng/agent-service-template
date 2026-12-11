@@ -1,6 +1,6 @@
 # 01 持久化受理、查询与恢复
 
-Status: ready-for-agent
+Status: done
 
 负责人：持久化工单实施者（`codex/web-framework-store`）。
 
@@ -20,4 +20,6 @@ Blocked by: 无
 
 在 backend/ 设置 STORE_TEST_POSTGRESQL_URL 后执行 `uv run --locked python -m unittest discover -s tests`，93 项通过，含真实库并发受理与恢复。
 
-- [ ] 复审补验：启动自动迁移、旧库审计默认值升级、缺表回退及大历史分批删除。
+- [x] 复审补验：启动自动迁移、旧库审计默认值升级、缺表回退及大历史分批删除。
+
+2026-12-12　PostgreSQL 15.20 独立空库完成单账号首次启动和重启。两个并发迁移成功；在专用库删去一张模板表后从 head 回退到 base，再升级成功。原 PostgreSQL 15.17 测试库保留 0001_runs 的真实对话，升级到 0002_audit_defaults 后取得原上下文并续问成功。六个审计字段默认值均为 CURRENT_TIMESTAMP。真实 PG 清理 2,502 条事件和 2,501 条运行的逐批行数为 1000、1000、502、1000、1000、501，最后删除 1 条会话记录。test_store_purge 另覆盖子进程中断、双重清理与其他会话隔离。
