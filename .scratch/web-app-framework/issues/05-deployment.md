@@ -24,4 +24,6 @@ Blocked by: 03、04
 - 合入集成分支后，在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，86 项中 85 项通过，真实 PG 验收跳过；在 `frontend/` 运行 `npm run test:contract`，11 项通过，并复跑 `npm run test:e2e`，7 项通过。
 - `python -B -m unittest discover -s scripts/tests` 运行 5 项，其中 4 项通过，Docker 发布验收未启用。生产镜像探针的两阶段脚本另用两个独立 Uvicorn 进程、同一测试文件库和默认零工具运行通过；验证受理、游标 SSE、按 ID 查询、重启恢复上下文及共享删除。
 - PostgreSQL 实测待可用的 TLS 测试连接。可达实例未协商所需 TLS，目前没有明文连接授权。使用已迁移的独立测试库时，在 `frontend/` 设置 `BROWSER_TEST_POSTGRESQL_URL` 后运行 `npm run test:e2e`；完整发布验收需要 `RUN_IMAGE_RELEASE_TEST=1`、`RUN_FULL_IMAGE_RELEASE_TEST=1` 与容器可达的 `IMAGE_TEST_POSTGRESQL_URL`。生产部署保持外置 PG，文件库仅用于测试。
-- 同条件镜像基线为 465274761 字节，功能镜像初测 689141803 字节。最终镜像与真实 PostgreSQL Compose 重启联调由集成验收复核。
+- 评审修复后的集成提交 `ee99662` 已复验。后端 `uv run --locked python -m unittest discover -s tests` 共 93 项，92 项通过，1 项 PG 专用测试跳过。`uv run --locked python tests/check_restart.py` 的四个强制退出窗口均通过，分别连续重启两次。前端 `npm run test:e2e` 的 7 项和 `npm run test:contract` 的 11 项均通过，两条命令均完成生产构建。启用 WSL Docker 的轻量发布回归 `python -B -m unittest discover -s scripts/tests` 5 项通过。
+- 真实配置的模型在文件 SQLite 的完整应用路径中完成两轮零工具问答。第二轮凭会话 ID 取回首轮随机标记，核对起始运行 ID 后删除会话。
+- 用相同的 Python 3.13、Node 24 Alpine 基础镜像比较构建。基线 465,274,761 字节，最终功能镜像 689,147,083 字节，增加 213.5 MiB，包含 Agent Service 和 SQL 存储依赖。`docker compose config --quiet` 通过。实际 Compose 容器成功载入 AgentScope 2.0.12 和静态入口，数据库在认证前拒绝 TLS；双 schema 迁移、容器端到端问答与 PostgreSQL 重启验收仍待现场连接。
