@@ -100,7 +100,8 @@ class AcceptanceTests(TestCase):
             self.calls.append((key, name, arguments))
             failed = name in self.failed_calls
             text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
-            return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed)
+            return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed,
+                                  structured_content=getattr(self, "structured_result", None))
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
 
     def model_response(self, request):
@@ -137,6 +138,24 @@ class AcceptanceTests(TestCase):
             events = replay(client, ids["session_id"])
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
+
+    def test_mixed_tools_preserve_structured_mcp_result_and_local_text(self):
+        def format_id(id: int) -> str:
+            """Format a test record identifier."""
+            return f"T-{id}"
+
+        self.structured_result = {"machine": 7, "active": True}
+        with self.agent("general", local_tools=[format_id]) as client:
+            self.requested_tools = ["status", "format_id"]
+            ids = client.post("/api/runs", json={"input": "mixed tools"}).json()
+            run = wait_run(client, ids["run_id"])
+            self.assertEqual(run["status"], "completed", run)
+            self.assertEqual(self.visible[-1], {"format_id", "status", "alarms"})
+            calls = {tool["name"]: tool for tool in run["tools"]}
+            self.assertEqual((calls["status"]["source"], calls["status"]["output"]), ("mcp", self.structured_result))
+            self.assertEqual((calls["format_id"]["source"], calls["format_id"]["output"]), ("local", "T-7"))
+            finished = [e for e in replay(client, ids["session_id"]) if e["type"] == "tool.finished"]
+            self.assertEqual(next(e for e in finished if e["name"] == "status")["output"], self.structured_result)
 
     def test_version_switch_and_rollback_are_isolated_by_data_id(self):
         async def switch():

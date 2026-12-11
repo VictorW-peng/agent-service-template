@@ -79,9 +79,11 @@ function Chat() {
       return () => clearTimeout(timer);
     }
   }, [notice]);
-  function navigate(id?: string) {
+  function navigate(id?: string, replace = false) {
     if (id !== sid) {
-      history.pushState(null, "", id ? "/chat/" + encodeURIComponent(id) : "/");
+      const url = id ? "/chat/" + encodeURIComponent(id) : "/";
+      if (replace) history.replaceState(null, "", url);
+      else history.pushState(null, "", url);
       setSid(id);
     }
     if (!id) setDraftKey((n) => n + 1);

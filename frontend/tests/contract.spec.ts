@@ -19,9 +19,11 @@ test("welcome uses application configuration and only creates history on submit"
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "今天想讨论什么？" })).toBeVisible();
   expect(posted).toBeUndefined();
+  const historyLength = await page.evaluate(() => history.length);
   await page.getByRole("button", { name: "上线清单" }).click();
   await expect(page).toHaveURL(/\/chat\/S1$/);
   expect(posted).toEqual({ input: "上线清单" });
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
 });
 
 const summary = { session_id: "S1", title: "第一段会话", updated_at: "2026-12-11", active_run_id: null };
@@ -265,7 +267,7 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     ["tool.started", { tool_call_id: "C2", name: "lookup", source: "local", status: "running" }],
     ["tool.output", { tool_call_id: "C2", output: "C2 output" }],
     ["tool.output", { tool_call_id: "C1", output: "C1 output" }],
-    ["tool.finished", { tool_call_id: "C2", status: "failed", output: "C2 error" }],
+    ["tool.finished", { tool_call_id: "C2", status: "error", output: "C2 error" }],
     ["tool.finished", { tool_call_id: "C1", status: "succeeded", output: { value: "C1 result" } }],
   ] as const;
   await page.route("**/api/app", (r) =>
