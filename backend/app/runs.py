@@ -1,0 +1,139 @@
+import asyncio
+import logging
+from collections import defaultdict
+from uuid import uuid4
+
+from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
+
+from .agent import AgentStopped, IncompleteModelReply
+from .store import Missing
+
+logger = logging.getLogger(__name__)
+RUN_TIMEOUT_SECONDS = 90
+
+
+def public_run(run):
+    fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id")
+    result = {field: run[field] for field in fields}
+    result["tools"] = [
+        {field: tool.get(field) for field in ("tool_call_id", "name", "source", "status", "output")}
+        for tool in run["tools"]
+    ]
+    return result
+
+
+def failure(error):
+    if isinstance(error, (TimeoutError, APITimeoutError)):
+        return "timeout", "本次请求超时。"
+    if isinstance(error, (AuthenticationError, PermissionDeniedError)):
+        return "model_access_denied", "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
+    if isinstance(error, IncompleteModelReply):
+        return "incomplete_reply", "模型回答未完整结束，请重新提问。"
+    return "agent_error", "Agent 运行失败，请检查模型端点、凭据及工具支持。"
+
+
+class Runs:
+    def __init__(self, store, service):
+        self.store = store
+        self.service = service
+        self.boot_id = uuid4().hex
+        self.active = {}
+        self.waiters = defaultdict(set)
+
+    def notify(self, sid):
+        for signal in self.waiters.get(sid, ()):
+            signal.set()
+
+    async def restore(self):
+        for sid in await self.store.pending_deletions():
+            await self.purge(sid)
+        await self.store.recover()
+
+    async def purge(self, sid):
+        await self.service.delete_session(sid)
+        await self.store.purge(sid)
+
+    async def close(self):
+        tasks = [task for _, _, task in self.active.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def dispatch(self, ids):
+        sid, rid = ids["session_id"], ids["run_id"]
+        stopping = asyncio.Event()
+        task = asyncio.create_task(self.execute(sid, rid, stopping))
+        self.active[rid] = (sid, stopping, task)
+
+        def finished(task):
+            self.active.pop(rid, None)
+            if not task.cancelled() and (error := task.exception()):
+                logger.error("Could not persist run %s (%s)", rid, type(error).__name__)
+
+        task.add_done_callback(finished)
+        self.notify(sid)
+        return ids
+
+    async def execute(self, sid, rid, stopping):
+        async def emit(kind, data):
+            data = data.copy()
+            entry = data.pop("_entry_id")
+            if kind in ("queue.bound", "reply.bound"):
+                await self.store.bind(rid, **data)
+            else:
+                await self.store.append(rid, kind, data, boot_id=self.boot_id, source_entry_id=entry)
+                self.notify(sid)
+
+        try:
+            info = await self.store.execution(rid)
+            if info["status"] == "stopping":
+                raise AgentStopped()
+            async with asyncio.timeout(RUN_TIMEOUT_SECONDS):
+                state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
+                                                   info["base_state"], emit, stopping.is_set)
+        except AgentStopped:
+            await self.store.finish(rid, "stopped")
+        except asyncio.CancelledError:
+            await self.store.finish(rid, "interrupted", error_code="service_interrupted",
+                                    error_message="服务关闭，运行已中断。")
+            raise
+        except Exception as exc:
+            code, message = failure(exc)
+            logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
+            await self.store.finish(rid, "failed", error_code=code, error_message=message)
+        else:
+            await self.store.finish(rid, "completed", state=state)
+        finally:
+            self.notify(sid)
+
+    async def stop(self, rid):
+        status = await self.store.stop(rid)
+        if status == "stopping" and (active := self.active.get(rid)):
+            sid, stopping, _ = active
+            stopping.set()
+            self.notify(sid)
+            await self.service.stop(rid)
+        return status
+
+    async def subscribe(self, sid, seq):
+        signal = asyncio.Event()
+        self.waiters[sid].add(signal)
+        try:
+            while True:
+                signal.clear()
+                try:
+                    rows = await self.store.events(sid, seq)
+                except Missing:
+                    yield {"type": "session.deleted", "session_id": sid, "seq": seq + 1}
+                    return
+                for row in rows:
+                    seq = row["seq"]
+                    yield row
+                try:
+                    await asyncio.wait_for(signal.wait(), timeout=15)
+                except TimeoutError:
+                    yield None
+        finally:
+            self.waiters[sid].discard(signal)
+            if not self.waiters[sid]:
+                del self.waiters[sid]

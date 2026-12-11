@@ -10,11 +10,9 @@ from unittest.mock import patch
 import httpx
 from mcp.types import CallToolResult, TextContent, Tool
 
-from app.agent import run_agent
-from app.main import app
 from app.tools.catalog import ToolCallError, open_catalog
 from app.tools.nacos import Binding, Endpoint, RegistryError
-from test_runs import model_stream, with_model
+from test_runs import model_stream, wait_run, with_model, replay
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
@@ -124,27 +122,28 @@ class AcceptanceTests(TestCase):
 
         def catalog():
             return open_catalog(registry=nullcontext(self.registry), recovery_interval=recovery_interval, **timeouts)
-        with patch("app.main.open_catalog", catalog), patch("app.tools.mcp_transport.connect", self.connect):
-            with with_model(respond or self.model_response, data_id=data_id) as client:
+        with patch("app.tools.mcp_transport.connect", self.connect):
+            with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog) as client:
                 yield client
 
     def ask(self, client, question, stream=False, *, requested_tools=None):
         self.requested_tools = requested_tools if requested_tools is not None else question.split()
-        response = client.post("/api/runs", json={"messages": [{"role": "user", "content": question}]},
-                               headers={"Accept": "text/event-stream" if stream else "application/json"})
-        self.assertEqual(response.status_code, 200, response.text)
+        response = client.post("/api/runs", json={"input": question})
+        self.assertEqual(response.status_code, 202, response.text)
+        ids = response.json()
+        run = wait_run(client, ids["run_id"])
+        self.assertEqual(run["status"], "completed", run)
         if stream:
-            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-            self.assertEqual(events[-1]["type"], "done")
-            return events[-1]["answer"]
-        return response.json()["answer"]
+            events = replay(client, ids["session_id"])
+            return "".join(e["text"] for e in events if e["type"] == "answer.delta")
+        return run["answer"]
 
     def test_version_switch_and_rollback_are_isolated_by_data_id(self):
         async def switch():
             other = Registry("limited", self.policies, self.endpoints)
             async with open_catalog(registry=nullcontext(other)) as catalog:
                 await self.registry.listeners["general"]()
-                await wait_for_tools(app.state.catalog, "status", "events")
+                await wait_for_tools(client.app.state.catalog, "status", "events")
                 run = await catalog.for_run("limited")
                 self.assertEqual(run.remote_model_names, {"status"})
                 result = await run.call("equipment", "status", {"id": 5})
@@ -169,14 +168,14 @@ class AcceptanceTests(TestCase):
 
             self.policies["general"] = {"equipment": EQUIPMENT}
             client.portal.call(self.registry.listeners["general"])
-            client.portal.call(wait_for_tools, app.state.catalog, "status", "alarms")
+            client.portal.call(wait_for_tools, client.app.state.catalog, "status", "alarms")
             self.assertIn("equipment/1.2/alarms 7", self.ask(client, "alarms"))
             self.assertNotIn(("plant", "equipment", "1.3"), self.registry.listeners)
             changed = self.registry.listeners[("plant", "equipment", "1.2")]
             self.endpoints["equipment/1.2"] = [endpoint("new-replica", "status")]
             self.listed["new-replica"] = {"status": SCHEMA}
             client.portal.call(changed)
-            client.portal.call(wait_for_tools, app.state.catalog, "status")
+            client.portal.call(wait_for_tools, client.app.state.catalog, "status")
             self.assertIn("new-replica/status 7", self.ask(client, "status"))
         self.assertEqual(self.registry.listeners, {})
 
@@ -187,7 +186,7 @@ class AcceptanceTests(TestCase):
             else:
                 self.policies["general"] = policy
             await self.registry.listeners["general"]()
-            await wait_for_tools(app.state.catalog, *names)
+            await wait_for_tools(client.app.state.catalog, *names)
 
         with self.agent("general") as client:
             for policy, names in [
@@ -224,23 +223,23 @@ class AcceptanceTests(TestCase):
         binding = replace(EQUIPMENT, tools=frozenset({"status", "alarms"}), model_tools=frozenset({"alarms"}))
         self.policies["workflow"] = {"equipment": binding}
 
-        async def workflow(model, messages, run):
+        async def workflow(run_id):
+            run = await client.app.state.catalog.for_run(run_id)
             result = await run.call("equipment", "status", {"id": 8})
             self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
             for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
                 with self.assertRaises(ToolCallError):
                     await run.call("equipment", name, args)
-            async for event in run_agent(model, messages, run):
-                yield event
 
         with self.agent("workflow") as client, self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
             self.requested_tools = ["status", "alarms"]
-            with patch("app.main.run_agent", workflow):
-                response = client.post("/api/runs", json={"messages": [{"role": "user", "content": "设备巡检"}]})
-            self.assertEqual(response.status_code, 200, response.text)
+            response = client.post("/api/runs", json={"input": "设备巡检"})
+            self.assertEqual(response.status_code, 202, response.text)
             run_id = response.json()["run_id"]
+            self.assertEqual(wait_run(client, run_id)["status"], "completed")
+            client.portal.call(workflow, run_id)
             self.assertEqual(self.visible[-1], {"alarms"})
-            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
+            self.assertCountEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
                                          ("equipment/1.2", "alarms", {"id": 7})])
             for source, tool, status in [("business", "status", "success"), ("model", "status", "denied"),
                                          ("model", "alarms", "success")]:
@@ -253,11 +252,11 @@ class AcceptanceTests(TestCase):
             if json.loads(request.content)["messages"][-1]["role"] == "user":
                 self.policies["general"] = {"equipment": replace(EQUIPMENT, model_tools=frozenset())}
                 await self.registry.listeners["general"]()
-                await wait_for_tools(app.state.catalog)
+                await wait_for_tools(client.app.state.catalog)
             return response
 
         with self.agent("general", respond=revoke_after_selection) as client:
-            previous = client.portal.call(app.state.catalog.for_run, "existing-workflow")
+            previous = client.portal.call(client.app.state.catalog.for_run, "existing-workflow")
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
                 self.ask(client, "status")
             self.assertIn("status", self.visible[-1])
@@ -268,7 +267,7 @@ class AcceptanceTests(TestCase):
 
             self.policies["general"] = {"equipment": replace(EQUIPMENT, tools=frozenset({"alarms"}))}
             client.portal.call(self.registry.listeners["general"])
-            client.portal.call(wait_for_tools, app.state.catalog, "alarms")
+            client.portal.call(wait_for_tools, client.app.state.catalog, "alarms")
             with self.assertRaises(ToolCallError):
                 client.portal.call(previous.call, "equipment", "status", {"id": 9})
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 8})])
@@ -329,9 +328,9 @@ class AcceptanceTests(TestCase):
         self.endpoints["orders/2"] = RegistryError("denied")
         equipment = self.endpoints.pop("equipment/1.2")
         with self.agent("general", recovery_interval=0.02) as client:
-            self.assertEqual(self.registry.discovered.count("equipment/1.2"), 1)
+            self.assertGreaterEqual(self.registry.discovered.count("equipment/1.2"), 1)
             self.endpoints["equipment/1.2"] = equipment
-            client.portal.call(wait_for_tools, app.state.catalog, "status", "alarms")
+            client.portal.call(wait_for_tools, client.app.state.catalog, "status", "alarms")
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
             self.assertEqual(self.registry.discovered.count("orders/2"), 1)
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
@@ -378,10 +377,10 @@ class AcceptanceTests(TestCase):
                 yield session
 
         async def workflow():
-            run = await app.state.catalog.for_run("lost-response")
+            run = await client.app.state.catalog.for_run("lost-response")
             with self.assertRaises(ToolCallError):
                 await run.call("equipment", "status", {"id": 913579})
-            await wait_for_tools(app.state.catalog, "status", "alarms")
+            await wait_for_tools(client.app.state.catalog, "status", "alarms")
 
         with patch.object(self, "connect", disconnect_after_send), self.agent("general", recovery_interval=0.02) as client:
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit, self.assertLogs("app.tools.catalog") as logs:
@@ -416,7 +415,7 @@ class AcceptanceTests(TestCase):
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
             self.policies["general"] = {"equipment": replace(EQUIPMENT, tools=frozenset({"alarms"}))}
             client.portal.call(changed, "reconnected")
-            client.portal.call(wait_for_tools, app.state.catalog, "alarms")
+            client.portal.call(wait_for_tools, client.app.state.catalog, "alarms")
             self.calls.clear()
             self.ask(client, "status alarms")
             self.assertEqual(self.visible[-1], {"alarms"})

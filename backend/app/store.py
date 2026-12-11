@@ -105,6 +105,10 @@ class Store:
             .order_by(e.c.seq)
         )
 
+    async def revision(self, sid):
+        async with self.engine.connect() as conn:
+            return (await self._session(conn, sid))["revision"]
+
     async def events(self, sid, after):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)
