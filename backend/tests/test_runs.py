@@ -108,18 +108,22 @@ class RunTests(unittest.TestCase):
                     await store.append(rid, "tool.started", dict(reply_id=reply, tool_call_id="call_1",
                                                                   name=name, source=source))
                 for reply, output in (("B", "second"), ("A", "first")):
-                    await store.append(rid, "tool.output", dict(reply_id=reply, tool_call_id="call_1", output=output))
+                    # The previous SDK adapter stamped B's metadata onto A's later events.
+                    await store.append(rid, "tool.output", dict(reply_id=reply, tool_call_id="call_1", output=output,
+                                                               name="search", source="mcp"))
+                await store.append(rid, "tool.finished", dict(reply_id="A", tool_call_id="call_1", status="success",
+                                                             name="search", source="mcp"))
                 await store.append(rid, "tool.finished", dict(reply_id="B", tool_call_id="call_1", status="error"))
 
             client.portal.call(record_tools)
             first = dict(reply_id="A", tool_call_id="call_1", name="lookup", source="local",
-                         output="first", status="running")
+                         output="first", status="success")
             second = dict(reply_id="B", tool_call_id="call_1", name="search", source="mcp",
                           output="second", status="error")
             self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
 
             async def finish():
-                result = ToolResultBlock(id="call_1", name="lookup", output="final", state="success")
+                result = ToolResultBlock(id="call_1", name="sdk-label", output="final", state="success")
                 await service.storage.upsert_message(service.user, sid, AssistantMsg("assistant", [result], id="A"))
                 await store.finish(rid, "completed", state={})
 
@@ -131,7 +135,12 @@ class RunTests(unittest.TestCase):
             self.assertEqual([(e["type"], e["run_id"], e["reply_id"], e["tool_call_id"]) for e in events],
                              [(kind, rid, reply, "call_1") for kind, reply in [
                                  ("tool.started", "A"), ("tool.started", "B"), ("tool.output", "B"),
-                                 ("tool.output", "A"), ("tool.finished", "B")]])
+                                 ("tool.output", "A"), ("tool.finished", "A"), ("tool.finished", "B")]])
+            # Cursor 3 is immediately after the two starts.
+            for cursor in (0, 3):
+                a = [e for e in replay(client, sid, after=f"{sid}:{cursor}")
+                     if e["type"] in ("tool.output", "tool.finished") and e["reply_id"] == "A"]
+                self.assertEqual([(e["name"], e["source"]) for e in a], [("lookup", "local")] * 2)
 
     def test_create_and_read(self):
         with with_model(lambda req: model_stream({"content": "hello"}, "stop")) as client:

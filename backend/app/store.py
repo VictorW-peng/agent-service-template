@@ -125,6 +125,19 @@ class Store:
         async with self.engine.connect() as conn:
             return (await self._session(conn, sid))["revision"]
 
+    async def tool_starts_at_cursor(self, sid, seq):
+        # A session has one active run. Only the run spanning the cursor can have
+        # tool updates ahead whose starts a reconnecting subscriber has missed.
+        async with self.engine.connect() as conn:
+            session = await self._session(conn, sid)
+            cursor = e.alias("cursor_event")
+            return (await conn.scalars(
+                sa.select(e.c.payload).join(cursor, e.c.run_id == cursor.c.run_id).where(
+                    cursor.c.session_id == session["id"], cursor.c.seq == seq, cursor.c.event_type != "run.ended",
+                    e.c.session_id == session["id"], e.c.event_type == "tool.started", e.c.seq <= seq,
+                ).order_by(e.c.seq)
+            )).all()
+
     async def events(self, sid, after):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)

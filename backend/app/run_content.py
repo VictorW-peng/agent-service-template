@@ -4,9 +4,14 @@ from collections import defaultdict
 from itertools import chain
 
 
+def tool_identity(start):
+    return {field: start[field] for field in ("name", "source") if start.get(field) is not None}
+
+
 def project(run, events, final_blocks):
     texts = {}
     tools = {}
+    started = {}
     replies_by_call = defaultdict(set)
     for data in chain((event.payload for event in events), final_blocks):
         if data.get("tool_call_id") is not None and data.get("reply_id") is not None:
@@ -25,6 +30,8 @@ def project(run, events, final_blocks):
                 if len(candidates) == 1:
                     reply, = candidates
             tool = tools.setdefault((reply, call), {"reply_id": reply, "tool_call_id": call, "status": "running"})
+            if kind == "tool.started":
+                started[reply, call] = tool_identity(data)
             for field in ("name", "source", "block_index"):
                 if data.get(field) is not None:
                     tool[field] = data[field]
@@ -44,6 +51,9 @@ def project(run, events, final_blocks):
             call = block["tool_call_id"]
             tool = tools.setdefault((block["reply_id"], call), {"tool_call_id": call})
             tool.update({key: value for key, value in block.items() if key != "type" and value is not None})
+    # Old adapters could attach another reply's tool name/source to deltas and finishes.
+    for key, identity in started.items():
+        tools[key].update(identity)
     if run["status"] in ("completed", "failed", "stopped", "interrupted"):
         for tool in tools.values():
             if tool.get("status") == "running":

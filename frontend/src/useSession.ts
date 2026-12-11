@@ -18,11 +18,12 @@ function applyChange(run: Run, type: string, change: Change): Run {
     previous = calls[0];
   }
   const output = change.output ?? change.text;
+  const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
     reply_id: change.reply_id ?? previous?.reply_id,
     tool_call_id: change.tool_call_id,
-    name: change.name ?? previous?.name ?? "",
-    source: change.source ?? previous?.source ?? "",
+    name: identity?.name || fallback?.name || "",
+    source: identity?.source || fallback?.source || "",
     status: change.status ?? (type === "tool.finished" ? "succeeded" : previous?.status ?? "running"),
     output:
       type === "tool.output" && typeof output === "string"

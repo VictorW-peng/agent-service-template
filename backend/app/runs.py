@@ -8,6 +8,7 @@ from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
 from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from .agent import AgentStopped, IncompleteModelReply
+from .run_content import tool_identity
 from .store import Missing
 
 logger = logging.getLogger(__name__)
@@ -142,20 +143,30 @@ class Runs:
         signal = asyncio.Event()
         self.waiters[sid].add(signal)
         try:
+            starts = {}
+            if seq:
+                for start in await self.store.tool_starts_at_cursor(sid, seq):
+                    starts[start.get("reply_id"), start["tool_call_id"]] = tool_identity(start)
             while True:
                 signal.clear()
-                try:
-                    rows = await self.store.events(sid, seq)
-                except Missing:
-                    yield {"type": "session.deleted", "session_id": sid, "seq": seq + 1}
-                    return
+                rows = await self.store.events(sid, seq)
                 for row in rows:
                     seq = row["seq"]
+                    if row["type"].startswith("tool."):
+                        key = (row.get("reply_id"), row["tool_call_id"])
+                        if row["type"] == "tool.started":
+                            starts[key] = tool_identity(row)
+                        else:
+                            row.update(starts.get(key, {}))
+                    elif row["type"] == "run.ended":
+                        starts.clear()
                     yield row
                 try:
                     await asyncio.wait_for(signal.wait(), timeout=15)
                 except TimeoutError:
                     yield None
+        except Missing:
+            yield {"type": "session.deleted", "session_id": sid, "seq": seq + 1}
         finally:
             self.waiters[sid].discard(signal)
             if not self.waiters[sid]:
