@@ -11,7 +11,7 @@ interface Props {
   sid?: string;
   session?: Session;
   readError: string;
-  navigate: (id?: string) => void;
+  navigate: (id?: string, replace?: boolean) => void;
   refresh: () => void;
   changed: () => void;
   copy: (text: string) => void;
@@ -92,7 +92,7 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
       if (!alive.current) return;
       setDraft("");
       sticky.current = true;
-      if (!sid) navigate(result.session_id);
+      if (!sid) navigate(result.session_id, true);
       else {
         setAccepted(result.run_id);
         refresh();
