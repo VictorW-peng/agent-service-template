@@ -377,6 +377,39 @@ class RunTests(unittest.TestCase):
             finally:
                 event.remove(engine, "before_cursor_execute", reject_insert)
 
+    def test_database_connection_failure_rejects_input_without_dispatch_or_records(self):
+        from asyncpg.exceptions import CannotConnectNowError
+        from sqlalchemy import event, func, select
+        from app.schema_v1 import events, runs, sessions
+
+        with with_model(lambda _: self.fail("model reached")) as client:
+            coordinator = client.app.state.runs
+            engine = coordinator.store.engine
+            client.portal.call(engine.dispose)
+
+            async def record_counts():
+                async with engine.connect() as conn:
+                    return [await conn.scalar(select(func.count()).select_from(table))
+                            for table in (sessions, runs, events)]
+
+            for error in (ConnectionRefusedError(), TimeoutError(), CannotConnectNowError("starting"),
+                          OSError("Multiple exceptions: connection refused on both addresses")):
+                with self.subTest(error=type(error).__name__):
+                    def reject_connection(*args):
+                        raise error
+
+                    event.listen(engine.sync_engine, "do_connect", reject_connection)
+                    try:
+                        with patch.object(coordinator, "dispatch", wraps=coordinator.dispatch) as dispatch:
+                            response = client.post("/api/runs", json={"input": "offline"})
+                            self.assertEqual(response.status_code, 503)
+                            self.assertEqual(response.json(), {"detail": "数据库暂时不可用。"})
+                            dispatch.assert_not_called()
+                    finally:
+                        event.remove(engine.sync_engine, "do_connect", reject_connection)
+                    self.assertEqual(client.portal.call(record_counts), [0, 0, 0])
+                    client.portal.call(engine.dispose)
+
     def test_run_deadline_includes_tool_discovery(self):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
