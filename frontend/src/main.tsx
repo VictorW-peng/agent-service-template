@@ -37,19 +37,24 @@ function Chat() {
   const [deleting, setDeleting] = useState<SessionSummary>();
   const [deletePending, setDeletePending] = useState(false);
   const deleteLock = useRef(false);
-  const read = useRef(0);
-  const loadList = useCallback(() => {
-    const version = ++read.current;
-    void request<SessionSummary[]>("sessions")
-      .then((rows) => {
-        if (version === read.current) {
-          setSessions(rows);
-          setListError("");
-        }
-      })
-      .catch(() => {
-        if (version === read.current) setListError("共享会话列表加载失败");
-      });
+  const listInFlight = useRef(false);
+  const listRefreshQueued = useRef(false);
+  const loadList = useCallback(async () => {
+    if (listInFlight.current) {
+      listRefreshQueued.current = true;
+      return;
+    }
+    listInFlight.current = true;
+    do {
+      listRefreshQueued.current = false;
+      try {
+        setSessions(await request<SessionSummary[]>("sessions"));
+        setListError("");
+      } catch {
+        setListError("共享会话列表加载失败");
+      }
+    } while (listRefreshQueued.current);
+    listInFlight.current = false;
   }, []);
   const { session, error } = useSession(sid, revision, loadList);
   useEffect(() => {

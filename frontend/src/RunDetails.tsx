@@ -69,7 +69,7 @@ export function RunDetails({
       {run.tools.map((tool) => {
         const Renderer = Object.hasOwn(toolRenderers, tool.name) ? toolRenderers[tool.name] : undefined;
         return (
-          <section className="tool" key={tool.tool_call_id}>
+          <section className="tool" key={JSON.stringify([run.run_id, tool.reply_id, tool.tool_call_id])}>
             <strong>{tool.name}</strong> · {toolLabels[tool.status] ?? tool.status}
             <p>
               {tool.tool_call_id} · {tool.source}

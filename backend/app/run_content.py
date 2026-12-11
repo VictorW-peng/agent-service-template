@@ -1,9 +1,16 @@
 """Project committed SDK blocks and incremental events into one public run."""
 
+from collections import defaultdict
+from itertools import chain
+
 
 def project(run, events, final_blocks):
     texts = {}
     tools = {}
+    replies_by_call = defaultdict(set)
+    for data in chain((event.payload for event in events), final_blocks):
+        if data.get("tool_call_id") is not None and data.get("reply_id") is not None:
+            replies_by_call[data["tool_call_id"]].add(data["reply_id"])
     for event in events:
         kind, data = event.event_type, event.payload
         key = (data.get("reply_id"), data.get("block_index", 0))
@@ -11,8 +18,14 @@ def project(run, events, final_blocks):
             texts[key] = texts.get(key, "") + data["text"]
         elif kind.startswith("tool."):
             call = data["tool_call_id"]
-            tool = tools.setdefault(call, {"tool_call_id": call, "status": "running"})
-            for field in ("name", "source", "reply_id", "block_index"):
+            reply = data.get("reply_id")
+            if reply is None:
+                # Older events may have only the call ID. Keep ambiguous output separate.
+                candidates = replies_by_call[call] or run["reply_ids"]
+                if len(candidates) == 1:
+                    reply, = candidates
+            tool = tools.setdefault((reply, call), {"reply_id": reply, "tool_call_id": call, "status": "running"})
+            for field in ("name", "source", "block_index"):
                 if data.get(field) is not None:
                     tool[field] = data[field]
             if kind == "tool.output":
@@ -29,7 +42,7 @@ def project(run, events, final_blocks):
             texts[(block["reply_id"], block["block_index"])] = block["text"]
         elif block["type"] == "tool":
             call = block["tool_call_id"]
-            tool = tools.setdefault(call, {"tool_call_id": call})
+            tool = tools.setdefault((block["reply_id"], call), {"tool_call_id": call})
             tool.update({key: value for key, value in block.items() if key != "type" and value is not None})
     if run["status"] in ("completed", "failed", "stopped", "interrupted"):
         for tool in tools.values():

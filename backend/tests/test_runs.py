@@ -93,6 +93,46 @@ def replay(client, sid, *, after=None, last_id=None, opened=None):
 
 
 class RunTests(unittest.TestCase):
+    def test_reused_call_id_is_scoped_to_each_reply_in_snapshots_and_replay(self):
+        from agentscope.message import AssistantMsg, ToolResultBlock
+
+        with with_model(lambda _: self.fail("Reading history called the model")) as client:
+            runs = client.app.state.runs
+            store, service = runs.store, runs.service
+            ids = client.portal.call(store.accept, "inspect")
+            sid, rid = ids["session_id"], ids["run_id"]
+
+            async def record_tools():
+                for reply, name, source in (("A", "lookup", "local"), ("B", "search", "mcp")):
+                    await store.bind(rid, reply_id=reply)
+                    await store.append(rid, "tool.started", dict(reply_id=reply, tool_call_id="call_1",
+                                                                  name=name, source=source))
+                for reply, output in (("B", "second"), ("A", "first")):
+                    await store.append(rid, "tool.output", dict(reply_id=reply, tool_call_id="call_1", output=output))
+                await store.append(rid, "tool.finished", dict(reply_id="B", tool_call_id="call_1", status="error"))
+
+            client.portal.call(record_tools)
+            first = dict(reply_id="A", tool_call_id="call_1", name="lookup", source="local",
+                         output="first", status="running")
+            second = dict(reply_id="B", tool_call_id="call_1", name="search", source="mcp",
+                          output="second", status="error")
+            self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
+
+            async def finish():
+                result = ToolResultBlock(id="call_1", name="lookup", output="final", state="success")
+                await service.storage.upsert_message(service.user, sid, AssistantMsg("assistant", [result], id="A"))
+                await store.finish(rid, "completed", state={})
+
+            client.portal.call(finish)
+            first.update(output="final", status="success")
+            self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
+            self.assertEqual(client.get(f"/api/sessions/{sid}").json()["runs"][0]["tools"], [first, second])
+            events = [e for e in replay(client, sid) if e["type"].startswith("tool.")]
+            self.assertEqual([(e["type"], e["run_id"], e["reply_id"], e["tool_call_id"]) for e in events],
+                             [(kind, rid, reply, "call_1") for kind, reply in [
+                                 ("tool.started", "A"), ("tool.started", "B"), ("tool.output", "B"),
+                                 ("tool.output", "A"), ("tool.finished", "B")]])
+
     def test_create_and_read(self):
         with with_model(lambda req: model_stream({"content": "hello"}, "stop")) as client:
             response = client.post("/api/runs", json={"input": " hi "})
