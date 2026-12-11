@@ -1,6 +1,6 @@
 # 01 持久化受理、查询与恢复
 
-Status: ready-for-agent
+Status: needs-info
 
 负责人：持久化工单实施者（`codex/web-framework-store`）。
 
