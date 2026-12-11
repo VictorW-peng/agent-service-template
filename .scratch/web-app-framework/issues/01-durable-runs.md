@@ -1,6 +1,6 @@
 # 01 持久化受理、查询与恢复
 
-Status: done
+Status: ready-for-agent
 
 负责人：持久化工单实施者（`codex/web-framework-store`）。
 
@@ -19,3 +19,5 @@ Blocked by: 无
 - [x] 离线事务测试已验证已提交文本、未知工具结果、重复恢复、SDK 终稿按块去重、共享删除的查询屏蔽和待清理标记。应用和 SDK 的进程级重启见 04、05 的验收。
 
 在 backend/ 设置 STORE_TEST_POSTGRESQL_URL 后执行 `uv run --locked python -m unittest discover -s tests`，93 项通过，含真实库并发受理与恢复。
+
+- [ ] 复审补验：启动自动迁移、旧库审计默认值升级、缺表回退及大历史分批删除。

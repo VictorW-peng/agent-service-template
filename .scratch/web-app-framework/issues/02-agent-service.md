@@ -1,6 +1,6 @@
 # 02 通过 Agent Service 执行并恢复上下文
 
-Status: done
+Status: ready-for-agent
 
 负责人：Agent Service 工单实施者（`codex/web-framework-sdk`）。
 
@@ -27,3 +27,5 @@ Blocked by: 无
 - `uv run --locked python -m unittest discover -s tests -p test_local_tools.py` 通过零注册用例。
 - `uv run --locked python -m unittest discover -s tests -p test_catalog.py` 通过 30 项，覆盖本地名称冲突、MCP 定义与发送前授权复核。
 - PostgreSQL 部署和现场模型联调由工单 05 验收。此处 SDK 测试使用可控模型响应。
+
+- [ ] 复审补验：同一运行的两条 SDK 回复重复使用 call_1，按回复保存独立结果。
