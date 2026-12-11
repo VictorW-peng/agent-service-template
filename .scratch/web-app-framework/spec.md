@@ -1,8 +1,8 @@
 # Agent 服务模板第一阶段：Web 对话与 Agent Service
 
-Status: ready-for-agent
+Status: needs-info
 
-2026-12-11 评审稿。页面和 API 共用当前 Agent 的会话，只提交本轮输入和可选会话 ID。首期单进程部署，支持删除已结束的共享会话。下文明确 AgentScope 与模板三张业务表的分工，实施前评审[前后端设计](design.md)。
+2026-12-11 已确认[前后端设计](design.md)。页面和 API 共用当前 Agent 的会话，只提交本轮输入和可选会话 ID。首期单进程部署，支持删除已结束的共享会话。实现与离线、浏览器和真实模型验收记录见下文。剩余 PostgreSQL 验收需要可用的 TLS 测试连接。
 
 ## Problem Statement
 
