@@ -5,7 +5,8 @@ import os
 import unittest
 from uuid import uuid4
 
-from app.migrate import create_engine, verify
+from app.db.connection import create_engine
+from app.db.migrations import verify
 from app.store import Busy, Store
 
 

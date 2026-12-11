@@ -9,23 +9,12 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, fiel
 from sqlalchemy.exc import SQLAlchemyError
 
 from .agent import open_agent_service
-from .migrate import create_engine, verify
+from .db.startup import postgres_database
 from .runs import Runs, public_run
 from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
 from .store import Busy, Missing, Store
 from .tools.catalog import open_catalog
-
-
-@asynccontextmanager
-async def postgres_database():
-    url = os.environ["POSTGRESQL_DATABASE_URL"]
-    engine = create_engine(url)
-    try:
-        await verify(engine)
-        yield engine, url
-    finally:
-        await engine.dispose()
 
 
 class RunRequest(BaseModel):

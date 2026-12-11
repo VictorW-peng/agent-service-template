@@ -6,7 +6,7 @@ from agentscope.app.storage import AsyncSQLAlchemyStorage
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.schema_v1 import metadata
+from app.db.schema import metadata
 
 
 def sqlite_database(path):

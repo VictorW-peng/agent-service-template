@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 
-from .schema_v1 import sessions as s, runs as r, events as e, active
+from .db.schema import sessions as s, runs as r, events as e, active
 from .run_content import project
 
 STATUS = {
