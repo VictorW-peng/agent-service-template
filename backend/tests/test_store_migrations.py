@@ -9,6 +9,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_mock_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.db.connection import create_engine
@@ -18,6 +20,35 @@ from app.main import postgres_database
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unreadable_version_table_reports_schema_and_safe_sqlstate(self):
+        engine = MagicMock()
+        conn = engine.connect.return_value.__aenter__.return_value
+        conn.execute.return_value = MagicMock()
+        conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
+        driver_error = PermissionError("driver-secret")
+        driver_error.sqlstate = "42501"
+        conn.scalars.side_effect = ProgrammingError("sql-secret", (), driver_error)
+        with self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*42501") as error:
+            await verify(engine)
+        self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
+
+    async def test_inherited_version_write_access_blocks_startup_after_targeted_revoke(self):
+        engine = MagicMock()
+        conn = engine.begin.return_value.__aenter__.return_value
+        conn.dialect = postgresql.dialect()
+        conn.scalar.return_value = "migrator"
+        conn.execute.return_value = MagicMock()
+        conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
+        # The runtime role still has this grant through a group after the direct grant is revoked.
+        denied = MagicMock()
+        denied.all.return_value = ["UPDATE"]
+        conn.scalars.return_value = denied
+        with self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*UPDATE.*administrator"):
+            await upgrade(engine, runtime_role='ops "Blue"')
+        conn.exec_driver_sql.assert_awaited_once_with(
+            'REVOKE UPDATE ON TABLE agentscope.alembic_version FROM "ops ""Blue"""'
+        )
+
     async def test_runtime_verification_rejects_missing_table_privilege(self):
         engine = MagicMock()
         conn = engine.connect.return_value.__aenter__.return_value
@@ -31,12 +62,20 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                 head = "0005_voice_profiles" if "agentscope" in str(statement) else "0002_audit_defaults"
                 rows.all.return_value = [head]
             else:
-                rows.all.return_value = ["INSERT"] if parameters["table"] == "agent_app.t_run" else []
+                denied = parameters.get("table") == table and privilege in parameters["privileges"]
+                rows.all.return_value = [privilege] if denied else []
             return rows
 
         conn.scalars.side_effect = scalars
-        with self.assertRaisesRegex(RuntimeError, r"runtime verification.*agent_app\.t_run.*INSERT"):
-            await verify(engine)
+        for table, privilege in [
+            ("agent_app.t_run", "INSERT"), ("agentscope.messages", "INSERT"),
+            ("agentscope.agents", "UPDATE"), ("agentscope.credentials", "SELECT"),
+            ("agentscope.sessions", "DELETE")
+        ]:
+            with self.subTest(table=table, privilege=privilege), self.assertRaisesRegex(
+                RuntimeError, rf"runtime verification.*{table}.*{privilege}"
+            ):
+                await verify(engine)
 
     async def test_lock_denied_aborts_before_either_schema_can_change(self):
         engine = MagicMock()
@@ -51,17 +90,18 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "migration lock"):
             await upgrade(engine)
 
-    async def test_startup_reports_failed_migration_stage_without_driver_secrets(self):
+    async def test_startup_reports_failed_connection_stage_without_driver_secrets(self):
         runtime = "postgresql+asyncpg://runner:runtime-secret@db.example/production"
         migration = "postgresql+asyncpg://migrator:migration-secret@db.example:5432/production"
-        with patch.dict(os.environ, {
-            "POSTGRESQL_DATABASE_URL": runtime, "POSTGRESQL_MIGRATION_URL": migration,
-        }), patch("asyncpg.connect", new=AsyncMock(side_effect=RuntimeError(migration))) as connect:
-            with self.assertRaisesRegex(RuntimeError, "migration") as error:
-                async with postgres_database():
-                    self.fail("started after failed migration")
-            self.assertEqual(connect.await_args.kwargs["user"], "migrator")
-            self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
+        for migration_url, stage in [("", "migration"), (migration, "runtime role identity")]:
+            with self.subTest(stage=stage), patch.dict(os.environ, {
+                "POSTGRESQL_DATABASE_URL": runtime, "POSTGRESQL_MIGRATION_URL": migration_url,
+            }), patch("asyncpg.connect", new=AsyncMock(side_effect=RuntimeError(runtime))) as connect:
+                with self.assertRaisesRegex(RuntimeError, stage) as error:
+                    async with postgres_database():
+                        self.fail("started after failed database connection")
+                self.assertEqual(connect.await_args.kwargs["user"], "runner")
+                self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
 
     async def test_different_migration_target_fails_before_connecting(self):
         runtime = "postgresql+asyncpg://runtime:runtime-secret@db.example/production"

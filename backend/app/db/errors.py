@@ -1,3 +1,4 @@
+import re
 from contextlib import contextmanager
 
 
@@ -13,4 +14,8 @@ def database_stage(name):
         raise
     except Exception as error:
         # Driver messages can contain usernames, URLs and passwords, including in chained errors.
-        raise DatabaseStartupError(f"PostgreSQL {name} failed ({type(error).__name__})") from None
+        sqlstate = getattr(getattr(error, "orig", error), "sqlstate", None)
+        detail = type(error).__name__
+        if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+            detail += f", SQLSTATE {sqlstate}"
+        raise DatabaseStartupError(f"PostgreSQL {name} failed ({detail})") from None

@@ -9,19 +9,13 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from .errors import DatabaseStartupError, database_stage
-from .schema import events, metadata
+from .permissions import restrict_runtime_writes, verify_runtime_privileges
+from .schema import metadata
 
 MIGRATIONS = Path(__file__).parent / "alembic"
 SCHEMAS = ("agentscope", "agent_app")
 # Shared by every service and CLI process managing these two schemas in a database.
 MIGRATION_LOCK = int.from_bytes(b"AgentDB1", "big")
-MISSING_PRIVILEGES = text("""
-    SELECT privilege FROM unnest(CAST(:privileges AS text[])) AS required(privilege)
-    WHERE NOT has_table_privilege(CAST(:table AS text), privilege)
-    UNION ALL
-    SELECT 'nextval on id sequence'
-    WHERE NOT COALESCE(has_sequence_privilege(pg_get_serial_sequence(:table, 'id'), 'USAGE, UPDATE'), false)
-""")
 
 
 def migration_config(schema):
@@ -55,10 +49,13 @@ async def verify(engine):
     async with engine.connect() as conn:
         await check_server(conn)
         for schema in SCHEMAS:
-            expected = ScriptDirectory.from_config(migration_config(schema)).get_current_head()
-            versions = await conn.scalars(text(f"SELECT version_num FROM {schema}.alembic_version"))
-            if versions.all() != [expected]:
-                raise DatabaseStartupError(f"PostgreSQL runtime verification: migration version mismatch in {schema}")
+            with database_stage(f"runtime verification for {schema}.alembic_version"):
+                expected = ScriptDirectory.from_config(migration_config(schema)).get_current_head()
+                versions = await conn.scalars(text(f"SELECT version_num FROM {schema}.alembic_version"))
+                if versions.all() != [expected]:
+                    raise DatabaseStartupError(
+                        f"PostgreSQL runtime verification: {schema}.alembic_version must match {expected}"
+                    )
 
         def check_tables(sync):
             inspector = inspect(sync)
@@ -68,7 +65,8 @@ async def verify(engine):
                 ("agentscope", _Base.metadata.tables.values()),
                 ("agent_app", metadata.tables.values()),
             ):
-                present = set(inspector.get_table_names(schema=schema))
+                with database_stage(f"runtime verification for {schema} tables"):
+                    present = set(inspector.get_table_names(schema=schema))
                 missing = {table.name for table in tables} - present
                 if missing:
                     raise DatabaseStartupError(
@@ -76,20 +74,10 @@ async def verify(engine):
                     )
 
         await conn.run_sync(check_tables)
-        for table in metadata.sorted_tables:
-            privileges = ["SELECT", "INSERT", "DELETE"]
-            if table is not events:
-                privileges.append("UPDATE")
-            missing = (await conn.scalars(
-                MISSING_PRIVILEGES, {"table": table.fullname, "privileges": privileges}
-            )).all()
-            if missing:
-                raise DatabaseStartupError(
-                    f"PostgreSQL runtime verification: {table.fullname} requires {', '.join(missing)}"
-                )
+        await verify_runtime_privileges(conn)
 
 
-async def upgrade(engine):
+async def upgrade(engine, *, runtime_role=None):
     async with engine.begin() as conn:
         with database_stage("migration lock"):
             await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
@@ -100,6 +88,11 @@ async def upgrade(engine):
                 if not exists:
                     await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.run_sync(upgrade_schema, schema)
+        if runtime_role is not None:
+            with database_stage("migration role identity"):
+                migration_role = await conn.scalar(text("SELECT current_user"))
+            if migration_role != runtime_role:
+                await restrict_runtime_writes(conn, runtime_role)
 
 
 def upgrade_schema(connection, schema):
