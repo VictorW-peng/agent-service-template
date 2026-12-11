@@ -160,8 +160,10 @@ class RunTests(unittest.TestCase):
                     raise ConnectionRefusedError()
                 if len(attempts) == 2:
                     raise CannotConnectNowError("database is starting")
-                result = await finish(*args, **kwargs)
                 if len(attempts) == 3:
+                    raise OSError("Multiple exceptions: connect failed on IPv4 and IPv6")
+                result = await finish(*args, **kwargs)
+                if len(attempts) == 4:
                     raise OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)
                 return result
 
@@ -169,9 +171,9 @@ class RunTests(unittest.TestCase):
                 ids = client.post("/api/runs", json={"input": "first"}).json()
                 self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
                 deadline = time.monotonic() + 2
-                while len(attempts) < 4 and time.monotonic() < deadline:
+                while len(attempts) < 5 and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertEqual(len(attempts), 4)
+                self.assertEqual(len(attempts), 5)
                 self.assertEqual(model.call_count, 1)
                 events = replay(client, ids["session_id"])
                 self.assertEqual(sum(e["type"] == "run.ended" for e in events), 1)

@@ -88,7 +88,8 @@ class Runs:
                 disconnected = isinstance(exc, DBAPIError) and exc.connection_invalidated
                 if not (disconnected or sqlstate.startswith("08") or sqlstate in {"57P01", "57P02", "57P03"}):
                     raise
-            except (ConnectionError, TimeoutError, PoolTimeout):
+            except (OSError, PoolTimeout):
+                # A dual-stack connection failure can arrive as one plain OSError.
                 pass
             if delay == 0.1:
                 logger.warning("Connection unavailable while finalizing run %s; retrying", rid)
