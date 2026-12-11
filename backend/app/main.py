@@ -13,7 +13,7 @@ from .migrate import create_engine, verify
 from .runs import Runs, public_run
 from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
-from .store import Busy, Missing, Store
+from .store import Busy, DatabaseUnavailable, Missing, Store
 from .tools.catalog import open_catalog
 
 
@@ -171,6 +171,7 @@ def create_app(*, database=postgres_database, catalog_factory=open_catalog):
     async def busy(request, error):
         return JSONResponse({"detail": "会话已有活动运行。", "active_run_id": error.active_run_id}, status_code=409)
 
+    @app.exception_handler(DatabaseUnavailable)
     @app.exception_handler(SQLAlchemyError)
     async def unavailable(request, error):
         return JSONResponse({"detail": "数据库暂时不可用。"}, status_code=503)

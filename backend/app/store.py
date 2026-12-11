@@ -1,8 +1,10 @@
 """Persistent session commands and snapshots. Each mutation locks the session row."""
 
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import sqlalchemy as sa
+from asyncpg import PostgresError
 
 from .schema_v1 import sessions as s, runs as r, events as e, active
 from .run_content import project
@@ -14,9 +16,14 @@ STATUS = {
     )
 }
 NAMES = {v: k for k, v in STATUS.items()}
+PURGE_BATCH_SIZE = 1000
 
 
 class Missing(LookupError):
+    pass
+
+
+class DatabaseUnavailable(Exception):
     pass
 
 
@@ -89,8 +96,17 @@ class Store:
         await self._event(conn, session, row_id, "run.accepted", {"input": question})
         return {"session_id": session["session_no"], "run_id": rid}
 
+    @asynccontextmanager
+    async def _admission_transaction(self):
+        try:
+            async with self.engine.begin() as conn:
+                yield conn
+        except (OSError, PostgresError) as exc:
+            # asyncpg can fail to connect before SQLAlchemy wraps driver errors.
+            raise DatabaseUnavailable() from exc
+
     async def accept(self, input, session_id=None):
-        async with self.engine.begin() as conn:
+        async with self._admission_transaction() as conn:
             if session_id is None:
                 session_id = uuid4().hex
                 await conn.execute(s.insert().values(**self._audit, session_no=session_id))
@@ -217,7 +233,7 @@ class Store:
         return session, row
 
     async def retry(self, rid):
-        async with self.engine.begin() as conn:
+        async with self._admission_transaction() as conn:
             session, row = await self._locked_run(conn, rid)
             return await self._create(conn, session, row["input"], row["base_run_id"], row["id"])
 
@@ -417,8 +433,18 @@ class Store:
             )
 
     async def purge(self, sid):
+        tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
+        lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
+        for table in (e, r):
+            while True:
+                async with self.engine.begin() as conn:
+                    session_id = await conn.scalar(lock_session)
+                    if session_id is None:
+                        return
+                    batch = (sa.select(table.c.id).where(table.c.session_id == session_id)
+                             .order_by(table.c.id).limit(PURGE_BATCH_SIZE))
+                    deleted = await conn.execute(table.delete().where(table.c.id.in_(batch)))
+                if deleted.rowcount < PURGE_BATCH_SIZE:
+                    break
         async with self.engine.begin() as conn:
-            session = await self._session(conn, sid, lock=True, deleted=True)
-            await conn.execute(e.delete().where(e.c.session_id == session["id"]))
-            await conn.execute(r.delete().where(r.c.session_id == session["id"]))
-            await conn.execute(s.delete().where(s.c.id == session["id"]))
+            await conn.execute(s.delete().where(tombstone))
