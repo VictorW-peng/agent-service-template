@@ -54,7 +54,7 @@ def require_model(request):
 async def create_run(request: Request, body: RunRequest):
     require_model(request)
     runs = request.app.state.runs
-    return runs.dispatch(await runs.store.accept(body.input, body.session_id))
+    return await runs.admit(runs.store.accept(body.input, body.session_id))
 
 
 @api.get("/runs/{rid}")
@@ -66,7 +66,7 @@ async def read_run(request: Request, rid: str):
 async def retry_run(request: Request, rid: str):
     require_model(request)
     runs = request.app.state.runs
-    return runs.dispatch(await runs.store.retry(rid))
+    return await runs.admit(runs.store.retry(rid))
 
 
 @api.post("/runs/{rid}/stop")

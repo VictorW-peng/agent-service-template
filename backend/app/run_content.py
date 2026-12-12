@@ -24,7 +24,7 @@ def project(run, events, final_blocks):
         elif kind.startswith("tool."):
             call = data["tool_call_id"]
             reply = data.get("reply_id")
-            if reply is None:
+            if reply is None and run["status"] in ("completed", "failed", "stopped", "interrupted"):
                 # Older events may have only the call ID. Keep ambiguous output separate.
                 candidates = replies_by_call[call] or run["reply_ids"]
                 if len(candidates) == 1:

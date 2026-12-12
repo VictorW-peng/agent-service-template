@@ -365,8 +365,9 @@ test("interleaved same-name calls keep separate outputs and failures on their or
 });
 
 test("reused tool IDs retain both replies live, after reconnect and after refresh", async ({ page }) => {
-  const initial = { tool_call_id: "call_1", name: "lookup", source: "local", status: "running", output: "a" };
-  const first = { ...initial, reply_id: "A", status: "success", output: "abc" };
+  const initial = { tool_call_id: "call_1", reply_id: "A", name: "lookup", source: "local", status: "running", output: "a" };
+  const first = { ...initial, status: "success", output: "ab" };
+  const legacy = { ...initial, reply_id: null, name: "", source: "", status: "unknown", output: "c" };
   const second = { ...initial, reply_id: "B", name: "search", source: "mcp", status: "error", output: "b" };
   const cursors: string[] = [];
   let reads = 0;
@@ -379,7 +380,7 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await page.route("**/api/sessions/S1", async (r) => {
     const read = ++reads;
     if (read > 1) await ready;
-    const tools = read === 1 ? [initial] : [first, { ...second, output: read === 2 ? "b" : "saved" }];
+    const tools = read === 1 ? [initial] : [first, legacy, { ...second, output: read === 2 ? "b" : "saved" }];
     await r.fulfill({
       json: {
         ...snapshot,
@@ -412,11 +413,12 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await page.getByRole("button", { name: "运行详情" }).click();
   const cards = page.locator(".details .tool");
   async function check(expected: string) {
-    await expect(cards).toHaveCount(2);
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(1).locator("pre")).toHaveText("c");
     const a = cards.filter({ hasText: "lookup" });
     await expect(a).toContainText("call_1 · local");
     await expect(a).toContainText("成功");
-    await expect(a.locator("pre")).toHaveText("abc");
+    await expect(a.locator("pre")).toHaveText("ab");
     const b = cards.filter({ hasText: "search" });
     await expect(b).toContainText("call_1 · mcp");
     await expect(b).toContainText("失败");

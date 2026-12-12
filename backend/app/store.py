@@ -1,6 +1,5 @@
 """Persistent session commands and snapshots. Each mutation locks the session row."""
 
-from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -25,6 +24,18 @@ class Missing(LookupError):
 
 class DatabaseUnavailable(Exception):
     pass
+
+
+class AdmissionUnconfirmed(DatabaseUnavailable):
+    def __init__(self, ids):
+        self.ids = ids
+        super().__init__("Admission commit not confirmed")
+
+
+async def lock_admission(conn, rid):
+    # A replacement connection must wait for the original COMMIT or rollback.
+    if conn.dialect.name == "postgresql":
+        await conn.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:rid, 0))"), {"rid": rid})
 
 
 class Busy(Exception):
@@ -78,6 +89,7 @@ class Store:
         if current:
             raise Busy(current)
         rid = uuid4().hex
+        await lock_admission(conn, rid)
         row_id = await conn.scalar(
             r.insert()
             .values(
@@ -96,22 +108,27 @@ class Store:
         await self._event(conn, session, row_id, "run.accepted", {"input": question})
         return {"session_id": session["session_no"], "run_id": rid}
 
-    @asynccontextmanager
-    async def _admission_transaction(self):
+    async def _admit(self, *, question=None, sid=None, retry_of=None):
+        ids = None
         try:
             async with self.engine.begin() as conn:
-                yield conn
-        except (OSError, PostgresError) as exc:
-            # asyncpg can fail to connect before SQLAlchemy wraps driver errors.
+                if retry_of is not None:
+                    session, row = await self._locked_run(conn, retry_of)
+                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row["id"])
+                else:
+                    if sid is None:
+                        sid = uuid4().hex
+                        await conn.execute(s.insert().values(**self._audit, session_no=sid))
+                    session = await self._session(conn, sid, lock=True)
+                    ids = await self._create(conn, session, question, session["context_head_run_id"])
+            return ids
+        except (OSError, PostgresError, sa.exc.SQLAlchemyError) as exc:
+            if ids is not None:
+                raise AdmissionUnconfirmed(ids) from exc
             raise DatabaseUnavailable() from exc
 
     async def accept(self, input, session_id=None):
-        async with self._admission_transaction() as conn:
-            if session_id is None:
-                session_id = uuid4().hex
-                await conn.execute(s.insert().values(**self._audit, session_no=session_id))
-            session = await self._session(conn, session_id, lock=True)
-            return await self._create(conn, session, input, session["context_head_run_id"])
+        return await self._admit(question=input, sid=session_id)
 
     def _event_query(self, session, after=0):
         return (
@@ -246,9 +263,7 @@ class Store:
         return session, row
 
     async def retry(self, rid):
-        async with self._admission_transaction() as conn:
-            session, row = await self._locked_run(conn, rid)
-            return await self._create(conn, session, row["input"], row["base_run_id"], row["id"])
+        return await self._admit(retry_of=rid)
 
     async def execution(self, rid):
         async with self.engine.begin() as conn:
@@ -269,6 +284,8 @@ class Store:
         if status == "completed" and state is None:
             raise ValueError("Completed runs require a committed SDK state")
         async with self.engine.begin() as conn:
+            if error_code == "admission_unconfirmed":
+                await lock_admission(conn, rid)
             session, row = await self._locked_run(conn, rid)
             if row["status"] > 3:
                 return NAMES[row["status"]]

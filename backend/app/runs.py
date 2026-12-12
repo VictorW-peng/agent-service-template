@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from .agent import AgentStopped, IncompleteModelReply
 from .run_content import tool_identity
-from .store import Missing
+from .store import AdmissionUnconfirmed, Missing
 
 logger = logging.getLogger(__name__)
 RUN_TIMEOUT_SECONDS = 90
@@ -41,6 +41,7 @@ class Runs:
         self.service = service
         self.boot_id = uuid4().hex
         self.active = {}
+        self.reconciliations = set()
         self.waiters = defaultdict(set)
 
     def notify(self, sid):
@@ -57,10 +58,33 @@ class Runs:
         await self.store.purge(sid)
 
     async def close(self):
-        tasks = [task for _, _, task in self.active.values()]
+        tasks = [task for _, _, task in self.active.values()] + list(self.reconciliations)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def admit(self, admission):
+        try:
+            ids = await admission
+        except AdmissionUnconfirmed as exc:
+            task = asyncio.create_task(self.interrupt_unconfirmed(exc.ids))
+            self.reconciliations.add(task)
+            task.add_done_callback(self.reconciliations.discard)
+            # Bound the HTTP wait. Reconciliation continues through a database outage.
+            await asyncio.wait({task}, timeout=1)
+            raise
+        return self.dispatch(ids)
+
+    async def interrupt_unconfirmed(self, ids):
+        try:
+            await self.finish(ids["run_id"], "interrupted", error_code="admission_unconfirmed",
+                              error_message="提交确认丢失，运行已中断。")
+        except Missing:
+            return  # The transaction rolled back.
+        except Exception as error:
+            logger.error("Could not reconcile run %s (%s)", ids["run_id"], type(error).__name__)
+        else:
+            self.notify(ids["session_id"])
 
     def dispatch(self, ids):
         sid, rid = ids["session_id"], ids["run_id"]
@@ -87,7 +111,7 @@ class Runs:
                 # creates its DBAPI adapter. Both forms carry a PG SQLSTATE.
                 sqlstate = getattr(getattr(exc, "orig", exc), "sqlstate", "") or ""
                 disconnected = isinstance(exc, DBAPIError) and exc.connection_invalidated
-                if not (disconnected or sqlstate.startswith("08") or sqlstate in {"57P01", "57P02", "57P03"}):
+                if not (disconnected or sqlstate.startswith("08") or sqlstate in {"53300", "57P01", "57P02", "57P03"}):
                     raise
             except (OSError, PoolTimeout):
                 # A dual-stack connection failure can arrive as one plain OSError.

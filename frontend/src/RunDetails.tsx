@@ -70,9 +70,9 @@ export function RunDetails({
         const Renderer = Object.hasOwn(toolRenderers, tool.name) ? toolRenderers[tool.name] : undefined;
         return (
           <section className="tool" key={JSON.stringify([run.run_id, tool.reply_id, tool.tool_call_id])}>
-            <strong>{tool.name}</strong> · {toolLabels[tool.status] ?? tool.status}
+            <strong>{tool.name || "未归属工具片段"}</strong> · {toolLabels[tool.status] ?? tool.status}
             <p>
-              {tool.tool_call_id} · {tool.source}
+              {tool.tool_call_id}{tool.source && " · " + tool.source}
             </p>
             {Renderer ? (
               <Renderer tool={tool} />

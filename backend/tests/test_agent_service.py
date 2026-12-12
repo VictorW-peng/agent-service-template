@@ -64,6 +64,35 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             self.assertIsNone(await service.title("session1"))
             self.assertEqual(await service.read_replies("session1", [reply_id]), [])
 
+    async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
+        from datetime import datetime
+        from sqlalchemy import event, select
+        from agentscope.app.storage._sql._tables import MessageRow
+
+        async with self.service(None) as service:
+            messages = MessageRow.__table__
+            async with service.engine.begin() as conn:
+                for start in range(0, 2001, 1000):
+                    await conn.execute(messages.insert(), [
+                        dict(session_id="target", msg_id=str(i), created_at=datetime.now(), payload={})
+                        for i in range(start, min(start + 1000, 2001))
+                    ])
+                await conn.execute(messages.insert().values(
+                    session_id="other", msg_id="999", created_at=datetime.now(), payload={}))
+            sizes = []
+
+            @event.listens_for(service.engine.sync_engine, "after_cursor_execute")
+            def observe(conn, cursor, statement, parameters, context, many):
+                if context.isdelete:
+                    sizes.append(cursor.rowcount)
+
+            await service._trim_message_batches("target")
+            self.assertEqual(sizes, [1000, 1])
+            async with service.engine.connect() as conn:
+                remaining = (await conn.scalars(select(messages.c.session_id))).all()
+            self.assertEqual(remaining.count("target"), 1000)
+            self.assertEqual(remaining.count("other"), 1)
+
     async def test_queue_item_is_bound_before_claim_and_targeted_by_stop(self):
         bound = asyncio.Event()
         async def emit(kind, data):

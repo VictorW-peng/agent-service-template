@@ -13,6 +13,8 @@ from agentscope.app.message_bus import InMemoryMessageBus, MessageBusKeys
 from agentscope.app.storage import (AgentData, AgentRecord, AsyncSQLAlchemyStorage,
                                    ChatModelConfig, SessionConfig)
 from agentscope.app.workspace_manager import LocalWorkspaceManager
+from agentscope.app.storage._sql._tables import MessageRow
+from sqlalchemy import select
 from agentscope.credential import CredentialBase, OpenAICredential
 from agentscope.message import UserMsg
 from agentscope.model import OpenAIChatModel
@@ -20,6 +22,7 @@ from agentscope.state import AgentState
 from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 
 from .settings import PROJECT
+from .store import PURGE_BATCH_SIZE
 
 
 class AgentStopped(Exception):
@@ -194,7 +197,8 @@ class Attempt:
 
 
 class AgentService:
-    def __init__(self, storage, bus, catalog, workspace):
+    def __init__(self, storage, bus, catalog, workspace, engine):
+        self.engine = engine
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
         # SDK SQL uses globally unique record IDs even though reads are owner-scoped.
@@ -234,7 +238,21 @@ class AgentService:
             pass
         else:
             raise OSError("Session workspace cleanup incomplete")
+        if record is not None:
+            await self._trim_message_batches(sid)
         await self.session_service.delete_session(self.user, self.agent_id, sid)
+
+    async def _trim_message_batches(self, sid):
+        # SDK 2.0.12 deletes the entire session in one transaction. Leave it one batch.
+        messages = MessageRow.__table__
+        owned = messages.c.session_id == sid
+        batch = (select(messages.c.msg_id).where(owned).order_by(messages.c.msg_id)
+                 .offset(PURGE_BATCH_SIZE).limit(PURGE_BATCH_SIZE))
+        while True:
+            async with self.engine.begin() as conn:
+                result = await conn.execute(messages.delete().where(owned, messages.c.msg_id.in_(batch)))
+            if result.rowcount < PURGE_BATCH_SIZE:
+                return
 
     async def read_replies(self, sid, reply_ids):
         blocks = []
@@ -358,7 +376,7 @@ async def open_agent_service(engine, database_url, catalog):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
-    service = AgentService(storage, bus, catalog, workspace)
+    service = AgentService(storage, bus, catalog, workspace, engine)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

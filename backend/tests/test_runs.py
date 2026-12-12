@@ -93,6 +93,50 @@ def replay(client, sid, *, after=None, last_id=None, opened=None):
 
 
 class RunTests(unittest.TestCase):
+    def test_lost_admission_commit_ack_releases_session_without_replaying_input(self):
+        from unittest.mock import Mock
+        from sqlalchemy.ext.asyncio import AsyncTransaction
+        model = Mock(side_effect=lambda req: model_stream({"content": "ok"}, "stop"))
+        with with_model(model) as client:
+            original = AsyncTransaction.__aexit__
+            path = "/api/runs"
+            for attempt in range(2):
+                lost = False
+
+                async def drop_ack(tx, *args):
+                    nonlocal lost
+                    result = await original(tx, *args)
+                    if not lost and args[0] is None:
+                        lost = True
+                        raise ConnectionResetError()
+                    return result
+
+                before = model.call_count
+                store = client.app.state.runs.store
+                finish = store.finish
+                failures = 4 if attempt else 0
+
+                async def reconnect(*args, **kwargs):
+                    nonlocal failures
+                    if failures:
+                        failures -= 1
+                        raise ConnectionRefusedError()
+                    return await finish(*args, **kwargs)
+
+                with patch.object(AsyncTransaction, "__aexit__", drop_ack), patch.object(store, "finish", reconnect):
+                    self.assertEqual(client.post(path, json={"input": "uncertain"}).status_code, 503)
+                    self.assertEqual(failures, 0)
+                sid = client.get("/api/sessions").json()[0]["session_id"]
+                history = client.get("/api/sessions/" + sid).json()
+                rid = history["runs"][-1]["run_id"]
+                self.assertEqual(wait_run(client, rid)["status"], "interrupted")
+                self.assertEqual(model.call_count, before)
+                response = client.post("/api/runs", json={"session_id": sid, "input": "next"})
+                self.assertEqual(response.status_code, 202)
+                completed = wait_run(client, response.json()["run_id"])
+                self.assertEqual(completed["status"], "completed")
+                path = f"/api/runs/{completed['run_id']}/retry"
+
     def test_reused_call_id_is_scoped_to_each_reply_in_snapshots_and_replay(self):
         from agentscope.message import AssistantMsg, ToolResultBlock
 
@@ -155,7 +199,7 @@ class RunTests(unittest.TestCase):
 
     def test_terminal_connection_loss_retries_commit_without_replaying_model(self):
         from unittest.mock import Mock
-        from asyncpg.exceptions import CannotConnectNowError
+        from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
         from sqlalchemy.exc import OperationalError
         model = Mock(side_effect=lambda req: model_stream({"content": "once"}, "stop"))
         with with_model(model) as client:
@@ -171,18 +215,20 @@ class RunTests(unittest.TestCase):
                     raise CannotConnectNowError("database is starting")
                 if len(attempts) == 3:
                     raise OSError("Multiple exceptions: connect failed on IPv4 and IPv6")
-                result = await finish(*args, **kwargs)
                 if len(attempts) == 4:
+                    raise TooManyConnectionsError()
+                result = await finish(*args, **kwargs)
+                if len(attempts) == 5:
                     raise OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)
                 return result
 
             with patch.object(store, "finish", disconnect):
                 ids = client.post("/api/runs", json={"input": "first"}).json()
                 self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
-                deadline = time.monotonic() + 2
-                while len(attempts) < 5 and time.monotonic() < deadline:
+                deadline = time.monotonic() + 4
+                while len(attempts) < 6 and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertEqual(len(attempts), 5)
+                self.assertEqual(len(attempts), 6)
                 self.assertEqual(model.call_count, 1)
                 events = replay(client, ids["session_id"])
                 self.assertEqual(sum(e["type"] == "run.ended" for e in events), 1)
