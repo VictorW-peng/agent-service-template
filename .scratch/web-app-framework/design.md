@@ -35,7 +35,7 @@
 | `POST /api/runs/{rid}/retry` | 用原问题、原上下文起点创建新运行，返回 202 和两个 ID。失败后的“重试”和成功后的“重新生成”共用此操作 |
 | `DELETE /api/sessions/{sid}` | 确认删除当前部署的共享历史。成功返回 204。任一运行尚未结束返回 409。删除后会话、所属运行和订阅均不可再查询 |
 
-校验失败返回 422，包括只传 `messages`、混传 `input` 与 `messages`、未知字段或非字符串输入；不产生会话和运行。目标不存在或不属本应用返回 404，同会话已有活动运行时返回 409，并告知活动运行 ID。数据库不可写或模型未配置时，受理前返回 503。受理后发生的错误写入对应运行，提供安全的错误原因和 `run_id` 供定位。
+校验失败返回 422，包括只传 `messages`、混传 `input` 与 `messages`、未知字段或非字符串输入；不产生会话和运行。目标不存在或不属本应用返回 404，同会话已有活动运行时返回 409，并告知活动运行 ID。数据库不可写或模型未配置时，受理前返回 503。提交确认丢失时返回 503，按本次运行 ID 等待原事务结束，已落库的运行标为中断，无记录则结束核对。连接数耗尽（53300）时仅重试终态写入。受理后发生的错误写入对应运行，提供安全的错误原因和 `run_id` 供定位。
 
 **调用方迁移。** 本次为替换契约。现有页面、HTTP 测试、README 和联调脚本同步迁移。原先通过 POST 等待最终 JSON 的调用方改为查询运行；原先在 POST 响应体消费 SSE 的改为订阅会话。传入的文本 `input` 是唯一的新用户输入。断线时客户端恢复读取；自动重复 POST 可能另建一次运行。
 
@@ -68,7 +68,7 @@
 | --- | --- |
 | 配置 | 用户在仓库根目录的 `.env` 填写 `POSTGRESQL_DATABASE_URL`，格式见 [.env.example](../../.env.example)。应用将该值传入 SQLAlchemy 和 AgentScope 官方存储；正式环境另配 `POSTGRESQL_MIGRATION_URL`，开发环境省略时沿用运行连接。驱动采用 `postgresql+asyncpg`，TLS 按环境选择，默认 prefer，可显式指定 disable、require 或 verify-full，密码中的保留字符做 URL 编码。Compose 通过现有 `env_file` 注入。日志和健康接口不回显连接串。 |
 | 连接生命周期 | FastAPI lifespan 调用 SQLAlchemy `create_async_engine(url)` 创建一个异步引擎。使用 AgentScope 2.0.12 的 `AsyncSQLAlchemyStorage(url, engine=engine, create_tables=False, auto_migrate=False)`，模板表通过 SQLAlchemy `async_sessionmaker(engine)` 访问。两者共享原生连接池，各自划定事务。退出 Agent Service 后由创建方执行 `await engine.dispose()`。[SDK 存储构造函数](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_storage.py) |
-| 角色与 schema | 由库管理员预建两个 schema，分别授予迁移角色建表权限。开发环境可在两个 schema 内以同一账号执行迁移和业务读写。正式部署的运行账号仅授予 CONNECT、schema USAGE、所需表 DML 和序列使用权限，后建对象同步授权。SDK 的表名未限定 schema，由应用为运行连接和迁移连接设置 `search_path=agentscope`。模板 ORM 与迁移显式限定 `agent_app`。 |
+| 角色与 schema | 由库管理员预建两个 schema，分别授予迁移角色建表权限。开发环境可在两个 schema 内以同一账号执行迁移和业务读写。正式部署的运行账号仅授予 CONNECT、schema USAGE、所需表 DML 和序列使用权限，新建对象由迁移身份按运行所需操作授权。已有对象按首次部署文档核对权限，升级收回旧版多授的表读写权限。SDK 的表名未限定 schema，由应用为运行连接和迁移连接设置 `search_path=agentscope`。模板 ORM 与迁移显式限定 `agent_app`。 |
 | 迁移与启动 | 用获准的迁移身份执行锁定版本 SDK 自带的 Alembic 迁移，再执行模板 Alembic 迁移。SDK 版本表落在 `agentscope.alembic_version`，模板通过 `version_table_schema` 使用 `agent_app.alembic_version`。启动阶段先在事务中取得迁移锁并自动升级，随后关闭迁移连接，使用运行账号核对两组版本，缺表或版本不匹配时报错。生产变更按规范评审 DDL、备份并明确回退点。[SDK 迁移入口](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/app/storage/_sql/_alembic/env.py) |
 
 外部服务连接统一使用已有框架或官方客户端。PostgreSQL 由 AgentScope SQL 存储和 SQLAlchemy 管理驱动、连接池与释放，模型、Nacos 和 MCP 复用各自现有 SDK。模板负责配置、业务事务和错误映射，不另写连接器、连接池、重连循环或协议客户端。
@@ -95,7 +95,7 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 
 1. **提交与发布。** 通过 `SELECT ... FOR UPDATE` 串行更新控制行。同一事务记录运行变化、递增 `revision`、写入 `log_session_event`；提交后才通知订阅者。公开事件包括 `run.accepted`、`run.started`、`answer.delta`、`tool.started`、`tool.output`、`tool.finished`、`run.stopping`、`run.ended`。SDK 给出回复结束事件时仍需等待运行收尾。终态 SSE 提供运行 ID，客户端用运行详情核准最终显示。
 2. **快照的读取边界。** 在同一个一致性读事务取控制行、运行及截至 `revision` 的已提交事件。活动运行按这批事件构造页面，避免把 SDK 已写但尚未确认的终态提前显示。对于终态运行，通过 SDK 存储接口读已关联的回复消息，按消息和内容块渲染已保存的文本、工具结果。SDK 与模板各自提交事务，读取 SDK 后复核控制行可见性和 `revision`；若期间有变动，按新游标补入已提交的变化，再读取新增的终态引用；删除后返回 404。
-3. **合并规则。** 每个回复和工具调用都归入对应 `run_id`。同一回复块已有 SDK 终稿时直接采用，事件中覆盖同一内容的增量不再拼接；缺少已落库块时，按事件顺序恢复该块。工具按运行、回复和 `tool_call_id` 配对，从事件补充工具来源；只有开始或部分输出的调用在中断后标为结果未知，并保留已知片段。详情只返回可公开的工具结果。[SDK 消息与工具块](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/message/_base.py)
+3. **合并规则。** 每个回复和工具调用都归入对应 `run_id`。同一回复块已有 SDK 终稿时直接采用，事件中覆盖同一内容的增量不再拼接；缺少已落库块时，按事件顺序恢复该块。旧工具片段缺少回复 ID 时，实时与活动快照将其单列，终态有唯一归属时才与对应回复合并。工具按运行、回复和 `tool_call_id` 配对，从事件补充工具来源；只有开始或部分输出的调用在中断后标为结果未知，并保留已知片段。详情只返回可公开的工具结果。[SDK 消息与工具块](https://github.com/agentscope-ai/agentscope/blob/v2.0.12/src/agentscope/message/_base.py)
 4. **重连。** 对外游标携带会话 ID 和模板序号。先注册提交唤醒，再读 `seq > cursor` 的已提交事件；下一轮心跳也检查漏掉的通知。客户端按序号去重。SDK 的进程内回放游标仅用于 SDK 流衔接，重启后的对外订阅从 PostgreSQL 继续。游标失效时发送 `reset` 让客户端重取快照；会话删除时已有订阅收到删除通知后关闭。
 
 - 当前服务的 `messages` 历史和原型用的浏览器存储都没有权威服务端运行 ID，本次从空的 PostgreSQL 会话历史起步。用 Alembic 管理模板新增表，SDK SQL 表使用定版迁移。单个应用进程在启动时自动完成两组迁移和版本核验。两组迁移使用独立的版本记录，固定依赖包括 `agentscope[service,storage-sql]==2.0.12`、SQLAlchemy asyncio、Alembic 和 `asyncpg`。部署读取已配置的数据库 URL，工作区配置持久卷。新增依赖（含 service extra 引入的媒体依赖）的镜像增量须在实施时实测。
@@ -120,7 +120,7 @@ SDK 的 `agentscope` schema 是会话归属、标题、消息和当前 `AgentSta
 | 已显示文本、已完成或执行中的工具；SDK 尚未写全回复 | 从已提交的事件恢复片段、调用来源和已知结果，未收到终态的调用标为结果未知。中断记录供两个入口继续查询。 | 保留原成功起点，恢复、订阅和查询都不会重调工具。 |
 | SDK 已保存回复或最新状态；模板成功事务尚未提交 | 按绑定的消息 ID 读取已落库内容，并与已提交事件去重；运行仍标中断。 | 沿模板最后确认的成功状态继续，即使 SDK 当前状态已前移。 |
 | 模板成功事务已提交 | 保留原成功记录及其 SDK 消息。即使当时客户端未收到最后通知，也能从游标或快照补读。 | 从该成功运行的快照继续。 |
-- **删除共享历史。** 持会话控制行锁检查活动槽，活动时返回 409。空闲时在事务内标记删除，使会话和所属运行立即不可查询。提交后调用 SDK 会话删除能力并清理约定的会话工作文件。随后按主键顺序清理 `log_session_event` 和 `t_run`（含成功快照），每批最多 1,000 行并单独提交，最后移除控制行。SDK 会话尚未创建或已经清理都视为该步骤已完成。进程重启后从删除标记继续执行。并发发送要么先受理使删除返回 409，要么在删除后返回 404。
+- **删除共享历史。** 持会话控制行锁检查活动槽，活动时返回 409。空闲时在事务内标记删除，使会话和所属运行立即不可查询。提交后核实 SDK 会话归属，清理会话工作文件并通过 SDK 消息映射分批删除超出 1,000 条的消息，最后交由 SDK 清理余下消息和会话。随后按主键顺序清理 `log_session_event` 和 `t_run`（含成功快照），每批最多 1,000 行并单独提交，最后移除控制行。SDK 会话尚未创建或已经清理都视为该步骤已完成。进程重启后从删除标记继续执行。并发发送要么先受理使删除返回 409，要么在删除后返回 404。
 
 ### 3. 后端上下文与旧轮重试
 
