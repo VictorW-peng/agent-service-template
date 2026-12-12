@@ -17,24 +17,45 @@ REQUIRED_TABLE_PRIVILEGES = {
     runs.fullname: CRUD,
     events.fullname: ("SELECT", "INSERT", "DELETE"),
 }
-RESTRICTED_WRITES = {
-    "agentscope.alembic_version": ("INSERT", "UPDATE", "DELETE"),
-    "agent_app.alembic_version": ("INSERT", "UPDATE", "DELETE"),
-    events.fullname: ("UPDATE",),
+MANAGED_GRANTS = {
+    "agentscope.alembic_version": ("SELECT",),
+    "agent_app.alembic_version": ("SELECT",),
+    **REQUIRED_TABLE_PRIVILEGES,
 }
 EFFECTIVE_WRITES = text("""
     SELECT privilege FROM unnest(CAST(:privileges AS text[])) AS restricted(privilege)
     WHERE has_table_privilege(CAST(:role AS name), CAST(:table AS text), privilege)
-       OR CASE WHEN privilege IN ('INSERT', 'UPDATE')
+       OR CASE WHEN privilege IN ('SELECT', 'INSERT', 'UPDATE')
                THEN has_any_column_privilege(CAST(:role AS name), CAST(:table AS text), privilege)
                ELSE false END
 """)
 
 
-async def restrict_runtime_writes(conn, runtime_role):
+async def existing_managed_tables(conn):
+    return set(await conn.scalars(text("""
+        SELECT tbl FROM unnest(CAST(:tables AS text[])) AS managed(tbl)
+        WHERE to_regclass(tbl) IS NOT NULL
+    """), {"tables": list(MANAGED_GRANTS)}))
+
+
+async def apply_runtime_grants(conn, runtime_role, existing):
+    from agentscope.app.storage._sql._tables import _Base
+
     quoted_role = conn.dialect.identifier_preparer.quote_identifier(runtime_role)
-    for table, privileges in RESTRICTED_WRITES.items():
+    tables = dict(MANAGED_GRANTS)
+    for sdk_table in _Base.metadata.tables.values():
+        tables.setdefault(f"agentscope.{sdk_table.name}", ())
+    for table, allowed in tables.items():
         with database_stage(f"migration role grants on {table}"):
+            # Only provision objects created in this migration. Respect later DBA revocations.
+            if allowed and table not in existing:
+                await conn.exec_driver_sql(f"GRANT {', '.join(allowed)} ON TABLE {table} TO {quoted_role}")
+                if table in (sessions.fullname, runs.fullname, events.fullname):
+                    sequence = await conn.scalar(text("SELECT pg_get_serial_sequence(:table, 'id')"), {"table": table})
+                    await conn.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {sequence} TO {quoted_role}")
+            privileges = [privilege for privilege in CRUD if privilege not in allowed]
+            if not privileges:
+                continue
             params = {"role": runtime_role, "table": table, "privileges": privileges}
             excess = (await conn.scalars(EFFECTIVE_WRITES, params)).all()
             if excess:

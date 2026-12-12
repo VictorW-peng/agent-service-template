@@ -20,6 +20,19 @@ from app.main import postgres_database
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_sdk_tables_get_only_required_grants(self):
+        from app.db.permissions import apply_runtime_grants, MANAGED_GRANTS
+        conn = AsyncMock()
+        conn.dialect = postgresql.dialect()
+        conn.scalars.return_value = MagicMock()
+        conn.scalars.return_value.all.return_value = []
+        existing = set(MANAGED_GRANTS) - {"agentscope.agents", "agentscope.credentials"}
+        await apply_runtime_grants(conn, "runner", existing)
+        self.assertEqual([call.args[0] for call in conn.exec_driver_sql.await_args_list], [
+            'GRANT SELECT, INSERT, UPDATE ON TABLE agentscope.agents TO "runner"',
+            'GRANT SELECT, INSERT, UPDATE ON TABLE agentscope.credentials TO "runner"',
+        ])
+
     async def test_unreadable_version_table_reports_schema_and_safe_sqlstate(self):
         engine = MagicMock()
         conn = engine.connect.return_value.__aenter__.return_value
@@ -43,7 +56,8 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         denied = MagicMock()
         denied.all.return_value = ["UPDATE"]
         conn.scalars.return_value = denied
-        with self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*UPDATE.*administrator"):
+        with patch("app.db.migrations.existing_managed_tables", return_value={"agentscope.alembic_version"}), \
+             self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*UPDATE.*administrator"):
             await upgrade(engine, runtime_role='ops "Blue"')
         conn.exec_driver_sql.assert_awaited_once_with(
             'REVOKE UPDATE ON TABLE agentscope.alembic_version FROM "ops ""Blue"""'

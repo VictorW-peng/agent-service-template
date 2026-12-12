@@ -9,7 +9,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from .errors import DatabaseStartupError, database_stage
-from .permissions import restrict_runtime_writes, verify_runtime_privileges
+from .permissions import apply_runtime_grants, existing_managed_tables, verify_runtime_privileges
 from .schema import metadata
 
 MIGRATIONS = Path(__file__).parent / "alembic"
@@ -82,17 +82,19 @@ async def upgrade(engine, *, runtime_role=None):
         with database_stage("migration lock"):
             await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
         await check_server(conn)
+        existing = None
+        if runtime_role is not None:
+            with database_stage("migration role identity"):
+                if await conn.scalar(text("SELECT current_user")) != runtime_role:
+                    existing = await existing_managed_tables(conn)
         for schema in SCHEMAS:
             with database_stage(f"{schema} migration"):
                 exists = await conn.scalar(text("SELECT to_regnamespace(:name) IS NOT NULL"), {"name": schema})
                 if not exists:
                     await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.run_sync(upgrade_schema, schema)
-        if runtime_role is not None:
-            with database_stage("migration role identity"):
-                migration_role = await conn.scalar(text("SELECT current_user"))
-            if migration_role != runtime_role:
-                await restrict_runtime_writes(conn, runtime_role)
+        if existing is not None:
+            await apply_runtime_grants(conn, runtime_role, existing)
 
 
 def upgrade_schema(connection, schema):

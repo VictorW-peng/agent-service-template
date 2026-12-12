@@ -41,22 +41,45 @@ CREATE SCHEMA agentscope AUTHORIZATION agent_migrate;
 CREATE SCHEMA agent_app AUTHORIZATION agent_migrate;
 GRANT USAGE ON SCHEMA agentscope, agent_app TO app_agent;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES
-    IN SCHEMA agentscope, agent_app TO app_agent;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA agentscope, agent_app TO app_agent;
-ALTER DEFAULT PRIVILEGES FOR ROLE agent_migrate IN SCHEMA agentscope, agent_app
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_agent;
-ALTER DEFAULT PRIVILEGES FOR ROLE agent_migrate IN SCHEMA agentscope, agent_app
-    GRANT USAGE ON SEQUENCES TO app_agent;
 ```
 
-两组默认授权覆盖首次迁移创建的表和序列。应用使用两个不同的数据库角色时，迁移角色在同一个事务内升级两套 schema，并撤回运行角色对两张 `alembic_version` 表的 INSERT、UPDATE、DELETE，以及对 `agent_app.log_session_event` 的 UPDATE。事务提交后，运行角色可以读取版本号，写入和清理事件。如果运行角色通过其他角色或 PUBLIC 仍保有上述写权限，应用会停止启动，请管理员核对角色继承和授权来源。
+空库准备到这里即可启动。应用以迁移角色在同一事务中建表，并仅为本次新建的对象授予下表权限。运行角色仅使用三张模板表的 ID 序列。两条连接须使用不同的登录身份。
 
-已有库升级时保留原库和两个版本表。使用原对象所有者作为迁移身份，或由管理员将这两个 schema 及其中表、序列的所有权移交给迁移角色。变更 schema 所有者后，还须单独处理已有表的所有权。停服期间，为独立的运行角色执行上面的现有对象授权和默认授权，并核对它未继承所有者角色。生产 DDL 随版本评审，升级前按现场备份流程保留可恢复的备份。
+| 对象 | 运行权限 |
+| --- | --- |
+| 两张 `alembic_version` | SELECT |
+| `agentscope.agents`、`agentscope.credentials` | SELECT、INSERT、UPDATE |
+| `agentscope.sessions`、`agentscope.messages`、`agent_app.t_session`、`agent_app.t_run` | SELECT、INSERT、UPDATE、DELETE |
+| `agent_app.log_session_event` | SELECT、INSERT、DELETE |
+| 未启用的 SDK 表 | 无读写权限 |
+
+**已有库从旧版授权升级**时保留数据和两张版本表，使用原对象所有者作为迁移身份。停服后由管理员连接业务库，撤销旧版默认授权。若迁移角色不同，请替换角色名。应用在启动时撤回旧版直接授予的多余表读写权限；角色继承或 PUBLIC 仍提供这些权限时，启动会失败并指出对象。已存在表的缺失授权由管理员按上表补齐。
+
+```sql
+ALTER DEFAULT PRIVILEGES FOR ROLE agent_migrate IN SCHEMA agentscope, agent_app
+    REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM app_agent;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent_migrate IN SCHEMA agentscope, agent_app
+    REVOKE USAGE ON SEQUENCES FROM app_agent;
+```
+
+已有完整表结构、首次拆分运行角色的库，由管理员在目标库授予上述权限。
+
+```sql
+GRANT USAGE ON SCHEMA agentscope, agent_app TO app_agent;
+GRANT SELECT ON agentscope.alembic_version, agent_app.alembic_version TO app_agent;
+GRANT SELECT, INSERT, UPDATE ON agentscope.agents, agentscope.credentials TO app_agent;
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentscope.sessions, agentscope.messages,
+    agent_app.t_session, agent_app.t_run TO app_agent;
+GRANT SELECT, INSERT, DELETE ON agent_app.log_session_event TO app_agent;
+GRANT USAGE ON SEQUENCE agent_app.t_session_id_seq, agent_app.t_run_id_seq,
+    agent_app.log_session_event_id_seq TO app_agent;
+```
+
+生产 DDL 随版本评审，升级前按现场备份流程保留可恢复的备份。
 
 ```dotenv
-POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_RUNTIME_PASSWORD@pg.example.test:5432/ai_agent_prod
-POSTGRESQL_MIGRATION_URL=postgresql+asyncpg://agent_migrate:ENCODED_MIGRATION_PASSWORD@pg.example.test:5432/ai_agent_prod
+POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_RUNTIME_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
+POSTGRESQL_MIGRATION_URL=postgresql+asyncpg://agent_migrate:ENCODED_MIGRATION_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
 
 两条连接指向同一数据库。密码中的保留字符做 URL 编码。TLS 默认使用 `prefer`；按部署要求可在连接串末尾加 `?ssl=disable`、`?ssl=require` 或 `?ssl=verify-full`。运行连接的会话时区由应用设为 `Asia/Shanghai`。
@@ -78,16 +101,18 @@ SELECT version_num FROM agentscope.alembic_version;
 SELECT version_num FROM agent_app.alembic_version;
 ```
 
-正式环境可用同一运行账号核对以下三行的 `can_write` 均为假。
+正式环境可用同一运行账号核对以下各行的 `can_write` 均为假。
 
 ```sql
 SELECT tbl, has_table_privilege(current_user, tbl, blocked)
-         OR has_any_column_privilege(current_user, tbl, blocked_columns) AS can_write
+         OR CASE WHEN blocked_columns IS NULL THEN false ELSE has_any_column_privilege(current_user, tbl, blocked_columns) END AS can_write
 FROM (VALUES
     ('agentscope.alembic_version', 'INSERT,UPDATE,DELETE', 'INSERT,UPDATE'),
     ('agent_app.alembic_version', 'INSERT,UPDATE,DELETE', 'INSERT,UPDATE'),
-    ('agent_app.log_session_event', 'UPDATE', 'UPDATE')
+    ('agent_app.log_session_event', 'UPDATE', 'UPDATE'),
+    ('agentscope.agents', 'DELETE', NULL),
+    ('agentscope.credentials', 'DELETE', NULL)
 ) AS checks(tbl, blocked, blocked_columns);
 ```
 
-启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移阶段出现 `42501` 时，在管理员连接中核对目标数据库、schema 和已有对象的所有者。运行账号校验阶段若报告缺表、版本不符或缺少某项权限，按提示的 schema、表或序列检查。AgentScope 初始化需要对 `agents` 和 `credentials` 执行查询和 upsert，会话读写和删除还需要对 `sessions` 和 `messages` 执行 SELECT、INSERT、UPDATE 和 DELETE。核对创建这些对象的角色与默认授权中的迁移角色一致。
+启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移阶段出现 `42501` 时，在管理员连接中核对目标数据库、schema 和已有对象的所有者。运行账号校验阶段若报告缺表、版本不符或缺少某项权限，按提示的 schema、表或序列检查。AgentScope 初始化需要对 `agents` 和 `credentials` 执行查询和 upsert，会话读写和删除还需要对 `sessions` 和 `messages` 执行 SELECT、INSERT、UPDATE 和 DELETE。已有表的授权缺失时，检查创建对象的角色和运行角色的实际权限。
