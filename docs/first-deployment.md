@@ -82,7 +82,7 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_RUNTIME_PASSWORD@
 POSTGRESQL_MIGRATION_URL=postgresql+asyncpg://agent_migrate:ENCODED_MIGRATION_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
 
-两条连接指向同一数据库。密码中的保留字符做 URL 编码。TLS 默认使用 `prefer`；按部署要求可在连接串末尾加 `?ssl=disable`、`?ssl=require` 或 `?ssl=verify-full`。运行连接的会话时区由应用设为 `Asia/Shanghai`。
+两条连接指向同一数据库。密码中的保留字符做 URL 编码。正式部署的运行与迁移连接都应显式设置 `?ssl=require` 或 `?ssl=verify-full`，后者需配置可信证书并校验主机名。省略参数时应用默认使用 `prefer`，可能回落到非加密连接。仅在已获准的非 TLS 测试环境使用 `?ssl=disable`。运行连接的会话时区由应用设为 `Asia/Shanghai`。
 
 ## 启动与核对
 
