@@ -10,6 +10,19 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.store = Store(self.engine, "test")
 
+    async def test_stop_wins_over_late_success_and_failure_but_not_recovery(self):
+        for status in ("completed", "failed", "interrupted"):
+            ids = await self.store.accept("question")
+            sid, rid = ids["session_id"], ids["run_id"]
+            self.assertEqual(await self.store.stop(rid), "stopping")
+            result = await self.store.finish(rid, status, state={}, error_message="candidate")
+            expected = "interrupted" if status == "interrupted" else "stopped"
+            self.assertEqual(result, expected)
+            self.assertIsNone((await self.store.session(sid))["context_head_run_id"])
+            self.assertEqual((await self.store.run(rid))["error"], "candidate" if status == "interrupted" else None)
+            self.assertEqual(await self.store.finish(rid, "completed", state={}), expected)
+            self.assertEqual(len([e for e in await self.store.events(sid, 0) if e["type"] == "run.ended"]), 1)
+
     async def test_first_input_commits_run_and_event_at_same_cursor(self):
         ids = await self.store.accept("first question")
         view = await self.store.session(ids["session_id"])

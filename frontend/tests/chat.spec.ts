@@ -168,3 +168,22 @@ test.afterAll(async ({ request }) => {
     await expect.poll(async () => (await request.delete("/api/sessions/" + session_id)).status()).toBe(204);
   }
 });
+
+test("archive confirmation gates success and keeps failed answers readable", async ({ page, request }) => {
+  await page.goto("/");
+  await ask(page, "ARCHIVE_HOLD");
+  const turn = page.locator("article").last();
+  await expect(turn.locator(".answer")).toHaveText("received ARCHIVE_HOLD");
+  await expect(turn).toContainText("执行中，结果尚未确认");
+  await expect(turn.getByText("已完成")).toHaveCount(0);
+  await request.post("/model/archive/release");
+  await completed(page, "received ARCHIVE_HOLD");
+  await ask(page, "ARCHIVE_FAIL");
+  await expect(turn.getByRole("alert")).toContainText("报告归档未确认，请核对后重试");
+  await expect(turn.locator(".answer")).toHaveText("received ARCHIVE_FAIL");
+  await expect(turn).not.toContainText("private upstream detail");
+  await ask(page, "ARCHIVE_OPTIONAL");
+  await completed(page, "received ARCHIVE_OPTIONAL");
+  await ask(page, "recall");
+  await completed(page, "ARCHIVE_HOLD / ARCHIVE_OPTIONAL");
+});

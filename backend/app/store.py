@@ -304,8 +304,11 @@ class Store:
             if error_code == "admission_unconfirmed":
                 await lock_admission(conn, rid)
             session, row = await self._locked_run(conn, rid)
-            if row["status"] > 3:
+            if row["status"] > STATUS["stopping"]:
                 return NAMES[row["status"]]
+            if row["status"] == STATUS["stopping"] and status != "interrupted":
+                status = "stopped"
+                error_code = error_message = None
             changes = dict(
                 status=STATUS[status],
                 finished_at=sa.func.now(),

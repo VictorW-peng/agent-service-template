@@ -5,13 +5,16 @@ import tempfile
 import time
 import unittest
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 from openai import AsyncOpenAI
 
+from app.bootstrap import application
+from app.extensions import RunHooks
 from app.main import create_app
 from http_fixture import sqlite_database
 
@@ -267,7 +270,9 @@ class RunTests(unittest.TestCase):
         from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
         from sqlalchemy.exc import OperationalError
         model = Mock(side_effect=lambda req: model_stream({"content": "once"}, "stop"))
-        with with_model(model) as client:
+        archive = AsyncMock()
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(model, business=app) as client:
             store = client.app.state.runs.store
             finish = store.finish
             attempts = []
@@ -294,6 +299,7 @@ class RunTests(unittest.TestCase):
                 while len(attempts) < 6 and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertEqual(len(attempts), 6)
+                archive.assert_awaited_once_with("once")
                 self.assertEqual(model.call_count, 1)
                 events = replay(client, ids["session_id"])
                 self.assertEqual(sum(e["type"] == "run.ended" for e in events), 1)
@@ -305,7 +311,9 @@ class RunTests(unittest.TestCase):
             reached.set()
             raise ConnectionRefusedError()
 
-        with with_model(lambda req: model_stream({"content": "ok"}, "stop")) as client:
+        archive = AsyncMock()
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(lambda req: model_stream({"content": "ok"}, "stop"), business=app) as client:
             runs = client.app.state.runs
             with patch.object(runs.store, "finish", offline):
                 ids = client.post("/api/runs", json={"input": "offline"}).json()
@@ -313,7 +321,9 @@ class RunTests(unittest.TestCase):
                 client.portal.call(runs.close)
             self.assertFalse(runs.active)
             client.portal.call(runs.restore)
-            self.assertEqual(wait_run(client, ids["run_id"])["status"], "interrupted")
+            recovered = wait_run(client, ids["run_id"])
+            self.assertEqual((recovered["status"], recovered["answer"]), ("interrupted", "ok"))
+            archive.assert_awaited_once_with("ok")
 
     def test_contract_and_missing_model(self):
         with with_model(None, OPENAI_API_KEY="", AGENT_DISPLAY_NAME="研发助手", AGENT_SUGGESTIONS="[]") as client:

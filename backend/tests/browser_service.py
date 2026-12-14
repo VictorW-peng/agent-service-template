@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi.responses import StreamingResponse
 
 from app.bootstrap import application
+from app.extensions import BusinessFailure, RunHooks
 from app.main import create_app, postgres_database
 from app.site import AgentSite
 from http_fixture import sqlite_database
@@ -37,7 +38,32 @@ async def lookup(key: str) -> str:
     return key.upper()
 
 
-app = create_app(database=browser_database, business=replace(application, local_tools=(lookup,)))
+class ArchiveUnconfirmed(BusinessFailure):
+    code = "archive_unconfirmed"
+    public_message = "报告归档未确认，请核对后重试"
+
+
+archive_release = asyncio.Event()
+
+
+def bind(run):
+    async def archive(answer):
+        if run.input == "ARCHIVE_HOLD":
+            await asyncio.wait_for(archive_release.wait(), timeout=45)
+        elif run.input == "ARCHIVE_FAIL":
+            raise ArchiveUnconfirmed("private upstream detail")
+        elif run.input == "ARCHIVE_OPTIONAL":
+            try:
+                raise OSError("optional audit offline")
+            except OSError:
+                pass
+
+    if run.input == "ARCHIVE_HOLD":
+        archive_release.clear()
+    return RunHooks(after_saved=archive)
+
+
+app = create_app(database=browser_database, business=replace(application, local_tools=(lookup,), bind=bind))
 release = asyncio.Event()
 
 
@@ -46,6 +72,11 @@ def frame(delta, reason=None):
     chunk = {"id": "browser-test", "object": "chat.completion.chunk", "created": 1,
              "model": "browser-test", "choices": [choice]}
     return f"data: {json.dumps(chunk)}\n\n"
+
+
+@app.post("/model/archive/release")
+async def release_archive():
+    archive_release.set()
 
 
 @app.post("/model/release")

@@ -8,6 +8,7 @@ from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
 from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from .agent import AgentStopped, IncompleteModelReply
+from .extensions import BusinessFailure
 from .run_content import tool_identity
 from .store import AdmissionUnconfirmed, Missing
 
@@ -27,6 +28,8 @@ def public_run(run):
 
 
 def failure(error):
+    if isinstance(error, BusinessFailure):
+        return type(error).code, type(error).public_message
     if isinstance(error, (TimeoutError, APITimeoutError)):
         return "timeout", "本次请求超时。"
     if isinstance(error, (AuthenticationError, PermissionDeniedError)):

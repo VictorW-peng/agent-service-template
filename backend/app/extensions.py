@@ -1,5 +1,5 @@
 """Public declarations for the business application."""
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
 
@@ -52,9 +52,17 @@ def run_for(agent: Agent) -> Run:
     return run
 
 
+class BusinessFailure(Exception):
+    """Override these constants on a subclass. Exception details stay private."""
+
+    code = "business_error"
+    public_message = "业务处理失败。"
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunHooks:
     middlewares: tuple[MiddlewareBase, ...] = ()
+    after_saved: Callable[[str], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)

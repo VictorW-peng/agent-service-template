@@ -375,6 +375,7 @@ class AgentService:
                 if attempt.stopping:
                     raise AgentStopped()
                 raise RuntimeError("SDK did not persist a reply")
+            texts = []
             for reply in attempt.reply_ids:
                 msg = await self.storage.get_message(self.user, session_id, reply)
                 if msg is None:
@@ -383,8 +384,28 @@ class AgentService:
                     raise AgentStopped()
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
+                texts.extend(block.text for block in msg.content if block.type == "text")
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
-            return record.state.model_dump(mode="json")
+            state = record.state.model_dump(mode="json")
+            if attempt.hooks.after_saved is not None:
+                async def after_saved():
+                    if attempt.stopping or (stop_requested and stop_requested()):
+                        raise AgentStopped()
+                    await attempt.hooks.after_saved("".join(texts))
+
+                # Reuse the stop target after the SDK worker has exited.
+                attempt.task = asyncio.create_task(after_saved())
+                try:
+                    await attempt.task
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    if attempt.stopping:
+                        raise AgentStopped()
+                    raise RuntimeError("Business step cancelled")
+                if attempt.stopping:
+                    raise AgentStopped()
+            return state
         finally:
             attempt.closed = True
             self.active.pop(run_id)

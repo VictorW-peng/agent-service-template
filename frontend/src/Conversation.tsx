@@ -3,7 +3,7 @@ import { Input } from "antd";
 import Markdown from "react-markdown";
 import { Icon } from "./Navigation";
 import { Outline } from "./Outline";
-import { RunDetails, statusLabels } from "./RunDetails";
+import { RunDetails, statusLabel } from "./RunDetails";
 import { request, runUrl, startRun, type AppInfo, type Session } from "./run";
 
 interface Props {
@@ -199,7 +199,7 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
                     </p>
                   )}
                   <div className="actions">
-                    <small>{statusLabels[r.status]}</small>
+                    <small>{statusLabel(r)}</small>
                     <button
                       onClick={(e) => {
                         detailButton.current = e.currentTarget;

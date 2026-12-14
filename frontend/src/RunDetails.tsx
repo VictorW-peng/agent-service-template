@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, type ComponentType } from "react";
 import { drawerKeys, IconButton } from "./Navigation";
 import type { Run, Status, ToolCall } from "./run";
 
-export const statusLabels: Record<Status, string> = {
+const statusLabels: Record<Status, string> = {
   accepted: "已受理",
   running: "正在回答",
   stopping: "正在停止",
@@ -11,6 +11,11 @@ export const statusLabels: Record<Status, string> = {
   stopped: "已停止",
   interrupted: "已中断",
 };
+
+export function statusLabel(run: Run) {
+  return run.status === "running" && run.answer ? "执行中，结果尚未确认" : statusLabels[run.status];
+}
+
 const toolLabels: Record<string, string> = {
   running: "执行中",
   success: "成功",
@@ -46,7 +51,7 @@ export function RunDetails({
   const fields = [
     ["运行 ID", run.run_id],
     ["会话 ID", run.session_id],
-    ["状态", statusLabels[run.status]],
+    ["状态", statusLabel(run)],
     ["本轮上下文起点", run.base_run_id || "初始状态"],
     ["下次追问起点", head || "初始状态"],
   ];
