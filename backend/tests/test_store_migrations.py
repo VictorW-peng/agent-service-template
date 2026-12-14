@@ -73,7 +73,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0002_audit_defaults"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0003_run_context"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -144,7 +144,7 @@ class MigrationTests(unittest.TestCase):
         with Operations.context(context):
             history.get_revision("0001_runs").module.upgrade()
             self.assertEqual(output.getvalue().count("DEFAULT now()"), 6)
-            history.get_revision("head").module.upgrade()
+            history.get_revision("0002_audit_defaults").module.upgrade()
         self.assertEqual(output.getvalue().count("SET DEFAULT CURRENT_TIMESTAMP"), 6)
 
     def test_downgrade_to_base_tolerates_missing_application_tables(self):
@@ -163,7 +163,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            ScriptDirectory.from_config(migration_config("agent_app")).get_current_head(), "0002_audit_defaults"
+            ScriptDirectory.from_config(migration_config("agent_app")).get_current_head(), "0003_run_context"
         )
         self.assertEqual(
             ScriptDirectory.from_config(migration_config("agentscope")).get_current_head(),

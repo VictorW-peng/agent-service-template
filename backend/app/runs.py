@@ -16,7 +16,8 @@ RUN_TIMEOUT_SECONDS = 90
 
 
 def public_run(run):
-    fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id")
+    fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id",
+              "original_run_id")
     result = {field: run[field] for field in fields}
     result["tools"] = [
         {field: tool.get(field) for field in ("reply_id", "tool_call_id", "name", "source", "status", "output")}

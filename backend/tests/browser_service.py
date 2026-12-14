@@ -4,14 +4,14 @@ import json
 import os
 import tempfile
 from contextlib import asynccontextmanager
-from functools import partial
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.responses import StreamingResponse
 
+from app.bootstrap import application
 from app.main import create_app, postgres_database
 from app.site import AgentSite
-from app.tools.catalog import open_catalog
 from http_fixture import sqlite_database
 
 
@@ -37,7 +37,7 @@ async def lookup(key: str) -> str:
     return key.upper()
 
 
-app = create_app(database=browser_database, catalog_factory=partial(open_catalog, local_tools=[lookup]))
+app = create_app(database=browser_database, business=replace(application, local_tools=(lookup,)))
 release = asyncio.Event()
 
 
