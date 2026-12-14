@@ -6,15 +6,16 @@
 
 ## 本机启动
 
-准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，填写模型服务的三个参数。环境中同名变量优先，修改后重启后端。
+按[首次部署准备](docs/first-deployment.md)创建数据库和账号。准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，填写模型参数和 PostgreSQL 连接串。环境中同名变量优先，修改后重启后端。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
+POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_test?ssl=require
 ```
 
-地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。仅启动页面、查看健康状态或运行自测时可以不配置模型。
+地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。后端启动时自动执行数据库迁移。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
 ### 为业务 Agent 准备 Nacos MCP 配置
 
@@ -53,8 +54,8 @@ Compose 和发布脚本默认使用上述配置。仅需为构建机换源时，
 
 ```sh
 cd backend
-uv sync
-uv run --locked uvicorn app.main:app --port 8000
+uv sync --locked
+uv run --locked uvicorn app.main:app --port 8000 --workers 1
 ```
 
 在第二个终端从同一目录安装依赖并启动前端。
@@ -65,28 +66,59 @@ npm install
 npm run dev
 ```
 
-打开终端显示的页面（通常是 `http://localhost:5173`）。点击「查询当前 UTC 时间」，展开工具调用，将模型给出的时间与工具的实际返回值核对。接着提问可引用上一轮回答。刷新或点击「新对话」后重新开始。
+打开终端显示的页面（通常为 `http://localhost:5173`），输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。复制地址可在同一部署的另一浏览器继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响网页和 API 的共享历史。
 
 ## HTTP API
 
-从 PowerShell 运行以下示例可通过 JSON 直接调用同一后端。
+一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。两个入口使用同一份持久化历史。以下 PowerShell 示例创建会话、等待回答，再提交追问。
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/health
-$body = @{ messages = @(@{ role = 'user'; content = '现在的 UTC 时间是多少？' }) } | ConvertTo-Json -Depth 4
-Invoke-RestMethod http://127.0.0.1:8000/api/runs -Method Post -ContentType 'application/json; charset=utf-8' -Body $body
+$api = 'http://127.0.0.1:8000/api'
+function Send-Input($payload) {
+    Invoke-RestMethod "$api/runs" -Method Post -ContentType 'application/json; charset=utf-8' -Body ($payload | ConvertTo-Json)
+}
+$first = Send-Input @{ input = '请记住标记 A17。' }
+do {
+    Start-Sleep -Milliseconds 500
+    $run = Invoke-RestMethod "$api/runs/$($first.run_id)"
+} while ($run.status -in 'accepted','running','stopping')
+$run | Select-Object status,answer,error
+if ($run.status -eq 'completed') {
+    Send-Input @{ session_id = $first.session_id; input = '刚才的标记是什么？' }
+}
 ```
 
-`GET /api/health` 返回应用名、版本及模型配置状态。`POST /api/runs` 默认返回 `answer`、`tools` 和 `run_id`。追问时依次传入上一轮用户消息、助手回答和新问题。指定 `Accept: text/event-stream` 可接收文本增量、工具事件及终止事件。
+| 操作 | 路径和语义 |
+| --- | --- |
+| 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。 |
+| 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。 |
+| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。每条 SSE 带事件名称和 ID。收到 `reset` 重新读取快照，收到 `run.ended` 读取终稿。 |
+| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 从原问题执行前的状态重新运行，返回新运行 ID。成功后续问沿新的成功结果继续。 |
+| 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
+| 公开信息 | `GET /api/app` 提供页面展示内容和工具说明。`GET /api/health` 提供应用名、版本及模型配置状态。 |
+
+**旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
 
 ## Compose 部署与检查
 
-从模板根目录执行 `docker compose up --build -d`。默认入口为 `http://127.0.0.1:8080`，通过该入口的 `/api/health` 可查后端版本。在测试主机需要对指定网络开放时设置 `BIND_ADDRESS` 和 `PORT`。容器中的 `OPENAI_BASE_URL` 应指向后端容器可以访问的模型地址。
+首次部署按[首次部署准备](docs/first-deployment.md)配置数据库、账号和授权。开发环境只需运行连接；正式环境同时配置独立的迁移连接。
 
-安装依赖后，后端离线回归在 `backend/` 执行 `uv run --no-sync python -m unittest discover -s tests`。测试使用固定的协议响应验证 Agent 循环和本地工具。前端在 `frontend/` 执行 `npm run build` 检查类型并构建静态文件。
+```sh
+docker compose build
+docker compose up -d --wait
+```
 
-浏览器回归在 `frontend/` 执行 `npm run test:e2e`。首次运行先安装项目锁定版本对应的 Chromium（`npx playwright install chromium`）。回归通过本机 18741 端口临时启动真实后端和确定性模型端点，验证增量可见、追问、刷新与新对话隔离、截断失败和工具结果。测试使用单独的模型配置。
+应用在启动时取得数据库迁移锁，依次升级 SDK 和模板的 Alembic 修订，使用运行账号校验后恢复会话。
 
-失败时可用页面或 API 返回的运行 ID 查后端日志。若看到「模型回答未完整结束」，可检查上游是否送达正常结束原因，或是否触发了输出上限、内容过滤。
+Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
-业务派生工程可从 `backend/app/agent.py` 修改提示词和登记工具，在 `frontend/src/` 调整页面。工程结构、模型配置及验收要求见[首版设计](.scratch/agent-service-template-v1/design.md)。领域用语见[术语表](docs/GLOSSARY.md)。
+## 定制与验证
+
+- 新增或修改业务表时，在 [SQLAlchemy 表定义](backend/app/db/schema.py) 更新运行时结构，同时在 [Alembic 修订目录](backend/app/db/alembic/versions/) 新增独立脚本，令 `down_revision` 指向当前 head。提交升级、回退及已有数据升级测试。已经部署的修订保留当时的表定义；SDK 表随锁定的 SDK 版本迁移。
+- 通过 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 设置欢迎页。在 `frontend/src/RunDetails.tsx` 的 `toolRenderers` 按工具名登记业务详情组件。
+- 默认模型工具集为空。在应用入口向 `create_app(catalog_factory=...)` 提供调用 `open_catalog(local_tools=[...])` 的工厂即可注册本地函数。可复制 [Python 示例](backend/examples/clock.py)到业务应用。MCP 沿用上文的环境绑定。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
+- 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
+- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。已发布片段随运行保存；只有确认成功的尝试更新后续对话的上下文。
+
+详细数据归属、运行状态和重启窗口见[前后端设计](.scratch/web-app-framework/design.md)。

@@ -1,82 +1,218 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, ConfigProvider, Input } from "antd";
-import { sendRun, type Message } from "./run";
+import { Conversation } from "./Conversation";
+import { IconButton, narrow, Modal, Sidebar, Search } from "./Navigation";
+import { useSession } from "./useSession";
+import { request, sessionUrl, type AppInfo, type SessionSummary } from "./run";
 import "./style.css";
 
-type Turn = { question: string; answer: string; tools: string; runId: string; error: string; done: boolean };
-
-function Chat() {
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const pending = useRef(false);
-  const tail = useRef<HTMLDivElement>(null);
-  useEffect(() => { tail.current?.scrollIntoView({ block: "end" }); }, [turns]);
-
-  async function send(question: string) {
-    const content = question.trim();
-    if (!content || pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    const messages: Message[] = turns.filter(turn => turn.done).slice(-20).flatMap(turn => [
-      { role: "user", content: turn.question }, { role: "assistant", content: turn.answer },
-    ]);
-    messages.push({ role: "user", content });
-    const index = turns.length;
-    setTurns(previous => [...previous, { question: content, answer: "", tools: "", runId: "", error: "", done: false }]);
-    setDraft("");
-    const update = (change: (turn: Turn) => Turn) =>
-      setTurns(previous => previous.map((turn, i) => i === index ? change(turn) : turn));
-    try {
-      await sendRun(messages, event => update(turn => {
-        const next = { ...turn, runId: event.run_id };
-        switch (event.type) {
-          case "text": next.answer += event.text; break;
-          case "tool": next.tools += `\n${event.name} `; break;
-          case "tool_output": next.tools += event.text; break;
-          case "done": next.answer = event.answer; next.done = true; break;
-          case "error": next.error = event.error; break;
-        }
-        return next;
-      }));
-    } catch (error) {
-      update(turn => ({ ...turn, error: error instanceof Error ? error.message : "请求失败。" }));
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
+function sessionAtLocation() {
+  const id = /^\/chat\/([^/]+)\/?$/.exec(location.pathname)?.[1];
+  if (!id) return undefined;
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
   }
-
-  return <div className="shell">
-    <header><div className="brand"><span className="mark" aria-hidden="true">a</span>Agent Service</div>
-      <Button disabled={busy || !turns.length} onClick={() => { setTurns([]); setDraft(""); }}>新对话</Button></header>
-    <main aria-label="对话记录">
-      {turns.length === 0 ? <section className="welcome">
-        <span className="mark large" aria-hidden="true">a</span>
-        <h1>开始对话</h1><p>输入问题，或试试调用时间工具。</p>
-        <Button onClick={() => void send("现在的 UTC 时间是多少？")}>查询当前 UTC 时间 ↗</Button>
-      </section> : turns.map((turn, i) => <article key={i}>
-        <p className="question">{turn.question}</p>
-        <div className="speaker">Agent</div>
-        {turn.tools && <details><summary>工具调用</summary><pre>{turn.tools.trim()}</pre></details>}
-        <p className="answer">{turn.answer || (!turn.error && !turn.done ? "正在回答…" : "")}</p>
-        {turn.error && <Alert type="error" title={turn.error} />}
-        {turn.runId && <small>运行 ID · {turn.runId}</small>}
-      </article>)}
-      <div ref={tail} />
-    </main>
-    <form onSubmit={event => { event.preventDefault(); void send(draft); }}>
-      <Input.TextArea value={draft} onChange={event => setDraft(event.target.value)}
-        maxLength={16000} autoSize={{ minRows: 1, maxRows: 6 }} variant="borderless"
-        aria-label="问题" placeholder="输入问题…" onPressEnter={event => {
-          if (!event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft); }
-        }} />
-      <Button type="primary" htmlType="submit" aria-label="发送" loading={busy} disabled={!draft.trim() || busy}>发送</Button>
-    </form>
-  </div>;
 }
 
-createRoot(document.getElementById("root")!).render(
-  <ConfigProvider theme={{ token: { colorPrimary: "#236653", borderRadius: 10 } }}><Chat /></ConfigProvider>
-);
+
+function Chat() {
+  const [app, setApp] = useState<AppInfo>();
+  const [sid, setSid] = useState(sessionAtLocation);
+  const [revision, setRevision] = useState(0);
+  const [draftKey, setDraftKey] = useState(0);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [side, setSide] = useState(!narrow.matches);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(side);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !side && narrow.matches) expandButton.current?.focus();
+    wasOpen.current = side;
+  }, [side]);
+  const [search, setSearch] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [appError, setAppError] = useState("");
+  const [listError, setListError] = useState("");
+  const [deleting, setDeleting] = useState<SessionSummary>();
+  const [deletePending, setDeletePending] = useState(false);
+  const deleteLock = useRef(false);
+  const listInFlight = useRef(false);
+  const listRefreshQueued = useRef(false);
+  const loadList = useCallback(async () => {
+    if (listInFlight.current) {
+      listRefreshQueued.current = true;
+      return;
+    }
+    listInFlight.current = true;
+    do {
+      listRefreshQueued.current = false;
+      try {
+        setSessions(await request<SessionSummary[]>("sessions"));
+        setListError("");
+      } catch {
+        setListError("共享会话列表加载失败");
+      }
+    } while (listRefreshQueued.current);
+    listInFlight.current = false;
+  }, []);
+  const { session, error } = useSession(sid, revision, loadList);
+  useEffect(() => {
+    void request<AppInfo>("app")
+      .then((info) => {
+        setApp(info);
+        document.title = info.name;
+      })
+      .catch((e) => setAppError(e.message));
+    loadList();
+    const back = () => {
+      setSid(sessionAtLocation());
+      setSearch(false);
+      if (narrow.matches) setSide(false);
+    };
+    const resize = () => setSide(!narrow.matches);
+    const poll = window.setInterval(() => {
+      if (!document.hidden) loadList();
+    }, 10000);
+    window.addEventListener("popstate", back);
+    window.addEventListener("focus", loadList);
+    narrow.addEventListener("change", resize);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener("popstate", back);
+      window.removeEventListener("focus", loadList);
+      narrow.removeEventListener("change", resize);
+    };
+  }, [loadList]);
+  useEffect(() => {
+    if (notice) {
+      const timer = setTimeout(() => setNotice(""), 2200);
+      return () => clearTimeout(timer);
+    }
+  }, [notice]);
+  function navigate(id?: string, replace = false) {
+    if (id !== sid) {
+      const url = id ? "/chat/" + encodeURIComponent(id) : "/";
+      if (replace) history.replaceState(null, "", url);
+      else history.pushState(null, "", url);
+      setSid(id);
+    }
+    if (!id) setDraftKey((n) => n + 1);
+    setSearch(false);
+    if (narrow.matches) setSide(false);
+    setNotice("");
+    loadList();
+  }
+  async function confirmDelete() {
+    if (!deleting || deleteLock.current) return;
+    deleteLock.current = true;
+    setDeletePending(true);
+    try {
+      await request(sessionUrl(deleting.session_id), { method: "DELETE" });
+      if (sessionAtLocation() === deleting.session_id) navigate();
+    } catch (e) {
+      setNotice((e as Error).message);
+      setRevision((n) => n + 1);
+    } finally {
+      deleteLock.current = false;
+      setDeletePending(false);
+      setDeleting(undefined);
+      loadList();
+    }
+  }
+  async function copy(text: string) {
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(text);
+      else {
+        const field = document.createElement("textarea");
+        field.value = text;
+        document.body.append(field);
+        field.select();
+        try {
+          if (!document.execCommand("copy")) throw new Error();
+        } finally {
+          field.remove();
+        }
+      }
+      setNotice("已复制");
+    } catch {
+      setNotice("复制失败");
+    }
+  }
+  const openSearch = () => {
+    loadList();
+    setSearch(true);
+  };
+  return (
+    <div className="shell">
+      <Sidebar
+        app={app}
+        sessions={sessions}
+        selected={sid}
+        open={side}
+        close={() => setSide(false)}
+        navigate={navigate}
+        search={openSearch}
+        remove={setDeleting}
+      />
+      <main>
+        <header>
+          {!side && (
+            <div className="quick">
+              <IconButton
+                ref={expandButton}
+                label="展开会话栏"
+                name="sidebar"
+                onClick={() => {
+                  setSide(true);
+                  loadList();
+                }}
+              />
+              <IconButton label="搜索会话" name="search" onClick={openSearch} />
+              <IconButton label="开启新对话" name="newChat" onClick={() => navigate()} />
+            </div>
+          )}
+          <strong>{sid ? session?.title : "新对话"}</strong>
+          {session && (
+            <IconButton label="复制会话链接" name="share" onClick={() => void copy(location.href)} />
+          )}
+        </header>
+        {(appError || listError) && <p role="alert">{appError || listError}</p>}
+        <Conversation
+          key={sid ?? "draft-" + draftKey}
+          app={app}
+          sid={sid}
+          session={session}
+          readError={error}
+          navigate={navigate}
+          refresh={() => setRevision((n) => n + 1)}
+          changed={loadList}
+          copy={copy}
+        />
+      </main>
+      {search && <Search sessions={sessions} navigate={navigate} close={() => setSearch(false)} />}
+      {deleting && (
+        <Modal
+          title="删除共享会话"
+          close={() => {
+            if (!deletePending) setDeleting(undefined);
+          }}
+        >
+          <p>删除「{deleting.title}」会移除当前应用所有使用者可见的共享历史和运行详情。</p>
+          <button disabled={deletePending} onClick={() => setDeleting(undefined)}>
+            取消
+          </button>
+          <button disabled={deletePending} onClick={() => void confirmDelete()}>
+            确认删除
+          </button>
+        </Modal>
+      )}
+      {notice && (
+        <div role="status" className="notice">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<Chat />);

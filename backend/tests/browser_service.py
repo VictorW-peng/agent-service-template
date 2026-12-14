@@ -1,14 +1,43 @@
-"""Loopback-only browser test harness with a deterministic Chat Completions endpoint."""
+"""Loopback HTTP test service with the real Agent Service and a deterministic model."""
 import asyncio
 import json
+import os
+import tempfile
+from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from fastapi.responses import StreamingResponse
+
+from app.main import create_app, postgres_database
 from app.site import AgentSite
+from app.tools.catalog import open_catalog
+from http_fixture import sqlite_database
 
-from app.main import app
+
+@asynccontextmanager
+async def browser_database():
+    results = Path(__file__).resolve().parents[2] / "frontend" / "test-results"
+    results.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="browser-", dir=results) as directory:
+        os.environ["AGENT_PRINCIPAL_ID"] = Path(directory).name
+        os.environ["AGENT_WORKSPACE_DIR"] = directory
+        database = sqlite_database(Path(directory) / "browser.db")
+        if url := os.environ.get("BROWSER_TEST_POSTGRESQL_URL"):
+            os.environ["POSTGRESQL_DATABASE_URL"] = url
+            database = postgres_database
+        async with database() as db:
+            yield db
 
 
+async def lookup(key: str) -> str:
+    """Return a test value for the supplied identifier."""
+    if key == "amber":
+        await asyncio.wait_for(release.wait(), timeout=45)
+    return key.upper()
+
+
+app = create_app(database=browser_database, catalog_factory=partial(open_catalog, local_tools=[lookup]))
 release = asyncio.Event()
 
 
@@ -27,32 +56,42 @@ async def release_stream():
 @app.post("/model/chat/completions")
 async def completion(payload: dict):
     messages = payload["messages"]
-    history = json.dumps(messages, ensure_ascii=False)
+    questions = [message["content"] for message in messages if message["role"] == "user"]
+    # The SDK may represent text as a list of typed content parts.
+    questions = [q if isinstance(q, str) else "".join(p["text"] for p in q if p["type"] == "text")
+                 for q in questions]
+    questions = [q for q in questions if not q.startswith("<system-reminder>")]
+    question = questions[-1]
 
     async def chunks():
-        if messages[-1]["role"] == "tool":
-            answer = messages[-1]["content"]
-        elif "现在的 UTC 时间是多少" in history:
-            call = {"index": 0, "type": "function", "id": "clock",
-                    "function": {"name": "get_current_time", "arguments": "{}"}}
-            yield frame({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if question == "LOOKUP_PAIR" and any(m["role"] == "tool" for m in messages):
+            answer = "tools finished"
+        elif question == "LOOKUP_PAIR":
+            release.clear()
+            calls = [{"index": i, "id": key, "type": "function",
+                      "function": {"name": "lookup", "arguments": json.dumps({"key": key})}}
+                     for i, key in enumerate(("amber", "jade"))]
+            yield frame({"role": "assistant", "tool_calls": calls}, "tool_calls")
             yield "data: [DONE]\n\n"
             return
-        elif "TRUNCATE_STREAM" in history:
+        elif question == "TRUNCATE_STREAM":
             yield frame({"content": "partial"})
             return
-        elif "LONG_ANSWER" in history:
-            answer = "continued" if "x" * 16001 in history else "x" * 16001
-        elif "HOLD_STREAM" in history and not any(m["role"] == "assistant" for m in messages):
+        elif question == "LONG_ANSWER":
+            answer = "x" * 16001
+        elif question == "continue":
+            answer = "continued" if "x" * 16001 in json.dumps(messages) else "missing"
+        elif question == "HOLD_STREAM":
             release.clear()
             yield frame({"content": "first"})
-            await asyncio.wait_for(release.wait(), timeout=15)
+            await asyncio.wait_for(release.wait(), timeout=45)
             answer = " second"
+        elif question == "recall":
+            answer = " / ".join(questions[:-1]) or "fresh"
         else:
-            answer = "remembered" if "HOLD_STREAM" in history else "fresh"
+            answer = "received " + question
         yield frame({"content": answer}, "stop")
         yield "data: [DONE]\n\n"
-
     return StreamingResponse(chunks(), media_type="text/event-stream")
 
 

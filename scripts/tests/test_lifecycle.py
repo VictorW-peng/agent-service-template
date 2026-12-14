@@ -145,6 +145,8 @@ class Lifecycle(unittest.TestCase):
         registry = os.environ.get("TEST_IMAGE_REGISTRY", "localhost")
         image = f"{registry}/{app_name}:1.0.0"
         full = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST") == "1"
+        if full and not os.environ.get("IMAGE_TEST_POSTGRESQL_URL"):
+            self.skipTest("requires an explicitly selected migrated PostgreSQL test database reachable by the image")
         project = Path(__file__).resolve().parents[2]
         shutil.copy2(project / "build.env.example", ".")
         if full:
@@ -200,18 +202,27 @@ class Lifecycle(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(project / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"AGENT_IMAGE={image}\nPORT=0\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
-                                     "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n")
+                                     "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
+                                     "POSTGRESQL_DATABASE_URL=${IMAGE_TEST_POSTGRESQL_URL}\n")
+        env = os.environ.copy()
+        if env.get("AGENT_DOCKER_WSL") == "1":
+            env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = release.docker("compose", "-p", app_name)
         try:
-            subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"], cwd=deploy, check=True)
-            address = subprocess.check_output([*compose, "port", "app", "8000"], cwd=deploy, text=True).strip()
+            subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"], cwd=deploy, env=env, check=True)
+            address = subprocess.check_output([*compose, "port", "app", "8000"], cwd=deploy, env=env, text=True).strip()
             probe_host = (["wsl.exe", "--exec", "python3"] if os.environ.get("AGENT_DOCKER_WSL") == "1"
                           else [sys.executable])
             subprocess.run([*probe_host, "-c", "import sys, urllib.request as u; "
                             "assert u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=8).status == 200",
                             f"http://{address}/api/health"], check=True)
-            with (project / "scripts/tests/image_probe.py").open("rb") as probe:
-                subprocess.run([*compose, "exec", "-T", "app", ".venv/bin/python", "-"], cwd=deploy,
-                               stdin=probe, check=True)
+            probe = (project / "scripts/tests/image_probe.py").read_bytes()
+            command = [*compose, "exec", "-T", "app", ".venv/bin/python", "-"]
+            ids = subprocess.check_output(command, cwd=deploy, env=env, input=probe).decode().split()
+            self.assertEqual(len(ids), 2)
+            subprocess.run([*compose, "restart", "app"], cwd=deploy, env=env, check=True)
+            subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"],
+                           cwd=deploy, env=env, check=True)
+            subprocess.run([*command, *ids], cwd=deploy, env=env, input=probe, check=True)
         finally:
-            subprocess.run([*compose, "down"], cwd=deploy, check=True)
+            subprocess.run([*compose, "down", "--volumes"], cwd=deploy, env=env, check=True)

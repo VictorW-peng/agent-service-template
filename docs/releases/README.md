@@ -28,4 +28,6 @@ python scripts/release.py app v0.1.0 --registry registry.example.com/team --push
 
 ## 部署正式镜像
 
-现场准备 Docker Engine、Compose、部署用的 `compose.yaml` 和 `.env`，设置 `AGENT_IMAGE` 为完整镜像名。联网现场执行 `docker compose pull`，离线现场执行 `docker load -i quality-agent-0.1.0.tar.gz`。然后运行 `docker compose up --no-build --pull never -d`。回滚时指定之前的业务版本并重新启动。健康接口报告应用版本及模板基线，镜像标签还记录业务提交和模板提交。
+现场准备 Docker Engine、Compose、部署用的 `compose.yaml` 和 `.env`，设置 `AGENT_IMAGE` 为完整镜像名。联网现场执行 `docker compose pull`，离线现场执行 `docker load -i quality-agent-0.1.0.tar.gz`。采用共享会话版模板的业务应用还需配置 PostgreSQL，按[首次部署准备](../first-deployment.md)配置数据库连接和角色。应用启动时自动迁移，现场执行 `docker compose up --no-build --pull never -d`。回滚前核对目标镜像与数据库版本兼容性，并保留迁移前的备份。健康接口报告应用版本及模板基线，镜像标签还记录业务提交和模板提交。[部署配置与迁移命令](../../README.md#compose-部署与检查)
+
+共享会话版替换了创建运行的请求和响应。业务版本的升级说明应提醒 API 调用方改传本轮 `input` 和可选 `session_id`，收到 202 后查询运行或订阅会话。默认本地工具集合为空，依赖示例工具的业务应用需显式注册。[调用示例](../../README.md#http-api)

@@ -7,6 +7,10 @@ services:
         - PIP_INDEX_URL
         - NPM_CONFIG_REGISTRY
     env_file: .env
+    environment:
+      AGENT_WORKSPACE_DIR: /service/workspace
+    volumes:
+      - agent-workspace:/service/workspace
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8000"
     healthcheck:
@@ -15,3 +19,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+volumes:
+  agent-workspace:

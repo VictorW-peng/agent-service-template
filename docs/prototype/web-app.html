@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 服务模板 · Web 原型</title>
+<style>
+* { box-sizing:border-box }
+:root { --ink:#1e2b2a; --muted:#65736f; --green:#136b54; --line:#e1e7e5; --bg:#f3f6f5 }
+body { margin:0; height:100dvh; display:flex; padding:10px; background:var(--bg); color:var(--ink); font:14px/1.6 Inter,"Microsoft YaHei UI",sans-serif }
+[hidden] { display:none!important }
+button,textarea { font:inherit; color:inherit }
+button { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:none; border-radius:10px; padding:8px; background:none; cursor:pointer }
+button:hover { background:#eaf1ee }
+button:focus-visible,summary:focus-visible { outline:2px solid var(--green); outline-offset:2px }
+button:disabled { opacity:.5; cursor:default }
+svg { height:19px; width:19px; flex:none; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.mark { display:inline-block; position:relative; width:1em; height:1em; flex:none; font-size:31px }
+.mark i { position:absolute; left:4%; width:92%; height:55%; transform:rotate(-25deg) skewX(15deg); border-radius:25% 45% 25% 45%; background:linear-gradient(125deg,#103d36,#117562); top:39% }
+.mark i:nth-child(2) { top:21%; background:linear-gradient(120deg,#157964,#3db599); border-bottom:1px solid #ffffffa6 }
+.mark i:last-child { top:3%; background:linear-gradient(115deg,#35b994,#9ce5c0); border-bottom:1px solid #ffffffbd }
+nav { width:238px; display:flex; flex-direction:column; padding:14px 15px 12px 6px; gap:12px; flex:none }
+.brand { display:flex; align-items:center; gap:11px; font-size:18px; letter-spacing:-.6px; font-weight:650; padding:0 8px 12px }
+#new { background:var(--green); color:white; border-radius:12px; font-weight:550; padding:11px }
+#new:hover,#submit:hover { background:#105845 }
+.label { color:var(--muted); font-size:12px; padding:15px 10px 0 }
+#history { flex:1; min-height:0; overflow:auto }
+#history:empty::after { content:"暂无对话记录"; display:block; padding:3px 10px; font-size:13px; color:var(--muted) }
+#history button { width:100%; padding:10px; justify-content:flex-start; color:#475652 }
+#history button[aria-current=true] { background:#dfece6; color:#185a49 }
+#history span,header strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.note { display:flex; gap:7px; align-items:center; color:var(--muted); font-size:12px; margin:0 6px }
+.note svg { width:16px }
+main,aside { background:white; border-radius:21px; border:1px solid #e7ecea; box-shadow:0 2px 6px #0b3c2605; min-height:0 }
+main { display:flex; flex:1; min-width:0; flex-direction:column; overflow:hidden; container-type:inline-size }
+header { display:flex; align-items:center; gap:10px; padding:14px 18px; color:#51615c }
+header strong { color:#30413b; font-size:14px; font-weight:500 }
+#info { margin-left:auto; flex:none; font-size:13px }
+#quick,#dismiss { display:none }
+#stage { display:flex; min-height:0; flex:1; flex-direction:column; position:relative }
+#stage.empty { overflow:auto }
+#welcome { text-align:center; padding:22px 16px 0; margin:auto auto 28px }
+#welcome .mark { font-size:56px; margin-bottom:15px }
+h1 { font-size:clamp(24px,4.5cqw,34px); letter-spacing:-1.1px; margin:0; line-height:1.4; font-weight:600 }
+form,#prompts,article { width:min(748px,100% - 60px); margin-inline:auto }
+form { border:1px solid #cfdad5; border-radius:22px; box-shadow:0 6px 26px #1636240c,0 2px 5px #16362407; padding:19px 16px 14px 20px; position:relative }
+form:focus-within { border-color:#60a48e; box-shadow:0 0 0 3px #2475580c }
+textarea { display:block; border:none; resize:none; padding:0; width:100%; min-height:56px; max-height:155px; font-size:16px; outline:none }
+textarea::placeholder { color:#89938f }
+.row { display:flex; align-items:center; gap:9px; margin-top:11px }
+#tools { border:1px solid var(--line); border-radius:20px; padding:5px 11px; font-size:13px; color:#435752 }
+#tools svg { width:16px; height:16px }
+#popover { position:absolute; z-index:1; background:white; border:1px solid var(--line); border-radius:14px; left:14px; bottom:59px; padding:13px 17px; box-shadow:0 6px 24px #18352b14; font-size:13px }
+#popover p { margin:3px 0 0; color:var(--muted) }
+#submit { margin-left:auto; color:white; background:var(--green); border-radius:50%; width:37px; height:37px }
+#submit:disabled { opacity:1; background:#e7efeb; color:#82988d }
+#submit svg { width:21px; height:21px; stroke-width:2 }
+#prompts { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:22px; margin-bottom:auto; padding-bottom:8vh }
+#prompts button { flex-direction:column; align-items:flex-start; text-align:left; padding:16px; border:1px solid var(--line); border-radius:15px; gap:9px }
+#prompts button:hover { border-color:#9cc7b7; background:#f7fbf9 }
+#prompts b { display:flex; gap:9px; align-items:center; font-weight:550 }
+#prompts span { font-size:13px; color:var(--muted) }
+#prompts svg { color:#178567 }
+#prompts button:nth-child(2) svg { color:#5f70b5 }
+#prompts button:nth-child(3) svg { color:#ac7026 }
+footer { color:#74817d; text-align:center; font-size:12px; padding:12px 10px 16px }
+#feed { flex:1; overflow:auto; margin-bottom:14px; min-height:0 }
+article { padding:20px 0; overflow-wrap:anywhere }
+.user { background:#edf4f0; border-radius:18px 18px 4px 18px; padding:11px 16px; width:fit-content; max-width:85%; margin:0 0 25px auto; white-space:pre-wrap }
+.speaker { display:flex; gap:9px; align-items:center; font-weight:600 }
+.speaker .mark { font-size:22px }
+.answer { white-space:pre-wrap; font-size:16px; line-height:1.85; margin:13px 0 7px }
+details { margin-top:14px; border:1px solid var(--line); padding:11px 14px; border-radius:12px; font-size:13px }
+summary { cursor:pointer }
+summary span { float:right; color:var(--green) }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); border-radius:8px; padding:10px }
+.actions { display:flex; align-items:center; font-size:13px; color:var(--muted) }
+.actions svg { width:16px }
+.alert { color:#97501c }
+#bottom { align-self:center; position:absolute; bottom:195px; background:white; box-shadow:0 2px 12px #19382a26; font-size:13px; padding:6px 14px; border-radius:20px }
+aside { flex:none; width:312px; margin-left:9px; padding:18px 20px; overflow:auto; overflow-wrap:anywhere }
+#close { float:right }
+h2 { margin:4px 0 24px; font-size:17px }
+h3 { font-size:14px; margin:24px 0 4px }
+aside p { color:var(--muted); margin:4px 0 }
+#shade { display:none }
+@container (max-width:660px) {
+  #prompts { grid-template-columns:1fr; gap:8px; padding-bottom:12px; margin-top:16px }
+  #prompts button { flex-direction:row; align-items:center; justify-content:space-between; padding:11px }
+  #prompts span { font-size:12px }
+  #prompts b { flex:none; font-size:13px }
+  form,#prompts,article { width:calc(100% - 32px) }
+  form { padding:15px }
+  #welcome .mark { font-size:44px }
+  #welcome { margin-bottom:22px }
+  header { padding:10px }
+  #info span { display:none }
+}
+@media(max-width:1100px) {
+  aside { position:fixed; inset:0 0 0 auto; z-index:4; width:min(350px,92%); border-radius:18px 0 0 18px }
+  #shade { display:block; position:fixed; inset:0; background:#112b2740; z-index:3 }
+}
+@media(max-width:760px) {
+  body { padding:0 }
+  main { border-radius:0; border:none }
+  nav { position:fixed; z-index:4; inset:0 auto 0 0; background:var(--bg); width:min(285px,90%); padding:20px 16px }
+  #quick,#dismiss { display:inline-flex }
+  #dismiss { margin-left:auto }
+  footer { padding:9px 6px max(10px,env(safe-area-inset-bottom)) }
+}
+</style>
+</head>
+<body>
+<nav aria-label="对话列表">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Agent 服务模板<button id="dismiss" data-icon="close" aria-label="收起对话列表"></button></div>
+  <button id="new" data-icon="plus">新对话</button>
+  <div class="label">历史对话</div>
+  <div id="history"></div>
+  <p class="note" data-icon="info">原型历史保存在此浏览器</p>
+</nav>
+<main>
+  <header>
+    <button id="menu" data-icon="left" title="切换对话列表" aria-label="切换对话列表"></button>
+    <strong id="title"></strong>
+    <button id="info" data-icon="right" aria-label="应用信息" title="应用信息"><span>应用信息</span></button>
+    <button id="quick" data-icon="plus" aria-label="新对话"></button>
+  </header>
+  <div id="stage" class="empty">
+    <section id="welcome"><h1>你好，有什么可以帮你？</h1></section>
+    <section id="feed" hidden aria-label="对话记录"></section>
+    <button id="bottom" hidden>回到最新回答 ↓</button>
+    <form>
+      <textarea rows="2" maxlength="16000" aria-label="问题" placeholder="输入问题，Enter 发送，Shift + Enter 换行"></textarea>
+      <div class="row">
+        <button id="tools" type="button" data-icon="tools" aria-expanded="false">可用工具</button>
+        <div id="popover" hidden><b>查询当前时间</b><p>获取 UTC 时间，用于时区换算。</p></div>
+        <button id="submit" type="submit" aria-label="发送" disabled></button>
+      </div>
+    </form>
+    <section id="prompts" aria-label="推荐问题"></section>
+  </div>
+  <footer>交互原型 · 回答和工具调用均为本地模拟</footer>
+</main>
+<div id="shade" hidden></div>
+<aside hidden aria-labelledby="panelTitle">
+  <button id="close" data-icon="close" aria-label="关闭详情"></button>
+  <h2 id="panelTitle"></h2><div id="content"></div>
+</aside>
+<script>
+const $ = selector => document.querySelector(selector);
+const paths = {
+  plus:'M4 12h16 M12 4v16', close:'M6 6l12 12 M18 6 6 18',
+  left:'M3 4h18v16H3z M10 4v16', right:'M3 4h18v16H3z M14 4v16',
+  chat:'M4 4h16v13H9l-5 4Z', info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5 M12 7h.01',
+  clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+  list:'M9 6h12 M9 12h12 M9 18h12 M2 5l2 2 2-3 M2 11l2 2 2-3 M2 17l2 2 2-3',
+  write:'M4 16 16 4l4 4L8 20H4z M13 7l4 4 M13 20h8',
+  send:'M12 20V4 M5 11l7-7 7 7', stop:'M6 6h12v12H6z',
+  tools:'M3 7h4 M11 7h10 M3 17h10 M17 17h4 M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  copy:'M8 8h12v13H8z M4 16V3h12'
+};
+function icon(key) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d',paths[key]);
+  svg.append(path);
+  return svg;
+}
+function el(tag,text,cls) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function action(label,fn,key) {
+  const button = el('button','');
+  if (key) button.append(icon(key));
+  button.append(el('span',label));
+  button.onclick = fn;
+  return button;
+}
+document.querySelectorAll('[data-icon]').forEach(node => node.prepend(icon(node.dataset.icon)));
+$('#welcome').prepend($('.mark').cloneNode(true));
+const mobile = matchMedia('(max-width:760px)');
+const narrow = matchMedia('(max-width:1100px)');
+const nav = $('nav'), panel = $('aside'), content = $('#content');
+const input = $('textarea'), feed = $('#feed'), submit = $('#submit');
+const chats = [];
+let current, inspected;
+const storePrefix = 'agent-template.prototype.chat.v1.';
+const openChatKey = storePrefix+'selected';
+function storageWarning() {
+  $('.note').textContent = '浏览器存储不可用或记录读取失败';
+}
+function saveChat(chat) {
+  try {
+    localStorage.setItem(storePrefix+chat.id,JSON.stringify({
+      id:chat.id, title:chat.title, turns:chat.turns
+    }));
+  } catch { storageWarning(); }
+}
+function loadChats() {
+  try {
+    for (const key of Object.keys(localStorage).filter(key => key.startsWith(storePrefix))) {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (saved && key === storePrefix+saved.id && Array.isArray(saved.turns) && saved.turns.length) {
+        chats.push({...saved,draft:''});
+      }
+    }
+    chats.sort((a,b) => b.turns[0].started-a.turns[0].started);
+    return chats.find(chat => chat.id === sessionStorage.getItem(openChatKey));
+  } catch { storageWarning(); }
+}
+function rememberOpenChat() {
+  try { sessionStorage.setItem(openChatKey,current.id); } catch { storageWarning(); }
+}
+function progress(turn,now=Date.now()) {
+  const elapsed = (turn.stopped ?? now)-turn.started;
+  const delay = turn.result ? 720 : 160;
+  const length = Math.max(0,Math.floor((elapsed-delay)/40));
+  const status = turn.stopped != null ? '已停止' : length >= turn.text.length ? '已完成' : '回答中';
+  return { status, answer:turn.text.slice(0,length), toolDone:elapsed>=delay };
+}
+function activeTurn(chat) {
+  const turn = chat?.turns.at(-1);
+  return turn && progress(turn).status === '回答中' ? turn : null;
+}
+function layout() {
+  const modalNav = mobile.matches && !nav.hidden;
+  const modalPanel = narrow.matches && !panel.hidden;
+  $('#shade').hidden = !modalNav && !modalPanel;
+  $('main').inert = modalNav || modalPanel;
+  nav.inert = modalPanel;
+  $('#menu').setAttribute('aria-expanded',String(!nav.hidden));
+}
+function dismiss() {
+  const hadPanel = !panel.hidden;
+  panel.hidden = true;
+  inspected = null;
+  if (mobile.matches) nav.hidden = true;
+  layout();
+  if (hadPanel) $('#info').focus();
+  else if (mobile.matches) $('#menu').focus();
+}
+function openPanel(title) {
+  inspected = null;
+  if (mobile.matches) nav.hidden = true;
+  panel.hidden = false;
+  $('#panelTitle').textContent = title;
+  content.replaceChildren();
+  layout();
+  $('#close').focus();
+}
+nav.hidden = mobile.matches;
+mobile.onchange = () => { nav.hidden = mobile.matches; layout(); };
+narrow.onchange = layout;
+$('#menu').onclick = () => {
+  nav.hidden = !nav.hidden;
+  layout();
+  if (mobile.matches && !nav.hidden) $('#dismiss').focus();
+};
+$('#close').onclick = $('#dismiss').onclick = $('#shade').onclick = dismiss;
+$('#info').onclick = () => {
+  openPanel('应用信息');
+  content.append(el('h3','Agent 服务模板'),el('p','此页面演示模板自带的对话、工具调用和会话历史。'),
+    el('h3','可用工具'),el('p','查询当前 UTC 时间'),
+    el('h3','对话记录'),el('p','原型用此浏览器保存演示记录。切换会话后回答继续，刷新可查看进度和历史。'));
+};
+function toggleTools(show) {
+  $('#popover').hidden = !show;
+  $('#tools').setAttribute('aria-expanded',String(show));
+}
+$('#tools').onclick = () => toggleTools($('#popover').hidden);
+document.addEventListener('click',e => {
+  if (!e.target.closest('#tools,#popover')) toggleTools(false);
+});
+document.onkeydown = e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#popover').hidden) toggleTools(false);
+  else dismiss();
+};
+function sync() {
+  const running = activeTurn(current);
+  submit.disabled = !running && !input.value.trim();
+  submit.title = running ? '停止回答' : '发送';
+  submit.setAttribute('aria-label',submit.title);
+  submit.replaceChildren(icon(running ? 'stop' : 'send'));
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight+'px';
+}
+function listChats() {
+  $('#history').replaceChildren();
+  for (const chat of chats) {
+    if (!chat.turns.length && !chat.draft) continue;
+    const item = action(chat.title,() => select(chat),'chat');
+    if (activeTurn(chat)) {
+      const state = el('small','回答中');
+      state.style.marginLeft = 'auto';
+      item.append(state);
+    }
+    item.dataset.chat = chat.id;
+    item.title = chat.title;
+    item.setAttribute('aria-current',String(chat === current));
+    $('#history').append(item);
+  }
+  $('#title').textContent = current.turns.length ? current.title : 'Agent 服务模板';
+}
+function showMessages() {
+  const empty = !current.turns.length;
+  $('#stage').classList.toggle('empty',empty);
+  $('#welcome').hidden = $('#prompts').hidden = !empty;
+  feed.hidden = empty;
+  feed.replaceChildren(...current.turns.map(renderTurn));
+  $('#bottom').hidden = true;
+  feed.scrollTop = feed.scrollHeight;
+  listChats();
+  sync();
+}
+function select(chat) {
+  if (current) current.draft = input.value;
+  current = chat;
+  rememberOpenChat();
+  input.value = chat.draft;
+  dismiss();
+  showMessages();
+}
+function newChat() {
+  const empty = chats.find(chat => !chat.turns.length);
+  if (empty) return select(empty);
+  const chat = { id:crypto.randomUUID(), title:'新对话',draft:'',turns:[] };
+  chats.unshift(chat);
+  select(chat);
+}
+$('#new').onclick = $('#quick').onclick = newChat;
+feed.onscroll = () => $('#bottom').hidden = feed.scrollHeight-feed.clientHeight-feed.scrollTop < 48;
+$('#bottom').onclick = () => feed.scrollTop = feed.scrollHeight;
+function follow() {
+  if ($('#bottom').hidden) feed.scrollTop = feed.scrollHeight;
+}
+function showDetails(turn) {
+  if (inspected !== turn) {
+    openPanel('运行详情');
+    inspected = turn;
+  }
+  const {status,toolDone} = progress(turn);
+  content.replaceChildren(el('p',turn.question),el('h3','运行 ID'),el('pre',turn.id),el('h3','状态'),el('p',status));
+  if (turn.result) {
+    content.append(el('h3','查询当前时间'),el('p',toolState(status,toolDone)),el('pre',toolDone ? turn.result : '尚未收到结果'));
+  }
+}
+function example(question) {
+  if (/时间|几点|UTC/i.test(question)) {
+    const time = new Date();
+    const local = time.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+    return { result:time.toISOString(),text:'现在是北京时间 '+local+'，对应 UTC 时间 '+time.toISOString().slice(11,19)+'。' };
+  }
+  if (/上线|清单/.test(question)) return { text:'上线前可以按这三个步骤检查。\n\n1. 核对应用版本、模型配置和工具权限。\n2. 测试一次提问、追问和工具调用，确认结果正确。\n3. 确认回退版本、负责人和上线后的观察时间。' };
+  if (/通知|会议/.test(question)) return { text:'各位同事好，明天上午 10 点我们将召开项目进度会，预计用时 30 分钟。请大家提前整理本周进展和需要协调的问题，会上一起讨论。' };
+  const previous = current.turns.findLast(turn => progress(turn).status === '已完成');
+  if (previous) return { text:'这轮可以接着「'+previous.question.slice(0,40)+'」继续讨论。\n\n原型已保留当前对话中完成的问答，切换到其他对话后可以再回来查看。' };
+  return { text:'已收到你的问题。当前是本地交互演示，试试问我“现在几点了？”，查看工具调用和运行详情。' };
+}
+function toolState(status,done) {
+  if (done) return '已完成';
+  return status === '已停止' ? '结果未知' : '调用中';
+}
+function renderTurn(turn) {
+  const article = el('article','');
+  article.dataset.id = turn.id;
+  const speaker = el('div','Agent','speaker');
+  speaker.prepend($('.mark').cloneNode(true));
+  article.append(el('div',turn.question,'user'),speaker);
+  if (turn.result) {
+    const details = el('details',''), summary = el('summary','查询当前时间');
+    summary.append(el('span',''));
+    details.append(summary,el('pre',''));
+    article.append(details);
+  }
+  const answer = el('div','','answer');
+  const actions = el('div','','actions');
+  const copy = action('复制',async () => {
+    try {
+      await navigator.clipboard.writeText(answer.textContent);
+      copy.textContent = '已复制';
+    } catch { copy.textContent = '请手动复制'; }
+  },'copy');
+  actions.append(copy,action('运行详情',() => showDetails(turn),'right'));
+  article.append(answer,el('p','回答已停止。','alert'),actions);
+  updateTurn(article,turn);
+  return article;
+}
+function updateTurn(article,turn) {
+  const {status,answer,toolDone} = progress(turn);
+  article.dataset.status = status;
+  article.querySelector('.answer').textContent = answer || (status === '回答中' ? '正在回答…' : '');
+  article.querySelector('.alert').hidden = status !== '已停止';
+  article.querySelector('.actions button').hidden = status === '回答中' || !answer;
+  if (turn.result) {
+    article.querySelector('summary span').textContent = toolState(status,toolDone);
+    article.querySelector('pre').textContent = toolDone ? turn.result : '尚未收到结果';
+  }
+}
+function start(question) {
+  if (!question || activeTurn(current)) return;
+  if (!current.turns.length) current.title = question;
+  current.turns.push({ id:crypto.randomUUID(), question, started:Date.now(), ...example(question) });
+  saveChat(current);
+  showMessages();
+}
+function stop(turn) {
+  turn.stopped = Date.now();
+  saveChat(current);
+  showMessages();
+  if (inspected === turn) showDetails(turn);
+}
+// A timestamp models progress while another conversation is open, including after reload.
+setInterval(() => {
+  const article = feed.querySelector('article[data-status="回答中"]');
+  if (article) {
+    const turn = current.turns.at(-1);
+    updateTurn(article,turn);
+    if (inspected === turn) showDetails(turn);
+    if (article.dataset.status !== '回答中') sync();
+    follow();
+  }
+  for (const item of $('#history').querySelectorAll('button[data-chat] small')) {
+    const chat = chats.find(chat => chat.id === item.parentElement.dataset.chat);
+    if (!activeTurn(chat)) item.remove();
+  }
+},100);
+input.oninput = sync;
+input.onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!activeTurn(current)) $('form').requestSubmit();
+  }
+};
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const running = activeTurn(current);
+  if (running) return stop(running);
+  const question = input.value.trim();
+  input.value = '';
+  start(question);
+};
+for (const [symbol,title,question] of [
+  ['clock','查询时间','现在的 UTC 时间是多少？'],
+  ['list','整理计划','帮我列一份上线检查清单'],
+  ['write','起草通知','写一份项目进度会通知']
+]) {
+  const card = action('',() => start(question));
+  const heading = el('b',title);
+  heading.prepend(icon(symbol));
+  card.replaceChildren(heading,el('span',question));
+  $('#prompts').append(card);
+}
+const reopened = loadChats();
+if (reopened || chats.length) select(reopened ?? chats[0]);
+else newChat();
+</script>
+</body>
+</html>

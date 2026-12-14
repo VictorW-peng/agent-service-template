@@ -1,0 +1,480 @@
+"""Persistent session commands and snapshots. Each mutation locks the session row."""
+
+from uuid import uuid4
+
+import sqlalchemy as sa
+from asyncpg import PostgresError
+
+from .db.schema import sessions as s, runs as r, events as e, active
+from .run_content import project
+
+STATUS = {
+    name: i
+    for i, name in enumerate(
+        ("accepted", "running", "stopping", "completed", "failed", "stopped", "interrupted"), 1
+    )
+}
+NAMES = {v: k for k, v in STATUS.items()}
+PURGE_BATCH_SIZE = 1000
+
+
+class Missing(LookupError):
+    pass
+
+
+class DatabaseUnavailable(Exception):
+    pass
+
+
+class AdmissionUnconfirmed(DatabaseUnavailable):
+    def __init__(self, ids):
+        self.ids = ids
+        super().__init__("Admission commit not confirmed")
+
+
+async def lock_admission(conn, rid):
+    # A replacement connection must wait for the original COMMIT or rollback.
+    if conn.dialect.name == "postgresql":
+        await conn.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:rid, 0))"), {"rid": rid})
+
+
+class Busy(Exception):
+    def __init__(self, active_run_id):
+        self.active_run_id = active_run_id
+        super().__init__(active_run_id)
+
+
+class Store:
+    def __init__(self, engine, app_id, *, read_replies=None, title=None):
+        self.engine = engine
+        self.app_id = app_id
+        self.read_replies = read_replies
+        self.title = title
+
+    @property
+    def _audit(self):
+        return {"created_by": self.app_id, "updated_by": self.app_id}
+
+    async def _session(self, conn, sid, *, lock=False, deleted=False):
+        stmt = sa.select(s).where(
+            s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == int(deleted)
+        )
+        if lock:
+            stmt = stmt.with_for_update()
+        row = (await conn.execute(stmt)).mappings().one_or_none()
+        if row is None:
+            raise Missing(sid)
+        return row
+
+    async def _event(self, conn, session, run_id, kind, payload, boot_id=None, source_entry_id=None):
+        seq = session["revision"] + 1
+        await conn.execute(
+            e.insert().values(
+                **self._audit,
+                session_id=session["id"],
+                run_id=run_id,
+                seq=seq,
+                event_type=kind,
+                payload=payload,
+                boot_id=boot_id,
+                source_entry_id=source_entry_id,
+            )
+        )
+        await conn.execute(
+            s.update().where(s.c.id == session["id"]).values(revision=seq, updated_at=sa.func.now())
+        )
+
+    async def _create(self, conn, session, question, base_id, retry_id=None):
+        current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
+        if current:
+            raise Busy(current)
+        rid = uuid4().hex
+        await lock_admission(conn, rid)
+        row_id = await conn.scalar(
+            r.insert()
+            .values(
+                **self._audit,
+                session_id=session["id"],
+                run_no=rid,
+                input=question,
+                input_msg_id=uuid4().hex,
+                reply_ids=[],
+                base_run_id=base_id,
+                retry_of_run_id=retry_id,
+                status=STATUS["accepted"],
+            )
+            .returning(r.c.id)
+        )
+        await self._event(conn, session, row_id, "run.accepted", {"input": question})
+        return {"session_id": session["session_no"], "run_id": rid}
+
+    async def _admit(self, *, question=None, sid=None, retry_of=None):
+        ids = None
+        try:
+            async with self.engine.begin() as conn:
+                if retry_of is not None:
+                    session, row = await self._locked_run(conn, retry_of)
+                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row["id"])
+                else:
+                    if sid is None:
+                        sid = uuid4().hex
+                        await conn.execute(s.insert().values(**self._audit, session_no=sid))
+                    session = await self._session(conn, sid, lock=True)
+                    ids = await self._create(conn, session, question, session["context_head_run_id"])
+            return ids
+        except (OSError, PostgresError, sa.exc.SQLAlchemyError) as exc:
+            if ids is not None:
+                raise AdmissionUnconfirmed(ids) from exc
+            raise DatabaseUnavailable() from exc
+
+    async def accept(self, input, session_id=None):
+        return await self._admit(question=input, sid=session_id)
+
+    def _event_query(self, session, after=0):
+        return (
+            sa.select(e.c.seq, e.c.event_type, e.c.payload, r.c.run_no)
+            .join_from(e, r, e.c.run_id == r.c.id)
+            .where(e.c.session_id == session["id"], e.c.seq > after, e.c.seq <= session["revision"])
+            .order_by(e.c.seq)
+        )
+
+    async def revision(self, sid):
+        async with self.engine.connect() as conn:
+            return (await self._session(conn, sid))["revision"]
+
+    async def tool_starts_at_cursor(self, sid, seq):
+        # A session has one active run. Only the run spanning the cursor can have
+        # tool updates ahead whose starts a reconnecting subscriber has missed.
+        async with self.engine.connect() as conn:
+            session = await self._session(conn, sid)
+            cursor = e.alias("cursor_event")
+            return (await conn.scalars(
+                sa.select(e.c.payload).join(cursor, e.c.run_id == cursor.c.run_id).where(
+                    cursor.c.session_id == session["id"], cursor.c.seq == seq, cursor.c.event_type != "run.ended",
+                    e.c.session_id == session["id"], e.c.event_type == "tool.started", e.c.seq <= seq,
+                ).order_by(e.c.seq)
+            )).all()
+
+    async def events(self, sid, after):
+        async with self.engine.begin() as conn:
+            session = await self._session(conn, sid, lock=True)
+            rows = await conn.execute(self._event_query(session, after))
+            return [
+                dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
+                for row in rows
+            ]
+
+    async def session(self, sid):
+        title = None
+        needs_title = self.title is not None
+        finals = {}
+        while True:
+            view, by_run = await self._snapshot(sid)
+            if needs_title:
+                title = await self.title(sid)
+                needs_title = False
+                continue
+            pending = [
+                run
+                for run in view["runs"]
+                if self.read_replies
+                and run["reply_ids"]
+                and STATUS[run["status"]] > 3
+                and run["run_id"] not in finals
+            ]
+            if not pending:
+                for run in view["runs"]:
+                    project(run, by_run[run["run_id"]], finals.get(run["run_id"], []))
+                view["title"] = title or view["title"]
+                return view
+            # SDK owns a separate transaction. Re-read visibility and the cursor
+            # after it returns; immutable terminal runs only need fetching once.
+            for run in pending:
+                finals[run["run_id"]] = await self.read_replies(sid, run["reply_ids"])
+
+    async def _snapshot(self, sid):
+        async with self.engine.begin() as conn:
+            session = await self._session(conn, sid, lock=True)
+            rows = (
+                (
+                    await conn.execute(
+                        sa.select(*[c for c in r.c if c.name != "success_state"])
+                        .where(r.c.session_id == session["id"])
+                        .order_by(r.c.id)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            refs = {row["id"]: row["run_no"] for row in rows}
+            history = [self._run_view(sid, row, refs) for row in rows]
+            by_run = {row["run_id"]: [] for row in history}
+            for event in await conn.execute(self._event_query(session)):
+                by_run[event.run_no].append(event)
+            return dict(
+                session_id=sid,
+                title=history[0]["input"][:48],
+                updated_at=session["updated_at"],
+                context_head_run_id=refs.get(session["context_head_run_id"]),
+                cursor=session["revision"],
+                active_run_id=next((x["run_id"] for x in history if STATUS[x["status"]] <= 3), None),
+                runs=history,
+            ), by_run
+
+    @staticmethod
+    def _run_view(sid, row, refs):
+        return dict(
+            session_id=sid,
+            run_id=row["run_no"],
+            input=row["input"],
+            status=NAMES[row["status"]],
+            base_run_id=refs.get(row["base_run_id"]),
+            retry_of_run_id=refs.get(row["retry_of_run_id"]),
+            reply_ids=row["reply_ids"],
+            answer="",
+            tools=[],
+            error=row["error_message"],
+            error_code=row["error_code"],
+            created_at=row["created_at"],
+            finished_at=row["finished_at"],
+        )
+
+    async def _lookup(self, conn, rid):
+        sid = await conn.scalar(
+            sa.select(s.c.session_no)
+            .join_from(s, r, r.c.session_id == s.c.id)
+            .where(r.c.run_no == rid, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+        )
+        if sid is None:
+            raise Missing(rid)
+        return sid
+
+    async def _locked_run(self, conn, rid):
+        session = await self._session(conn, await self._lookup(conn, rid), lock=True)
+        row = (
+            (
+                await conn.execute(
+                    sa.select(*[c for c in r.c if c.name != "success_state"]).where(r.c.run_no == rid)
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return session, row
+
+    async def retry(self, rid):
+        return await self._admit(retry_of=rid)
+
+    async def execution(self, rid):
+        async with self.engine.begin() as conn:
+            session, row = await self._locked_run(conn, rid)
+            state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
+            return dict(
+                run_id=rid,
+                session_id=session["session_no"],
+                input=row["input"],
+                input_msg_id=row["input_msg_id"],
+                base_state=state,
+                status=NAMES[row["status"]],
+            )
+
+    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None):
+        if status not in ("completed", "stopped", "failed", "interrupted"):
+            raise ValueError("Invalid terminal status")
+        if status == "completed" and state is None:
+            raise ValueError("Completed runs require a committed SDK state")
+        async with self.engine.begin() as conn:
+            if error_code == "admission_unconfirmed":
+                await lock_admission(conn, rid)
+            session, row = await self._locked_run(conn, rid)
+            if row["status"] > 3:
+                return NAMES[row["status"]]
+            changes = dict(
+                status=STATUS[status],
+                finished_at=sa.func.now(),
+                updated_at=sa.func.now(),
+                error_message=error_message,
+                error_code=error_code,
+            )
+            if status == "completed":
+                changes["success_state"] = state
+                await conn.execute(
+                    s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
+                )
+            await conn.execute(r.update().where(r.c.id == row["id"]).values(**changes))
+            await self._event(
+                conn,
+                session,
+                row["id"],
+                "run.ended",
+                {"status": status, "error": error_message, "error_code": error_code},
+            )
+            return status
+
+    async def run(self, rid):
+        async with self.engine.begin() as conn:
+            session, row = await self._locked_run(conn, rid)
+            sid = session["session_no"]
+            refs = dict((await conn.execute(
+                sa.select(r.c.id, r.c.run_no).where(
+                    r.c.session_id == session["id"], r.c.id.in_([row["base_run_id"], row["retry_of_run_id"]])
+                )
+            )).all())
+            view = self._run_view(sid, row, refs)
+            events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
+        replies = []
+        if self.read_replies and row["status"] > 3 and row["reply_ids"]:
+            replies = await self.read_replies(sid, row["reply_ids"])
+            # Terminal runs are immutable. A later session revision can add other
+            # runs but cannot change this projection. Deletion must still hide it.
+            await self.revision(sid)
+        project(view, events, replies)
+        return view
+
+    async def bind(self, rid, queue_item_id=None, reply_id=None):
+        async with self.engine.begin() as conn:
+            _, row = await self._locked_run(conn, rid)
+            if row["status"] > 3:
+                return
+            changes = {}
+            if queue_item_id is not None:
+                if row["queue_item_id"] not in (None, queue_item_id):
+                    raise ValueError("Input already bound to a different queue item")
+                if row["queue_item_id"] is None:
+                    changes["queue_item_id"] = queue_item_id
+            if reply_id is not None and reply_id not in row["reply_ids"]:
+                changes["reply_ids"] = [*row["reply_ids"], reply_id]
+            if changes:
+                await conn.execute(
+                    r.update().where(r.c.id == row["id"]).values(**changes, updated_at=sa.func.now())
+                )
+
+    async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None):
+        if event_type not in {"run.started", "answer.delta", "tool.started", "tool.output", "tool.finished"}:
+            raise ValueError("Unsupported run event")
+        if (boot_id is None) != (source_entry_id is None):
+            raise ValueError("Source identity requires boot_id and source_entry_id")
+        async with self.engine.begin() as conn:
+            session, row = await self._locked_run(conn, rid)
+            if row["status"] > 3:
+                return
+            if source_entry_id is not None:
+                duplicate = await conn.scalar(
+                    sa.select(e.c.id).where(
+                        e.c.session_id == session["id"],
+                        e.c.boot_id == boot_id,
+                        e.c.source_entry_id == str(source_entry_id),
+                    )
+                )
+                if duplicate:
+                    return
+            if event_type == "run.started":
+                if row["status"] != STATUS["accepted"]:
+                    return
+                await conn.execute(
+                    r.update()
+                    .where(r.c.id == row["id"])
+                    .values(status=STATUS["running"], updated_at=sa.func.now())
+                )
+            await self._event(
+                conn,
+                session,
+                row["id"],
+                event_type,
+                payload,
+                boot_id,
+                str(source_entry_id) if source_entry_id is not None else None,
+            )
+
+    async def stop(self, rid):
+        async with self.engine.begin() as conn:
+            session, row = await self._locked_run(conn, rid)
+            if row["status"] >= STATUS["stopping"]:
+                return NAMES[row["status"]]
+            await conn.execute(
+                r.update()
+                .where(r.c.id == row["id"])
+                .values(status=STATUS["stopping"], updated_at=sa.func.now())
+            )
+            await self._event(conn, session, row["id"], "run.stopping", {"status": "stopping"})
+            return "stopping"
+
+    async def recover(self):
+        async with self.engine.connect() as conn:
+            ids = (
+                await conn.scalars(
+                    sa.select(r.c.run_no)
+                    .join_from(r, s, r.c.session_id == s.c.id)
+                    .where(active, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+                )
+            ).all()
+        for rid in ids:
+            await self.finish(
+                rid, "interrupted", error_code="service_interrupted", error_message="服务重启，运行已中断。"
+            )
+
+    async def sessions(self):
+        first = (
+            sa.select(r.c.input).where(r.c.session_id == s.c.id).order_by(r.c.id).limit(1).scalar_subquery()
+        )
+        current = sa.select(r.c.run_no).where(r.c.session_id == s.c.id, active).scalar_subquery()
+        stmt = (
+            sa.select(
+                s.c.session_no.label("session_id"),
+                first.label("title"),
+                s.c.updated_at,
+                current.label("active_run_id"),
+            )
+            .where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
+            .order_by(s.c.updated_at.desc(), s.c.id.desc())
+        )
+        async with self.engine.connect() as conn:
+            summaries = [dict(row) for row in (await conn.execute(stmt)).mappings()]
+        for row in summaries:
+            row["title"] = row["title"][:48]
+            if self.title:
+                row["title"] = (await self.title(row["session_id"])) or row["title"]
+        if self.title and summaries:
+            async with self.engine.connect() as conn:
+                visible = set(
+                    await conn.scalars(
+                        sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
+                    )
+                )
+            summaries = [row for row in summaries if row["session_id"] in visible]
+        return summaries
+
+    async def delete(self, sid):
+        async with self.engine.begin() as conn:
+            session = await self._session(conn, sid, lock=True)
+            current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
+            if current:
+                raise Busy(current)
+            await conn.execute(
+                s.update().where(s.c.id == session["id"]).values(is_deleted=1, updated_at=sa.func.now())
+            )
+
+    async def pending_deletions(self):
+        async with self.engine.connect() as conn:
+            return list(
+                await conn.scalars(
+                    sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 1)
+                )
+            )
+
+    async def purge(self, sid):
+        tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
+        lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
+        for table in (e, r):
+            while True:
+                async with self.engine.begin() as conn:
+                    session_id = await conn.scalar(lock_session)
+                    if session_id is None:
+                        return
+                    batch = (sa.select(table.c.id).where(table.c.session_id == session_id)
+                             .order_by(table.c.id).limit(PURGE_BATCH_SIZE))
+                    deleted = await conn.execute(table.delete().where(table.c.id.in_(batch)))
+                if deleted.rowcount < PURGE_BATCH_SIZE:
+                    break
+        async with self.engine.begin() as conn:
+            await conn.execute(s.delete().where(tombstone))

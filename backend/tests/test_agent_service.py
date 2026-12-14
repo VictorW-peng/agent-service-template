@@ -1,0 +1,264 @@
+import asyncio
+import json
+import os
+import tempfile
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from openai import AsyncOpenAI, APITimeoutError, PermissionDeniedError
+from sqlalchemy.ext.asyncio import create_async_engine
+from agentscope.app.storage import AsyncSQLAlchemyStorage
+
+from app.agent import AgentStopped, Attempt, IncompleteModelReply, open_agent_service
+from app.tools.catalog import open_catalog
+
+
+class AgentServiceTests(IsolatedAsyncioTestCase):
+    @asynccontextmanager
+    async def service(self, respond, local_tools=()):
+        clients = []
+        def client(**kwargs):
+            transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            clients.append(transport)
+            return AsyncOpenAI(**kwargs, http_client=transport)
+
+        url = "sqlite+aiosqlite://"
+        engine = create_async_engine(url)
+        self.addAsyncCleanup(engine.dispose)
+        async with AsyncSQLAlchemyStorage(url, engine=engine):
+            pass
+        with tempfile.TemporaryDirectory() as workspace, patch.dict(os.environ, {
+            "AGENT_WORKSPACE_DIR": workspace, "OPENAI_MODEL": "test", "OPENAI_API_KEY": "test",
+            "OPENAI_BASE_URL": "http://test.invalid/v1",
+        }), patch("openai.AsyncClient", client):
+            async with open_catalog(local_tools=local_tools, registry=nullcontext(SimpleNamespace(configured=False))) as catalog:
+                async with open_agent_service(engine, url, catalog) as service:
+                    yield service
+        self.assertTrue(all(client.is_closed for client in clients))
+
+    async def test_queue_persists_stream_and_restorable_state_without_builtin_tools(self):
+        requests = []
+        def respond(request):
+            requests.append(json.loads(request.content))
+            chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "test",
+                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+        async with self.service(respond) as service:
+            emit = AsyncMock()
+            async with asyncio.timeout(12):
+                state = await service.execute("session1", "run1", "marker A", "input1", None, emit)
+            self.assertTrue(state)
+            self.assertFalse(requests[0].get("tools"))
+            reply_id = next(c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound")
+            blocks = await service.read_replies("session1", [reply_id])
+            self.assertEqual([b["text"] for b in blocks], ["ok"])
+            await service.execute("session1", "run2", "follow up", "input2", state, AsyncMock())
+            self.assertIn("marker A", str(requests[-1]["messages"]))
+            await service.delete_session("session1")
+            self.assertIsNone(await service.title("session1"))
+            self.assertEqual(await service.read_replies("session1", [reply_id]), [])
+
+    async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
+        from datetime import datetime
+        from sqlalchemy import event, select
+        from agentscope.app.storage._sql._tables import MessageRow
+
+        async with self.service(None) as service:
+            messages = MessageRow.__table__
+            async with service.engine.begin() as conn:
+                for start in range(0, 2001, 1000):
+                    await conn.execute(messages.insert(), [
+                        dict(session_id="target", msg_id=str(i), created_at=datetime.now(), payload={})
+                        for i in range(start, min(start + 1000, 2001))
+                    ])
+                await conn.execute(messages.insert().values(
+                    session_id="other", msg_id="999", created_at=datetime.now(), payload={}))
+            sizes = []
+
+            @event.listens_for(service.engine.sync_engine, "after_cursor_execute")
+            def observe(conn, cursor, statement, parameters, context, many):
+                if context.isdelete:
+                    sizes.append(cursor.rowcount)
+
+            await service._trim_message_batches("target")
+            self.assertEqual(sizes, [1000, 1])
+            async with service.engine.connect() as conn:
+                remaining = (await conn.scalars(select(messages.c.session_id))).all()
+            self.assertEqual(remaining.count("target"), 1000)
+            self.assertEqual(remaining.count("other"), 1)
+
+    async def test_queue_item_is_bound_before_claim_and_targeted_by_stop(self):
+        bound = asyncio.Event()
+        async def emit(kind, data):
+            if kind == "queue.bound" and data["queue_item_id"] == "queued":
+                bound.set()
+
+        async with self.service(None) as service:
+            with patch("app.agent.enqueue_chat_input", AsyncMock(return_value={"id": "queued"})), \
+                 patch("app.agent.delete_chat_input", new_callable=AsyncMock) as remove:
+                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                try:
+                    await asyncio.wait_for(bound.wait(), 1)
+                    await service.stop("r")
+                    with self.assertRaises(AgentStopped):
+                        await run
+                    self.assertEqual(remove.await_args.args[-1], "queued")
+                finally:
+                    if not run.done():
+                        run.cancel()
+                        await asyncio.gather(run, return_exceptions=True)
+
+    async def test_claim_can_precede_enqueue_receipt_and_stop_drains_worker(self):
+        from app.agent import enqueue_chat_input
+        claimed, receipt = asyncio.Event(), asyncio.Event()
+        bindings = []
+
+        async def delayed_receipt(*args):
+            item = await enqueue_chat_input(*args)
+            await receipt.wait()
+            return item
+
+        async def emit(kind, payload):
+            if kind == "queue.bound":
+                bindings.append(payload["queue_item_id"])
+            if kind == "run.started":
+                claimed.set()
+
+        async def held_model(request):
+            await asyncio.Event().wait()
+
+        async with self.service(held_model) as service:
+            with patch("app.agent.enqueue_chat_input", delayed_receipt):
+                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                try:
+                    async with asyncio.timeout(5):
+                        await claimed.wait()
+                        await service.stop("r")
+                        receipt.set()
+                        with self.assertRaises(AgentStopped):
+                            await run
+                finally:
+                    receipt.set()
+                    if not run.done():
+                        run.cancel()
+                        await asyncio.gather(run, return_exceptions=True)
+                self.assertEqual(len(bindings), 2)
+                self.assertEqual(bindings[0], bindings[1])
+
+    async def test_workspace_cleanup_can_resume_after_sdk_record_is_gone(self):
+        async with self.service(None) as service:
+            ws = await service.workspace.get_workspace(service.user, service.agent_id, "removed")
+            root = Path(ws.workdir) / "sessions"
+            target, other = root / "removed", root / "other"
+            target.mkdir(parents=True)
+            other.mkdir()
+            with patch.object(ws.get_backend(), "delete_path", side_effect=OSError("locked")):
+                with self.assertRaises(OSError):
+                    await service.delete_session("removed")
+            self.assertTrue(target.is_dir())
+            await service.delete_session("removed")
+            self.assertFalse(target.exists())
+            self.assertTrue(other.is_dir())
+
+    async def test_model_truncation_propagates_to_run(self):
+        def respond(request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="data: [DONE]\n\n")
+        async with self.service(respond) as service:
+            with self.assertRaises(IncompleteModelReply):
+                await service.execute("s", "r", "test", "i", None, AsyncMock())
+
+    async def test_stop_interrupts_only_the_bound_task_and_closes_client(self):
+        reached, released = asyncio.Event(), asyncio.Event()
+
+        async def respond(request):
+            reached.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+        async with self.service(respond) as service:
+            run = asyncio.create_task(service.execute("s", "r", "test", "i", None, AsyncMock()))
+            async with asyncio.timeout(8):
+                await reached.wait()
+                await service.stop("old")
+                self.assertFalse(released.is_set())
+                await service.stop("r")
+                with self.assertRaises(AgentStopped):
+                    await run
+                self.assertTrue(released.is_set())
+
+    async def test_multiple_calls_to_same_local_function_keep_each_result(self):
+        def lookup(key: str) -> str:
+            """Look up a test identifier."""
+            return key.upper()
+
+        requests = []
+        def respond(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            if len(requests) == 1:
+                calls = [{"index": i, "id": key, "type": "function",
+                          "function": {"name": "lookup", "arguments": json.dumps({"key": key})}}
+                         for i, key in enumerate(("one", "two"))]
+                delta, finish = {"role": "assistant", "tool_calls": calls}, "tool_calls"
+            else:
+                delta, finish = {"role": "assistant", "content": "done"}, "stop"
+            chunk = {"id": "c", "model": "test", "object": "chat.completion.chunk", "created": 1,
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+        async with self.service(respond, [lookup]) as service:
+            emit = AsyncMock()
+            await service.execute("s", "r", "test", "i", None, emit)
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup"])
+            replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
+            blocks = await service.read_replies("s", replies)
+            self.assertEqual({b["tool_call_id"]: b["output"] for b in blocks if b["type"] == "tool"},
+                             {"one": "ONE", "two": "TWO"})
+            self.assertEqual({c.args[1]["tool_call_id"] for c in emit.await_args_list if c.args[0] == "tool.finished"},
+                             {"one", "two"})
+
+    async def test_sdk_results_keep_their_reply_tool_name_and_source(self):
+        emit = AsyncMock()
+        attempt = Attempt("run", "input", emit)
+        attempt.tools = SimpleNamespace(remote_model_names={"search"})
+        events = [
+            ("first", "TOOL_RESULT_START", {"tool_call_name": "lookup"}),
+            ("second", "TOOL_RESULT_START", {"tool_call_name": "search"}),
+            ("first", "TOOL_RESULT_TEXT_DELTA", {"delta": "A"}),
+            ("second", "TOOL_RESULT_END", {"state": "error", "metadata": {}}),
+            ("first", "TOOL_RESULT_END", {"state": "success", "metadata": {}}),
+        ]
+        for entry, (reply, kind, fields) in enumerate(events):
+            await attempt.event({"_entry_id": str(entry), "type": kind, "reply_id": reply,
+                                 "tool_call_id": "call_1", **fields})
+        self.assertEqual(
+            [(kind, data["reply_id"], data["tool_call_id"], data["name"], data["source"])
+             for kind, data in (call.args for call in emit.await_args_list)],
+            [("tool.started", "first", "call_1", "lookup", "local"),
+             ("tool.started", "second", "call_1", "search", "mcp"),
+             ("tool.output", "first", "call_1", "lookup", "local"),
+             ("tool.finished", "second", "call_1", "search", "mcp"),
+             ("tool.finished", "first", "call_1", "lookup", "local")],
+        )
+
+    async def test_model_errors_keep_the_upstream_cause(self):
+        def denied(request):
+            return httpx.Response(403, json={"error": {"message": "forbidden"}})
+
+        def timed_out(request):
+            raise httpx.ReadTimeout("timeout", request=request)
+
+        for responder, expected in ((denied, PermissionDeniedError), (timed_out, APITimeoutError)):
+            with self.subTest(expected=expected):
+                async with self.service(responder) as service:
+                    with self.assertRaises(expected):
+                        await service.execute("s", "r", "question", "i", None, AsyncMock())

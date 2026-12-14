@@ -1,46 +1,69 @@
-export type Message = { role: "user" | "assistant"; content: string };
+export interface AppInfo {
+  name: string;
+  welcome: string;
+  suggestions: string[];
+  tools: { name: string; description: string }[];
+}
 
-type RunEvent = { run_id: string } & (
-  | { type: "text" | "tool_output"; text: string }
-  | { type: "tool"; name: string }
-  | { type: "done"; answer: string }
-  | { type: "error"; error: string }
-);
-
-export async function sendRun(messages: Message[], onEvent: (event: RunEvent) => void) {
-  const response = await fetch("/api/runs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ messages }),
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const detail = body.error ?? `请求失败（HTTP ${response.status}）`;
-    throw new Error(body.run_id ? `${detail} · ${body.run_id}` : detail);
-  }
-  if (!response.body) throw new Error("浏览器没有收到响应流。");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  let finished = false;
-  try {
-    while (!finished) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += value;
-      let end: number;
-      while ((end = buffer.indexOf("\n\n")) !== -1) {
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (!frame.startsWith("data: ")) continue;
-        const event: RunEvent = JSON.parse(frame.slice(6));
-        onEvent(event);
-        finished = event.type === "done" || event.type === "error";
-        if (finished) break;
-      }
-    }
-    if (!finished) throw new Error("连接已中断，请重新发送问题。");
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
   }
 }
+
+export async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const result = await fetch("/api/" + url, init);
+  if (!result.ok) {
+    const body = await result.json().catch(() => ({}));
+    throw new ApiError(
+      result.status,
+      typeof body.detail === "string" ? body.detail : "请求失败（HTTP " + result.status + "）",
+    );
+  }
+  return result.status === 204 ? (undefined as T) : result.json();
+}
+
+export function startRun(input: string, session_id?: string) {
+  return request<{ session_id: string; run_id: string }>("runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input, session_id }),
+  });
+}
+
+export type Status = "accepted" | "running" | "stopping" | "completed" | "failed" | "stopped" | "interrupted";
+export interface ToolCall {
+  reply_id?: string | null;
+  tool_call_id: string;
+  name: string;
+  source: string;
+  status: string;
+  output: unknown;
+}
+export interface Run {
+  session_id: string;
+  run_id: string;
+  input: string;
+  answer: string;
+  status: Status;
+  error: string | null;
+  base_run_id: string | null;
+  retry_of_run_id: string | null;
+  tools: ToolCall[];
+}
+export interface SessionSummary {
+  session_id: string;
+  title: string;
+  updated_at: string;
+  active_run_id: string | null;
+}
+export interface Session extends SessionSummary {
+  runs: Run[];
+  cursor: string;
+  context_head_run_id: string | null;
+}
+export const sessionUrl = (id: string) => "sessions/" + encodeURIComponent(id);
+export const runUrl = (id: string) => "runs/" + encodeURIComponent(id);

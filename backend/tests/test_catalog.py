@@ -15,6 +15,11 @@ SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required
 RESULT = CallToolResult(content=[], structured_content={"status": "ok"})
 
 
+def local_lookup() -> str:
+    """Look up the local test value."""
+    return "value"
+
+
 class CatalogTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.binding = Binding("equipment", "1.2", None, frozenset({"alarms"}), "设备查询")
@@ -31,7 +36,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
             call=AsyncMock(return_value=RESULT))
 
     def catalog(self, **kwargs):
-        return open_catalog(registry=nullcontext(self.registry), transport=self.transport, **kwargs)
+        return open_catalog(local_tools=[local_lookup], registry=nullcontext(self.registry), transport=self.transport, **kwargs)
 
     async def publish(self, bindings, event="changed"):
         self.registry.read_bindings.return_value = bindings
@@ -322,7 +327,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
                 run = await catalog.for_run("local")
                 self.assertFalse(run.remote_model_names)
                 self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
-                                 ["get_current_time"])
+                                 ["local_lookup"])
 
     async def test_stalled_config_check_preserves_verified_call_but_cannot_mask_ai_denial(self):
         async def stalled():
@@ -387,7 +392,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
             self.registry.resolve.assert_awaited_once_with(self.binding)
             run = await catalog.for_run("r1")
             schemas = await run.toolkit.get_tool_schemas()
-            self.assertEqual({s["function"]["name"] for s in schemas}, {"get_current_time", "alarms"})
+            self.assertEqual({s["function"]["name"] for s in schemas}, {"local_lookup", "alarms"})
             result = await run.call("equipment", "status", {"id": 2})
             self.assertEqual(result.structured_content, {"status": "ok"})
             for name, args in [("extra", {}), ("status", {"id": "2"})]:
@@ -479,8 +484,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.registry.read_bindings.return_value["equipment"] = self.binding
         other = replace(self.binding, name="orders")
         self.registry.read_bindings.return_value[other.name] = other
-        self.endpoint.schemas["get_current_time"] = SCHEMA
-        self.transport.list_tools.return_value.append(Tool(name="get_current_time", input_schema=SCHEMA))
+        self.endpoint.schemas["local_lookup"] = SCHEMA
+        self.transport.list_tools.return_value.append(Tool(name="local_lookup", input_schema=SCHEMA))
         async with self.catalog() as catalog:
             run = await catalog.for_run("collision")
             self.assertFalse(run.remote_model_names)
@@ -491,9 +496,9 @@ class CatalogTests(IsolatedAsyncioTestCase):
                 [line.split("service=")[1] for line in logs.output],
                 ["equipment version=1.2 tool=status status=denied", "orders version=1.2 tool=status status=denied"],
             )
-            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["get_current_time"])
+            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["local_lookup"])
             for service in ["equipment", "orders"]:
-                self.assertEqual(await run.call(service, "get_current_time", {"id": 2}), RESULT)
+                self.assertEqual(await run.call(service, "local_lookup", {"id": 2}), RESULT)
 
     async def test_business_tool_failure_keeps_other_tools_of_same_service_available(self):
         self.transport.call.side_effect = [CallToolResult(content=[], is_error=True), RESULT]
@@ -560,5 +565,5 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async with self.catalog(discovery_timeout=0.02) as catalog:
             run = await catalog.for_run("offline")
             self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
-                             ["get_current_time"])
+                             ["local_lookup"])
             self.assertEqual(self.transport.list_tools.await_count, 1)
