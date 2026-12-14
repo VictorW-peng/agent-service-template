@@ -23,7 +23,7 @@ test("a narrow panel keeps the equipment page in place through follow-ups and de
   await expect(page.locator(".answer")).toHaveText("tools finished");
   await ask(page, "recall");
   await expect(page.locator(".answer").last()).toHaveText("LOOKUP_PAIR");
-  await page.getByRole("button", { name: "重新生成" }).last().click();
+  await page.getByRole("article").last().getByRole("button", { name: "重新生成" }).click();
   await expect(page.locator(".answer")).toHaveText(["tools finished", "LOOKUP_PAIR", "LOOKUP_PAIR"]);
   await page.getByRole("button", { name: "打开提问目录" }).hover();
   await page.getByRole("button", { name: "第 1 轮：LOOKUP_PAIR" }).click();

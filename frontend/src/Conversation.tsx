@@ -9,7 +9,8 @@ import { request, runUrl, startRun, type AppInfo, type Session } from "./run";
 interface Props {
   app?: AppInfo;
   sid?: string;
-  context?: object;
+  start?: (input: string) => ReturnType<typeof startRun>;
+  sending?: boolean;
   session?: Session;
   readError: string;
   navigate: (id?: string, replace?: boolean) => void;
@@ -18,9 +19,10 @@ interface Props {
   copy: (text: string) => void;
 }
 
-export function Conversation({ app, sid, context, session, readError, navigate, refresh, changed, copy }: Props) {
+export function Conversation({ app, sid, start, sending, session, readError, navigate, refresh, changed, copy }: Props) {
   const [draft, setDraft] = useState("");
-  const [pending, setPending] = useState(false);
+  const [busy, setPending] = useState(false);
+  const pending = busy || sending;
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<string>();
   const detailButton = useRef<HTMLButtonElement>(null);
@@ -88,18 +90,19 @@ export function Conversation({ app, sid, context, session, readError, navigate, 
   }
   async function send(value: string) {
     const input = value.trim();
-    if (!input || posting.current || awaitingRun || session?.active_run_id) return;
+    if (!input || sending || posting.current || awaitingRun || session?.active_run_id) return;
     posting.current = true;
     setPending(true);
     setError("");
     try {
-      const result = await startRun(input, sid, context);
+      const result = await (start ? start(input) : startRun(input, sid));
       changed();
       if (!alive.current) return;
       setDraft("");
       sticky.current = true;
-      if (!sid) navigate(result.session_id, true);
-      else {
+      if (!sid) {
+        if (!start) navigate(result.session_id, true);
+      } else {
         setAccepted(result.run_id);
         refresh();
       }

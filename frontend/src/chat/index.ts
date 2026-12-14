@@ -1,3 +1,3 @@
 export { ChatPage, type ChatOptions } from "../ChatPage";
-export { ChatPanel, useChatBinding, type ChatBinding } from "../ChatPanel";
+export { ChatDrawer, ChatPanel, useChatBinding, type ChatBinding } from "../ChatPanel";
 export { request } from "../run";
