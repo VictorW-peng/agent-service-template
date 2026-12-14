@@ -167,13 +167,13 @@ class RunToolkit(Toolkit):
             return await super().check_tool_available(tool_name, activated_groups)
         except ToolNotFoundError:
             # AgentScope rejects unknown model names before it enters call_tool.
-            if not any(i.name == tool_name for i in self.run.model_calls.values()):
+            if not self.run.tracks_model_events:
                 self.run.model_invocation(tool_name).audit("denied")
             raise
 
     async def call_tool(self, tool_call, state):
         tool = self.remote.get(tool_call.name)
-        invocation = self.run.model_calls.get((state.reply_id, tool_call.id))
+        invocation = self.run.active_model_call(state.reply_id, tool_call.id)
         if tool is None:
             if tool_call.name not in self.local_names and invocation is None:
                 self.run.model_invocation(tool_call.name).audit("denied")
@@ -193,7 +193,9 @@ class RunTools:
     def __init__(self, catalog, run_id):
         self.catalog = catalog
         self.run_id = run_id
-        self.model_calls = {}
+        self._sdk_ids = defaultdict(set)
+        self._active_calls = {}
+        self.tracks_model_events = False
         self.targets = {}
         self.unavailable = list(catalog.unavailable())
         self.origins = defaultdict(list)
@@ -226,6 +228,34 @@ class RunTools:
                 self.unavailable.append(name)
         self.remote_model_names = frozenset(tool.name for tool in remote)
         self.toolkit = RunToolkit(local, remote, self)
+
+    def sdk_call_id(self, reply, call):
+        # AgentScope skips execution if a prior step already produced a result for this ID.
+        if call in self._sdk_ids[reply]:
+            call = uuid4().hex
+        self._sdk_ids[reply].add(call)
+        return call
+
+    def active_model_call(self, reply, call):
+        return self._active_calls.get((reply, call))
+
+    def model_event(self, event):
+        # The SDK can reuse the pair across reasoning steps in one reply.
+        self.tracks_model_events = True
+        key = event["reply_id"], event["tool_call_id"]
+        invocation = self._active_calls.get(key)
+        if invocation is None:
+            invocation = self.model_invocation(event["tool_call_name"])
+            self._active_calls[key] = invocation
+            invocation.audit()
+        if event["type"] == "TOOL_RESULT_END":
+            del self._active_calls[key]
+            if invocation.source != "local" and invocation.name not in self.remote_model_names:
+                invocation.audit("denied")
+            else:
+                invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
+                                 .get(event["state"], "unknown"))
+        return invocation
 
     def model_invocation(self, name):
         if name in self.toolkit.local_names:

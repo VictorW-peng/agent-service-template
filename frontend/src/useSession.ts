@@ -38,8 +38,10 @@ function applyChange(run: Run, type: string, change: Change): Run {
 export function useSession(sid: string | undefined, revision: number, changed: () => void) {
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
+  const [deleted, setDeleted] = useState(false);
   useEffect(() => {
     setError("");
+    setDeleted(false);
     if (!sid) return;
     const url = sessionUrl(sid);
     const controller = new AbortController();
@@ -125,7 +127,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         if (signal.aborted) return;
         if (e instanceof ApiError && e.status === 404) {
           setSession(undefined);
-          setError("会话不存在或已删除");
+          setDeleted(true);
           changed();
         } else {
           setError("读取会话失败，正在重新连接。");
@@ -140,5 +142,5 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       window.clearTimeout(timer);
     };
   }, [sid, revision, changed]);
-  return { session: session?.session_id === sid ? session : undefined, error };
+  return { session: session?.session_id === sid ? session : undefined, error, deleted };
 }

@@ -63,10 +63,10 @@ function Panel({ binding }: { binding: ChatBinding }) {
   const [appError, setAppError] = useState("");
   const [revision, setRevision] = useState(0);
   const { notice, copy } = useCopy();
-  const { session, error } = useSession(binding.sid, revision, unchanged);
+  const { session, error, deleted } = useSession(binding.sid, revision, unchanged);
   useEffect(() => {
-    if (error === "会话不存在或已删除") binding.invalidate();
-  }, [error]);
+    if (deleted) binding.invalidate();
+  }, [deleted]);
   useEffect(() => {
     request<AppInfo>("app").then(setApp).catch((e) => setAppError(e.message));
   }, []);
@@ -85,6 +85,7 @@ function Panel({ binding }: { binding: ChatBinding }) {
         sending={binding.pending}
         session={session}
         readError={error}
+        deleted={deleted}
         navigate={binding.select}
         refresh={() => setRevision((n) => n + 1)}
         changed={unchanged}

@@ -57,6 +57,31 @@ class ContextTests(TestCase):
             for private in ("A08", "W01", "secret-token", "workshop_id"):
                 self.assertNotIn(private, views)
 
+    def test_aliased_reference_survives_execution_and_retry(self):
+        class Device(BaseModel):
+            model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+            device_id: str = Field(alias="deviceId")
+
+        authorized, queried = [], []
+
+        async def authorize(request, ref):
+            authorized.append(ref.device_id)
+
+        def bind(run):
+            queried.append(run.context.device_id)
+            return RunHooks()
+
+        app = replace(application, context=ContextPolicy(Device, authorize), bind=bind)
+        with with_model(respond, business=app) as client:
+            first = client.post("/api/runs", json={"input": "问", "context": {"deviceId": "A08"}})
+            rid = first.json()["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            retry = client.post(f"/api/runs/{rid}/retry")
+            self.assertEqual(retry.status_code, 202, retry.text)
+            self.assertEqual(wait_run(client, retry.json()["run_id"])["status"], "completed")
+            self.assertEqual(authorized, ["A08", "A08"])
+            self.assertEqual(queried, ["A08", "A08"])
+
     def test_rejected_objects_never_start_an_analysis(self):
         calls = []
 

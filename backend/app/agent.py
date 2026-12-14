@@ -76,7 +76,13 @@ class EnvironmentModel(CheckedOpenAIChatModel):
 
     async def _parse_stream_response(self, *args, **kwargs):
         try:
+            calls = {}
             async for response in super()._parse_stream_response(*args, **kwargs):
+                for block in response.content:
+                    if block.type == "tool_call":
+                        if block.id not in calls:
+                            calls[block.id] = self.attempt.tools.sdk_call_id(self.attempt.reply_ids[-1], block.id)
+                        block.id = calls[block.id]
                 yield response
         except Exception as exc:
             self.attempt.failure = exc
@@ -213,11 +219,7 @@ class Attempt:
                                              "text": event["delta"]})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
-            invocation = self.tools.model_calls.get((reply, call))
-            if invocation is None:
-                invocation = self.tools.model_invocation(event["tool_call_name"])
-                self.tools.model_calls[reply, call] = invocation
-                invocation.audit()
+            invocation = self.tools.model_event(event)
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":
@@ -225,11 +227,6 @@ class Attempt:
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 await emit("tool.output", {**payload, "output": event["delta"]})
             elif kind == "TOOL_RESULT_END":
-                if invocation.source != "local" and invocation.name not in self.tools.remote_model_names:
-                    invocation.audit("denied")
-                else:
-                    invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
-                                     .get(event["state"], "unknown"))
                 if "structured_content" in event["metadata"]:
                     payload["output"] = event["metadata"]["structured_content"]
                 await emit("tool.finished", {**payload, "status": event["state"]})
@@ -320,7 +317,7 @@ class AgentService:
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
                       *, retry_of_run_id=None, original_run_id=None, context=None):
         if context is not None:
-            context = self.business.context.schema.model_validate(context)
+            context = self.business.context.restore(context)
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,

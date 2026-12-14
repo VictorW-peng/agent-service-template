@@ -16,7 +16,7 @@ def project(run, events, final_blocks):
     texts = {}
     tools = {}
     started = {}
-    models = {}
+    models = defaultdict(set)
     replies_by_call = defaultdict(set)
     for data in chain((event.payload for event in events), final_blocks):
         if data.get("tool_call_id") is not None and data.get("reply_id") is not None:
@@ -36,7 +36,7 @@ def project(run, events, final_blocks):
                     reply, = candidates
             key = data.get("invocation_id") or (reply, call)
             if data.get("initiator") == "model":
-                models[reply, call] = key
+                models[reply, call].add(key)
             tool = tools.setdefault(key, {"reply_id": reply, "tool_call_id": call, "status": "running"})
             if kind == "tool.started":
                 started[key] = tool_identity(data)
@@ -58,7 +58,10 @@ def project(run, events, final_blocks):
         elif block["type"] == "tool":
             call = block["tool_call_id"]
             pair = (block["reply_id"], call)
-            tool = tools.setdefault(models.get(pair, pair), {"tool_call_id": call})
+            # SDK snapshots can collapse reused IDs. Keep each streamed result in that case.
+            if len(models[pair]) > 1:
+                continue
+            tool = tools.setdefault(next(iter(models[pair]), pair), {"tool_call_id": call})
             tool.update({key: value for key, value in block.items() if key != "type" and value is not None})
     # Old adapters could attach another reply's tool name/source to deltas and finishes.
     for key, identity in started.items():

@@ -1,4 +1,5 @@
 """Public declarations for the business application."""
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
@@ -83,6 +84,9 @@ class ContextPolicy[C: BaseModel]:
 
     schema: type[C]
     authorize: Callable[[Request, C | None], Awaitable[None]]
+
+    def restore(self, saved: dict) -> C:
+        return self.schema.model_validate_json(json.dumps(saved), by_name=True, by_alias=False)
 
 
 @dataclass(frozen=True)

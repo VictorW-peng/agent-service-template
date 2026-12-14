@@ -77,7 +77,7 @@ def register_runs(app, policy):
         if policy:
             await authorize(policy, request, body.context)
             if body.context is not None:
-                context = body.context.model_dump(mode="json")
+                context = body.context.model_dump(mode="json", by_alias=False, round_trip=True)
         return await runs.admit(runs.store.accept(body.input, body.session_id, context))
 
     @app.post("/api/runs/{rid}/retry", status_code=202)
@@ -92,7 +92,7 @@ def register_runs(app, policy):
             if policy is None:
                 raise ContextChanged
             try:
-                context = policy.schema.model_validate(saved)
+                context = policy.restore(saved)
             except ValidationError:
                 raise ContextChanged from None
         if policy:

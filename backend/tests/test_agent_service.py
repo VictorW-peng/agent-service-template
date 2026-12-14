@@ -15,7 +15,7 @@ from agentscope.app.storage import AsyncSQLAlchemyStorage
 
 from app.agent import AgentStopped, Attempt, IncompleteModelReply, open_agent_service
 from app.bootstrap import application
-from app.tools.catalog import Invocation, open_catalog
+from app.tools.catalog import Invocation, RunTools, open_catalog
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
@@ -230,9 +230,10 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
     async def test_sdk_results_keep_their_reply_tool_name_and_source(self):
         emit = AsyncMock()
         attempt = Attempt("run", "input", emit)
-        attempt.tools = SimpleNamespace(
-            remote_model_names={"search"}, model_calls={},
-            model_invocation=lambda name: Invocation("run", name, "model", "mcp" if name == "search" else "local"),
+        attempt.tools = RunTools(SimpleNamespace(unavailable=list, services={}, local_tools={}), "run")
+        attempt.tools.remote_model_names = {"search"}
+        attempt.tools.model_invocation = lambda name: Invocation(
+            "run", name, "model", "mcp" if name == "search" else "local"
         )
         events = [
             ("first", "TOOL_RESULT_START", {"tool_call_name": "lookup"}),

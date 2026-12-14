@@ -140,6 +140,48 @@ class RunTests(unittest.TestCase):
             self.assertIn("+00:00", str(run["tools"][0]["output"]))
             self.assertEqual(agent.model_dump(), original)
 
+    def test_reused_sdk_call_id_in_one_reply_keeps_each_result_and_audit(self):
+        executed, requests = [], []
+
+        def lookup(key: str) -> str:
+            """Return the supplied key."""
+            executed.append(key)
+            return key.upper()
+
+        keys = iter(("one", "two", None))
+
+        def respond(request):
+            requests.append(json.loads(request.content)["messages"])
+            key = next(keys)
+            if key is None:
+                return model_stream({"content": "ok"}, "stop")
+            call = {"index": 0, "id": "same", "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"key":'}}
+            first = model_stream({"role": "assistant", "tool_calls": [call]}, None)
+            call["function"] = {"arguments": json.dumps(key) + "}"}
+            last = model_stream({"tool_calls": [call]}, "tool_calls")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=first.text + last.text)
+
+        business = replace(application, local_tools=(lookup,))
+        with with_model(respond, business=business) as client, self.assertLogs("uvicorn.error.mcp_audit") as audit:
+            ids = client.post("/api/runs", json={"input": "test"}).json()
+            run = wait_run(client, ids["run_id"])
+            self.assertEqual(run["status"], "completed")
+            tools = run["tools"]
+            self.assertEqual(executed, ["one", "two"])
+            self.assertEqual([tool["output"] for tool in tools], ["ONE", "TWO"])
+            self.assertEqual(tools[0]["tool_call_id"], "same")
+            history = [m for m in requests[-1] if m["role"] == "tool"]
+            self.assertEqual([m["tool_call_id"] for m in history], [t["tool_call_id"] for t in tools])
+            finishes = [e for e in replay(client, ids["session_id"]) if e["type"] == "tool.finished"]
+            self.assertEqual([e["invocation_id"] for e in finishes], [t["invocation_id"] for t in tools])
+            self.assertEqual(len({tool["reply_id"] for tool in tools}), 1)
+            self.assertEqual(len({tool["invocation_id"] for tool in tools}), 2)
+            for tool in tools:
+                records = [line for line in audit.output if tool["invocation_id"] in line]
+                self.assertEqual(len(records), 2)
+                self.assertIn("status=success", records[-1])
+
     def test_business_branding_and_environment_overrides(self):
         from agentscope.app.storage import AgentData
         from app.extensions import Branding, BusinessApp

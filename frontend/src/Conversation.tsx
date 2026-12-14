@@ -13,13 +13,14 @@ interface Props {
   sending?: boolean;
   session?: Session;
   readError: string;
+  deleted: boolean;
   navigate: (id?: string, replace?: boolean) => void;
   refresh: () => void;
   changed: () => void;
   copy: (text: string) => void;
 }
 
-export function Conversation({ app, sid, start, sending, session, readError, navigate, refresh, changed, copy }: Props) {
+export function Conversation({ app, sid, start, sending, session, readError, deleted, navigate, refresh, changed, copy }: Props) {
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -224,10 +225,10 @@ export function Conversation({ app, sid, start, sending, session, readError, nav
                   </div>
                 </article>
               ))}
-              {readError && (
+              {(deleted || readError) && (
                 <div role="alert">
-                  <p>{readError}</p>
-                  {readError === "会话不存在或已删除" && <button onClick={() => navigate()}>新建对话</button>}
+                  <p>{deleted ? "会话不存在或已删除" : readError}</p>
+                  {deleted && <button onClick={() => navigate()}>新建对话</button>}
                 </div>
               )}
             </div>
