@@ -1,6 +1,6 @@
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
@@ -21,6 +21,7 @@ from agentscope.model import OpenAIChatModel
 from agentscope.state import AgentState
 from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 
+from .extensions import Run, RunHooks
 from .settings import PROJECT
 from .store import PURGE_BATCH_SIZE
 
@@ -91,23 +92,51 @@ class EnvironmentCredential(CredentialBase):
 
 
 class RunToolBinding:
-    def __init__(self, tools):
-        self.tools = tools
+    def __init__(self, attempt):
+        self.attempt = attempt
 
     async def list_tools(self):
         return []
 
 
-class TemplateAgent(Agent):
-    def __init__(self, **kwargs):
-        middlewares = kwargs["middlewares"]
-        binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
-        middlewares.remove(binding)
-        tools = binding.tools
-        kwargs["toolkit"] = tools.toolkit
-        if tools.unavailable:
-            kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
-        super().__init__(**kwargs)
+def template_agent(agent_cls: type[Agent]) -> type[Agent]:
+    class TemplateAgent(agent_cls):
+        def __init__(self, **kwargs):
+            middlewares = kwargs["middlewares"]
+            binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
+            middlewares.remove(binding)
+            attempt = binding.attempt
+            tools = attempt.tools
+            kwargs["toolkit"] = tools.toolkit
+            if tools.unavailable:
+                kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
+            # Append after SDK tool discovery so list_tools cannot add capabilities.
+            middlewares.extend(attempt.hooks.middlewares)
+            required = tuple(middlewares)
+            super().__init__(**kwargs)
+            for key in ("model", "state", "offloader", "toolkit", "model_config", "react_config", "context_config"):
+                if getattr(self, key, None) is not kwargs[key]:
+                    raise RuntimeError(f"Business Agent replaced service {key}")
+            # AgentScope 2.0.12 stores middleware chains separately by hook.
+            for hook in ("reply", "reasoning", "acting", "check_permission", "model_call",
+                         "system_prompt", "compress_context"):
+                expected = [m for m in required if m.is_implemented(f"on_{hook}")]
+                actual = getattr(self, f"_{hook}_middlewares")
+                if list(map(id, actual)) != list(map(id, expected)):
+                    raise RuntimeError(f"Business Agent replaced service {hook} middleware")
+            self._business_run = attempt.run
+
+        async def reply_stream(self, *args, **kwargs):
+            try:
+                async with aclosing(super().reply_stream(*args, **kwargs)) as stream:
+                    async for event in stream:
+                        yield event
+            except Exception as exc:
+                # SDK keeps a completed reply when middleware fails after ReplyEnd.
+                _active_attempt.get().failure = exc
+                raise
+
+    return TemplateAgent
 
 
 class RunBus(InMemoryMessageBus):
@@ -138,6 +167,11 @@ class Attempt:
         self.text_indices = {}
         self.tools = None
         self.failure = None
+        self.closed = False
+
+    def check_active(self):
+        if self.closed or self.stopping:
+            raise RuntimeError("Run is no longer active")
 
     async def event(self, event):
         entry = event["_entry_id"]
@@ -210,10 +244,15 @@ class AgentService:
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
         _active_attempt.set(attempt)
-        attempt.tools = await self.catalog.for_run(attempt.run_id)
-        return [RunToolBinding(attempt.tools)]
+        if attempt.tools is None:
+            attempt.tools = await self.catalog.for_run(attempt.run_id)
+            attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
+            if not isinstance(attempt.hooks, RunHooks):
+                raise TypeError("app.business.application.bind must return RunHooks")
+        return [RunToolBinding(attempt)]
 
     async def initialize(self, business):
+        self.business = business
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
         data.chat_config.context_config.compression_tool_enabled = False
@@ -272,8 +311,12 @@ class AgentService:
                                        output=block.metadata.get("structured_content", output), status=block.state))
         return blocks
 
-    async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None):
+    async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
+                      *, retry_of_run_id=None, original_run_id=None, context=None):
         attempt = Attempt(run_id, input_message_id, emit)
+        attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
+                          retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,
+                          context=context, _check_active=attempt.check_active)
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt
@@ -343,6 +386,7 @@ class AgentService:
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
             return record.state.model_dump(mode="json")
         finally:
+            attempt.closed = True
             self.active.pop(run_id)
             self.bus.bindings.pop(key)
             for client in attempt.clients:
@@ -379,7 +423,7 @@ async def open_agent_service(engine, database_url, catalog, business):
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=TemplateAgent)
+                     custom_agent_cls=template_agent(business.agent_cls))
     async with app.router.lifespan_context(app):
         service.session_service = app.state.session_service
         await service.initialize(business)

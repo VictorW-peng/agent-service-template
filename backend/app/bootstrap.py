@@ -1,6 +1,7 @@
 """Load and check the business entry before opening external dependencies."""
-from inspect import isfunction
+from inspect import iscoroutinefunction, isfunction, signature
 
+from agentscope.agent import Agent
 from agentscope.app.storage import AgentData
 
 from .business import application
@@ -26,3 +27,12 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.local_tools must be a tuple of functions")
     if len({tool.__name__ for tool in tools}) != len(tools):
         raise ValueError("app.business.application.local_tools contains duplicate names")
+    if not isinstance(business.agent_cls, type) or not issubclass(business.agent_cls, Agent):
+        raise ValueError("app.business.application.agent_cls must be an Agent subclass")
+    if business.bind is not None:
+        if iscoroutinefunction(business.bind):
+            raise ValueError("app.business.application.bind must be synchronous")
+        try:
+            signature(business.bind).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.bind must accept a run") from exc
