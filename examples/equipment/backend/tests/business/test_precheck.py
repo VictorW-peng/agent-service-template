@@ -144,3 +144,25 @@ class PrecheckTests(TestCase):
             run = wait_run(client, rid)
             self.assertEqual((run["status"], run["error"]), ("failed", "无法核实设备状态。"))
             self.assertEqual(self.requests, [])
+
+    def test_equipment_report(self):
+        from business.test_orders import prepare, submit
+
+        with with_model(self.model, business=replace(application, database=None),
+                        catalog_factory=self.catalog) as client:
+            prepare(client)
+            run = submit(client, json={"input": "需要报修吗？", "context": A})
+            rid = run["run_id"]
+            response = client.get(f"/api/business/reports/{rid}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {**A, "answer": "ok", "run_id": rid,
+                             "session_id": run["session_id"], "original_run_id": rid, "order_id": None})
+
+            repair = submit(client, json={"input": "请报修", "context": A})
+            order = client.get(f"/api/business/reports/{repair['run_id']}").json()["order_id"]
+            self.assertTrue(order)
+            retry = submit(client, f"/api/runs/{repair['run_id']}/retry")
+            self.assertEqual(client.get(f"/api/business/reports/{retry['run_id']}").json()["order_id"], order)
+            chat = submit(client, json={"input": "报修"})
+            self.assertEqual(chat["status"], "completed")
+            self.assertEqual(client.get(f"/api/business/reports/{chat['run_id']}").status_code, 404)

@@ -63,7 +63,7 @@ function DevicePage({ devices, device, visit, enter }: {
   return (
     <div className="device-layout">
       <section>
-        <h1>设备 {device.device_id} · {device.name}</h1>
+        <h1><img src="/business/equipment.svg" width="24" height="24" alt="" /> 设备 {device.device_id} · {device.name}</h1>
         <div className="device-actions">
           {devices.map(({ device_id: id }) => (
             <button key={id} aria-pressed={id === device_id} onClick={() => enter(id)}>{id}</button>
