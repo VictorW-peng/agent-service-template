@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCopy } from "./useCopy";
 import { Conversation } from "./Conversation";
 import { IconButton, narrow, Modal, Sidebar, Search } from "./Navigation";
 import { useSession } from "./useSession";
@@ -31,7 +32,7 @@ export function ChatPage({ home = "/" }: Partial<ChatOptions>) {
     wasOpen.current = side;
   }, [side]);
   const [search, setSearch] = useState(false);
-  const [notice, setNotice] = useState("");
+  const { notice, setNotice, copy } = useCopy();
   const [appError, setAppError] = useState("");
   const [listError, setListError] = useState("");
   const [deleting, setDeleting] = useState<SessionSummary>();
@@ -84,12 +85,6 @@ export function ChatPage({ home = "/" }: Partial<ChatOptions>) {
       narrow.removeEventListener("change", resize);
     };
   }, [loadList]);
-  useEffect(() => {
-    if (notice) {
-      const timer = setTimeout(() => setNotice(""), 2200);
-      return () => clearTimeout(timer);
-    }
-  }, [notice]);
   function navigate(id?: string, replace = false) {
     if (id !== sid) {
       const url = id ? "/chat/" + encodeURIComponent(id) : home;
@@ -118,25 +113,6 @@ export function ChatPage({ home = "/" }: Partial<ChatOptions>) {
       setDeletePending(false);
       setDeleting(undefined);
       loadList();
-    }
-  }
-  async function copy(text: string) {
-    try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(text);
-      else {
-        const field = document.createElement("textarea");
-        field.value = text;
-        document.body.append(field);
-        field.select();
-        try {
-          if (!document.execCommand("copy")) throw new Error();
-        } finally {
-          field.remove();
-        }
-      }
-      setNotice("已复制");
-    } catch {
-      setNotice("复制失败");
     }
   }
   const openSearch = () => {

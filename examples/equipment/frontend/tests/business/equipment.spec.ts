@@ -13,7 +13,7 @@ test("equipment details survive direct navigation and browser history", async ({
   await expect(page.getByRole("heading", { name: /A08/ })).toBeVisible();
   await page.goto("/equipment/A08");
   await page.reload();
-  await expect(page.getByRole("heading")).toHaveText("设备 A08 · " + device.name);
+  await expect(page.getByRole("heading", { name: /A08/ })).toHaveText("设备 A08 · " + device.name);
   await expect(page.getByText(device.temperature + " °C", { exact: true })).toBeVisible();
   for (const path of ["health", "sessions", "app"]) {
     expect((await request.get("/api/" + path)).ok()).toBeTruthy();

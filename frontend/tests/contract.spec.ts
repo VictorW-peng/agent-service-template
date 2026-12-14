@@ -92,7 +92,7 @@ test("a deep link restores Markdown and accepts a follow-up using its session ID
   await expect.poll(() => submitted).toEqual({ input: "下一步", session_id: "S1" });
 });
 
-test("resumes at the saved cursor, ignores duplicate deltas and rebuilds after disconnect", async ({
+test("resumes at the saved cursor, ignores duplicate deltas and rebuilds after disconnect and cursor gaps", async ({
   page,
 }) => {
   let reads = 0;
@@ -106,19 +106,23 @@ test("resumes at the saved cursor, ignores duplicate deltas and rebuilds after d
       json:
         ++reads === 1
           ? { ...snapshot, active_run_id: "R1", runs: [{ ...run, answer: "已保存", status: "running" }] }
-          : { ...snapshot, cursor: "S1:6", runs: [{ ...run, answer: "最终回答" }] },
+          : reads === 2
+            ? { ...snapshot, cursor: "S1:6", runs: [{ ...run, answer: "已保存增量" }] }
+            : { ...snapshot, cursor: "S1:9", runs: [{ ...run, answer: "最终回答" }] },
     }),
   );
   await page.route("**/events?*", (route) => {
     cursors.push(new URL(route.request().url()).searchParams.get("after")!);
     const frame = 'id: S1:4\nevent: answer.delta\ndata: {"session_id":"S1","run_id":"R1","text":"增量"}\n\n';
-    return route.fulfill({ contentType: "text/event-stream", body: frame + frame });
+    const body = cursors.at(-1) === "S1:6" ? frame.replace("S1:4", "S1:8") : frame + frame;
+    return route.fulfill({ contentType: "text/event-stream", body });
   });
   await page.goto("/chat/S1");
   await expect(page.locator(".answer")).toHaveText("已保存增量");
   await expect(page.locator(".answer")).toHaveText("最终回答");
-  await expect.poll(() => cursors).toContain("S1:6");
-  expect(cursors[0]).toBe("S1:3");
+  await expect.poll(() => cursors.slice(0, 3)).toEqual(["S1:3", "S1:6", "S1:9"]);
+  await page.reload();
+  await expect(page.locator(".answer")).toHaveText("最终回答");
 });
 
 for (const width of [1280, 390]) {

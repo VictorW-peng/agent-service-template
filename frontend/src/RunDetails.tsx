@@ -1,5 +1,5 @@
-import type { ComponentType } from "react";
-import { drawerKeys, IconButton, narrow } from "./Navigation";
+import { useLayoutEffect, useRef, type ComponentType } from "react";
+import { drawerKeys, IconButton } from "./Navigation";
 import type { Run, Status, ToolCall } from "./run";
 
 export const statusLabels: Record<Status, string> = {
@@ -35,6 +35,14 @@ export function RunDetails({
   close: () => void;
   copy: (value: string) => void;
 }) {
+  const button = useRef<HTMLButtonElement>(null);
+  function overlay() {
+    const details = button.current?.closest("aside");
+    return !!details && getComputedStyle(details).position === "absolute";
+  }
+  useLayoutEffect(() => {
+    if (overlay()) button.current?.focus({ preventScroll: true });
+  }, []);
   const fields = [
     ["运行 ID", run.run_id],
     ["会话 ID", run.session_id],
@@ -44,10 +52,10 @@ export function RunDetails({
   ];
   if (run.retry_of_run_id) fields.push(["重试来源", run.retry_of_run_id]);
   return (
-    <aside className="details" aria-label="运行详情" onKeyDown={(e) => drawerKeys(e, close)}>
+    <aside className="details" aria-label="运行详情" onKeyDown={(e) => drawerKeys(e, close, overlay())}>
       <div className="section-head">
         <h2>运行详情</h2>
-        <IconButton autoFocus={narrow.matches} label="关闭详情" name="close" onClick={close} />
+        <IconButton ref={button} label="关闭详情" name="close" onClick={close} />
       </div>
       <dl>
         {fields.map(([label, value]) => (

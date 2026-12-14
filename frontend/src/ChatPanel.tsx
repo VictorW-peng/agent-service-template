@@ -1,0 +1,45 @@
+import { useEffect, useState } from "react";
+import { Conversation } from "./Conversation";
+import { request, type AppInfo } from "./run";
+import { useCopy } from "./useCopy";
+import { useSession } from "./useSession";
+
+type Selection = { key: string; sessionId?: string };
+
+export function useChatBinding({ key, sessionId }: Selection) {
+  const [sid, select] = useState(sessionId);
+  useEffect(() => select(sessionId), [key, sessionId]);
+  return { key, sid, select };
+}
+
+export type ChatBinding = ReturnType<typeof useChatBinding>;
+
+function unchanged() {}
+
+export function ChatPanel({ binding }: { binding: ChatBinding }) {
+  const [app, setApp] = useState<AppInfo>();
+  const [appError, setAppError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const { notice, copy } = useCopy();
+  const { session, error } = useSession(binding.sid, revision, unchanged);
+  useEffect(() => {
+    request<AppInfo>("app").then(setApp).catch((e) => setAppError(e.message));
+  }, []);
+  return (
+    <div className="chat-panel">
+      {appError && <p role="alert">{appError}</p>}
+      <Conversation
+        key={JSON.stringify([binding.key, binding.sid])}
+        app={app}
+        sid={binding.sid}
+        session={session}
+        readError={error}
+        navigate={binding.select}
+        refresh={() => setRevision((n) => n + 1)}
+        changed={unchanged}
+        copy={copy}
+      />
+      {notice && <div role="status" className="notice">{notice}</div>}
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { request, type ChatOptions } from "../chat";
+import { ChatPanel, useChatBinding, request, type ChatOptions } from "../chat";
 import "./equipment.css";
 
 export const chatOptions = { home: "/chat" } satisfies ChatOptions;
@@ -7,15 +7,21 @@ export const chatOptions = { home: "/chat" } satisfies ChatOptions;
 type Device = { workshop_id: string; device_id: string; name: string; temperature: number };
 
 function DevicePage({ device }: { device: Device }) {
+  const binding = useChatBinding({ key: JSON.stringify([device.workshop_id, device.device_id]) });
   return (
-    <section>
-      <h1>设备 {device.device_id} · {device.name}</h1>
-      <div className="reading">
-        <p>主轴温度 · 模拟数据</p>
-        <strong>{device.temperature} °C</strong>
-        <p>告警上限 80 °C</p>
+    <div className="device-layout">
+      <section>
+        <h1>设备 {device.device_id} · {device.name}</h1>
+        <div className="reading">
+          <p>主轴温度 · 模拟数据</p>
+          <strong>{device.temperature} °C</strong>
+          <p>告警上限 80 °C</p>
+        </div>
+      </section>
+      <div className="device-chat">
+        <ChatPanel binding={binding} />
       </div>
-    </section>
+    </div>
   );
 }
 

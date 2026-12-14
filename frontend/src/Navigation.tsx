@@ -3,8 +3,8 @@ import { type AppInfo, type SessionSummary } from "./run";
 
 export const narrow = matchMedia("(max-width: 760px)");
 
-export function drawerKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
-  if (!narrow.matches) return;
+export function drawerKeys(event: KeyboardEvent<HTMLElement>, close: () => void, overlay = narrow.matches) {
+  if (!overlay) return;
   if (event.key === "Escape") {
     event.preventDefault();
     close();
@@ -97,7 +97,7 @@ export function Sidebar({ app, sessions, selected, open, close, navigate, search
   if (!open) return null;
   return (
     <>
-      <button className="shade" aria-label="关闭会话栏" onClick={close} />
+      <button className="shade sidebar-shade" aria-label="关闭会话栏" onClick={close} />
       <aside className="sidebar" aria-label="共享会话" onKeyDown={(e) => drawerKeys(e, close)}>
         <div className="brand">
           <span className="mark">

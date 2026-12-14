@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Run } from "./run";
 
 export function Outline({
@@ -11,6 +11,7 @@ export function Outline({
   jump: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const cardId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -40,7 +41,7 @@ export function Outline({
         if (e.key === "Escape") {
           e.preventDefault();
           setOpen(false);
-          toggle.current?.focus();
+          toggle.current?.focus({ preventScroll: true });
         }
       }}
     >
@@ -48,7 +49,7 @@ export function Outline({
         ref={toggle}
         aria-label="打开提问目录"
         aria-expanded={open}
-        aria-controls="outline-card"
+        aria-controls={cardId}
         onClick={() => setOpen(true)}
       >
         {runs.map((r) => (
@@ -56,7 +57,7 @@ export function Outline({
         ))}
       </button>
       {open && (
-        <div className="outline-card" id="outline-card">
+        <div className="outline-card" id={cardId}>
           {runs.map((r, i) => (
             <button
               key={r.run_id}
@@ -65,7 +66,7 @@ export function Outline({
               onClick={() => {
                 jump(r.run_id);
                 setOpen(false);
-                toggle.current?.focus();
+                toggle.current?.focus({ preventScroll: true });
               }}
             >
               <span>{r.input}</span>

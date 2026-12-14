@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Input } from "antd";
 import Markdown from "react-markdown";
-import { Icon, narrow } from "./Navigation";
+import { Icon } from "./Navigation";
 import { Outline } from "./Outline";
 import { RunDetails, statusLabels } from "./RunDetails";
 import { request, runUrl, startRun, type AppInfo, type Session } from "./run";
@@ -25,7 +25,7 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
   const detailButton = useRef<HTMLButtonElement>(null);
   function closeDetail() {
     setDetail(undefined);
-    if (narrow.matches) detailButton.current?.focus();
+    detailButton.current?.focus({ preventScroll: true });
   }
   const [reading, setReading] = useState<string>();
   const [atEnd, setAtEnd] = useState(true);
@@ -235,7 +235,11 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
             current={reading}
             jump={(id) => {
               sticky.current = false;
-              document.getElementById(id)?.scrollIntoView({ block: "start" });
+              const area = scroll.current;
+              const target = area?.querySelector("#" + CSS.escape(id));
+              if (area && target) {
+                area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top;
+              }
               setReading(id);
             }}
           />
