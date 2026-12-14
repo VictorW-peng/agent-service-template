@@ -203,36 +203,46 @@ class RunTools:
         self.toolkit = RunToolkit(local, remote, self)
 
     def audit_denied_model_call(self, name):
-        candidates = self.origins.get(name)
-        if candidates:
-            for binding in candidates:
-                self.audit(binding.name, binding.version, name, "model", "denied")
+        candidates = self.origins.get(name, ())
+        model_tool = self.toolkit.remote.get(name)
+        if model_tool:
+            binding = self.targets[model_tool.mcp_name, name].binding
         else:
-            self.audit("-", "-", name, "model", "denied")
+            binding = candidates[0] if len(candidates) == 1 else None
+        self.audit(binding.name if binding else "-", binding.version if binding else "-",
+                   name, "model", "denied", source="mcp" if candidates else "unknown")
 
-    def audit(self, service, version, name, source, status):
-        audit_logger.info("MCP call run=%s source=%s service=%s version=%s tool=%s status=%s",
-                    self.run_id, source, service, version, name, status)
+    def audit(self, service, version, name, initiator, status, *, source="mcp"):
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name):
+            name = "-"
+        audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s",
+                          self.run_id, initiator, source, service, version, name, status)
 
     async def call(self, service, name, arguments):
         return await self._call(service, name, arguments, "business")
 
-    async def _call(self, service, name, arguments, source):
+    async def _call(self, service, name, arguments, initiator):
         target = self.targets.get((service, name))
         state = self.catalog.services.get(service)
         binding = target.binding if target else self.catalog.binding_for(service)
         version = binding.version if binding else "-"
         status = "denied"
 
-        def before_send():
+        def check_access():
             nonlocal status
-            if (target is None or not self.catalog.authorized(target, source)
-                    or source == "model" and name not in self.remote_model_names):
+            if (target is None or not self.catalog.authorized(target, initiator)
+                    or initiator == "model" and name not in self.remote_model_names):
                 status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。")
 
+        def before_send():
+            nonlocal status
+            check_access()
+            # No confirmed reply after dispatch means that the operation may have run.
+            status = "unknown"
+
         try:
-            before_send()
+            check_access()
             status = "invalid_arguments"
             try:
                 json.dumps(arguments, allow_nan=False)
@@ -243,10 +253,10 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
             await self.catalog.verify_policy()
-            before_send()
+            check_access()
             if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
                 logger.warning("MCP registration check timed out service=%s version=%s", service, version)
-            before_send()
+            check_access()
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
@@ -254,17 +264,20 @@ class RunTools:
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
                                                                before_send=before_send)
             except ToolCallError:
+                if status == "unknown":
+                    status = "failed"  # Explicit endpoint error.
                 raise
             except Exception as exc:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
             if result.is_error:
+                status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
             status = "success"
             return result
         finally:
-            self.audit(service, version, name, source, status)
+            self.audit(service, version, name, initiator, status)
 
 
 class Catalog:

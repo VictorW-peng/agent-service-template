@@ -224,6 +224,8 @@ class Attempt:
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 await emit("tool.output", {**payload, "output": event["delta"]})
             elif kind == "TOOL_RESULT_END":
+                if event["state"] == "denied" and payload["source"] == "mcp":
+                    self.tools.audit_denied_model_call(tool)
                 if "structured_content" in event["metadata"]:
                     payload["output"] = event["metadata"]["structured_content"]
                 await emit("tool.finished", {**payload, "status": event["state"]})
@@ -318,7 +320,8 @@ class AgentService:
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,
-                          context=context, _check_active=attempt.check_active, _engine=self.engine)
+                          context=context, _check_active=attempt.check_active, _engine=self.engine,
+                          _call_mcp=lambda service, name, args: attempt.tools.call(service, name, args))
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt

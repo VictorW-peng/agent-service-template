@@ -450,7 +450,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
                     call = ToolCallBlock(id="call", name=name, input=raw)
                     result = [item async for item in run.toolkit.call_tool(call, AgentState())][-1]
                     self.assertEqual(result.state, state)
-            self.assertTrue(any("source=model service=equipment version=1.2 tool=status status=denied" in line
+            self.assertTrue(any("initiator=model source=mcp service=equipment version=1.2 tool=status status=denied" in line
                                 for line in logs.output))
             self.assertNotIn("123", "\n".join(logs.output))
             self.transport.call.assert_awaited_once_with(self.endpoint, "alarms", {"id":123}, before_send=ANY)
@@ -492,10 +492,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
             from agentscope.exception import ToolNotFoundError
             with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs, self.assertRaises(ToolNotFoundError):
                 await run.toolkit.check_tool_available("status", [])
-            self.assertCountEqual(
-                [line.split("service=")[1] for line in logs.output],
-                ["equipment version=1.2 tool=status status=denied", "orders version=1.2 tool=status status=denied"],
-            )
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("initiator=model source=mcp service=- version=- tool=status status=denied", logs.output[0])
             self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["local_lookup"])
             for service in ["equipment", "orders"]:
                 self.assertEqual(await run.call(service, "local_lookup", {"id": 2}), RESULT)

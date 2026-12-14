@@ -5,3 +5,32 @@
 按根目录 README 启动应用。从 `/` 进入 `/equipment/A08`，页面从 `GET /api/business/devices` 读取模拟数据。导航中的完整对话指向 `/chat`，会话仍可通过 `/chat/{session_id}` 打开。
 
 在已安装依赖的 `frontend/` 运行 `npm run test:e2e -- tests/business` 验证设备入口。默认的 `tests/chat.spec.ts` 使用最小应用的聊天首页，在未覆盖的模板上运行。
+
+## 设备工具约定
+
+部署时将 `equipment` 绑定到登记的精确版本。业务预查和模型查告警分别使用以下范围。
+
+```json
+{
+  "equipment": {
+    "version": "1.2",
+    "tools": ["status", "alarms"],
+    "modelTools": ["alarms"]
+  }
+}
+```
+
+两项工具都只接收 `workshop_id` 和 `device_id` 两个字符串。服务端须在读取时检查当前设备权限。告警工具返回的内容会交给模型并公开展示。
+
+状态工具需要在 MCP 的 `structuredContent` 中提供非空字符串 `status`。该字段和设备标识会交给模型。其他字段和文本块只供内部使用。若服务端把普通字典转成了文本，预查会失败。可以显式返回结构化结果。
+
+```python
+from mcp.types import CallToolResult
+
+
+def status(workshop_id: str, device_id: str) -> CallToolResult:
+    # 从已授权的设备读取状态后，仅在 status 中放入允许模型使用的内容。
+    return CallToolResult(content=[], structured_content={"status": "主轴过热"})
+```
+
+复制示例后，在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_precheck.py` 可离线验证预查、重试与告警权限。
