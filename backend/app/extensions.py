@@ -7,6 +7,7 @@ from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
 from agentscope.app.storage import AgentData
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .db.business import BusinessSchema, TableGrant
@@ -66,12 +67,21 @@ class RunHooks:
 
 
 @dataclass(frozen=True)
+class ContextPolicy[C: BaseModel]:
+    """Raise PermissionError to deny access. Other authorization failures return 503."""
+
+    schema: type[C]
+    authorize: Callable[[Request, C | None], Awaitable[None]]
+
+
+@dataclass(frozen=True)
 class BusinessApp[C]:
     agent: AgentData
     _: KW_ONLY
     branding: Branding
     local_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
+    context: ContextPolicy[C] | None = None
     bind: Callable[[Run[C]], RunHooks] | None = None
     router: APIRouter | None = None
     database: BusinessSchema | None = None

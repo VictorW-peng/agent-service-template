@@ -313,6 +313,8 @@ class AgentService:
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
                       *, retry_of_run_id=None, original_run_id=None, context=None):
+        if context is not None:
+            context = self.business.context.schema.model_validate(context)
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,

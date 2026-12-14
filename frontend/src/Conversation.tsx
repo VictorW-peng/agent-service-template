@@ -9,6 +9,7 @@ import { request, runUrl, startRun, type AppInfo, type Session } from "./run";
 interface Props {
   app?: AppInfo;
   sid?: string;
+  context?: object;
   session?: Session;
   readError: string;
   navigate: (id?: string, replace?: boolean) => void;
@@ -17,7 +18,7 @@ interface Props {
   copy: (text: string) => void;
 }
 
-export function Conversation({ app, sid, session, readError, navigate, refresh, changed, copy }: Props) {
+export function Conversation({ app, sid, context, session, readError, navigate, refresh, changed, copy }: Props) {
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -92,7 +93,7 @@ export function Conversation({ app, sid, session, readError, navigate, refresh, 
     setPending(true);
     setError("");
     try {
-      const result = await startRun(input, sid);
+      const result = await startRun(input, sid, context);
       changed();
       if (!alive.current) return;
       setDraft("");

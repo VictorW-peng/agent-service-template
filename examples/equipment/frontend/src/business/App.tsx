@@ -8,7 +8,11 @@ type Device = { workshop_id: string; device_id: string; name: string; temperatur
 
 function DevicePage({ device }: { device: Device }) {
   const [mode, setMode] = useState<"panel" | "open" | "closed">("panel");
-  const binding = useChatBinding({ key: JSON.stringify([device.workshop_id, device.device_id]) });
+  const { workshop_id, device_id } = device;
+  const binding = useChatBinding({
+    key: JSON.stringify([workshop_id, device_id]),
+    context: { workshop_id, device_id },
+  });
   return (
     <div className="device-layout">
       <section>

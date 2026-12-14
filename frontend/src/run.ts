@@ -26,11 +26,11 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return result.status === 204 ? (undefined as T) : result.json();
 }
 
-export function startRun(input: string, session_id?: string) {
+export function startRun(input: string, session_id?: string, context?: object) {
   return request<{ session_id: string; run_id: string }>("runs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ input, session_id }),
+    body: JSON.stringify({ input, session_id, context }),
   });
 }
 

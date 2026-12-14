@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, ValidationError, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from .agent import open_agent_service
@@ -15,7 +15,7 @@ from .extensions import BusinessApp
 from .runs import Runs, public_run
 from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
-from .store import Busy, DatabaseUnavailable, Missing, Store
+from .store import Busy, ContextChanged, DatabaseUnavailable, Missing, Store
 from .tools.catalog import open_catalog
 
 
@@ -52,23 +52,57 @@ def require_model(request):
         raise HTTPException(503, "后端缺少模型配置：" + "、".join(missing))
 
 
-@api.post("/runs", status_code=202)
-async def create_run(request: Request, body: RunRequest):
-    require_model(request)
-    runs = request.app.state.runs
-    return await runs.admit(runs.store.accept(body.input, body.session_id))
+async def authorize(policy, request, context):
+    try:
+        await policy.authorize(request, context)
+    except PermissionError:
+        raise HTTPException(403, "无权访问该业务对象。") from None
+    except Exception:
+        raise HTTPException(503, "业务授权服务暂时不可用。") from None
+
+
+def register_runs(app, policy):
+    body_type = RunRequest
+    if policy:
+        class ContextRequest(RunRequest):
+            context: policy.schema = None
+
+        body_type = ContextRequest
+
+    @app.post("/api/runs", status_code=202)
+    async def create_run(request: Request, body: body_type):
+        require_model(request)
+        runs = request.app.state.runs
+        context = None
+        if policy:
+            await authorize(policy, request, body.context)
+            if body.context is not None:
+                context = body.context.model_dump(mode="json")
+        return await runs.admit(runs.store.accept(body.input, body.session_id, context))
+
+    @app.post("/api/runs/{rid}/retry", status_code=202)
+    async def retry_run(request: Request, rid: str):
+        if await request.body() or request.query_params:
+            raise HTTPException(422, "重试不接受替换参数。")
+        require_model(request)
+        runs = request.app.state.runs
+        saved = await runs.store.retry_context(rid)
+        context = None
+        if saved is not None:
+            if policy is None:
+                raise ContextChanged
+            try:
+                context = policy.schema.model_validate(saved)
+            except ValidationError:
+                raise ContextChanged from None
+        if policy:
+            await authorize(policy, request, context)
+        return await runs.admit(runs.store.retry(rid, saved))
 
 
 @api.get("/runs/{rid}")
 async def read_run(request: Request, rid: str):
     return public_run(await request.app.state.runs.store.run(rid))
-
-
-@api.post("/runs/{rid}/retry", status_code=202)
-async def retry_run(request: Request, rid: str):
-    require_model(request)
-    runs = request.app.state.runs
-    return await runs.admit(runs.store.retry(rid))
 
 
 @api.post("/runs/{rid}/stop")
@@ -165,6 +199,10 @@ def create_app(*, business: BusinessApp = default_business, database=None, catal
     async def not_found(request, error):
         return JSONResponse({"detail": "会话或运行不存在。"}, status_code=404)
 
+    @app.exception_handler(ContextChanged)
+    async def context_changed(request, error):
+        return JSONResponse({"detail": "原业务对象已变化或无法还原，请适配历史数据后重试。"}, status_code=409)
+
     @app.exception_handler(Busy)
     async def busy(request, error):
         return JSONResponse({"detail": "会话已有活动运行。", "active_run_id": error.active_run_id}, status_code=409)
@@ -174,6 +212,7 @@ def create_app(*, business: BusinessApp = default_business, database=None, catal
     async def unavailable(request, error):
         return JSONResponse({"detail": "数据库暂时不可用。"}, status_code=503)
 
+    register_runs(app, business.context)
     app.include_router(api)
     if business.router is not None:
         app.include_router(business.router, prefix="/api/business")

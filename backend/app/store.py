@@ -22,6 +22,10 @@ class Missing(LookupError):
     pass
 
 
+class ContextChanged(Exception):
+    pass
+
+
 class DatabaseUnavailable(Exception):
     pass
 
@@ -84,7 +88,7 @@ class Store:
             s.update().where(s.c.id == session["id"]).values(revision=seq, updated_at=sa.func.now())
         )
 
-    async def _create(self, conn, session, question, base_id, source=None):
+    async def _create(self, conn, session, question, base_id, source=None, context=None):
         current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
         if current:
             raise Busy(current)
@@ -97,6 +101,7 @@ class Store:
                 session_id=session["id"],
                 run_no=rid,
                 input=question,
+                business_context=context if context is not None else sa.null(),
                 input_msg_id=uuid4().hex,
                 reply_ids=[],
                 base_run_id=base_id,
@@ -109,27 +114,29 @@ class Store:
         await self._event(conn, session, row_id, "run.accepted", {"input": question})
         return {"session_id": session["session_no"], "run_id": rid}
 
-    async def _admit(self, *, question=None, sid=None, retry_of=None):
+    async def _admit(self, *, question=None, sid=None, retry_of=None, context=None):
         ids = None
         try:
             async with self.engine.begin() as conn:
                 if retry_of is not None:
                     session, row = await self._locked_run(conn, retry_of)
-                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row)
+                    if row["business_context"] != context:
+                        raise ContextChanged
+                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row, context)
                 else:
                     if sid is None:
                         sid = uuid4().hex
                         await conn.execute(s.insert().values(**self._audit, session_no=sid))
                     session = await self._session(conn, sid, lock=True)
-                    ids = await self._create(conn, session, question, session["context_head_run_id"])
+                    ids = await self._create(conn, session, question, session["context_head_run_id"], context=context)
             return ids
         except (OSError, PostgresError, sa.exc.SQLAlchemyError) as exc:
             if ids is not None:
                 raise AdmissionUnconfirmed(ids) from exc
             raise DatabaseUnavailable() from exc
 
-    async def accept(self, input, session_id=None):
-        return await self._admit(question=input, sid=session_id)
+    async def accept(self, input, session_id=None, context=None):
+        return await self._admit(question=input, sid=session_id, context=context)
 
     def _event_query(self, session, after=0):
         return (
@@ -270,8 +277,18 @@ class Store:
         )
         return session, row
 
-    async def retry(self, rid):
-        return await self._admit(retry_of=rid)
+    async def retry_context(self, rid):
+        async with self.engine.connect() as conn:
+            row = (await conn.execute(
+                sa.select(r.c.business_context).join_from(r, s, r.c.session_id == s.c.id)
+                .where(r.c.run_no == rid, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+            )).one_or_none()
+            if row is None:
+                raise Missing(rid)
+            return row.business_context
+
+    async def retry(self, rid, context=None):
+        return await self._admit(retry_of=rid, context=context)
 
     async def _references(self, conn, row):
         return dict((await conn.execute(
@@ -291,6 +308,7 @@ class Store:
                 session_id=session["session_no"],
                 input=row["input"],
                 input_msg_id=row["input_msg_id"],
+                context=row["business_context"],
                 base_state=state,
                 status=NAMES[row["status"]],
             )
