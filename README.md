@@ -123,13 +123,13 @@ docker compose build
 docker compose up -d --wait
 ```
 
-应用在启动时取得数据库迁移锁，依次升级 SDK 和模板的 Alembic 修订，使用运行账号校验后恢复会话。
+应用在启动时取得数据库迁移锁，依次升级 SDK、模板和已声明的业务域，提交后使用运行账号校验权限，再恢复会话。
 
 Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
 ## 定制与验证
 
-- 新增或修改业务表时，在 [SQLAlchemy 表定义](backend/app/db/schema.py) 更新运行时结构，同时在 [Alembic 修订目录](backend/app/db/alembic/versions/) 新增独立脚本，令 `down_revision` 指向当前 head。提交升级、回退及已有数据升级测试。已经部署的修订保留当时的表定义；SDK 表随锁定的 SDK 版本迁移。
+- 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/db/business.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
 - 模板和初始化后的项目都从 [业务定义](backend/app/business/__init__.py) 加载 `application`。在 `AgentData` 中修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在 `frontend/src/RunDetails.tsx` 的 `toolRenderers` 按工具名登记业务详情组件。
 - 默认模型工具集为空。把 [时钟工具示例](backend/examples/clock.py) 复制到 `backend/app/business/clock.py`，在业务定义中添加 `from .clock import get_current_time`，再向 `BusinessApp` 传入 `local_tools=(get_current_time,)` 即可显式启用。MCP 沿用上文的环境绑定。

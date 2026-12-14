@@ -30,7 +30,7 @@ python scripts/template.py upgrade v0.2.0
 
 单独采纳脚本时保留原基线。整版升级会列出排除的样板增删改，改名按删除和新增分别列出。保护范围包括 `backend/app/business/`（含迁移）、`frontend/src/business/`、`frontend/public/business/`、`backend/tests/business/` 和 `frontend/tests/business/`。检查升级报告所指的发布说明，逐版核对接口变化。共享依赖、锁文件、部署配置和 `examples/` 仍参与合并。
 
-旧项目缺少入口时，可用 `git show refs/template-tags/v0.2.0:backend/app/business/__init__.py` 查看目标样板，按需手动加入缺失文件。同样查看 `frontend/src/business/App.tsx`。将提示词和本地工具注册迁至后端 `application` 定义，将展示配置和路由迁至前端默认导出的 `App`。已部署的业务表先备份，在副本演练从旧修订迁入独立业务域，核对数据和权限，保留已发布修订。保持应用清单名、服务主体和 Agent 标识不变，验证历史链接、旧会话追问及业务功能后再运行 `finish`。
+旧项目缺少入口时，可用 `git show refs/template-tags/v0.2.0:backend/app/business/__init__.py` 查看目标样板，按需手动加入缺失文件。同样查看 `frontend/src/business/App.tsx`。将提示词和本地工具注册迁至后端 `application` 定义，将展示配置和路由迁至前端默认导出的 `App`。已有会话或业务表的项目按[存量应用升级](existing-app.md)演练私有修订衔接、数据迁移和故障恢复。保持应用清单名、服务主体和 Agent 标识不变，验证历史链接、旧会话追问及业务功能后再运行 `finish`。
 
 ## 发布应用
 
