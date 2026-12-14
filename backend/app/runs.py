@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from .agent import AgentStopped, IncompleteModelReply
 from .extensions import BusinessFailure
-from .run_content import tool_identity
+from .run_content import tool_identity, tool_key
 from .store import AdmissionUnconfirmed, Missing
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ def public_run(run):
               "original_run_id")
     result = {field: run[field] for field in fields}
     result["tools"] = [
-        {field: tool.get(field) for field in ("reply_id", "tool_call_id", "name", "source", "status", "output")}
+        {**tool_identity(tool), **{field: tool.get(field) for field in ("reply_id", "tool_call_id", "status", "output")}}
         for tool in run["tools"]
     ]
     return result
@@ -177,14 +177,14 @@ class Runs:
             starts = {}
             if seq:
                 for start in await self.store.tool_starts_at_cursor(sid, seq):
-                    starts[start.get("reply_id"), start["tool_call_id"]] = tool_identity(start)
+                    starts[tool_key(start)] = tool_identity(start)
             while True:
                 signal.clear()
                 rows = await self.store.events(sid, seq)
                 for row in rows:
                     seq = row["seq"]
                     if row["type"].startswith("tool."):
-                        key = (row.get("reply_id"), row["tool_call_id"])
+                        key = tool_key(row)
                         if row["type"] == "tool.started":
                             starts[key] = tool_identity(row)
                         else:

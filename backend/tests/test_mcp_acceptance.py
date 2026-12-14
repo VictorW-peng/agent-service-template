@@ -157,6 +157,28 @@ class AcceptanceTests(TestCase):
             finished = [e for e in replay(client, ids["session_id"]) if e["type"] == "tool.finished"]
             self.assertEqual(next(e for e in finished if e["name"] == "status")["output"], self.structured_result)
 
+    def test_unregistered_call_and_local_execution_have_distinct_audits(self):
+        def lookup(id: int) -> str:
+            """Find a local identifier."""
+            return str(id)
+
+        self.failed_calls.add("alarms")
+        with self.agent("general", local_tools=[lookup]) as client, self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+            self.requested_tools = ["lookup", "absent", "alarms"]
+            ids = client.post("/api/runs", json={"input": "inspect"}).json()
+            run = wait_run(client, ids["run_id"])
+            self.assertEqual(run["status"], "completed", run)
+            self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 7})])
+            expected = {"lookup": ("local", "success"), "absent": ("unknown", "denied"), "alarms": ("mcp", "failed")}
+            self.assertCountEqual([t["name"] for t in run["tools"]], expected)
+            for t in run["tools"]:
+                source, outcome = expected[t["name"]]
+                self.assertEqual(t["source"], source)
+                records = [line for line in logs.output if "invocation_id=" + t["invocation_id"] in line]
+                self.assertEqual(len(records), 2)
+                self.assertIn("status=" + outcome, records[1])
+                self.assertIn("initiator=model source=" + source, records[1])
+
     def test_version_switch_and_rollback_are_isolated_by_data_id(self):
         async def switch():
             other = Registry("limited", self.policies, self.endpoints)
@@ -255,7 +277,15 @@ class AcceptanceTests(TestCase):
             response = client.post("/api/runs", json={"input": "设备巡检"})
             self.assertEqual(response.status_code, 202, response.text)
             run_id = response.json()["run_id"]
-            self.assertEqual(wait_run(client, run_id)["status"], "completed")
+            run = wait_run(client, run_id)
+            self.assertEqual(run["status"], "completed")
+            self.assertEqual(len({t["invocation_id"] for t in run["tools"]}), 2)
+            for tool in run["tools"]:
+                self.assertEqual((tool["initiator"], tool["source"]), ("model", "mcp"))
+                records = [line for line in logs.output if "invocation_id=" + tool["invocation_id"] in line]
+                self.assertEqual(len(records), 2, records)
+                self.assertIn("phase=started", records[0])
+                self.assertIn("status=" + ("denied" if tool["name"] == "status" else "success"), records[1])
             client.portal.call(workflow, run_id)
             self.assertEqual(self.visible[-1], {"alarms"})
             self.assertCountEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),

@@ -15,7 +15,7 @@ from agentscope.app.storage import AsyncSQLAlchemyStorage
 
 from app.agent import AgentStopped, Attempt, IncompleteModelReply, open_agent_service
 from app.bootstrap import application
-from app.tools.catalog import open_catalog
+from app.tools.catalog import Invocation, open_catalog
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
@@ -230,7 +230,10 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
     async def test_sdk_results_keep_their_reply_tool_name_and_source(self):
         emit = AsyncMock()
         attempt = Attempt("run", "input", emit)
-        attempt.tools = SimpleNamespace(remote_model_names={"search"})
+        attempt.tools = SimpleNamespace(
+            remote_model_names={"search"}, model_calls={},
+            model_invocation=lambda name: Invocation("run", name, "model", "mcp" if name == "search" else "local"),
+        )
         events = [
             ("first", "TOOL_RESULT_START", {"tool_call_name": "lookup"}),
             ("second", "TOOL_RESULT_START", {"tool_call_name": "search"}),
@@ -241,6 +244,9 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         for entry, (reply, kind, fields) in enumerate(events):
             await attempt.event({"_entry_id": str(entry), "type": kind, "reply_id": reply,
                                  "tool_call_id": "call_1", **fields})
+        ids = [call.args[1]["invocation_id"] for call in emit.await_args_list]
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertEqual(ids[2:], [ids[0], ids[1], ids[0]])
         self.assertEqual(
             [(kind, data["reply_id"], data["tool_call_id"], data["name"], data["source"])
              for kind, data in (call.args for call in emit.await_args_list)],

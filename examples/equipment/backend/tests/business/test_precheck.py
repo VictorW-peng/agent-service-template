@@ -2,6 +2,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import replace
 from unittest import TestCase
+from unittest.mock import patch
 
 from mcp.types import CallToolResult, TextContent, Tool
 
@@ -54,6 +55,30 @@ class PrecheckTests(TestCase):
                 "function": {"name": "alarms", "arguments": json.dumps(self.arguments)}}
         return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
 
+    def test_summary_matches_history_and_reconnect(self):
+        with self.agent() as client, self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+            ids = client.post("/api/runs", json={"input": "inspect", "context": A}).json()
+            rid, sid = ids["run_id"], ids["session_id"]
+            run = wait_run(client, rid)
+            self.assertEqual(run["status"], "completed", run)
+            status, alarm = run["tools"]
+            self.assertEqual((status["initiator"], status["reply_id"], status["output"]),
+                             ("business", None, {"state": "allowed-fact"}))
+            self.assertEqual(alarm["initiator"], "model")
+            self.assertNotEqual(status["invocation_id"], alarm["invocation_id"])
+            self.assertIn("invocation_id=" + status["invocation_id"], str(logs.output))
+            events = replay(client, sid)
+            start = next(i for i, e in enumerate(events) if e["type"] == "tool.started")
+            self.assertEqual(events[start]["invocation_id"], status["invocation_id"])
+            rest = replay(client, sid, after=f"{sid}:{start+1}")
+            self.assertEqual(rest, events[start+1:])
+            self.assertEqual(rest[0]["type"], "tool.finished")
+            self.assertEqual({k: rest[0][k] for k in status}, status)
+            history = client.get(f"/api/sessions/{sid}").json()
+            self.assertEqual(history["runs"][0]["tools"], run["tools"])
+            self.assertNotIn("private-", str((self.requests, logs.output, run, events, history)))
+
+    @patch("app.business.precheck.public_status", None)
     def test_precheck_is_private_and_reused_only_within_one_run(self):
         with self.agent() as client:
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
@@ -65,6 +90,9 @@ class PrecheckTests(TestCase):
                 self.assertEqual([t["name"] for t in run["tools"]], ["alarms"])
                 events = replay(client, sid)
                 history = client.get(f"/api/sessions/{sid}").json()
+                self.assertEqual(history["cursor"], f"{sid}:{len(events)}")
+                self.assertEqual(replay(client, sid, after=f"{sid}:1"), events[1:])
+                self.assertEqual(history["runs"][0]["tools"], run["tools"])
                 self.assertEqual(len(self.requests), 2)
                 for body in self.requests:
                     self.assertIn("allowed-fact", str(body["messages"]))
@@ -76,6 +104,26 @@ class PrecheckTests(TestCase):
             retry = client.post(f"/api/runs/{rid}/retry").json()
             self.assertEqual(wait_run(client, retry["run_id"])["status"], "completed")
             self.assertEqual(self.calls, [("status", A), ("alarms", A)] * 2)
+
+    def test_invalid_summary_is_never_replaced_with_private_data(self):
+        def broken(result):
+            raise ValueError("private-message")
+
+        with self.agent() as client:
+            for summarize in (broken, lambda _: {}, lambda _: " ", lambda _: {"bad": object()},
+                              lambda _: {"bad": float("nan")}, lambda _: {"bad": "private-\x00"}):
+                with self.subTest(summarize=summarize), patch("app.business.precheck.public_status", summarize), \
+                        self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+                    ids = client.post("/api/runs", json={"input": "inspect", "context": A}).json()
+                    rid, sid = ids["run_id"], ids["session_id"]
+                    run = wait_run(client, rid)
+                    self.assertEqual(run["status"], "completed", run)
+                    self.assertEqual([t["name"] for t in run["tools"]], ["alarms"])
+                    self.assertIn("summary omitted", str(logs.output))
+                    events = replay(client, sid)
+                    history = client.get(f"/api/sessions/{sid}").json()
+                    self.assertEqual(history["cursor"], f"{sid}:{len(events)}")
+                    self.assertNotIn("private-", str((self.requests, logs.output, run, events, history)))
 
     def test_model_cannot_switch_device_or_call_alarms_without_context(self):
         self.arguments = {**A, "device_id": "B09"}

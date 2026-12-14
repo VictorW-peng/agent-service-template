@@ -452,7 +452,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
                     self.assertEqual(result.state, state)
             self.assertTrue(any("initiator=model source=mcp service=equipment version=1.2 tool=status status=denied" in line
                                 for line in logs.output))
-            self.assertNotIn("123", "\n".join(logs.output))
+            for line in logs.output:
+                self.assertNotIn("123", line.split(" invocation_id=")[0])
             self.transport.call.assert_awaited_once_with(self.endpoint, "alarms", {"id":123}, before_send=ANY)
             self.assertTrue(any("run-99" in line and "model" in line and "alarms" in line
                                 and "success" in line for line in logs.output))

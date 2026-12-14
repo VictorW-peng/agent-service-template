@@ -14,6 +14,17 @@ class MissingStatus(BusinessFailure):
     public_message = "无法核实设备状态。"
 
 
+def allowed_status(result):
+    status = (result.structured_content or {}).get("status")
+    if not isinstance(status, str) or not status.strip():
+        raise MissingStatus()
+    return status.strip()
+
+
+def public_status(result):
+    return {"state": allowed_status(result)}
+
+
 class DeviceStatus(MiddlewareBase):
     def __init__(self, run):
         self.run = run
@@ -22,11 +33,8 @@ class DeviceStatus(MiddlewareBase):
     async def on_reply(self, agent, input_kwargs, next_handler):
         if self.fact is None:
             ref = self.run.context.model_dump()
-            result = await self.run.call_mcp("equipment", "status", ref)
-            status = (result.structured_content or {}).get("status")
-            if not isinstance(status, str) or not status.strip():
-                raise MissingStatus()
-            self.fact = json.dumps({**ref, "status": status.strip()}, ensure_ascii=False)
+            result = await self.run.call_mcp("equipment", "status", ref, summarize=public_status)
+            self.fact = json.dumps({**ref, "status": allowed_status(result)}, ensure_ascii=False)
         async with aclosing(next_handler(**input_kwargs)) as stream:
             async for event in stream:
                 yield event

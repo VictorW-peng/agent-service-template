@@ -163,7 +163,6 @@ class Attempt:
         self.reply_ids = []
         self.seen = set()
         self.clients = []
-        self.tool_names = {}
         self.text_indices = {}
         self.tools = None
         self.failure = None
@@ -212,20 +211,25 @@ class Attempt:
         elif kind == "TEXT_BLOCK_DELTA":
             await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
                                              "text": event["delta"]})
-        elif kind.startswith("TOOL_RESULT_"):
+        elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
-            if kind == "TOOL_RESULT_START":
-                self.tool_names[reply, call] = event["tool_call_name"]
-            tool = self.tool_names[reply, call]
-            payload.update(tool_call_id=call, name=tool,
-                           source="mcp" if tool in getattr(self.tools, "remote_model_names", ()) else "local")
+            invocation = self.tools.model_calls.get((reply, call))
+            if invocation is None:
+                invocation = self.tools.model_invocation(event["tool_call_name"])
+                self.tools.model_calls[reply, call] = invocation
+                invocation.audit()
+            payload.update(tool_call_id=call, name=invocation.name, initiator="model",
+                           source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 await emit("tool.output", {**payload, "output": event["delta"]})
             elif kind == "TOOL_RESULT_END":
-                if event["state"] == "denied" and payload["source"] == "mcp":
-                    self.tools.audit_denied_model_call(tool)
+                if invocation.source != "local" and invocation.name not in self.tools.remote_model_names:
+                    invocation.audit("denied")
+                else:
+                    invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
+                                     .get(event["state"], "unknown"))
                 if "structured_content" in event["metadata"]:
                     payload["output"] = event["metadata"]["structured_content"]
                 await emit("tool.finished", {**payload, "status": event["state"]})
@@ -321,7 +325,8 @@ class AgentService:
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,
                           context=context, _check_active=attempt.check_active, _engine=self.engine,
-                          _call_mcp=lambda service, name, args: attempt.tools.call(service, name, args))
+                          _call_mcp=lambda service, name, args, summary: attempt.tools.call(
+                              service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt

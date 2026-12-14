@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-
+from uuid import uuid4
 
 from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
@@ -99,6 +99,28 @@ class Service:
     skip_retries: int = 0
 
 
+@dataclass
+class Invocation:
+    run_id: str
+    name: str
+    initiator: str
+    source: str
+    service: str = "-"
+    version: str = "-"
+    invocation_id: str = field(default_factory=lambda: uuid4().hex)
+    status: str | None = None
+
+    def audit(self, status=None):
+        if self.status is not None:
+            return
+        self.status = status
+        name = self.name if re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
+        audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s "
+                          "invocation_id=%s phase=%s",
+                          self.run_id, self.initiator, self.source, self.service, self.version, name,
+                          status or "unknown", self.invocation_id, "finished" if status else "started")
+
+
 class ModelTool(ToolBase):
     is_concurrency_safe = False
     is_read_only = False
@@ -118,9 +140,9 @@ class ModelTool(ToolBase):
     async def call(self, **kwargs):
         return await self.invoke(kwargs)
 
-    async def invoke(self, arguments):
+    async def invoke(self, arguments, invocation=None):
         try:
-            result = await self.run._call(self.mcp_name, self.name, arguments, "model")
+            result = await self.run._call(self.mcp_name, self.name, arguments, "model", invocation)
         except ToolCallError as exc:
             return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
         blocks = [TextBlock(text=item.text if item.type == "text" else item.model_dump_json(by_alias=True))
@@ -145,14 +167,16 @@ class RunToolkit(Toolkit):
             return await super().check_tool_available(tool_name, activated_groups)
         except ToolNotFoundError:
             # AgentScope rejects unknown model names before it enters call_tool.
-            self.run.audit_denied_model_call(tool_name)
+            if not any(i.name == tool_name for i in self.run.model_calls.values()):
+                self.run.model_invocation(tool_name).audit("denied")
             raise
 
     async def call_tool(self, tool_call, state):
         tool = self.remote.get(tool_call.name)
+        invocation = self.run.model_calls.get((state.reply_id, tool_call.id))
         if tool is None:
-            if tool_call.name not in self.local_names:
-                self.run.audit_denied_model_call(tool_call.name)
+            if tool_call.name not in self.local_names and invocation is None:
+                self.run.model_invocation(tool_call.name).audit("denied")
             async for item in super().call_tool(tool_call, state):
                 yield item
             return
@@ -160,7 +184,7 @@ class RunToolkit(Toolkit):
             arguments = json.loads(tool_call.input)
         except ValueError:
             arguments = None
-        chunk = await tool.invoke(arguments)
+        chunk = await tool.invoke(arguments, invocation)
         yield chunk
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
@@ -169,6 +193,7 @@ class RunTools:
     def __init__(self, catalog, run_id):
         self.catalog = catalog
         self.run_id = run_id
+        self.model_calls = {}
         self.targets = {}
         self.unavailable = list(catalog.unavailable())
         self.origins = defaultdict(list)
@@ -202,30 +227,54 @@ class RunTools:
         self.remote_model_names = frozenset(tool.name for tool in remote)
         self.toolkit = RunToolkit(local, remote, self)
 
-    def audit_denied_model_call(self, name):
+    def model_invocation(self, name):
+        if name in self.toolkit.local_names:
+            return Invocation(self.run_id, name, "model", "local")
         candidates = self.origins.get(name, ())
         model_tool = self.toolkit.remote.get(name)
         if model_tool:
             binding = self.targets[model_tool.mcp_name, name].binding
         else:
             binding = candidates[0] if len(candidates) == 1 else None
-        self.audit(binding.name if binding else "-", binding.version if binding else "-",
-                   name, "model", "denied", source="mcp" if candidates else "unknown")
+        return Invocation(self.run_id, name, "model", "mcp" if candidates else "unknown",
+                          binding.name if binding else "-", binding.version if binding else "-")
 
-    def audit(self, service, version, name, initiator, status, *, source="mcp"):
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name):
-            name = "-"
-        audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s",
-                          self.run_id, initiator, source, service, version, name, status)
+    async def call(self, service, name, arguments, *, summarize=None, emit=None):
+        target = self.targets.get((service, name))
+        binding = target.binding if target else self.catalog.binding_for(service)
+        invocation = Invocation(self.run_id, name, "business", "mcp", service, binding.version if binding else "-")
+        invocation.audit()
+        result = await self._call(service, name, arguments, "business", invocation)
+        if summarize is None:
+            audit_logger.debug("Tool summary disabled run=%s invocation_id=%s", self.run_id, invocation.invocation_id)
+            return result
+        try:
+            output = summarize(result)
+            if not ((isinstance(output, str) and output.strip()) or (isinstance(output, dict) and output)):
+                raise ValueError
+            # Freeze the public copy before yielding control to the event sink.
+            encoded = json.dumps(output, allow_nan=False, ensure_ascii=False)
+            if re.search(r"(?<!\\)(?:\\\\)*\\u0000", encoded):  # PostgreSQL JSONB rejects U+0000.
+                raise ValueError
+            output = json.loads(encoded.encode())
+        except Exception:
+            audit_logger.warning("Tool summary omitted run=%s invocation_id=%s", self.run_id, invocation.invocation_id)
+            return result
+        payload = dict(invocation_id=invocation.invocation_id, tool_call_id=uuid4().hex, name=name,
+                       reply_id=None, initiator="business", source="mcp")
+        await emit("tool.started", {**payload, "_entry_id": invocation.invocation_id + "/tool.started"})
+        await emit("tool.finished", {**payload, "_entry_id": invocation.invocation_id + "/tool.finished",
+                                     "status": "success", "output": output})
+        return result
 
-    async def call(self, service, name, arguments):
-        return await self._call(service, name, arguments, "business")
-
-    async def _call(self, service, name, arguments, initiator):
+    async def _call(self, service, name, arguments, initiator, invocation=None):
         target = self.targets.get((service, name))
         state = self.catalog.services.get(service)
         binding = target.binding if target else self.catalog.binding_for(service)
         version = binding.version if binding else "-"
+        if invocation is None:
+            invocation = Invocation(self.run_id, name, initiator, "mcp", service, version)
+            invocation.audit()
         status = "denied"
 
         def check_access():
@@ -277,7 +326,7 @@ class RunTools:
             status = "success"
             return result
         finally:
-            self.audit(service, version, name, initiator, status)
+            invocation.audit(status)
 
 
 class Catalog:
