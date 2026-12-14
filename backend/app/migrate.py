@@ -10,7 +10,8 @@ from .db.startup import postgres_database
 
 async def main():
     load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-    async with postgres_database():
+    from .business import application
+    async with postgres_database(application.database):
         pass
 
 

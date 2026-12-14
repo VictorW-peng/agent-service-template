@@ -132,7 +132,7 @@ async def events(request: Request, sid: str, after: str | None = None):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-def create_app(*, business: BusinessApp = default_business, database=postgres_database, catalog_factory=None):
+def create_app(*, business: BusinessApp = default_business, database=None, catalog_factory=None):
     validate_business(business)
 
     @asynccontextmanager
@@ -147,7 +147,8 @@ def create_app(*, business: BusinessApp = default_business, database=postgres_da
                             if suggestions is not None else branding.suggestions),
         }
         tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
-        async with database() as (engine, url), tools as catalog:
+        db = database() if database else postgres_database(business.database)
+        async with db as (engine, url), tools as catalog:
             app.state.catalog = catalog
             async with open_agent_service(engine, url, catalog, business) as service:
                 store = Store(engine, service.agent_id, read_replies=service.read_replies, title=service.title)

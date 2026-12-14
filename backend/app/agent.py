@@ -316,7 +316,7 @@ class AgentService:
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,
-                          context=context, _check_active=attempt.check_active)
+                          context=context, _check_active=attempt.check_active, _engine=self.engine)
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt

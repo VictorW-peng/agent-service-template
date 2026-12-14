@@ -5,13 +5,16 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 
+from .business import BusinessSchema
 from .connection import create_engine, database_target
 from .errors import DatabaseStartupError, database_stage
 from .migrations import upgrade, verify
 
 
 @asynccontextmanager
-async def postgres_database():
+async def postgres_database(business: BusinessSchema | None = None):
+    if business is not None and not isinstance(business, BusinessSchema):
+        raise ValueError("app.business.application.database must be BusinessSchema")
     with database_stage("runtime URL configuration"):
         url = os.environ["POSTGRESQL_DATABASE_URL"]
         runtime = create_engine(url)
@@ -29,13 +32,13 @@ async def postgres_database():
                     async with runtime.connect() as conn:
                         runtime_role = await conn.scalar(text("SELECT current_user"))
             with database_stage("migration"):
-                await upgrade(migration, runtime_role=runtime_role)
+                await upgrade(migration, runtime_role=runtime_role, business=business)
         finally:
             if migration is not runtime:
                 with database_stage("migration engine disposal"):
                     await migration.dispose()
         with database_stage("runtime verification"):
-            await verify(runtime)
+            await verify(runtime, business)
         yield runtime, url
     finally:
         with database_stage("runtime engine disposal"):

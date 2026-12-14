@@ -6,7 +6,7 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 
 from .business import application
-from .extensions import Branding, BusinessApp
+from .extensions import Branding, BusinessApp, BusinessSchema
 
 
 def validate_business(business: BusinessApp) -> None:
@@ -39,3 +39,5 @@ def validate_business(business: BusinessApp) -> None:
             raise ValueError("app.business.application.bind must accept a run") from exc
     if business.router is not None and not isinstance(business.router, APIRouter):
         raise ValueError("app.business.application.router must be an APIRouter")
+    if business.database is not None and not isinstance(business.database, BusinessSchema):
+        raise ValueError("app.business.application.database must be BusinessSchema")

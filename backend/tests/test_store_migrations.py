@@ -26,6 +26,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         conn.dialect = postgresql.dialect()
         conn.scalars.return_value = MagicMock()
         conn.scalars.return_value.all.return_value = []
+        conn.scalar.return_value = None  # No new application sequences.
         existing = set(MANAGED_GRANTS) - {"agentscope.agents", "agentscope.credentials"}
         await apply_runtime_grants(conn, "runner", existing)
         self.assertEqual([call.args[0] for call in conn.exec_driver_sql.await_args_list], [

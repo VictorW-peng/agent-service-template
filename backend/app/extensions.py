@@ -1,11 +1,15 @@
 """Public declarations for the business application."""
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
 from agentscope.app.storage import AgentData
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from .db.business import BusinessSchema, TableGrant
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -24,6 +28,20 @@ class Run[C]:
     original_run_id: str
     context: C | None
     _check_active: Callable[[], None] = field(repr=False, compare=False)
+    _engine: AsyncEngine = field(repr=False, compare=False)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AsyncConnection]:
+        self._check_active()
+        async with self._engine.begin() as conn:
+            self._check_active()
+            yield conn
+
+
+@asynccontextmanager
+async def business_transaction(request: Request) -> AsyncIterator[AsyncConnection]:
+    async with request.app.state.runs.store.engine.begin() as conn:
+        yield conn
 
 
 def run_for(agent: Agent) -> Run:
@@ -48,3 +66,4 @@ class BusinessApp[C]:
     agent_cls: type[Agent] = Agent
     bind: Callable[[Run[C]], RunHooks] | None = None
     router: APIRouter | None = None
+    database: BusinessSchema | None = None
