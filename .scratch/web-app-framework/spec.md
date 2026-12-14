@@ -1,12 +1,12 @@
 # Agent 服务模板第一阶段：Web 对话与 Agent Service
 
-Status: ready-for-agent
+Status: done
 
 2026-12-11 已确认[前后端设计](design.md)。页面和 API 共用当前 Agent 的会话，只提交本轮输入和可选会话 ID。首期单进程部署，支持删除已结束的共享会话。实现与离线、浏览器和真实模型验收记录见下文。PostgreSQL 联调使用已获准的非 TLS 测试连接。
 
 ## Problem Statement
 
-模板目前支持网页和 HTTP API 提问，但追问依赖调用方回传历史。浏览器刷新或切换入口后，调用方无法凭会话 ID 找回上下文并继续提问。派生项目要使用自己的工具，还需要改动通用提示词、后端装配和欢迎页中对示例工具的引用。
+本阶段实施前，模板已支持网页和 HTTP API 提问，追问依赖调用方回传历史。浏览器刷新或切换入口后，调用方无法凭会话 ID 找回上下文并继续提问。派生项目接入自己的工具时，还需要改动通用提示词、后端装配和欢迎页中对示例工具的引用。
 
 网页和 API 都可以独立发起并持续进行多轮对话，也可以随时换到另一个入口。用户从网页创建的会话，API 取得 `session_id` 后即可读取历史并追问。API 创建的会话出现在网页的共享会话列表中，用户打开后即可继续。两个入口看到相同的提问、回答和运行状态，后端为同一会话维护上下文。
 
@@ -114,7 +114,10 @@ Status: ready-for-agent
 - [x] 自动迁移、非 owner 身份与已有数据升级。此前 PG 实测使用 schema owner。详见工单 01、05。
 - [x] 重复调用 ID、慢列表、受理前建连失败和分批删除的复审回归。详见工单 01 至 04。
 - [x] 提交确认丢失、终态连接耗尽、无归属工具片段、最小权限和消息分批删除已复验，见[工单 06](issues/06-admission-review.md)。
-- [ ] 合入 main 后在合入版本复验并同步现行文档。当前仅在集成分支完成验收。
+- [x] **合入后复验与文档同步。** 2026-12-14，[功能 PR #5](https://github.com/VictorW-peng/agent-service-template/pull/5) 合入 `main` 的 `2a8cb58`。与复审版本 `dab8c0d` 逐文件比对无差异。已更新[网页对话](../../docs/current/web-chat.md)、[Agent 服务与运行](../../docs/current/agent-service.md)、部署说明与原型。
+  - `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，108 项通过，1 项 PostgreSQL 专用测试跳过。`uv run --locked python tests/check_restart.py` 的 4 个重启窗口全部通过。
+  - `frontend/` 运行 `npm run test:contract` 和 `npm run test:e2e`，均通过类型检查和生产构建，分别通过 13、7 项浏览器测试。本次复验使用本地测试库。真实 PostgreSQL、模型和 Compose 沿用[工单 05](issues/05-deployment.md)与[工单 06](issues/06-admission-review.md)的验收记录。
+  - Chromium 走查现行 HTML。桌面文件模式验证搜索、布局切换、悬浮目录、键盘定位、停止与重试、网页转模拟 API、模拟中断和共享删除。手机尺寸用本地 HTTP 预览验证直达与刷新、触屏目录、抽屉、链接复制、模拟 API 创建后网页续问，均通过。
 
 ## Out of Scope
 
@@ -122,6 +125,6 @@ Status: ready-for-agent
 
 ## Further Notes
 
-[初版页面原型](../../docs/prototype/web-app.html)保留作对照。评审稿位于本地研究分支 `codex/phase1-web-ui`。在该分支根目录运行 `python docs/prototype/preview.py`，打开控制台输出的地址即可体验 `/chat/{session_id}`。也可双击 `docs/prototype/web-app.html`，文件模式通过 `#/chat/{session_id}` 模拟直达。浏览器同一来源下的标签页共享模拟记录；正式服务从后端读取同一部署的会话。可切换对话分栏与单栏阅读，或用右侧短线展开提问目录并跳转到原文，“原型演示”可模拟 API 首问、续问及服务重启。真实持久化按本规格另行验收。
+[现行页面原型](../../docs/prototype/web-app.html)可以直接打开，文件模式通过 `#/chat/{session_id}` 模拟直达。在仓库根目录运行 `python docs/prototype/preview.py` 可体验 `/chat/{session_id}` 路径。浏览器同源标签页共享演示记录。「当前应用」中的「原型演示」可模拟 API 首问、续问和服务重启，详见[原型走查说明](../../docs/current/web-chat.md#走查原型)。正式服务从后端读取同一部署的会话。
 
 本规格接续[功能规划](../../docs/planned-features.md)和[首版对话规范](../agent-service-template-v1/spec.md)，沿用[项目术语](../../docs/GLOSSARY.md)、[MCP 版本绑定](../../docs/adr/0002-mcp-service-version-binding.md)与[Nacos SDK 订阅约定](../../docs/adr/0003-nacos-sdk-subscriptions.md)。上游行为以 [AgentScope 2.0.12 Agent Service](https://docs.agentscope.io/en/versions/2.0.12/deploy/agent-service) 为参考。
