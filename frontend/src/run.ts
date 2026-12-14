@@ -36,6 +36,8 @@ export function startRun(input: string, session_id?: string, context?: object) {
 
 export type Status = "accepted" | "running" | "stopping" | "completed" | "failed" | "stopped" | "interrupted";
 export interface ToolCall {
+  invocation_id?: string;
+  initiator?: "business" | "model";
   reply_id?: string | null;
   tool_call_id: string;
   name: string;
@@ -43,6 +45,10 @@ export interface ToolCall {
   status: string;
   output: unknown;
 }
+export function toolKey(tool: Partial<ToolCall>) {
+  return JSON.stringify(tool.invocation_id ? [tool.invocation_id] : [tool.reply_id, tool.tool_call_id]);
+}
+
 export interface Run {
   session_id: string;
   run_id: string;

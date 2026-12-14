@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, request, runUrl, sessionUrl, type Session, type Run, type ToolCall } from "./run";
+import { toolKey, ApiError, request, runUrl, sessionUrl, type Session, type Run, type ToolCall } from "./run";
 
 interface Change extends Partial<ToolCall> {
   session_id: string;
@@ -12,12 +12,13 @@ function applyChange(run: Run, type: string, change: Change): Run {
   if (type === "run.started") return { ...run, status: "running" };
   if (type === "run.stopping") return { ...run, status: "stopping" };
   if (!change.tool_call_id) return run;
-  const previous = run.tools.find((tool) =>
-    tool.tool_call_id === change.tool_call_id && (tool.reply_id ?? null) === (change.reply_id ?? null),
-  );
+  const key = toolKey(change);
+  const previous = run.tools.find((tool) => toolKey(tool) === key);
   const output = change.output ?? change.text;
   const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
+    invocation_id: change.invocation_id,
+    initiator: identity?.initiator ?? fallback?.initiator,
     reply_id: change.reply_id ?? previous?.reply_id,
     tool_call_id: change.tool_call_id,
     name: identity?.name || fallback?.name || "",

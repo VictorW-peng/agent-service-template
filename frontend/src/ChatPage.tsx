@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ToolRenderer } from "./RunDetails";
 import { useCopy } from "./useCopy";
 import { Conversation } from "./Conversation";
 import { IconButton, narrow, Modal, Sidebar, Search } from "./Navigation";
@@ -16,9 +17,9 @@ function sessionAtLocation() {
 }
 
 
-export type ChatOptions = { home: "/" | "/chat" };
+export type ChatOptions = { home: "/" | "/chat"; renderers?: readonly ToolRenderer[] };
 
-export function ChatPage({ home = "/" }: Partial<ChatOptions>) {
+export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
   const [app, setApp] = useState<AppInfo>();
   const [sid, setSid] = useState(sessionAtLocation);
   const [revision, setRevision] = useState(0);

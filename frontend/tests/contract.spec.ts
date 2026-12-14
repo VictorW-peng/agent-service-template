@@ -370,6 +370,8 @@ test("interleaved same-name calls keep separate outputs and failures on their or
 
 test("reused tool IDs retain both replies live, after reconnect and after refresh", async ({ page }) => {
   const initial = { tool_call_id: "call_1", reply_id: "A", name: "lookup", source: "local", status: "running", output: "a" };
+  const precheck = { ...initial, reply_id: null, invocation_id: "check", initiator: "business", source: "mcp", status: "success", output: { state: "idle" } };
+  const denied = { ...precheck, invocation_id: "blocked", initiator: "model", source: "unknown", status: "denied", output: "forbidden" };
   const first = { ...initial, status: "success", output: "ab" };
   const legacy = { ...initial, reply_id: null, name: "", source: "", status: "unknown", output: "c" };
   const second = { ...initial, reply_id: "B", name: "search", source: "mcp", status: "error", output: "b" };
@@ -384,7 +386,8 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await page.route("**/api/sessions/S1", async (r) => {
     const read = ++reads;
     if (read > 1) await ready;
-    const tools = read === 1 ? [initial] : [first, legacy, { ...second, output: read === 2 ? "b" : "saved" }];
+    const tools = read === 1 ? [initial, { ...precheck, status: "running", output: null }, denied]
+      : [first, precheck, denied, legacy, { ...second, output: read === 2 ? "b" : "saved" }];
     await r.fulfill({
       json: {
         ...snapshot,
@@ -405,9 +408,9 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
       body = frame(4, "tool.output", { reply_id: "A", output: "b" }) +
         frame(5, "tool.output", { output: "c" }) +
         frame(6, "tool.started", { reply_id: "B", name: "search", source: "mcp" }) +
-        frame(7, "tool.output", { reply_id: "B", output: "b" }) +
+        frame(7, "tool.finished", { invocation_id: "check", status: "success", output: { state: "idle" } }) +
         frame(8, "tool.finished", { reply_id: "A", name: "search", source: "mcp", status: "success" }) +
-        frame(9, "tool.finished", { reply_id: "B", status: "error" });
+        frame(9, "tool.finished", { reply_id: "B", status: "error", output: "b" });
     } else if (cursor === "S1:9") {
       body = frame(10, "tool.finished", { reply_id: "B", name: "lookup", source: "local", status: "error", output: "saved" });
     }
@@ -417,9 +420,16 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await page.getByRole("button", { name: "运行详情" }).click();
   const cards = page.locator(".details .tool");
   async function check(expected: string) {
-    await expect(cards).toHaveCount(3);
-    await expect(cards.nth(1).locator("pre")).toHaveText("c");
-    const a = cards.filter({ hasText: "lookup" });
+    await expect(cards).toHaveCount(5);
+    await expect(cards.nth(3).locator("pre")).toHaveText("c");
+    const check = cards.filter({ hasText: "业务预查" });
+    await expect(check).toContainText("call_1 · mcp");
+    await expect(check.locator("pre")).toContainText('"state": "idle"');
+    const blocked = cards.filter({ hasText: "调用被拒绝" });
+    await expect(blocked).toContainText("call_1 · unknown");
+    await expect(blocked).toContainText("模型");
+    await expect(blocked.locator("pre")).toHaveText("forbidden");
+    const a = cards.filter({ hasText: "local" });
     await expect(a).toContainText("call_1 · local");
     await expect(a).toContainText("成功");
     await expect(a.locator("pre")).toHaveText("ab");

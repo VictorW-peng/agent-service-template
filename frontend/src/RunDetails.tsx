@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, type ComponentType } from "react";
+import { Component, createContext, useContext, useLayoutEffect, useRef, type ReactElement } from "react";
 import { drawerKeys, IconButton } from "./Navigation";
-import type { Run, Status, ToolCall } from "./run";
+import { toolKey, type Run, type Status, type ToolCall } from "./run";
 
 const statusLabels: Record<Status, string> = {
   accepted: "已受理",
@@ -27,8 +27,34 @@ const toolLabels: Record<string, string> = {
   failed: "失败",
   unknown: "结果未知",
 };
-// Business templates can register a component for a tool name here.
-export const toolRenderers: Record<string, ComponentType<{ tool: ToolCall }>> = {};
+
+export type ToolRenderer = (result: Readonly<Pick<ToolCall, "initiator" | "source" | "name" | "status" | "output">>) => ReactElement | null;
+export const ToolRenderers = createContext<readonly ToolRenderer[]>([]);
+
+function DefaultOutput({ output }: { output: unknown }) {
+  return <pre>{typeof output === "string" ? output : JSON.stringify(output, null, 2)}</pre>;
+}
+
+function RenderOutput({ tool }: { tool: ToolCall }) {
+  const { initiator, source, name, status, output } = tool;
+  for (const render of useContext(ToolRenderers)) {
+    const view = render({ initiator, source, name, status, output: structuredClone(output) });
+    if (view != null) return view;
+  }
+  return <DefaultOutput output={output} />;
+}
+
+class ToolOutput extends Component<{ tool: ToolCall }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    const { tool } = this.props;
+    return this.state.failed ? <DefaultOutput output={tool.output} /> : <RenderOutput tool={tool} />;
+  }
+}
+
 export function RunDetails({
   run,
   head,
@@ -79,26 +105,18 @@ export function RunDetails({
       </dl>
       <h3>工具调用</h3>
       {!run.tools.length && <p>本轮没有工具调用</p>}
-      {run.tools.map((tool) => {
-        const Renderer = Object.hasOwn(toolRenderers, tool.name) ? toolRenderers[tool.name] : undefined;
-        return (
-          <section className="tool" key={JSON.stringify([run.run_id, tool.reply_id, tool.tool_call_id])}>
-            <strong>{tool.name || "未归属工具片段"}</strong> · {toolLabels[tool.status] ?? tool.status}
-            <p>
-              {tool.tool_call_id}{tool.source && " · " + tool.source}
-            </p>
-            {Renderer ? (
-              <Renderer tool={tool} />
-            ) : (
-              tool.output != null && (
-                <pre>
-                  {typeof tool.output === "string" ? tool.output : JSON.stringify(tool.output, null, 2)}
-                </pre>
-              )
-            )}
-          </section>
-        );
-      })}
+      {run.tools.map((tool) => (
+        <section className="tool" key={JSON.stringify([run.run_id, toolKey(tool)])}>
+          <strong>{tool.name || "未归属工具片段"}</strong> · {toolLabels[tool.status] ?? tool.status}
+          <p>
+            {tool.tool_call_id}{tool.source && " · " + tool.source}
+            {tool.initiator === "business" && " · 业务预查"}
+            {tool.initiator === "model" && " · 模型"}
+            {tool.invocation_id && " · " + tool.invocation_id}
+          </p>
+          {tool.output != null && <ToolOutput tool={tool} />}
+        </section>
+      ))}
       {run.error && <p role="alert">{run.error}</p>}
     </aside>
   );

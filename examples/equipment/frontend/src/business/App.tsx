@@ -1,8 +1,22 @@
 import { useEffect, useState } from "react";
-import { ChatDrawer, ChatPanel, useChatBinding, request, type ChatOptions } from "../chat";
+import { ChatDrawer, ChatPanel, useChatBinding, request, type ChatOptions, type ToolRenderer } from "../chat";
 import "./equipment.css";
 
-export const chatOptions = { home: "/chat" } satisfies ChatOptions;
+const alarmRenderer: ToolRenderer = ({ initiator, source, name, output }) => {
+  if (initiator !== "model" || source !== "mcp" || name !== "alarms") return null;
+  if (!output || typeof output !== "object") return null;
+  const { device_id, temperature, code, alarms } = output as Record<string, unknown>;
+  if (typeof device_id !== "string" || typeof temperature !== "number" || typeof code !== "string" ||
+      !Array.isArray(alarms) || !alarms.every((item) => typeof item === "string")) return null;
+  return (
+    <>
+      <b>{device_id} · {temperature} °C · {code}</b>
+      <ul>{alarms.map((item, i) => <li key={i}>{item}</li>)}</ul>
+    </>
+  );
+};
+
+export const chatOptions = { home: "/chat", renderers: [alarmRenderer] } satisfies ChatOptions;
 
 type Device = { workshop_id: string; device_id: string; name: string; temperature: number };
 
