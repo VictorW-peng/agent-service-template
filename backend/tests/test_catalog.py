@@ -3,7 +3,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, patch
 
 from mcp.types import CallToolResult, Tool
 
@@ -321,7 +321,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
 
         self.registry.watch_service.side_effect = slow_watch
         async with asyncio.timeout(0.5):
-            async with self.catalog(discovery_timeout=0.03) as catalog:
+            async with self.catalog(registry_timeout=0.03) as catalog:
                 release.set()
                 await cleanup.wait()
                 run = await catalog.for_run("local")
@@ -333,7 +333,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async def stalled():
             await asyncio.Event().wait()
 
-        async with self.catalog(discovery_timeout=0.05) as catalog:
+        async with self.catalog(registry_timeout=0.05) as catalog:
             run = await catalog.for_run("trusted")
             self.registry.read_bindings.side_effect = stalled
             async with asyncio.timeout(1):
@@ -347,7 +347,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async def stalled(binding):
             await asyncio.Event().wait()
 
-        async with self.catalog(discovery_timeout=0.05) as catalog:
+        async with self.catalog(registry_timeout=0.05) as catalog:
             run = await catalog.for_run("fallback")
             self.registry.resolve.side_effect = stalled
             self.assertEqual(await run.call("equipment", "status", {"id": 1}), RESULT)
@@ -567,3 +567,88 @@ class CatalogTests(IsolatedAsyncioTestCase):
             self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
                              ["local_lookup"])
             self.assertEqual(self.transport.list_tools.await_count, 1)
+
+    async def test_endpoint_has_its_own_budget_after_registration(self):
+        async def slow_list(endpoint):
+            await asyncio.sleep(0.07)
+            return self.transport.list_tools.return_value
+
+        self.transport.list_tools.side_effect = slow_list
+        with patch.dict("os.environ", NACOS_QUERY_TIMEOUT_SECONDS="0.04", MCP_DISCOVERY_TIMEOUT_SECONDS="0.4"):
+            async with self.catalog() as catalog:
+                self.assertEqual(catalog.registry_timeout, 0.04)
+                self.assertEqual(catalog.discovery_timeout, 0.4)
+                await self.wait_for(lambda: catalog.services["equipment"].endpoint is not None)
+                self.assertEqual((await catalog.for_run("slow")).remote_model_names, {"alarms"})
+
+    async def test_invalid_timeout_is_rejected_without_logging_input(self):
+        for invalid in ["0", "-1", "NaN", "inf", "private-value"]:
+            with patch.dict("os.environ", MCP_DISCOVERY_TIMEOUT_SECONDS=invalid):
+                with self.assertRaisesRegex(ValueError, "^MCP_DISCOVERY_TIMEOUT_SECONDS "):
+                    async with self.catalog():
+                        self.fail("invalid timeout accepted")
+
+    async def test_one_transient_refresh_failure_retains_only_verified_tools(self):
+        async with self.catalog() as catalog:
+            self.transport.list_tools.side_effect = TimeoutError("private-url")
+            with self.assertLogs("app.tools.catalog", "WARNING") as logs:
+                self.assertEqual((await catalog.for_run("once")).remote_model_names, {"alarms"})
+                self.assertFalse((await catalog.for_run("twice")).remote_model_names)
+                state = catalog.services["equipment"]
+                await catalog.refresh(state)
+            warnings = "\n".join(logs.output)
+            self.assertNotIn("private-url", warnings)
+            self.assertIn("stage=tools/list", warnings)
+            self.assertIn("elapsed_ms=", warnings)
+            self.assertEqual(warnings.count("MCP discovery failed"), 1)
+            self.transport.list_tools.side_effect = None
+            await catalog.refresh(state)
+            self.assertEqual((await catalog.for_run("recovered")).remote_model_names, {"alarms"})
+            self.transport.call.assert_not_awaited()
+
+    async def test_failed_refresh_retries_listing_and_honors_revocation(self):
+        async with self.catalog(recovery_interval=0.03) as catalog:
+            self.transport.list_tools.side_effect = ExceptionGroup("transport", [ConnectionResetError()])
+            run = await catalog.for_run("retained")
+            self.assertEqual(run.remote_model_names, {"alarms"})
+            self.transport.list_tools.side_effect = None
+            self.transport.list_tools.return_value = []
+            await self.wait_for(lambda: not catalog.services["equipment"].targets)
+            with self.assertRaises(ToolCallError):
+                await run.call("equipment", "alarms", {"id": 1})
+            self.transport.call.assert_not_awaited()
+
+    async def test_offline_retries_back_off_but_notifications_can_recover_immediately(self):
+        self.transport.list_tools.side_effect = TimeoutError()
+        async with self.catalog() as catalog:
+            state = catalog.services["equipment"]
+            for expected in (2, 2, 3, 3, 3, 3, 4):
+                catalog.recover_services()
+                await state.pending
+                self.assertEqual(self.transport.list_tools.await_count, expected)
+            self.transport.list_tools.side_effect = None
+            await self.registry.watch_service.await_args.args[1]()
+            await state.checking
+            await state.pending
+            self.assertIn("alarms", state.targets)
+            self.assertEqual(state.skip_retries, 0)
+            self.assertFalse(state.retry)
+            self.transport.call.assert_not_awaited()
+
+    async def test_temporary_timeout_cannot_restore_model_access_after_revocation(self):
+        async with self.catalog() as catalog:
+            self.transport.list_tools.side_effect = TimeoutError()
+            state = catalog.services["equipment"]
+            await self.publish({"equipment": replace(self.binding, model_tools=frozenset())})
+            await catalog.policy_task
+            await state.checking
+            await state.pending
+            self.assertIn("alarms", state.targets)
+            self.assertFalse(state.targets["alarms"].model_allowed)
+
+    async def test_explicit_denial_and_mixed_failures_clear_verified_endpoint_immediately(self):
+        for failure in [PermissionError(), ExceptionGroup("mixed", [TimeoutError(), ValueError()])]:
+            self.transport.list_tools.side_effect = None
+            async with self.catalog() as catalog:
+                self.transport.list_tools.side_effect = failure
+                self.assertFalse((await catalog.for_run("denied")).remote_model_names)

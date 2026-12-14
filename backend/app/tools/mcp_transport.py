@@ -1,11 +1,16 @@
 import json
-from contextlib import AsyncExitStack, asynccontextmanager
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+import httpx2
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 from mcp.client.sse import sse_client
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT, MCP_DEFAULT_SSE_READ_TIMEOUT
 
 
 def contract(schema):
@@ -39,28 +44,50 @@ def origin(url):
     return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
 
 
-@asynccontextmanager
-async def connect(endpoint):
-    expected = origin(endpoint.url)
+_timing = ContextVar("mcp_discovery_timing", default=None)
 
-    async def check_origin(request):
-        if origin(request.url) != expected:
-            raise ValueError("MCP origin changed")
 
-    def http_client(**kwargs):
-        client = create_mcp_http_client(**kwargs)
-        client.event_hooks["request"].append(check_origin)
-        return client
+class DiscoveryTiming:
+    """Only record fixed stage names and durations, never request or trace payloads."""
 
-    async with AsyncExitStack() as stack:
-        if endpoint.transport == "sse":
-            transport = sse_client(endpoint.url, headers=endpoint.headers, httpx_client_factory=http_client)
-        elif endpoint.transport == "streamable_http":
-            http = await stack.enter_async_context(http_client(headers=endpoint.headers))
-            transport = streamable_http_client(endpoint.url, http_client=http)
-        else:
-            raise ValueError("Unsupported MCP transport")
-        yield await stack.enter_async_context(Client(transport, mode="auto"))
+    def __init__(self, stage):
+        self.stage = self.resume = stage
+        self.start = self.since = time.monotonic()
+        self.durations = {}
+
+    def enter(self, stage):
+        now = time.monotonic()
+        self.durations[self.stage] = self.durations.get(self.stage, 0) + now - self.since
+        self.stage, self.since = stage, now
+
+    @contextmanager
+    def listing(self):
+        self.enter("tools/list")
+        token = _timing.set(self)
+        try:
+            yield
+        finally:
+            _timing.reset(token)
+
+    async def trace(self, event, _info):
+        if event.endswith(("connect_tcp.started", "start_tls.started")):
+            self.resume = self.stage
+            self.enter("tls" if "tls" in event else "tcp")
+        elif event.endswith(("connect_tcp.complete", "start_tls.complete")):
+            self.enter(self.resume)
+
+    def __str__(self):
+        now = time.monotonic()
+        durations = self.durations.copy()
+        durations[self.stage] = durations.get(self.stage, 0) + now - self.since
+        parts = " ".join(f"{key}_ms={value * 1000:.0f}" for key, value in durations.items())
+        return f"stage={self.stage} elapsed_ms={(now - self.start) * 1000:.0f} {parts}"
+
+
+def transient_transport_error(exc):
+    if isinstance(exc, ExceptionGroup):
+        return all(transient_transport_error(child) for child in exc.exceptions)
+    return isinstance(exc, (TimeoutError, ConnectionError, httpx2.TimeoutException, httpx2.NetworkError))
 
 
 async def list_all(client):
@@ -79,12 +106,75 @@ async def list_all(client):
 
 
 class MCPTransport:
+    def __init__(self):
+        self.idle = OrderedDict()
+        self.closed = False
+
+    async def aclose(self):
+        self.closed = True
+        while self.idle:
+            _, client = self.idle.popitem()
+            await client.aclose()
+
+    @asynccontextmanager
+    async def http_client(self, endpoint, *, timeout=None):
+        # Lease exclusively. MCP sessions, cookies and active calls never cross leases.
+        if self.closed:
+            raise RuntimeError("MCP transport closed")
+        key = (endpoint.url, endpoint.transport, tuple(sorted(endpoint.headers.items())))
+        client = self.idle.pop(key, None)
+        if client is None:
+            expected = origin(endpoint.url)
+
+            async def check_origin(request):
+                if origin(request.url) != expected:
+                    raise ValueError("MCP origin changed")
+                if timing := _timing.get():
+                    request.extensions["trace"] = timing.trace
+
+            client = httpx2.AsyncClient(
+                headers=endpoint.headers, event_hooks={"request": [check_origin]},
+                timeout=timeout or httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
+                limits=httpx2.Limits(max_keepalive_connections=2, keepalive_expiry=60),
+            )
+        try:
+            yield client
+        except BaseException:
+            await client.aclose()
+            raise
+        client.cookies.clear()
+        if self.closed or key in self.idle:
+            await client.aclose()
+        else:
+            self.idle[key] = client
+            if len(self.idle) > 8:
+                _, expired = self.idle.popitem(last=False)
+                await expired.aclose()
+
+    @asynccontextmanager
+    async def connect(self, endpoint):
+        if timing := _timing.get():
+            timing.enter("mcp_session")
+        if endpoint.transport == "sse":
+            transport = sse_client(endpoint.url, headers=endpoint.headers,
+                                   httpx_client_factory=lambda **args: self.http_client(endpoint, timeout=args["timeout"]))
+            async with Client(transport, mode="auto") as client:
+                yield client
+        elif endpoint.transport == "streamable_http":
+            async with self.http_client(endpoint) as http:
+                async with Client(streamable_http_client(endpoint.url, http_client=http), mode="auto") as client:
+                    yield client
+        else:
+            raise ValueError("Unsupported MCP transport")
+
     async def list_tools(self, endpoint):
-        async with connect(endpoint) as client:
+        async with self.connect(endpoint) as client:
+            if timing := _timing.get():
+                timing.enter("tools/list")
             return await list_all(client)
 
     async def call(self, endpoint, name, arguments, *, before_send):
-        async with connect(endpoint) as client:
+        async with self.connect(endpoint) as client:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
             if len(matches) != 1 or not contracts_match(endpoint.schemas[name], matches[0].input_schema):

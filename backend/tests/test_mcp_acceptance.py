@@ -123,7 +123,7 @@ class AcceptanceTests(TestCase):
 
         def catalog():
             return open_catalog(registry=nullcontext(self.registry), recovery_interval=recovery_interval, **timeouts)
-        with patch("app.tools.mcp_transport.connect", self.connect):
+        with patch("app.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog) as client:
                 yield client
 

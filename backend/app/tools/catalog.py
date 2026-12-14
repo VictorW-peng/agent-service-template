@@ -19,7 +19,8 @@ from jsonschema import SchemaError, validators
 from referencing import Registry
 from referencing.jsonschema import specification_with
 
-from .mcp_transport import MCPTransport, ToolCallError, contracts_match
+from ..settings import timeout_seconds
+from .mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError, contracts_match, transient_transport_error
 from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
 
 
@@ -92,6 +93,10 @@ class Service:
     dirty: bool = False
     notified: bool = False
     verified: bool = False
+    list_failed: bool = False
+    failure: tuple[str, str] | None = None
+    failures: int = 0
+    skip_retries: int = 0
 
 
 class ModelTool(ToolBase):
@@ -243,6 +248,7 @@ class RunTools:
                 logger.warning("MCP registration check timed out service=%s version=%s", service, version)
             before_send()
             epoch = state.epoch
+            timing = DiscoveryTiming("tool_call")
             try:
                 async with asyncio.timeout(self.catalog.call_timeout):
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
@@ -251,7 +257,7 @@ class RunTools:
                 raise
             except Exception as exc:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
-                    self.catalog.offline(state, exc)
+                    self.catalog.offline(state, exc, timing)
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
             if result.is_error:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
@@ -262,11 +268,12 @@ class RunTools:
 
 
 class Catalog:
-    def __init__(self, registry, transport, discovery_timeout, call_timeout):
+    def __init__(self, registry, transport, discovery_timeout, call_timeout, registry_timeout=5):
         self.registry = registry
         self.transport = transport
         self.services: dict[str, Service] = {}
         self.discovery_timeout = discovery_timeout
+        self.registry_timeout = registry_timeout
         self.call_timeout = call_timeout
         self.policy_failed = False
         self.resync = False
@@ -340,7 +347,7 @@ class Catalog:
 
     async def wait_for_check(self, check):
         # A caller timing out must not cancel a check shared with other callers.
-        _, pending = await asyncio.wait([check], timeout=self.discovery_timeout)
+        _, pending = await asyncio.wait([check], timeout=self.registry_timeout)
         if pending:
             return False
         check.result()
@@ -353,8 +360,9 @@ class Catalog:
             logger.warning("MCP policy check timed out, retaining verified bindings")
 
     async def read_policy(self):
+        timing = DiscoveryTiming("nacos_config")
         try:
-            async with asyncio.timeout(self.discovery_timeout):
+            async with asyncio.timeout(self.registry_timeout):
                 if self.policy_watch is None:
                     self.policy_watch = await self.registry.watch_bindings(self.policy_changed)
                 while True:
@@ -373,7 +381,7 @@ class Catalog:
             self.policy_failed = not self.services
             self.resync = True
             self.retry_policy = getattr(exc, "retryable", True)
-            logger.warning("MCP binding discovery failed reason=%s", _reason(exc))
+            logger.warning("MCP binding discovery failed reason=%s %s", _reason(exc), timing)
             return
         self.policy_failed = self.retry_policy = False
         if self.applied_revision == self.revision and not self.resync:
@@ -453,15 +461,25 @@ class Catalog:
             except Exception as exc:
                 logger.warning("MCP unsubscribe failed reason=%s", _reason(exc))
 
-    def offline(self, state, exc):
+    def offline(self, state, exc, timing):
         state.epoch += 1
         state.endpoint = None
         state.candidates = []
         state.targets.clear()
+        state.list_failed = False
         state.retry = getattr(exc, "retryable", True)
-        self.audit_service(state, "offline")
-        logger.warning("MCP discovery failed service=%s version=%s reason=%s",
-                       state.binding.name, state.binding.version, _reason(exc))
+        failure = (timing.stage, _reason(exc))
+        if state.failure != failure:
+            self.audit_service(state, "offline")
+            state.failure = failure
+            state.failures = 0
+        state.failures += 1
+        # One, two, then four recovery ticks. Registration notifications bypass the delay.
+        state.skip_retries = 2 ** min(state.failures - 1, 2) - 1
+        if state.failures == 1 or state.failures % 5 == 0:
+            logger.warning("MCP %s failed service=%s version=%s reason=%s attempts=%s %s",
+                           "call" if timing.stage == "tool_call" else "discovery",
+                           state.binding.name, state.binding.version, failure[1], state.failures, timing)
 
     def recheck(self, state, *, notified=False):
         if notified:
@@ -474,8 +492,9 @@ class Catalog:
     async def check_registration(self, state):
         while self.services.get(state.binding.name) is state:
             epoch = state.epoch
+            timing = DiscoveryTiming("nacos_resolve")
             try:
-                async with asyncio.timeout(self.discovery_timeout):
+                async with asyncio.timeout(self.registry_timeout):
                     candidates = await self.registry.resolve(state.binding)
             except Exception as exc:
                 if state.epoch != epoch:
@@ -484,14 +503,16 @@ class Catalog:
                 if _transient(exc) and state.endpoint is not None:
                     state.retry = True
                     state.verified = False
-                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s",
-                                   state.binding.name, state.binding.version, _reason(exc))
+                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s %s",
+                                   state.binding.name, state.binding.version, _reason(exc), timing)
                 else:
-                    self.offline(state, exc)
+                    self.offline(state, exc, timing)
                 return
             if state.epoch != epoch:
                 continue
-            state.retry = False
+            logger.debug("MCP registration verified service=%s version=%s %s",
+                         state.binding.name, state.binding.version, timing)
+            state.retry = state.list_failed
             state.verified = True
             changed = state.endpoint not in candidates
             if changed:
@@ -544,38 +565,53 @@ class Catalog:
     async def discover(self, state):
         binding = state.binding
         epoch = state.epoch
+        timing = DiscoveryTiming("nacos_subscribe")
         try:
-            async with asyncio.timeout(self.discovery_timeout) as budget:
+            async with asyncio.timeout(self.registry_timeout):
                 if state.watch is None:
                     await self.subscribe(state)
                 endpoint = state.endpoint
                 candidates = [endpoint] if endpoint is not None else state.candidates
                 if not candidates:
+                    timing.enter("nacos_resolve")
                     candidates = await self.registry.resolve(binding)
                     if epoch != state.epoch:
                         return
                     state.verified = True
                 if not candidates:
                     raise RegistryError("no active endpoint", retryable=True)
+            async with asyncio.timeout(self.discovery_timeout) as budget:
                 for index, candidate in enumerate(candidates):
                     remaining = budget.when() - asyncio.get_running_loop().time()
                     try:
                         async with asyncio.timeout(remaining / (len(candidates) - index)):
-                            listed = await self.transport.list_tools(candidate)
+                            with timing.listing():
+                                listed = await self.transport.list_tools(candidate)
                     except Exception:
                         if index + 1 == len(candidates):
                             raise
                         continue
                     endpoint = candidate
                     break
+                timing.enter("contract")
                 targets = self.match(state, endpoint, listed)
         except Exception as exc:
             if state.epoch == epoch:
-                self.offline(state, exc)
+                if (state.endpoint is not None and state.targets and not state.list_failed
+                        and transient_transport_error(exc)):
+                    state.list_failed = state.retry = True
+                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s %s",
+                                   binding.name, binding.version, _reason(exc), timing)
+                else:
+                    self.offline(state, exc, timing)
             return
         if state.epoch == epoch:
+            logger.debug("MCP discovery succeeded service=%s version=%s %s", binding.name, binding.version, timing)
             previous = state.targets
-            changed = state.endpoint != endpoint
+            changed = state.endpoint != endpoint or state.list_failed
+            state.list_failed = False
+            state.failure = None
+            state.failures = state.skip_retries = 0
             state.endpoint = endpoint
             state.candidates = []
             if state.verified and not self.resync:
@@ -617,12 +653,20 @@ class Catalog:
             await asyncio.sleep(interval)
             if self.retry_policy and self.policy_task.done():
                 await self.policy_changed("retry")
-            for state in self.services.values():
-                if state.retry or (state.endpoint is not None and getattr(state.watch, "out_of_sync", False)):
-                    if state.endpoint is None:
-                        self.refresh(state)
-                    else:
-                        self.recheck(state)
+            self.recover_services()
+
+    def recover_services(self):
+        for state in self.services.values():
+            if state.endpoint is not None:
+                if state.list_failed and state.pending is not None and not state.pending.done():
+                    continue
+                if state.retry or getattr(state.watch, "out_of_sync", False):
+                    self.recheck(state, notified=state.list_failed)
+            elif state.retry:
+                if state.skip_retries:
+                    state.skip_retries -= 1
+                else:
+                    self.refresh(state)
 
     async def public_tools(self):
         run = await self.for_run("app-info")
@@ -647,11 +691,16 @@ class Catalog:
 
 
 @asynccontextmanager
-async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30, discovery_timeout=5, call_timeout=20, local_tools=()):
+async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30,
+                       registry_timeout=None, discovery_timeout=None, call_timeout=20, local_tools=()):
+    if registry_timeout is None:
+        registry_timeout = timeout_seconds("NACOS_QUERY_TIMEOUT_SECONDS", 5)
+    if discovery_timeout is None:
+        discovery_timeout = timeout_seconds("MCP_DISCOVERY_TIMEOUT_SECONDS", 15)
     if registry is None:
         registry = NacosRegistry(settings)
     async with registry as client:
-        catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout)
+        catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout, registry_timeout)
         catalog.local_tools = {}
         for function in local_tools:
             tool = FunctionTool(function, permission=PermissionDecision(PermissionBehavior.ALLOW, "Registered local function"))
@@ -662,11 +711,16 @@ async def open_catalog(settings=None, *, registry=None, transport=None, recovery
         try:
             if client.configured:
                 await catalog.policy_changed("startup")
-                await asyncio.wait([catalog.policy_task], timeout=discovery_timeout)
+                await asyncio.wait([catalog.policy_task], timeout=registry_timeout)
                 initial = [state.pending for state in catalog.services.values()]
                 if initial:
-                    await asyncio.wait(initial, timeout=discovery_timeout)
+                    # A slow endpoint may finish in the background without delaying local tools.
+                    await asyncio.wait(initial, timeout=min(registry_timeout, discovery_timeout))
                 catalog.spawn(catalog.recover(recovery_interval))
             yield catalog
         finally:
-            await catalog.close()
+            try:
+                await catalog.close()
+            finally:
+                if transport is None:
+                    await catalog.transport.aclose()
