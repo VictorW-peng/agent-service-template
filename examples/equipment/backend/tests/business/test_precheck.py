@@ -146,7 +146,7 @@ class PrecheckTests(TestCase):
             self.assertEqual(self.requests, [])
 
     def test_equipment_report(self):
-        from business.test_orders import prepare, submit
+        from .test_orders import prepare, submit
 
         with with_model(self.model, business=replace(application, database=None),
                         catalog_factory=self.catalog) as client:
@@ -166,3 +166,15 @@ class PrecheckTests(TestCase):
             chat = submit(client, json={"input": "报修"})
             self.assertEqual(chat["status"], "completed")
             self.assertEqual(client.get(f"/api/business/reports/{chat['run_id']}").status_code, 404)
+
+            from app.business.devices import fleet
+            with patch.dict(fleet, clear=True):
+                self.assertEqual(client.get(f"/api/business/reports/{rid}").status_code, 403)
+
+    def test_equipment_report_storage_unavailable(self):
+        # SQLite fixture has no equipment tables until explicitly prepared.
+        with with_model(self.model, business=replace(application, database=None),
+                        catalog_factory=self.catalog) as client:
+            rid = client.post("/api/runs", json={"input": "分析", "context": A}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual((run["status"], run["error"]), ("failed", "报告归档未确认，请核对后重试"))
