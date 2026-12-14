@@ -129,6 +129,8 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 
 ## 定制与验证
 
+从[业务开发指南](docs/business-agent.md)选择接入方式。完整的[设备分析示例](examples/equipment/)需要手动选用。
+
 - 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/db/business.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
 - 模板和初始化后的项目都从 [业务定义](backend/app/business/__init__.py) 加载 `application`。在 `AgentData` 中修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在 `frontend/src/RunDetails.tsx` 的 `toolRenderers` 按工具名登记业务详情组件。
