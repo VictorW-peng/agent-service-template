@@ -50,3 +50,26 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.device-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.device-actions :is(button, select) {
+  font: inherit;
+  color: var(--green);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.device-actions button[aria-pressed="true"] {
+  background: var(--green);
+  color: white;
+}
+.device-actions select {
+  max-width: 220px;
+}
