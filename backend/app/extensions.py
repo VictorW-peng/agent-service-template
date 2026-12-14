@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass
 
 from agentscope.app.storage import AgentData
+from fastapi import APIRouter
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -18,3 +19,4 @@ class BusinessApp:
     _: KW_ONLY
     branding: Branding
     local_tools: tuple[Callable, ...] = ()
+    router: APIRouter | None = None

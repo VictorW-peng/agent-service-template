@@ -2,6 +2,7 @@
 from inspect import isfunction
 
 from agentscope.app.storage import AgentData
+from fastapi import APIRouter
 
 from .business import application
 from .extensions import Branding, BusinessApp
@@ -26,3 +27,5 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.local_tools must be a tuple of functions")
     if len({tool.__name__ for tool in tools}) != len(tools):
         raise ValueError("app.business.application.local_tools contains duplicate names")
+    if business.router is not None and not isinstance(business.router, APIRouter):
+        raise ValueError("app.business.application.router must be an APIRouter")

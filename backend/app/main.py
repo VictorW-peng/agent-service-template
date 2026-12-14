@@ -174,6 +174,8 @@ def create_app(*, business: BusinessApp = default_business, database=postgres_da
         return JSONResponse({"detail": "数据库暂时不可用。"}, status_code=503)
 
     app.include_router(api)
+    if business.router is not None:
+        app.include_router(business.router, prefix="/api/business")
     if site := os.getenv("AGENT_SITE"):
         app.mount("/", AgentSite(directory=site, html=True))
     return app
