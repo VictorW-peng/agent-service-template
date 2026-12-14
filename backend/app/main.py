@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from .agent import open_agent_service
@@ -73,12 +73,16 @@ def register_runs(app, policy):
     async def create_run(request: Request, body: body_type):
         require_model(request)
         runs = request.app.state.runs
-        context = None
+        context = body.context if policy else None
+        saved = None
         if policy:
-            await authorize(policy, request, body.context)
-            if body.context is not None:
-                context = body.context.model_dump(mode="json", by_alias=False, round_trip=True)
-        return await runs.admit(runs.store.accept(body.input, body.session_id, context))
+            if context is not None:
+                try:
+                    saved = policy.snapshot(context)
+                except Exception:
+                    raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
+            await authorize(policy, request, context)
+        return await runs.admit(runs.store.accept(body.input, body.session_id, saved), context)
 
     @app.post("/api/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
@@ -93,11 +97,11 @@ def register_runs(app, policy):
                 raise ContextChanged
             try:
                 context = policy.restore(saved)
-            except ValidationError:
+            except Exception:
                 raise ContextChanged from None
         if policy:
             await authorize(policy, request, context)
-        return await runs.admit(runs.store.retry(rid, saved))
+        return await runs.admit(runs.store.retry(rid, saved), context)
 
 
 @api.get("/runs/{rid}")

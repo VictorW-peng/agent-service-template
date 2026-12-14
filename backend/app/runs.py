@@ -7,8 +7,9 @@ from asyncpg import PostgresError
 from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
 from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
-from .agent import AgentStopped, IncompleteModelReply
-from .extensions import BusinessFailure
+from .agent import AcceptedRun, AgentStopped, IncompleteModelReply
+from .db.schema import runs as run_table
+from .extensions import BusinessFailure, ContextPolicy
 from .run_content import tool_identity, tool_key
 from .store import AdmissionUnconfirmed, Missing
 
@@ -27,9 +28,17 @@ def public_run(run):
     return result
 
 
+def valid_public_text(value):
+    return (isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+            and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
+
+
 def failure(error):
     if isinstance(error, BusinessFailure):
-        return type(error).code, type(error).public_message
+        code, message = type(error).code, type(error).public_message
+        if not valid_public_text(code) or len(code) > run_table.c.error_code.type.length:
+            code = BusinessFailure.code
+        return code, message if valid_public_text(message) else BusinessFailure.public_message
     if isinstance(error, (TimeoutError, APITimeoutError)):
         return "timeout", "本次请求超时。"
     if isinstance(error, (AuthenticationError, PermissionDeniedError)):
@@ -67,7 +76,7 @@ class Runs:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def admit(self, admission):
+    async def admit(self, admission, context=None):
         try:
             ids = await admission
         except AdmissionUnconfirmed as exc:
@@ -77,7 +86,7 @@ class Runs:
             # Bound the HTTP wait. Reconciliation continues through a database outage.
             await asyncio.wait({task}, timeout=1)
             raise
-        return self.dispatch(ids)
+        return self.dispatch(ids, context)
 
     async def interrupt_unconfirmed(self, ids):
         try:
@@ -90,10 +99,10 @@ class Runs:
         else:
             self.notify(ids["session_id"])
 
-    def dispatch(self, ids):
+    def dispatch(self, ids, context):
         sid, rid = ids["session_id"], ids["run_id"]
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping))
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context))
         self.active[rid] = (sid, stopping, task)
 
         def finished(task):
@@ -125,7 +134,7 @@ class Runs:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5)
 
-    async def execute(self, sid, rid, stopping):
+    async def execute(self, sid, rid, stopping, context):
         async def emit(kind, data):
             data = data.copy()
             if kind in ("queue.bound", "reply.bound"):
@@ -140,12 +149,13 @@ class Runs:
             info = await self.store.execution(rid)
             if info["status"] == "stopping":
                 raise AgentStopped()
+            if info["context"] != (ContextPolicy.dump(context) if context is not None else None):
+                raise ValueError("Persisted reference differs from authorized context")
+            accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
             async with asyncio.timeout(RUN_TIMEOUT_SECONDS):
                 state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                    info["base_state"], emit, stopping.is_set,
-                                                   retry_of_run_id=info["retry_of_run_id"],
-                                                   original_run_id=info["original_run_id"],
-                                                   context=info["context"])
+                                                   accepted=accepted)
         except AgentStopped:
             await self.finish(rid, "stopped")
         except asyncio.CancelledError:

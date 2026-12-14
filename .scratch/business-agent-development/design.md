@@ -216,7 +216,7 @@ function DevicePage({ workshopId, deviceId }: Props) {
 
 | 列 | 类型与空值 | 写入与读取 |
 | --- | --- | --- |
-| `business_context` | `JSONB NULL`，离线测试用现有 `json_type` | 普通聊天与旧数据为 SQL NULL。受理时保存已校验引用，重试原样复制，执行前还原为 `C`。字段演进由业务迁移保留旧对象的含义。 |
+| `business_context` | `JSONB NULL`，离线测试用现有 `json_type` | 普通聊天与旧数据为 SQL NULL。受理前校验引用能按字段名保存并原样恢复，重试在授权前还原为 `C`。执行时核对持久化值，复用本次授权的实例。字段演进由业务迁移保留旧对象的含义。 |
 | `original_run_id` | `BIGINT NULL`，沿用 `row_id` | 首次提问以 NULL 代表自身。重试存 `source.original_run_id` 或 `source.id`。按同一会话解析 `COALESCE(original_run_id, id)` 对应的 `run_no`，对外始终提供字符串。 |
 | `retry_of_run_id`、`base_run_id` | 现有列 | 分别指向被重试的那次尝试和本轮读取成功状态的起点。新问题的直接来源为空，起点取受理时的成功头。 |
 

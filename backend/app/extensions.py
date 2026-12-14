@@ -85,8 +85,21 @@ class ContextPolicy[C: BaseModel]:
     schema: type[C]
     authorize: Callable[[Request, C | None], Awaitable[None]]
 
+    @staticmethod
+    def dump(context: C) -> dict:
+        return context.model_dump(mode="json", by_alias=False, round_trip=True, warnings="error")
+
     def restore(self, saved: dict) -> C:
-        return self.schema.model_validate_json(json.dumps(saved), by_name=True, by_alias=False)
+        restored = self.schema.model_validate_json(json.dumps(saved, allow_nan=False), by_name=True, by_alias=False)
+        if self.dump(restored) != saved:
+            raise ValueError("Stored reference changed during validation")
+        return restored
+
+    def snapshot(self, context: C) -> dict:
+        saved = self.dump(context)
+        if not isinstance(saved, dict) or self.restore(saved) != context:
+            raise ValueError("Business reference cannot round-trip")
+        return saved
 
 
 @dataclass(frozen=True)

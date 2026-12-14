@@ -34,3 +34,19 @@
 真实模型测试使用完整聊天页。受控设备测试在同一镜像挂载测试入口，用注册中心替身和本地模型控制时序，连接 Streamable HTTP MCPServer 及 PostgreSQL 15。没有发布真实 Nacos 绑定。数据库实测为单账号，迁移和运行分角色的授权 SQL 另做离线测试。测试库保留模板迁移 0003_run_context，临时 equipment 域已清理。未发布镜像、推送分支或合入 main。
 
 所有验收复选框已勾选。按仓库流程，合入目标分支、复验并执行 doc-sync 后再将规格设为 done。
+
+## 针对 48c97cf 的复审修复
+
+| 范围 | 处理及验证 |
+| --- | --- |
+| 迁移权限 | 迁移前记录受管域的关系 OID。现有 PostgreSQL 测试库使用单账号在事务内撤销表 INSERT 和序列 USAGE，改名后直接检查 ACL，旧对象仍被撤权，旧名重建的新对象按声明获权。未创建额外角色。 |
+| 设备迁移 | 统一使用 `business/db/versions/`。SQLite 和 PostgreSQL 均实际执行 Alembic 0001 → 0002 → 0001 → 0002，检查一张工单及两张回执保持不变。回退删除报告表，已在示例说明中注明。 |
+| 原生工具权限 | `test_tool_boundary.py` 覆盖构造时开启压缩、运行时注册和模型声明注入。名单外工具无法执行，拒绝审计与模型收到的结果一致。业务 MCP 调用和审计共用一次目标解析。 |
+| 最终正文 | `test_archive.py` 覆盖空串、纯空白及工具前有说明但最终回答为空。运行失败，跳过归档，成功头保持不变。 |
+| 流式工具调用 | `test_stream_calls.py` 验证同一响应复用 ID、参数交错、审计和回放。SDK 合并前按 index 区分调用，同一 index 的身份冲突直接失败。 |
+| 业务错误 | PostgreSQL 实测 65 字符错误码回退为 `business_error`，保留有效公开提示，终态落库后可重试。另检查 64 字符边界及无效文案。 |
+| 业务引用 | `test_business_context.py` 验证首问和重试各自复用授权实例。无法原样恢复的引用在新请求返回 422，历史重试返回 409。运行来源和上下文由 `AcceptedRun` 一起传入。 |
+
+在 `backend/` 设置 `STORE_TEST_POSTGRESQL_URL` 后执行 `uv run --locked python -m unittest discover -s tests`，159 项全部通过。随后新增的工具前置说明用例通过 `PYTHONPATH=tests uv run --locked python -m unittest test_archive.ArchiveTests.test_tool_preamble_does_not_count_as_a_final_answer` 单独验证。设备迁移用例在派生业务配置下独立执行。
+
+保留已有合并提交 `6fee99c`、`b1b420c` 的历史。最终合入时可按仓库提交格式进行 Squash。

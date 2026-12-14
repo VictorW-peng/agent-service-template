@@ -3,10 +3,13 @@
 import asyncio
 import os
 import unittest
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from app.db.connection import create_engine
 from app.db.migrations import verify
+from app.extensions import BusinessFailure
+from app.runs import Runs
 from app.store import Busy, Store
 
 
@@ -14,6 +17,31 @@ from app.store import Busy, Store
     os.environ.get("STORE_TEST_POSTGRESQL_URL"), "requires migrated PostgreSQL test database"
 )
 class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_long_business_code_releases_session_for_retry(self):
+        class LongCode(BusinessFailure):
+            code = "x" * 65
+            public_message = "归档失败"
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        store = Store(engine, f"test-{uuid4().hex}")
+        service = AsyncMock()
+        service.execute.side_effect = LongCode()
+        runs = Runs(store, service)
+        ids = await store.accept("report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        try:
+            await runs.execute(sid, rid, asyncio.Event(), None)
+            run = await store.run(rid)
+            self.assertEqual((run["status"], run["error_code"], run["error"]),
+                             ("failed", "business_error", LongCode.public_message))
+            retry = await store.retry(rid)
+            await store.finish(retry["run_id"], "completed", state={})
+        finally:
+            await store.recover()
+            await store.delete(sid)
+            await store.purge(sid)
+
     async def test_competing_requests_and_recovery_across_pools(self):
         url = os.environ["STORE_TEST_POSTGRESQL_URL"]
         actor = f"test-{uuid4().hex}"

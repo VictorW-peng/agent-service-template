@@ -2,6 +2,7 @@ import asyncio
 import os
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
@@ -17,6 +18,7 @@ from agentscope.app.storage._sql._tables import MessageRow
 from sqlalchemy import select
 from agentscope.credential import CredentialBase, OpenAICredential
 from agentscope.message import UserMsg
+from agentscope.middleware import MiddlewareBase
 from agentscope.model import OpenAIChatModel
 from agentscope.state import AgentState
 from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
@@ -24,6 +26,13 @@ from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 from .extensions import Run, RunHooks
 from .settings import PROJECT
 from .store import PURGE_BATCH_SIZE
+
+
+@dataclass(frozen=True)
+class AcceptedRun:
+    original_run_id: str
+    retry_of_run_id: str | None
+    context: object | None
 
 
 class AgentStopped(Exception):
@@ -34,29 +43,39 @@ class IncompleteModelReply(RuntimeError):
     pass
 
 
-async def completed_chunks(stream):
+async def completed_chunks(stream, attempt):
     finish_reason = None
+    calls = {}
     async for chunk in stream:
-        if chunk.choices and chunk.choices[0].finish_reason is not None:
-            finish_reason = chunk.choices[0].finish_reason
+        if chunk.choices:
+            choice = chunk.choices[0]
+            if choice.finish_reason is not None:
+                finish_reason = choice.finish_reason
+            # AgentScope merges deltas by ID even within a single chunk.
+            # OpenAI's index identifies the call until this response ends.
+            for call in getattr(choice.delta, "tool_calls", None) or []:
+                index = call.index
+                name = getattr(call.function, "name", None)
+                if type(index) is not int or index < 0:
+                    raise IncompleteModelReply("Invalid tool call index")
+                if index not in calls:
+                    if not call.id or not name:
+                        raise IncompleteModelReply("Missing tool call identity")
+                    sdk_id = attempt.tools.sdk_call_id(attempt.reply_ids[-1], call.id)
+                    calls[index] = call.id, name, sdk_id
+                original, tool_name, sdk_id = calls[index]
+                if (call.id and call.id != original) or (name and name != tool_name):
+                    raise IncompleteModelReply("Inconsistent tool call identity")
+                call.id = sdk_id
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
 
 
-class CheckedOpenAIChatModel(OpenAIChatModel):
-    def _parse_stream_response(self, start_datetime, response):
-        @asynccontextmanager
-        async def checked_response():
-            async with response as stream:
-                yield completed_chunks(stream)
-        return super()._parse_stream_response(start_datetime, checked_response())
-
-
 _active_attempt = ContextVar("agent_service_attempt")
 
 
-class EnvironmentModel(CheckedOpenAIChatModel):
+class EnvironmentModel(OpenAIChatModel):
     def __init__(self, *, credential, model, parameters):
         super().__init__(
             credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
@@ -74,16 +93,15 @@ class EnvironmentModel(CheckedOpenAIChatModel):
             self.attempt.failure = exc
             raise
 
-    async def _parse_stream_response(self, *args, **kwargs):
+    async def _parse_stream_response(self, start_datetime, response):
+        @asynccontextmanager
+        async def checked_response():
+            async with response as stream:
+                yield completed_chunks(stream, self.attempt)
+
         try:
-            calls = {}
-            async for response in super()._parse_stream_response(*args, **kwargs):
-                for block in response.content:
-                    if block.type == "tool_call":
-                        if block.id not in calls:
-                            calls[block.id] = self.attempt.tools.sdk_call_id(self.attempt.reply_ids[-1], block.id)
-                        block.id = calls[block.id]
-                yield response
+            async for delta in super()._parse_stream_response(start_datetime, checked_response()):
+                yield delta
         except Exception as exc:
             self.attempt.failure = exc
             raise
@@ -97,12 +115,20 @@ class EnvironmentCredential(CredentialBase):
         return EnvironmentModel
 
 
-class RunToolBinding:
+class RunToolBinding(MiddlewareBase):
     def __init__(self, attempt):
         self.attempt = attempt
 
     async def list_tools(self):
         return []
+
+    async def on_model_call(self, agent, input_kwargs, next_handler):
+        # Business middleware may narrow the list but cannot add new names.
+        toolkit = self.attempt.tools.toolkit
+        for schema in input_kwargs["tools"] or ():
+            if schema["type"] != "function" or toolkit.approved_tool(schema["function"]["name"]) is None:
+                raise RuntimeError("Unapproved model tool")
+        return await next_handler(**input_kwargs)
 
 
 def template_agent(agent_cls: type[Agent]) -> type[Agent]:
@@ -118,11 +144,14 @@ def template_agent(agent_cls: type[Agent]) -> type[Agent]:
                 kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
+            middlewares.append(binding)
             required = tuple(middlewares)
             super().__init__(**kwargs)
             for key in ("model", "state", "offloader", "toolkit", "model_config", "react_config", "context_config"):
                 if getattr(self, key, None) is not kwargs[key]:
                     raise RuntimeError(f"Business Agent replaced service {key}")
+            if self.context_config.compression_tool_enabled:
+                raise RuntimeError("Business Agent enabled the reserved compression tool")
             # AgentScope 2.0.12 stores middleware chains separately by hook.
             for hook in ("reply", "reasoning", "acting", "check_permission", "model_call",
                          "system_prompt", "compress_context"):
@@ -315,13 +344,13 @@ class AgentService:
         return blocks
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
-                      *, retry_of_run_id=None, original_run_id=None, context=None):
-        if context is not None:
-            context = self.business.context.restore(context)
+                      *, accepted=None):
+        if accepted is None:
+            accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
-                          retry_of_run_id=retry_of_run_id, original_run_id=original_run_id or run_id,
-                          context=context, _check_active=attempt.check_active, _engine=self.engine,
+                          retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
+                          context=accepted.context, _check_active=attempt.check_active, _engine=self.engine,
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
@@ -391,14 +420,22 @@ class AgentService:
                     raise AgentStopped()
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
-                texts.extend(block.text for block in msg.content if block.type == "text")
+                final_start = len(texts)
+                for block in msg.content:
+                    if block.type == "tool_result":
+                        final_start = len(texts)
+                    elif block.type == "text":
+                        texts.append(block.text)
+            answer = "".join(texts)
+            if not any(text.strip() for text in texts[final_start:]):
+                raise IncompleteModelReply("Model returned no answer")
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
             state = record.state.model_dump(mode="json")
             if attempt.hooks.after_saved is not None:
                 async def after_saved():
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()
-                    await attempt.hooks.after_saved("".join(texts))
+                    await attempt.hooks.after_saved(answer)
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())

@@ -11,7 +11,7 @@ from uuid import uuid4
 from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
-from agentscope.tool import FunctionTool, ToolBase, ToolChunk, Toolkit, ToolResponse
+from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChunk, Toolkit, ToolResponse
 from mcp.types import Tool
 from jsonschema.protocols import Validator
 from referencing.exceptions import Unresolvable
@@ -142,7 +142,7 @@ class ModelTool(ToolBase):
 
     async def invoke(self, arguments, invocation=None):
         try:
-            result = await self.run._call(self.mcp_name, self.name, arguments, "model", invocation)
+            result, _ = await self.run._call(self.mcp_name, self.name, arguments, "model", invocation)
         except ToolCallError as exc:
             return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
         blocks = [TextBlock(text=item.text if item.type == "text" else item.model_dump_json(by_alias=True))
@@ -160,7 +160,18 @@ class RunToolkit(Toolkit):
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
+        self._approved = {**local, **self.remote}
         self.run = run
+
+    def approved_tool(self, name):
+        tool = self._approved.get(name)
+        return tool if tool is not None and tool.name == name else None
+
+    async def _get_available_tools(self, groups):
+        # AgentScope 2.0.12 uses this lookup for schemas, permission checks and
+        # local dispatch. Never take replacements from mutable SDK tool groups.
+        return {name: RegisteredTool(tool=tool, group="basic")
+                for name, tool in self._approved.items() if tool.name == name}
 
     async def check_tool_available(self, tool_name, activated_groups):
         try:
@@ -172,11 +183,15 @@ class RunToolkit(Toolkit):
             raise
 
     async def call_tool(self, tool_call, state):
-        tool = self.remote.get(tool_call.name)
+        tool = self.approved_tool(tool_call.name)
         invocation = self.run.active_model_call(state.reply_id, tool_call.id)
         if tool is None:
-            if tool_call.name not in self.local_names and invocation is None:
-                self.run.model_invocation(tool_call.name).audit("denied")
+            (invocation or self.run.model_invocation(tool_call.name)).audit("denied")
+            chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.ERROR)
+            yield chunk
+            yield ToolResponse(id=tool_call.id).append_chunk(chunk)
+            return
+        if tool_call.name in self.local_names:
             async for item in super().call_tool(tool_call, state):
                 yield item
             return
@@ -270,11 +285,7 @@ class RunTools:
                           binding.name if binding else "-", binding.version if binding else "-")
 
     async def call(self, service, name, arguments, *, summarize=None, emit=None):
-        target = self.targets.get((service, name))
-        binding = target.binding if target else self.catalog.binding_for(service)
-        invocation = Invocation(self.run_id, name, "business", "mcp", service, binding.version if binding else "-")
-        invocation.audit()
-        result = await self._call(service, name, arguments, "business", invocation)
+        result, invocation = await self._call(service, name, arguments, "business")
         if summarize is None:
             audit_logger.debug("Tool summary disabled run=%s invocation_id=%s", self.run_id, invocation.invocation_id)
             return result
@@ -354,7 +365,7 @@ class RunTools:
                 status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
             status = "success"
-            return result
+            return result, invocation
         finally:
             invocation.audit(status)
 

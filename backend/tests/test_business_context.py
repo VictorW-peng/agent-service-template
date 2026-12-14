@@ -27,6 +27,41 @@ def respond(_):
 
 
 class ContextTests(TestCase):
+    def test_changed_reference_is_rejected_before_admission_and_on_retry(self):
+        prefix = False
+        authorized, executed = [], []
+
+        class Device(ObjectRef):
+            @field_validator("device_id")
+            @classmethod
+            def qualify(cls, value):
+                return "shop1/" + value if prefix else value.upper()
+
+        async def authorize(request, obj):
+            authorized.append(obj)
+
+        def bind(run):
+            executed.append(run.context)
+            return RunHooks()
+
+        app = replace(application, context=ContextPolicy(Device, authorize), bind=bind)
+        with with_model(respond, business=app) as client:
+            body = {"input": "问", "context": {**A, "device_id": "a08"}}
+            first = client.post("/api/runs", json=body).json()
+            rid = first["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            path = f"/api/runs/{rid}/retry"
+            retry = client.post(path).json()
+            self.assertEqual(wait_run(client, retry["run_id"])["status"], "completed")
+            prefix = True
+            self.assertEqual(client.post("/api/runs", json=body).status_code, 422)
+            self.assertEqual(client.post(path).status_code, 409)
+            self.assertEqual(len(client.get("/api/sessions").json()), 1)
+            self.assertEqual([obj.device_id for obj in executed], ["A08", "A08"])
+            self.assertEqual(len(authorized), 2)
+            for actual, allowed in zip(executed, authorized):
+                self.assertIs(actual, allowed)
+
     def test_question_delivers_only_object_reference_to_business(self):
         authorized, queried = [], []
 

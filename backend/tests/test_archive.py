@@ -14,6 +14,72 @@ def respond(request):
 
 
 class ArchiveTests(TestCase):
+    def test_tool_preamble_does_not_count_as_a_final_answer(self):
+        archived = []
+
+        def lookup() -> str:
+            """Read device status."""
+            return "ok"
+
+        async def archive(answer):
+            archived.append(answer)
+
+        call = {"index": 0, "id": "lookup", "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"}}
+        responses = iter([model_stream({"content": "查询中", "tool_calls": [call]}, "tool_calls"),
+                          model_stream({"content": " "}, "stop")])
+        app = replace(application, local_tools=(lookup,), bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(lambda _: next(responses), business=app) as client:
+            rid = client.post("/api/runs", json={"input": "report"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual(run["tools"][0]["output"], "ok")
+            self.assertEqual(run["status"], "failed")
+            self.assertEqual(archived, [])
+
+    def test_blank_reply_never_archives_or_advances_history(self):
+        archived = []
+
+        async def archive(answer):
+            archived.append(answer)
+
+        replies = iter(["valid", "", " \t\n "])
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(lambda _: model_stream({"content": next(replies)}, "stop"), business=app) as client:
+            first = client.post("/api/runs", json={"input": "first"}).json()
+            sid, head = first["session_id"], first["run_id"]
+            self.assertEqual(wait_run(client, head)["status"], "completed")
+            for _ in range(2):
+                ids = client.post("/api/runs", json={"session_id": sid, "input": "report"}).json()
+                run = wait_run(client, ids["run_id"])
+                self.assertEqual(run["status"], "failed")
+                self.assertEqual(client.get(f"/api/sessions/{sid}").json()["context_head_run_id"], head)
+            self.assertEqual(archived, ["valid"])
+
+    def test_invalid_failure_constants_cannot_block_retry(self):
+        from app.extensions import BusinessFailure
+        from app.runs import failure
+
+        class InvalidCode(BusinessFailure):
+            code = "x" * 65
+            public_message = "请核对报告"
+
+        self.assertEqual(failure(InvalidCode()), ("business_error", InvalidCode.public_message))
+
+        async def archive(answer):
+            raise InvalidCode("private")
+
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(respond, business=app) as client:
+            rid = client.post("/api/runs", json={"input": "report"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual((run["status"], run["error"]), ("failed", InvalidCode.public_message))
+            InvalidCode.code = "x" * 64
+            InvalidCode.public_message = "invalid\x00message"
+            self.assertEqual(failure(InvalidCode()), (InvalidCode.code, BusinessFailure.public_message))
+            retry = client.post(f"/api/runs/{rid}/retry")
+            self.assertEqual(retry.status_code, 202)
+            self.assertEqual(wait_run(client, retry.json()["run_id"])["status"], "failed")
+
     def test_saved_answer_stays_live_until_archive_succeeds(self):
         entered, release = Event(), asyncio.Event()
         answers = []
