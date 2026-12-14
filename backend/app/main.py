@@ -9,7 +9,9 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, fiel
 from sqlalchemy.exc import SQLAlchemyError
 
 from .agent import open_agent_service
+from .bootstrap import application as default_business, validate_business
 from .db.startup import postgres_database
+from .extensions import BusinessApp
 from .runs import Runs, public_run
 from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
@@ -130,20 +132,24 @@ async def events(request: Request, sid: str, after: str | None = None):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-def create_app(*, database=postgres_database, catalog_factory=open_catalog):
+def create_app(*, business: BusinessApp = default_business, database=postgres_database, catalog_factory=None):
+    validate_business(business)
+
     @asynccontextmanager
     async def lifespan(app):
         app.state.missing = missing_settings()
+        branding = business.branding
+        suggestions = os.getenv("AGENT_SUGGESTIONS")
         app.state.branding = {
-            "name": os.getenv("AGENT_DISPLAY_NAME") or PROJECT["name"],
-            "welcome": os.getenv("AGENT_WELCOME", "有什么可以帮你？"),
-            "suggestions": TypeAdapter(list[str]).validate_json(os.getenv(
-                "AGENT_SUGGESTIONS", '["帮我起草一封工作邮件", "如何把一个复杂任务拆成可执行的步骤？"]'
-            ), strict=True),
+            "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
+            "welcome": os.getenv("AGENT_WELCOME", branding.welcome),
+            "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
+                            if suggestions is not None else branding.suggestions),
         }
-        async with database() as (engine, url), catalog_factory() as catalog:
+        tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
+        async with database() as (engine, url), tools as catalog:
             app.state.catalog = catalog
-            async with open_agent_service(engine, url, catalog) as service:
+            async with open_agent_service(engine, url, catalog, business) as service:
                 store = Store(engine, service.agent_id, read_replies=service.read_replies, title=service.title)
                 runs = app.state.runs = Runs(store, service)
                 await runs.restore()

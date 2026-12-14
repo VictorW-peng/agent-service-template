@@ -26,7 +26,7 @@ def model_stream(delta, finish):
 
 
 @contextmanager
-def with_model(respond, *, data_id="", catalog_factory=None, **environment):
+def with_model(respond, *, data_id="", catalog_factory=None, business=None, **environment):
     def test_client(**kwargs):
         return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
 
@@ -35,6 +35,8 @@ def with_model(respond, *, data_id="", catalog_factory=None, **environment):
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
                "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         options = {"catalog_factory": catalog_factory} if catalog_factory else {}
+        if business is not None:
+            options["business"] = business
         with patch.dict(os.environ, env), patch("openai.AsyncClient", test_client):
             app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
             with TestClient(app) as client:
@@ -93,6 +95,69 @@ def replay(client, sid, *, after=None, last_id=None, opened=None):
 
 
 class RunTests(unittest.TestCase):
+    def test_invalid_business_definition_identifies_the_entry_and_field(self):
+        from agentscope.app.storage import AgentData
+        from app.extensions import Branding, BusinessApp
+        from examples.clock import get_current_time
+
+        for field, business in (
+            ("agent", BusinessApp(None, branding=Branding())),
+            ("branding", BusinessApp(AgentData(name="helper"), branding=Branding(suggestions="bad"))),
+            ("local_tools", BusinessApp(AgentData(name="helper"), branding=Branding(),
+                                        local_tools=(get_current_time, get_current_time))),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "app.business.application." + field):
+                create_app(business=business)
+
+    def test_business_prompt_and_explicit_example_tool(self):
+        from agentscope.app.storage import AgentData
+        from app.extensions import Branding, BusinessApp
+        from examples.clock import get_current_time
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                call = {"index": 0, "id": "time", "type": "function",
+                        "function": {"name": "get_current_time", "arguments": "{}"}}
+                return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+            return model_stream({"content": "ok"}, "stop")
+
+        agent = AgentData(name="clock", system_prompt="Check UTC before responding.")
+        original = agent.model_dump()
+        business = BusinessApp(agent, branding=Branding(), local_tools=(get_current_time,))
+        with with_model(respond, business=business) as client:
+            rid = client.post("/api/runs", json={"input": "time?"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual(run["status"], "completed")
+            self.assertIn("Check UTC before responding.", str(requests[0]["messages"]))
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["get_current_time"])
+            self.assertEqual(run["tools"][0]["source"], "local")
+            self.assertIn("+00:00", str(run["tools"][0]["output"]))
+            self.assertEqual(agent.model_dump(), original)
+
+    def test_business_branding_and_environment_overrides(self):
+        from agentscope.app.storage import AgentData
+        from app.extensions import Branding, BusinessApp
+
+        business = BusinessApp(AgentData(name="helper"), branding=Branding(
+            name="研发", welcome="欢迎", suggestions=("查询",)))
+        with patch.dict(os.environ):
+            for key in ("AGENT_DISPLAY_NAME", "AGENT_WELCOME", "AGENT_SUGGESTIONS"):
+                os.environ.pop(key, None)
+            with with_model(None, business=business) as client:
+                self.assertEqual(client.get("/api/app").json(), {
+                    "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
+                })
+                health = client.get("/api/health").json()
+            with with_model(None, business=business, AGENT_DISPLAY_NAME="新名称",
+                            AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
+                self.assertEqual(client.get("/api/app").json(), {
+                    "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
+                })
+                self.assertEqual(client.get("/api/health").json(), health)
+
     def test_lost_admission_commit_ack_releases_session_without_replaying_input(self):
         from unittest.mock import Mock
         from sqlalchemy.ext.asyncio import AsyncTransaction

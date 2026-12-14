@@ -10,7 +10,7 @@ from agentscope.agent import Agent
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import InMemoryMessageBus, MessageBusKeys
-from agentscope.app.storage import (AgentData, AgentRecord, AsyncSQLAlchemyStorage,
+from agentscope.app.storage import (AgentRecord, AsyncSQLAlchemyStorage,
                                    ChatModelConfig, SessionConfig)
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.app.storage._sql._tables import MessageRow
@@ -213,10 +213,9 @@ class AgentService:
         attempt.tools = await self.catalog.for_run(attempt.run_id)
         return [RunToolBinding(attempt.tools)]
 
-    async def initialize(self):
+    async def initialize(self, business):
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
-        data = AgentData(id=self.agent_id, name="assistant",
-                         system_prompt="Answer in the user's language. If a tool is unavailable, explain which facts could not be verified.")
+        data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
         data.chat_config.context_config.compression_tool_enabled = False
         await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
 
@@ -372,7 +371,7 @@ class AgentService:
 
 
 @asynccontextmanager
-async def open_agent_service(engine, database_url, catalog):
+async def open_agent_service(engine, database_url, catalog, business):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
@@ -383,5 +382,5 @@ async def open_agent_service(engine, database_url, catalog):
                      custom_agent_cls=TemplateAgent)
     async with app.router.lifespan_context(app):
         service.session_service = app.state.session_service
-        await service.initialize()
+        await service.initialize(business)
         yield service
