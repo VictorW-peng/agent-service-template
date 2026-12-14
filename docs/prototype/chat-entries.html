@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设备巡检 · 一车间</title>
+<style>
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; background: #f3f6f4; color: #182e29; font: 14px/1.65 "Microsoft YaHei UI", sans-serif }
+  button, input, select { font: inherit; color: inherit; padding: 7px 12px; border: 1px solid #d8e1d9; border-radius: 9px; background: white }
+  button { cursor: pointer }
+  button:hover { border-color: #176551 }
+  button:disabled { opacity: .55; cursor: default }
+  .primary, button[aria-pressed=true] { background: #176551; color: white }
+  .bar, form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+  .bar strong { margin-right: auto; font-size: 16px }
+  header, form { padding: 14px 20px; background: white; border-bottom: 1px solid #d8e1d9 }
+  aside { display: flex; flex-direction: column; background: white; height: calc(100dvh - 76px); container-type: inline-size }
+  #feed { flex: 1; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere }
+  #feed > *, form { width: min(100%, 780px); margin: auto; padding: 20px }
+  form { border: 1px solid #d8e1d9; border-radius: 16px }
+  input { flex: 1; min-width: 0; border: 0 }
+  article { margin-bottom: 24px }
+  .question { background: #e7f1e9; margin-left: auto; width: fit-content; max-width: 90%; padding: 10px 16px; border-radius: 14px 14px 2px 14px }
+  small, .status { color: #566b62; font-size: 13px }
+  h2 { margin: 0 0 16px }
+  nav { max-height: 30%; overflow: auto; padding: 8px 16px; border-bottom: 1px solid #d8e1d9 }
+  nav button { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: none }
+  .tools button { padding: 4px 10px; font-size: 13px }
+  .tools span { margin-right: auto }
+  .failure { color: #ae4419 }
+  .detail { background: #f3f6f4; border-left: 3px solid #176551; padding: 12px }
+  @container (max-width: 450px) {
+    #feed > *, form, header { padding: 12px }
+    .tools span { width: 100% }
+  }
+  body > header { position: sticky; top: 0; z-index: 2 }
+  main { display: flex; align-items: flex-start; gap: 20px; max-width: 1480px; margin: auto; padding: 20px }
+  section { flex: 1; min-width: 0 }
+  aside { position: sticky; top: var(--top); height: calc(100dvh - var(--top) - 20px);
+    width: min(384px, 44%); border: 1px solid #d8e1d9; border-radius: 16px; overflow: hidden }
+  [data-mode="完整页"] aside { width: 100%; margin: auto; max-width: 1080px }
+  [data-mode="侧边栏"] aside { position: fixed; right: 0; bottom: 0; top: auto; height: calc(100dvh - var(--top));
+    border-radius: 16px 0 0 0; box-shadow: -12px 8px 40px #17392e16 }
+  [data-mode="侧边栏"] section { margin-right: min(384px, 44vw) }
+  .card { background: white; border: 1px solid #d8e1d9; padding: 22px; margin-bottom: 16px; border-radius: 16px }
+  h1 { margin: 0 0 15px; font-size: 24px }
+  .reading { font-size: 32px; color: #ae4419 }
+  svg { display: block; width: 100%; margin: 16px 0 }
+  #records { min-height: 100vh }
+  .record { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 18px 0; border-top: 1px solid #d8e1d9 }
+  @media (max-width: 760px) {
+    main { padding: 8px; display: block }
+    body > header { padding: 8px; gap: 5px }
+    button, select { padding: 6px 8px }
+    aside, [data-mode="侧边栏"] aside { width: 100% }
+    [data-mode="侧边栏"] section { margin: 0 }
+    [data-mode="内嵌"] main { display: flex; flex-direction: column-reverse }
+    [data-mode="内嵌"] aside { position: static }
+    section { width: 100% }
+  }
+</style>
+<header class="bar">
+  <strong>一车间 · 设备巡检</strong>
+  <div class="bar" id="devices"><button aria-pressed="true">A08</button><button>B09</button></div>
+  <select id="policy" aria-label="会话选择">
+    <option value="device">按设备关联</option><option value="global">全局会话</option><option value="new">每次新建</option>
+  </select>
+  <select id="archive" aria-label="归档模拟"><option>正常归档</option><option>下次归档失败</option></select>
+  <div class="bar" id="modes">
+    <button>完整页</button><button>内嵌</button><button>侧边栏</button>
+  </div>
+  <button id="launch" class="primary">打开助手</button>
+</header>
+<main>
+<section>
+  <h1>设备 A08 · 加工中心</h1>
+  <div class="card">
+    <div class="bar"><strong>主轴温度</strong><small>近 30 分钟 · 模拟数据</small></div>
+    <b class="reading">86 °C</b>　<span class="failure">高于上限 6 °C</span>
+    <svg viewBox="0 0 600 140" role="img" aria-label="主轴温度逐步上升，最后五分钟越过告警线">
+      <defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="#176551" stop-opacity=".22"/><stop offset="1" stop-color="white"/></linearGradient></defs>
+      <path d="M0 48H600" stroke="#c25823" stroke-dasharray="5 5"/>
+      <path d="M0 110 L30 100 60 104 90 93 120 100 150 98 180 91 210 95 240 87 270 90 300 81 330 83 360 72 390 77 420 65 450 71 480 60 510 47 540 38 570 24 594 16 V140 H0" fill="url(#fill)" stroke="#176551" stroke-width="3" stroke-dasharray="620 800"/>
+      <circle cx="594" cy="16" r="5" fill="#ae4419"/>
+    </svg>
+    <div class="bar"><small>09:00</small><strong></strong><small>上限 80 °C</small><strong></strong><small>09:30</small></div>
+  </div>
+  <div class="card">
+    <div class="bar"><strong>采样记录</strong><button id="filter" aria-pressed="false">仅看告警</button></div>
+    <div id="records"></div>
+  </div>
+</section>
+<aside>
+  <header class="bar"><strong id="nameplate">A08 · 分析助手</strong>
+    <button id="index" aria-expanded="false">提问目录</button>
+    <button id="close">收起</button>
+  </header>
+  <nav aria-label="提问目录" hidden></nav>
+  <div id="feed"><div id="messages"></div></div>
+  <form>
+    <input aria-label="问题" placeholder="它为什么报警？" required>
+    <button class="primary" id="send">发送</button>
+  </form>
+</aside>
+</main>
+<script>
+  const $ = selector => document.querySelector(selector);
+  const messages = $('#messages');
+  const feed = $('#feed');
+  const input = $('input');
+  let device = 'A08';
+  // A run keeps its original device even if the global conversation follows the user.
+  const sessions = new Map();
+  let runs;
+  const readings = { A08: 86, B09: 89 };
+
+  const policy = $('#policy');
+  policy.onchange = () => selectDevice(device);
+
+  function selectDevice(next) {
+    device = next;
+    const key = policy.value === 'global' ? 'global' : device;
+    runs = policy.value === 'new' ? [] : sessions.get(key) ?? [];
+    if (policy.value !== 'new') sessions.set(key, runs);
+    for (const button of $('#devices').children) button.setAttribute('aria-pressed', String(button.textContent === device));
+    $('#nameplate').textContent = device + ' · 分析助手';
+    $('h1').textContent = '设备 ' + device + ' · 加工中心';
+    $('.reading').textContent = readings[device] + ' °C';
+    $('.card .failure').textContent = '高于上限 ' + (readings[device] - 80) + ' °C';
+    if (!directory.hidden) toggleIndex();
+    expanded.clear();
+    input.value = '';
+    samples();
+    render();
+  }
+  for (const button of $('#devices').children) {
+    button.onclick = () => {
+      if (device !== button.textContent) selectDevice(button.textContent);
+    };
+  }
+
+  function create(tag, text, className) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function action(label, handler) {
+    const button = create('button', label);
+    button.onclick = handler;
+    return button;
+  }
+
+  const expanded = new Set();
+  const directory = $('nav');
+  function toggleIndex() {
+    directory.hidden = !directory.hidden;
+    $('#index').setAttribute('aria-expanded', String(!directory.hidden));
+  }
+  $('#index').onclick = toggleIndex;
+
+  function render(follow = true) {
+    const previousTop = feed.scrollTop;
+    directory.replaceChildren();
+    messages.replaceChildren();
+    if (!runs.length) {
+      messages.append(create('small', '一车间 / ' + device), create('h2', '需要分析哪项异常？'));
+      const sample = create('button', '它为什么报警？');
+      sample.onclick = () => start(sample.textContent);
+      messages.append(sample);
+    }
+    runs.forEach((run, i) => {
+      const article = create('article');
+      article.tabIndex = -1;
+      directory.append(action((i+1) + ' · ' + run.question, () => {
+        toggleIndex();
+        feed.scrollTop += article.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+        article.focus({ preventScroll: true });
+      }));
+      const tools = create('div', '', 'bar tools');
+      const detail = create('p', '主轴温度 ' + readings[run.device] + ' °C · 上限 80 °C', 'detail');
+      detail.hidden = !expanded.has(run);
+      const more = action('运行详情', () => {
+        detail.hidden = !detail.hidden;
+        if (detail.hidden) expanded.delete(run);
+        else expanded.add(run);
+        more.setAttribute('aria-expanded', String(!detail.hidden));
+        if (!detail.hidden) feed.scrollTop += Math.max(0, detail.getBoundingClientRect().bottom - feed.getBoundingClientRect().bottom);
+      });
+      more.setAttribute('aria-expanded', String(!detail.hidden));
+      more.disabled = run.status === '等待受理';
+      tools.append(create('span', run.status, 'status'), more);
+      if (run.active && run.status === '生成中') tools.append(action('停止', () => stopRun(run)));
+      if (!runs.at(-1).active && run.status !== '报告已归档') {
+        tools.append(action('重试', () => start(run.question, run.device)));
+      }
+      if (run.status.startsWith('归档失败')) tools.firstChild.classList.add('failure');
+      article.append(create('p', run.question, 'question'), create('small', run.device + ' · 设备分析'),
+        create('p', run.body, 'body'), tools, detail);
+      messages.append(article);
+    });
+    $('#index').disabled = !runs.length;
+    $('#send').disabled = !!runs.at(-1)?.active;
+    feed.scrollTop = follow ? feed.scrollHeight : previousTop;
+  }
+
+  function update(run) {
+    if (runs.at(-1) === run) render(feed.scrollHeight - feed.scrollTop - feed.clientHeight < 8);
+  }
+
+  function stopRun(run) {
+    clearInterval(run.timer);
+    run.status = '等待停止确认';
+    update(run);
+    setTimeout(() => {
+      run.status = '已停止';
+      run.active = false;
+      update(run);
+    }, 1800);
+  }
+
+  function start(question, target = device) {
+    if (!question || runs.at(-1)?.active) return;
+    const run = { question, device: target, status: '等待受理', body: '', active: true };
+    runs.push(run);
+    input.value = '';
+    render();
+    setTimeout(() => {
+      run.status = '生成中';
+      const answer = run.device + ' 主轴温度达到 ' + readings[run.device] + ' °C，超过 80 °C 告警线。建议先核对冷却回路流量与最近一次点检记录。';
+      run.timer = setInterval(() => {
+        run.body = answer.slice(0, run.body.length + 2);
+        if (run.body === answer) {
+          clearInterval(run.timer);
+          run.status = '正在归档';
+          setTimeout(() => {
+            const simulation = $('#archive');
+            run.status = simulation.selectedIndex ? '归档失败，请重试' : '报告已归档';
+            simulation.selectedIndex = 0;
+            run.active = false;
+            update(run);
+          }, 2800);
+          update(run);
+        } else if (runs.at(-1) === run) {
+          const follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 8;
+          $('article:last-child .body').textContent = run.body;
+          if (follow) feed.scrollTop = feed.scrollHeight;
+        }
+      }, 180);
+      update(run);
+    }, 2200);
+  }
+
+  $('form').onsubmit = event => {
+    event.preventDefault();
+    start(input.value.trim());
+  };
+  function samples() {
+    const filtered = $('#filter').getAttribute('aria-pressed') === 'true';
+    $('#records').replaceChildren();
+    [readings[device],84,83,82,81,80,79,78,79,76,77,75,74,73,72,71,70,68,67,66].forEach((value, i) => {
+      if (filtered && value <= 80) return;
+      const row = create('div', '', 'record');
+      row.append(create('small', '09:' + (30-i)), create('b', value + ' °C'),
+        value > 80 ? create('span', '温度过高', 'failure') : create('span', '正常'));
+      $('#records').append(row);
+    });
+  }
+  $('#filter').onclick = event => {
+    const button = event.currentTarget;
+    button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    samples();
+  };
+  function showMode(mode, opened = false) {
+    const drawer = mode === '侧边栏';
+    $('main').dataset.mode = mode;
+    $('section').hidden = mode === '完整页';
+    $('aside').hidden = drawer && !opened;
+    $('#launch').hidden = !drawer;
+    $('#launch').setAttribute('aria-expanded', String(opened));
+    $('#close').hidden = !drawer;
+    for (const button of $('#modes').children) button.setAttribute('aria-pressed', String(button.textContent === mode));
+    render();
+  }
+  for (const button of $('#modes').children) button.onclick = () => showMode(button.textContent);
+  $('#launch').onclick = () => {
+    showMode('侧边栏', true);
+    input.focus({ preventScroll: true });
+  };
+  $('#close').onclick = () => {
+    showMode('侧边栏');
+    $('#launch').focus({ preventScroll: true });
+  };
+  new ResizeObserver(([entry]) => {
+    document.body.style.setProperty('--top', entry.target.offsetHeight + 12 + 'px');
+  }).observe($('body > header'));
+  selectDevice(device);
+  showMode('内嵌');
+</script>
+</html>
