@@ -27,4 +27,4 @@ Blocked by: [06 按需启用业务数据](06-business-schema.md)、[09 侧边栏
 - [x] **真实环境**　在已获准的真实模型上从正式页面提问，再用 HTTP 接续同一会话。若本次涉及真实绑定变更，从 Nacos 页面发布并核对原进程生效。记录环境与脱敏证据，未执行的部分保留原因。
   - **结果**　正式镜像默认命令，真实模型网页 /chat 首问一个测试编号，HTTP 追问取回同一编号，追问起点正确。未改真实 Nacos 配置，分级授权在受控注册信息下验证。
 - [x] **交付回归**　执行后端离线回归、前端类型构建、浏览器契约与端到端回归，记录命令与结果。使用正式入口加载业务定义、工具和展示，确认重启后会话及已归档报告仍可读。
-  - **结果**　在合并示例的副本中执行 `uv run --offline --locked python -m unittest discover -s tests -p "test_*.py" -k business.test_`，9 项通过，覆盖归档失败文案。backend/ 执行 uv run --locked python -m unittest discover -s tests，含 PostgreSQL 共 147 项通过。frontend/ 执行 npm run build、npm run test:contract、npm run test:e2e，构建成功、13 项契约与 8 项 PostgreSQL 端到端通过。撤下测试替身并以默认命令重建 Compose 容器后，通过 HTTP 取回两次尝试和原报告。
+  - **结果**　在合并示例的副本中执行 `uv run --offline --locked python -m unittest discover -s tests -p "test_*.py" -k business.test_`，9 项通过，覆盖归档失败文案。backend/ 执行 uv run --locked python -m unittest discover -s tests，含 PostgreSQL 最终 149 项通过。frontend/ 执行 npm run build、npm run test:contract、npm run test:e2e，构建成功、13 项契约与 8 项 PostgreSQL 端到端通过。撤下测试替身并以默认命令重建 Compose 容器后，通过 HTTP 取回两次尝试和原报告。

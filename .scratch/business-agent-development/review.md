@@ -1,0 +1,36 @@
+# 业务 Agent 开发评审
+
+2026-12-15，集成分支 `codex/business-agent-development`，目标分支 `main`。首轮比较 `git diff main...0f4723e`，修复提交 `e21be15`。验收依据见[规格](spec.md)和[各工单](issues/)。
+
+## Standards
+
+| 发现 | 处理 |
+| --- | --- |
+| 功能清单仍按旧的回复与调用标识说明配对。规划也保留了部分已交付范围，与贡献指南和 ADR 0001 的同步要求不符。 | 已更新 [已有功能清单](../../docs/feature-catalog.md)和[规划清单](../../docs/planned-features.md)。 |
+| 初审时 16 仍标记为待认领，不符合协作记录要求。 | [工单 16](issues/16-equipment-delivery.md) 已记录负责人及部署验收。 |
+| 可维护性建议。两个组件依赖中文错误文案判断会话已删除。 | 由 useSession 单独提供删除状态，完整页和嵌入页复用，修改提示语不会改变分支。 |
+| 可维护性建议。SDK 适配器与工具目录分散维护调用身份和审计。 | 在 RunTools 中集中管理活动调用及结果状态。独立迁移命令也改由 bootstrap 加载应用声明。 |
+
+## Spec
+
+| 发现 | 复现与修复 |
+| --- | --- |
+| 同一回复的后续推理复用工具调用 ID 时，SDK 把它当作已有结果，第二次请求未执行。 | 真实 SDK 测试两次请求不同参数，原先只返回第一份结果。现在仅为同回复新推理中复用的标识分配独立 SDK ID。同一流的分段沿用同一标识。核对实际收件、模型历史、HTTP、SSE 及审计。 |
+| 严格上下文模型使用字段别名时，请求通过授权，但执行和重试无法按持久化字段名恢复。 | 首问和重试共用 ContextPolicy.restore，按 JSON 和模型字段名还原。外部请求仍按原业务声明严格校验。 |
+
+规范评审共 2 项明确问题、2 项可维护性建议，主要影响是功能边界说明过时。规格评审共 2 项，主要影响是重复标识可能丢失一次工具调用。上述事项均已处理。
+
+## 交付复测
+
+| 工作目录 | 实际执行 | 结果 |
+| --- | --- | --- |
+| 仓库根 | `python -m unittest discover -s scripts/tests`，启用 RUN_IMAGE_RELEASE_TEST 和 AGENT_DOCKER_WSL | 退出码 0，包含本地镜像交付测试。 |
+| backend | `uv run --locked python -m unittest discover -s tests`，启用 STORE_TEST_POSTGRESQL_URL | 修复后 149 项通过，无跳过。 |
+| backend | `uv run --locked python tests/check_restart.py --postgres` | 受理、生成中、SDK 已保存、终态已提交四个时点通过。工具事件调整后又复验生成中退出。 |
+| frontend | `npm run build`、`npm run test:contract`、`npm run test:e2e` | 类型与构建通过，13 项契约通过，8 项 PostgreSQL 端到端通过。Vite 提示主要 JS 包超过 500 kB。 |
+| 设备应用副本 | `uv run --offline --locked python -m unittest discover -s tests -p "test_*.py" -k business.test_` 和 `npm run test:e2e -- tests/business` | 9 项业务后端和 13 项设备浏览器用例通过。SQLite 测试服务曾提示异步连接关闭任务未结束。 |
+| 评审修复后的独立应用 | `python scripts/release.py app v1.0.0 --registry localhost --output <临时目录>`、`docker compose up -d --no-build --pull never --wait` | 本地标签、单镜像与离线导出通过。smoke-equipmentfinal 健康接口返回应用 1.0.0、基线 0.1.0。设备 A08 在 B09 页面重试，两个运行和报告复用同一工单。重建容器后可查两次运行和原报告，真实模型网页首问与 HTTP 续问成功。 |
+
+真实模型测试使用完整聊天页。受控设备测试在同一镜像挂载测试入口，用注册中心替身和本地模型控制时序，连接 Streamable HTTP MCPServer 及 PostgreSQL 15。没有发布真实 Nacos 绑定。数据库实测为单账号，迁移和运行分角色的授权 SQL 另做离线测试。测试库保留模板迁移 0003_run_context，临时 equipment 域已清理。未发布镜像、推送分支或合入 main。
+
+所有验收复选框已勾选。按仓库流程，合入目标分支、复验并执行 doc-sync 后再将规格设为 done。
