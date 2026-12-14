@@ -4,12 +4,12 @@ import { request, type AppInfo } from "./run";
 import { useCopy } from "./useCopy";
 import { useSession } from "./useSession";
 
-type Selection = { key: string; sessionId?: string };
+type Selection = { key: string; context?: object; sessionId?: string };
 
-export function useChatBinding({ key, sessionId }: Selection) {
+export function useChatBinding({ key, context, sessionId }: Selection) {
   const [sid, select] = useState(sessionId);
   useEffect(() => select(sessionId), [key, sessionId]);
-  return { key, sid, select };
+  return { key, context, sid, select };
 }
 
 export type ChatBinding = ReturnType<typeof useChatBinding>;
@@ -32,6 +32,7 @@ export function ChatPanel({ binding }: { binding: ChatBinding }) {
         key={JSON.stringify([binding.key, binding.sid])}
         app={app}
         sid={binding.sid}
+        context={binding.context}
         session={session}
         readError={error}
         navigate={binding.select}

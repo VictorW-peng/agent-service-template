@@ -64,3 +64,17 @@ test("stopping a panel run leaves a concurrent API run intact, and deletion allo
   await ask(page, "recall");
   await expect(page.locator(".answer")).toHaveText("fresh");
 });
+
+test("the panel sends the current reference only for new questions", async ({ page }) => {
+  await page.goto("/equipment/A08");
+  const accepted = page.waitForResponse("**/api/runs");
+  await ask(page, "它为什么报警");
+  const response = await accepted;
+  expect(response.request().postDataJSON()).toEqual({
+    input: "它为什么报警", context: { workshop_id: "W01", device_id: "A08" },
+  });
+  const { run_id } = await response.json();
+  const retry = page.waitForRequest("**/api/runs/" + run_id + "/retry");
+  await page.getByRole("button", { name: "重新生成" }).click();
+  expect((await retry).postData()).toBeNull();
+});

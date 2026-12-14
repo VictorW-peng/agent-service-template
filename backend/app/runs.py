@@ -144,7 +144,8 @@ class Runs:
                 state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                    info["base_state"], emit, stopping.is_set,
                                                    retry_of_run_id=info["retry_of_run_id"],
-                                                   original_run_id=info["original_run_id"])
+                                                   original_run_id=info["original_run_id"],
+                                                   context=info["context"])
         except AgentStopped:
             await self.finish(rid, "stopped")
         except asyncio.CancelledError:
