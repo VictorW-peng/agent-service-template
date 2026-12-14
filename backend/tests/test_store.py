@@ -36,11 +36,16 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.execution(retry))["base_state"], {"history": ["A"]})
         await self.store.finish(retry, "failed", error_message="failure")
         self.assertEqual((await self.store.session(sid))["context_head_run_id"], c)
-        retry = (await self.store.retry(b))["run_id"]
+        failed = retry
+        retry = (await self.store.retry(failed))["run_id"]
+        execution = await self.store.execution(retry)
+        self.assertEqual(execution["base_state"], {"history": ["A"]})
+        self.assertEqual(execution["original_run_id"], b)
+        self.assertEqual(execution["retry_of_run_id"], failed)
         await self.store.finish(retry, "completed", state={"history": ["A", "B2"]})
         self.assertEqual((await self.store.session(sid))["context_head_run_id"], retry)
         snap = await self.store.run(retry)
-        self.assertEqual((snap["base_run_id"], snap["retry_of_run_id"]), (a, b))
+        self.assertEqual((snap["base_run_id"], snap["retry_of_run_id"]), (a, failed))
 
     async def test_committed_partial_output_survives_idempotent_recovery(self):
         ids = await self.store.accept("inspect")

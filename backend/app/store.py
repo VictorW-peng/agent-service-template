@@ -84,7 +84,7 @@ class Store:
             s.update().where(s.c.id == session["id"]).values(revision=seq, updated_at=sa.func.now())
         )
 
-    async def _create(self, conn, session, question, base_id, retry_id=None):
+    async def _create(self, conn, session, question, base_id, source=None):
         current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
         if current:
             raise Busy(current)
@@ -100,7 +100,8 @@ class Store:
                 input_msg_id=uuid4().hex,
                 reply_ids=[],
                 base_run_id=base_id,
-                retry_of_run_id=retry_id,
+                retry_of_run_id=source["id"] if source else None,
+                original_run_id=(source["original_run_id"] or source["id"]) if source else None,
                 status=STATUS["accepted"],
             )
             .returning(r.c.id)
@@ -114,7 +115,7 @@ class Store:
             async with self.engine.begin() as conn:
                 if retry_of is not None:
                     session, row = await self._locked_run(conn, retry_of)
-                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row["id"])
+                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row)
                 else:
                     if sid is None:
                         sid = uuid4().hex
@@ -222,14 +223,21 @@ class Store:
             ), by_run
 
     @staticmethod
-    def _run_view(sid, row, refs):
+    def _run_ids(row, refs):
         return dict(
-            session_id=sid,
             run_id=row["run_no"],
-            input=row["input"],
-            status=NAMES[row["status"]],
             base_run_id=refs.get(row["base_run_id"]),
             retry_of_run_id=refs.get(row["retry_of_run_id"]),
+            original_run_id=refs[row["original_run_id"]] if row["original_run_id"] is not None else row["run_no"],
+        )
+
+    @staticmethod
+    def _run_view(sid, row, refs):
+        return dict(
+            **Store._run_ids(row, refs),
+            session_id=sid,
+            input=row["input"],
+            status=NAMES[row["status"]],
             reply_ids=row["reply_ids"],
             answer="",
             tools=[],
@@ -265,12 +273,21 @@ class Store:
     async def retry(self, rid):
         return await self._admit(retry_of=rid)
 
+    async def _references(self, conn, row):
+        return dict((await conn.execute(
+            sa.select(r.c.id, r.c.run_no).where(
+                r.c.session_id == row["session_id"],
+                r.c.id.in_([row["base_run_id"], row["retry_of_run_id"], row["original_run_id"]]),
+            )
+        )).all())
+
     async def execution(self, rid):
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
             state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
+            refs = await self._references(conn, row)
             return dict(
-                run_id=rid,
+                **self._run_ids(row, refs),
                 session_id=session["session_no"],
                 input=row["input"],
                 input_msg_id=row["input_msg_id"],
@@ -315,11 +332,7 @@ class Store:
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
-            refs = dict((await conn.execute(
-                sa.select(r.c.id, r.c.run_no).where(
-                    r.c.session_id == session["id"], r.c.id.in_([row["base_run_id"], row["retry_of_run_id"]])
-                )
-            )).all())
+            refs = await self._references(conn, row)
             view = self._run_view(sid, row, refs)
             events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
         replies = []

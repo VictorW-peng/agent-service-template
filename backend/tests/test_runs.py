@@ -328,6 +328,29 @@ class RunTests(unittest.TestCase):
             self.assertEqual(client.post("/api/runs", json={"input": "hi"}).status_code, 503)
             self.assertEqual(client.get("/api/sessions").json(), [])
 
+    def test_retry_chain_and_new_identical_question_have_distinct_origins(self):
+        with with_model(lambda _: model_stream({"role": "assistant", "content": "ok"}, "stop")) as client:
+            def submit(path, **kwargs):
+                response = client.post(path, **kwargs)
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(set(response.json()), {"run_id", "session_id"})
+                run = wait_run(client, response.json()["run_id"])
+                self.assertEqual(run["status"], "completed")
+                return run
+
+            first = submit("/api/runs", json={"input": "inspect"})
+            sid = first["session_id"]
+            second = submit(f"/api/runs/{first['run_id']}/retry")
+            third = submit(f"/api/runs/{second['run_id']}/retry")
+            fresh = submit("/api/runs", json={"input": "inspect", "session_id": sid})
+            history = client.get(f"/api/sessions/{sid}").json()["runs"]
+            self.assertEqual(history, [first, second, third, fresh])
+            a, b, c, d = [run["run_id"] for run in history]
+            self.assertEqual(len({a, b, c, d}), 4)
+            self.assertEqual([run["retry_of_run_id"] for run in history], [None, a, b, None])
+            self.assertEqual([run["original_run_id"] for run in history], [a, a, a, d])
+            self.assertEqual([run["base_run_id"] for run in history], [None, None, None, c])
+
     def test_old_retry_restores_original_context_and_sets_new_head(self):
         requests = []
 
