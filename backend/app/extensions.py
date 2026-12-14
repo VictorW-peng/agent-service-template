@@ -7,6 +7,7 @@ from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
 from agentscope.app.storage import AgentData
 from fastapi import APIRouter, Request
+from mcp.types import CallToolResult
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -30,6 +31,12 @@ class Run[C]:
     context: C | None
     _check_active: Callable[[], None] = field(repr=False, compare=False)
     _engine: AsyncEngine = field(repr=False, compare=False)
+    _call_mcp: Callable[[str, str, dict], Awaitable[CallToolResult]] = field(repr=False, compare=False)
+
+    async def call_mcp(self, service: str, name: str, arguments: dict) -> CallToolResult:
+        """Call a business-selected tool. Never forward a model-selected name."""
+        self._check_active()
+        return await self._call_mcp(service, name, arguments)
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AsyncConnection]:

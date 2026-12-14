@@ -262,7 +262,7 @@ class AcceptanceTests(TestCase):
                                          ("equipment/1.2", "alarms", {"id": 7})])
             for source, tool, status in [("business", "status", "success"), ("model", "status", "denied"),
                                          ("model", "alarms", "success")]:
-                audit = f"run={run_id} source={source} service=equipment version=1.2 tool={tool} status={status}"
+                audit = f"run={run_id} initiator={source} source=mcp service=equipment version=1.2 tool={tool} status={status}"
                 self.assertTrue(any(audit in line for line in logs.output), logs.output)
 
     def test_selected_tool_obeys_model_then_business_revocation(self):
@@ -279,7 +279,7 @@ class AcceptanceTests(TestCase):
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
                 self.ask(client, "status")
             self.assertIn("status", self.visible[-1])
-            self.assertIn("source=model service=equipment version=1.2 tool=status status=denied", " ".join(audit.output))
+            self.assertIn("initiator=model source=mcp service=equipment version=1.2 tool=status status=denied", " ".join(audit.output))
             self.assertEqual(self.calls, [])
             result = client.portal.call(previous.call, "equipment", "status", {"id": 8})
             self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
@@ -407,7 +407,7 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 913579})])
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
             self.assertEqual(len(self.calls), 2)
-        self.assertIn("run=lost-response source=business service=equipment version=1.2 tool=status status=failed",
+        self.assertIn("run=lost-response initiator=business source=mcp service=equipment version=1.2 tool=status status=unknown",
                       " ".join(audit.output))
         records = " ".join(audit.output + logs.output)
         self.assertIn("ConnectionError", records)

@@ -192,7 +192,8 @@ class RunTests(unittest.TestCase):
                     return await finish(*args, **kwargs)
 
                 with patch.object(AsyncTransaction, "__aexit__", drop_ack), patch.object(store, "finish", reconnect):
-                    self.assertEqual(client.post(path, json={"input": "uncertain"}).status_code, 503)
+                    response = client.post(path) if attempt else client.post(path, json={"input": "uncertain"})
+                    self.assertEqual(response.status_code, 503)
                     self.assertEqual(failures, 0)
                 sid = client.get("/api/sessions").json()[0]["session_id"]
                 history = client.get("/api/sessions/" + sid).json()
