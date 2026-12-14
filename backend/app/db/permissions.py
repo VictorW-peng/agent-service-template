@@ -52,17 +52,21 @@ def sequence_columns(business):
                 yield f"{business.name}.{table}", column
 
 
-async def existing_managed_tables(conn, business=None):
-    # Include sequences even when a revision changes the column that owns them.
+async def existing_relation_oids(conn, business=None):
+    # Pre-migration names may be absent from the new metadata. OIDs survive renames.
+    schemas = ["agentscope", "agent_app"]
+    if business:
+        schemas.append(business.name)
     return set(await conn.scalars(text("""
-        SELECT tbl FROM unnest(CAST(:tables AS text[])) AS managed(tbl)
-        WHERE to_regclass(tbl) IS NOT NULL
-        UNION ALL
-        SELECT format('%I.%I', n.nspname, c.relname)
-        FROM pg_class c JOIN pg_namespace n ON c.relnamespace = n.oid
-        WHERE c.relkind = 'S' AND n.nspname = ANY(CAST(:schemas AS text[]))
-    """), {"tables": list(managed_tables(conn, business)),
-           "schemas": ["agent_app"] + ([business.name] if business else [])}))
+        SELECT c.oid FROM pg_class c JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE n.nspname = ANY(CAST(:schemas AS text[]))
+    """), {"schemas": schemas}))
+
+
+async def grant_if_new(conn, existing, kind, name, privileges, quoted_role):
+    oid = await conn.scalar(text("SELECT CAST(to_regclass(:name) AS oid)"), {"name": name})
+    if oid is not None and oid not in existing:
+        await conn.exec_driver_sql(f"GRANT {privileges} ON {kind} {name} TO {quoted_role}")
 
 
 async def apply_runtime_grants(conn, runtime_role, existing, business=None):
@@ -75,8 +79,8 @@ async def apply_runtime_grants(conn, runtime_role, existing, business=None):
     for table, allowed in tables.items():
         with database_stage(f"migration role grants on {table}"):
             # Only provision objects created in this migration. Respect later DBA revocations.
-            if allowed and table not in existing:
-                await conn.exec_driver_sql(f"GRANT {', '.join(allowed)} ON TABLE {table} TO {quoted_role}")
+            if allowed:
+                await grant_if_new(conn, existing, "TABLE", table, ", ".join(allowed), quoted_role)
             privileges = [privilege for privilege in CRUD if privilege not in allowed]
             if not privileges:
                 continue
@@ -95,8 +99,8 @@ async def apply_runtime_grants(conn, runtime_role, existing, business=None):
         with database_stage(f"migration role grants on {table}.{column} sequence"):
             sequence = await conn.scalar(text("SELECT pg_get_serial_sequence(:table, :column)"),
                                          {"table": table, "column": column})
-            if sequence and sequence not in existing:
-                await conn.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {sequence} TO {quoted_role}")
+            if sequence:
+                await grant_if_new(conn, existing, "SEQUENCE", sequence, "USAGE", quoted_role)
 
 
 async def verify_runtime_privileges(conn, business=None):

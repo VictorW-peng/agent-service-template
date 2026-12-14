@@ -18,6 +18,8 @@ GRANT USAGE ON SCHEMA equipment TO app_agent;
 
 按[根目录说明](../../README.md)配置模型、数据库和 Nacos。按下文绑定设备工具后启动应用。首次启动自动迁移，亦可在 `backend/` 运行 `uv run --locked python -m app.migrate`。业务迁移头应为 `equipment.alembic_version` 中的 `0002_reports`。工单、回执和报告表的运行权限为 SELECT、INSERT。
 
+后续修订放入 `backend/app/business/db/versions/`。在派生应用的 `backend/` 执行 `uv run --locked python -m unittest discover -s tests/business -p test_migrations.py`，验证已有工单和回执在升级、回退以及再次升级后保持不变。回退到 `0001_orders` 会删除报告表，正式回退前请备份报告。
+
 ## 使用设备页
 
 从 `/` 进入 `/equipment/A08`，页面从 `GET /api/business/devices` 读取模拟数据。导航中的完整对话指向 `/chat`，会话仍可通过 `/chat/{session_id}` 打开。

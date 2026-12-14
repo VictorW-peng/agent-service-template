@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import unittest
 
@@ -27,6 +28,48 @@ class DeclarationTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
+    async def test_renamed_table_and_sequence_stay_revoked(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+        from sqlalchemy import text
+        from app.db.connection import create_engine
+        from app.db.permissions import existing_relation_oids, grant_if_new
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        schema = "acl_" + uuid4().hex
+        async with engine.connect() as conn:  # Roll back all DDL and grants on exit.
+            sql = conn.exec_driver_sql
+            role = conn.dialect.identifier_preparer.quote_identifier(await conn.scalar(text("SELECT current_user")))
+            await sql(f"CREATE SCHEMA {schema}")
+            await sql(f"CREATE TABLE {schema}.daily (id serial PRIMARY KEY)")
+            await sql(f"REVOKE INSERT ON {schema}.daily FROM {role}")
+            await sql(f"REVOKE USAGE ON SEQUENCE {schema}.daily_id_seq FROM {role}")
+            existing = await existing_relation_oids(conn, SimpleNamespace(name=schema))
+            await sql(f"ALTER TABLE {schema}.daily RENAME TO archived")
+            await sql(f"ALTER SEQUENCE {schema}.daily_id_seq RENAME TO archived_id_seq")
+            await sql(f"CREATE TABLE {schema}.daily (id serial PRIMARY KEY)")
+            await sql(f"REVOKE INSERT ON {schema}.daily FROM {role}")
+            await sql(f"REVOKE USAGE ON SEQUENCE {schema}.daily_id_seq FROM {role}")
+            for table, new in (("archived", False), ("daily", True)):
+                for kind, privilege, name in (("table", "INSERT", table), ("sequence", "USAGE", table + "_id_seq")):
+                    relation = f"{schema}.{name}"
+                    await grant_if_new(conn, existing, kind, relation, privilege, role)
+                    # Inspect the ACL directly: a superuser running CI bypasses privilege checks.
+                    check = text("""
+                        SELECT EXISTS (
+                            SELECT FROM pg_class c,
+                                aclexplode(coalesce(c.relacl, acldefault(
+                                    CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END::"char", c.relowner
+                                ))) acl
+                            WHERE c.oid = to_regclass(:relation) AND acl.grantee = c.relowner
+                              AND acl.privilege_type = :privilege
+                        )
+                    """)
+                    granted = await conn.scalar(check, {"relation": relation, "privilege": privilege})
+                    self.assertEqual(granted, new, relation)
+
     async def test_multiple_heads_abort_before_schema_creation(self):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
@@ -51,7 +94,7 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock, MagicMock
         from sqlalchemy.dialects import postgresql
         from app.db.business import BUSINESS_ROOT
-        from app.db.permissions import apply_runtime_grants, MANAGED_GRANTS
+        from app.db.permissions import apply_runtime_grants
 
         with TemporaryDirectory(dir=BUSINESS_ROOT) as revisions:
             metadata = MetaData(schema="reports")
@@ -62,10 +105,14 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
             conn.dialect = postgresql.dialect()
             conn.scalars.return_value = MagicMock()
             conn.scalars.return_value.all.return_value = []
-            conn.scalar.side_effect = lambda _, params: (
-                "reports.daily_number_seq" if params["table"] == "reports.daily" else None
-            )
-            existing = {*MANAGED_GRANTS, "reports.daily", "reports.alembic_version"}
+
+            def lookup(_, params):
+                if "name" in params:
+                    return 2 if params["name"] == "reports.daily_number_seq" else 1
+                return "reports.daily_number_seq" if params["table"] == "reports.daily" else None
+
+            conn.scalar.side_effect = lookup
+            existing = {1}
             await apply_runtime_grants(conn, "runtime", existing, domain)
             conn.exec_driver_sql.assert_awaited_once_with(
                 'GRANT USAGE ON SEQUENCE reports.daily_number_seq TO "runtime"'

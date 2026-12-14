@@ -21,13 +21,19 @@ from app.main import postgres_database
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_sdk_tables_get_only_required_grants(self):
-        from app.db.permissions import apply_runtime_grants, MANAGED_GRANTS
+        from app.db.permissions import apply_runtime_grants
         conn = AsyncMock()
         conn.dialect = postgresql.dialect()
         conn.scalars.return_value = MagicMock()
         conn.scalars.return_value.all.return_value = []
-        conn.scalar.return_value = None  # No new application sequences.
-        existing = set(MANAGED_GRANTS) - {"agentscope.agents", "agentscope.credentials"}
+
+        def lookup(_, params):
+            if "name" in params:
+                return 2 if params["name"] in {"agentscope.agents", "agentscope.credentials"} else 1
+            return None  # No new application sequences.
+
+        conn.scalar.side_effect = lookup
+        existing = {1}
         await apply_runtime_grants(conn, "runner", existing)
         self.assertEqual([call.args[0] for call in conn.exec_driver_sql.await_args_list], [
             'GRANT SELECT, INSERT, UPDATE ON TABLE agentscope.agents TO "runner"',
@@ -50,14 +56,14 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         engine = MagicMock()
         conn = engine.begin.return_value.__aenter__.return_value
         conn.dialect = postgresql.dialect()
-        conn.scalar.return_value = "migrator"
+        conn.scalar.side_effect = lambda statement, *args: "migrator" if "current_user" in str(statement) else 1
         conn.execute.return_value = MagicMock()
         conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
         # The runtime role still has this grant through a group after the direct grant is revoked.
         denied = MagicMock()
         denied.all.return_value = ["UPDATE"]
         conn.scalars.return_value = denied
-        with patch("app.db.migrations.existing_managed_tables", return_value={"agentscope.alembic_version"}), \
+        with patch("app.db.migrations.existing_relation_oids", return_value={1}), \
              self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*UPDATE.*administrator"):
             await upgrade(engine, runtime_role='ops "Blue"')
         conn.exec_driver_sql.assert_awaited_once_with(

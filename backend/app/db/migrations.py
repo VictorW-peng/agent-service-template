@@ -9,7 +9,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from .errors import DatabaseStartupError, database_stage
-from .permissions import apply_runtime_grants, existing_managed_tables, verify_runtime_privileges
+from .permissions import apply_runtime_grants, existing_relation_oids, verify_runtime_privileges
 from .schema import metadata
 
 MIGRATIONS = Path(__file__).parent / "alembic"
@@ -114,7 +114,7 @@ async def upgrade(engine, *, runtime_role=None, business=None):
         if runtime_role is not None:
             with database_stage("migration role identity"):
                 if await conn.scalar(text("SELECT current_user")) != runtime_role:
-                    existing = await existing_managed_tables(conn, business)
+                    existing = await existing_relation_oids(conn, business)
         for schema, head in plans:
             with database_stage(f"{schema} migration to {head}"):
                 if schema in SCHEMAS and not await conn.scalar(

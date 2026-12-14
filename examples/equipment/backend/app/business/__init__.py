@@ -25,6 +25,6 @@ application = BusinessApp(
     context=ContextPolicy(DeviceRef, authorize_device),
     bind=bind,
     router=equipment_router,
-    database=BusinessSchema("equipment", metadata, root / "versions",
+    database=BusinessSchema("equipment", metadata, root / "db" / "versions",
                             {**order_grants, reports.name: TableGrant(("SELECT", "INSERT"))}),
 )
