@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import json
+import math
 
 from dotenv import load_dotenv
 
@@ -18,6 +19,17 @@ MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
 
 def missing_settings() -> list[str]:
     return [name for name in MODEL_ENV if not os.getenv(name, "").strip()]
+
+
+def timeout_seconds(name: str, default: float) -> float:
+    value = os.getenv(name, "").strip()
+    try:
+        seconds = float(value) if value else default
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    except ValueError:
+        pass
+    raise ValueError(f"{name} must be a positive finite number of seconds")
 
 
 class NacosSettings:

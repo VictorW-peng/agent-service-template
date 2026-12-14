@@ -7,6 +7,7 @@ dependencies = [
     "agentscope[service,storage-sql]==2.0.12",
     "fastapi",
     "httpx",
+    "httpx2",
     "jsonschema",
     "mcp",
     "referencing",

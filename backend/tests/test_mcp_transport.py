@@ -6,10 +6,44 @@ from unittest import IsolatedAsyncioTestCase
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from app.tools.mcp_transport import MCPTransport, ToolCallError
+from app.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
 
 
 class TransportTests(IsolatedAsyncioTestCase):
+    async def test_timing_records_stalled_tls_without_including_trace_payload(self):
+        timing = DiscoveryTiming("nacos_resolve")
+        with timing.listing():
+            timing.enter("mcp_session")
+            await timing.trace("proxy.start_tls.started", {"secret": "private-value"})
+            self.assertIn("stage=tls", str(timing))
+            await timing.trace("proxy.start_tls.complete", {})
+            self.assertIn("stage=mcp_session", str(timing))
+            self.assertIn("tls_ms=", str(timing))
+            self.assertNotIn("private", str(timing))
+
+    async def test_pool_isolates_sessions_credentials_and_cancelled_connections(self):
+        transport = MCPTransport()
+        self.addAsyncCleanup(transport.aclose)
+        endpoint = SimpleNamespace(url="https://example.test/mcp", transport="streamable_http",
+                                   headers={"Authorization": "first"})
+        async with transport.http_client(endpoint) as first:
+            first.cookies.set("sid", "session")
+        async with transport.http_client(endpoint) as reused:
+            self.assertIs(first, reused)
+            self.assertFalse(reused.cookies)
+            async with transport.http_client(endpoint) as concurrent:
+                self.assertIsNot(concurrent, reused)
+        endpoint.headers = {"Authorization": "second"}
+        with self.assertRaises(asyncio.CancelledError):
+            async with transport.http_client(endpoint) as changed:
+                self.assertIsNot(changed, first)
+                self.assertEqual(changed.headers["Authorization"], "second")
+                raise asyncio.CancelledError
+        self.assertTrue(changed.is_closed)
+        await transport.aclose()
+        self.assertTrue(first.is_closed)
+        self.assertTrue(concurrent.is_closed)
+
     async def test_registered_http_transports_list_and_call_original_name(self):
         for protocol in ("streamable_http", "sse"):
             with self.subTest(protocol=protocol):
@@ -38,6 +72,7 @@ class TransportTests(IsolatedAsyncioTestCase):
                             endpoint = SimpleNamespace(url=f"http://127.0.0.1:{port}{path}",
                                                        headers={}, transport=protocol)
                             transport = MCPTransport()
+                            self.addAsyncCleanup(transport.aclose)
                             tools = await transport.list_tools(endpoint)
                             self.assertEqual([tool.name for tool in tools], ["lookup"])
                             endpoint.schemas = {"lookup": tools[0].input_schema}
@@ -50,6 +85,7 @@ class TransportTests(IsolatedAsyncioTestCase):
                             self.assertEqual(received, [8])
                             self.assertFalse(result.is_error)
                             self.assertIn("8", result.content[0].text)
+                            await transport.aclose()
                     finally:
                         server.should_exit = True
                         await serving
