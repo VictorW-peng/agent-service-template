@@ -15,7 +15,9 @@ function sessionAtLocation() {
 }
 
 
-export function ChatPage() {
+export type ChatOptions = { home: "/" | "/chat" };
+
+export function ChatPage({ home = "/" }: Partial<ChatOptions>) {
   const [app, setApp] = useState<AppInfo>();
   const [sid, setSid] = useState(sessionAtLocation);
   const [revision, setRevision] = useState(0);
@@ -90,7 +92,7 @@ export function ChatPage() {
   }, [notice]);
   function navigate(id?: string, replace = false) {
     if (id !== sid) {
-      const url = id ? "/chat/" + encodeURIComponent(id) : "/";
+      const url = id ? "/chat/" + encodeURIComponent(id) : home;
       if (replace) history.replaceState(null, "", url);
       else history.pushState(null, "", url);
       setSid(id);

@@ -1,5 +1,9 @@
 import { createRoot } from "react-dom/client";
-import App from "./business/App";
+import App, { chatOptions } from "./business/App";
+import { ChatPage } from "./chat";
 import "./style.css";
 
-createRoot(document.getElementById("root")!).render(<App />);
+const chatRoute = /^\/chat(?:\/[^/]+)?\/?$/.test(location.pathname);
+createRoot(document.getElementById("root")!).render(
+  chatRoute ? <ChatPage home={chatOptions.home} /> : <App />,
+);

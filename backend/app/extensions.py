@@ -5,6 +5,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
 from agentscope.app.storage import AgentData
+from fastapi import APIRouter
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -46,3 +47,4 @@ class BusinessApp[C]:
     local_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
     bind: Callable[[Run[C]], RunHooks] | None = None
+    router: APIRouter | None = None

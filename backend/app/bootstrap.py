@@ -3,6 +3,7 @@ from inspect import iscoroutinefunction, isfunction, signature
 
 from agentscope.agent import Agent
 from agentscope.app.storage import AgentData
+from fastapi import APIRouter
 
 from .business import application
 from .extensions import Branding, BusinessApp
@@ -36,3 +37,5 @@ def validate_business(business: BusinessApp) -> None:
             signature(business.bind).bind(None)
         except (TypeError, ValueError) as exc:
             raise ValueError("app.business.application.bind must accept a run") from exc
+    if business.router is not None and not isinstance(business.router, APIRouter):
+        raise ValueError("app.business.application.router must be an APIRouter")
