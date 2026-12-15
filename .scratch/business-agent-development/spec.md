@@ -1,6 +1,8 @@
 # 业务 Agent 开发与模板解耦
 
-Status: ready-for-agent
+Status: done
+
+2026-12-15 完成。22 张工单全部验收通过，[合入与文档同步记录](review.md#合入与文档同步)保留验证结果。使用说明见[架构与开发指南](../../docs/business-agent.md)。
 
 ## Problem Statement
 

@@ -1043,6 +1043,8 @@
         stopped: "已停止",
         interrupted: "已中断",
       };
+      const statusLabel = (r) =>
+        r.status === "running" && r.answer ? "执行中，结果尚未确认" : statuses[r.status];
       const active = (r) => r && ["accepted", "running", "stopping"].includes(r.status);
       const terminal = (r) => !active(r);
       function session(title) {
@@ -1309,7 +1311,7 @@
       function runActions(s, r) {
         const box = el("div", "", "actions");
         box.append(
-          el("small", statuses[r.status], active(r) || r.status === "completed" ? "status" : "status warn"),
+          el("small", statusLabel(r), active(r) || r.status === "completed" ? "status" : "status warn"),
           button("运行详情", (ev) => openDetail(r, ev.currentTarget)),
         );
         if (r.answer) box.append(button("复制回答", () => copy(r.answer)));
@@ -1344,7 +1346,7 @@
           drawAnswer(a.querySelector(".answer"), r.answer || (active(r) ? "正在准备回答…" : ""));
           a.dataset.answer = r.answer;
         }
-        if (last !== r.status) {
+        if (last !== r.status || a.querySelector(".actions small").textContent !== statusLabel(r)) {
           a.querySelector(".state-note").textContent = errors[r.status]
             ? errors[r.status] + " · " + r.id
             : "";
@@ -1545,7 +1547,7 @@
         const dl = el("dl", "", "fields");
         idField(dl, "运行 ID", r.id, true);
         idField(dl, "会话 ID", s.id, true);
-        idField(dl, "状态", statuses[r.status]);
+        idField(dl, "状态", statusLabel(r));
         idField(dl, "本轮上下文起点", r.base);
         idField(dl, "下次追问起点", s.head);
         if (r.retry) idField(dl, "重试来源", r.retry);
@@ -1556,7 +1558,7 @@
           const block = el("div", "", "call");
           block.append(
             el("strong", c.name + " · " + c.status),
-            el("p", c.id + " · " + c.source),
+            el("p", [c.id, c.source, c.initiator, c.invocation].filter(Boolean).join(" · ")),
             el("pre", c.result),
           );
           box.append(block);
@@ -1864,6 +1866,8 @@
             id: "call_local_01",
             name: "read_checklist",
             source: "local",
+            initiator: "模型",
+            invocation: "inv_local_01",
             status: "成功",
             result: '{"items": ["负责人", "验收步骤"]}',
           },
@@ -1871,6 +1875,8 @@
             id: "call_mcp_02",
             name: "lookup_archive",
             source: "mcp",
+            initiator: "模型",
+            invocation: "inv_mcp_02",
             status: "失败",
             result: "未取得归档服务的结果。",
           },
