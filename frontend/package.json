@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/check-imports.mjs && tsc --noEmit && vite build",
     "test:e2e": "npm run build && playwright test",
     "test:contract": "npm run build && playwright test --config playwright.contract.config.ts tests/framework/contract.spec.ts"
   },

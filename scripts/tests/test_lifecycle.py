@@ -46,7 +46,10 @@ class Lifecycle(unittest.TestCase):
     def declaration(self, version):
         save("template.json", {"repository": self.source, "version": version})
 
-    def create_application(self):
+    def template_command(self, *args):
+        subprocess.run([sys.executable, "-B", "scripts/template.py", *args], check=True)
+
+    def create_application(self, *, cli=False):
         self.declaration("0.1.0")
         self.commit("template")
         git("tag", "v0.1.0")
@@ -55,7 +58,10 @@ class Lifecycle(unittest.TestCase):
         shutil.copytree(self.template, self.business, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".git"))
         self.commit("generated")
-        initialize("equipment-agent", "0.1.0")
+        if cli:
+            self.template_command("init", "chat-assistant", "0.1.0")
+        else:
+            initialize("equipment-agent", "0.1.0")
         self.pending = Path(".git/template-upgrade.json")
         git("switch", "-c", "adopt")
 
@@ -67,7 +73,13 @@ class Lifecycle(unittest.TestCase):
             Path(root, "old").write_bytes(b"original")
         Path("move-in").write_text("shared")
         Path(".gitignore").write_text("ignored\n")
-        self.create_application()
+        Path("scripts").mkdir()
+        shutil.copy2(Path(__file__).resolve().parents[1] / "template.py", "scripts")
+        self.create_application(cli=True)
+        for folder in (".", "backend", "frontend"):
+            self.assertFalse(Path(folder, "examples").exists())
+        Path(roots[3], "test_custom.py").write_text("from app.extensions import Run\n")
+        Path(roots[4], "custom.spec.ts").write_text('import "../../src/chat";\n')
         Path(roots[1], "old").unlink()
         Path(roots[2], "ignored").write_bytes(b"private")
         migration = Path(roots[0], "db/versions/local.py")
@@ -96,7 +108,7 @@ class Lifecycle(unittest.TestCase):
             git("tag", "v" + number)
             os.chdir(self.business)
             before = read("application.json")
-            upgrade("v" + number, self.pending)
+            self.template_command("upgrade", "v" + number)
             self.assertEqual(git("ls-files", "-s", "--", *roots), expected)
             self.assertEqual(git("diff", "HEAD", "--", *roots), "")
             self.assertEqual(Path(roots[2], "ignored").read_bytes(), b"private")
@@ -104,7 +116,7 @@ class Lifecycle(unittest.TestCase):
             self.assertFalse(Path("move-in").exists())
             self.assertEqual(Path("backend/app/business_extra").read_text(), number)
             self.assertEqual(read("application.json"), before)
-            finish(self.pending)
+            self.template_command("finish")
             self.assertEqual(read("application.json"), dict(before, baseline={"version": number, "commit": target}))
             self.commit("adopt " + number)
 

@@ -1,0 +1,136 @@
+import ast
+import sys
+import unittest
+from importlib.util import resolve_name
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ImportPolicy(unittest.TestCase):
+    def test_framework_cannot_load_business(self):
+        self.assertEqual(
+            violations("app/framework/api/app.py", "from ... import business as b"),
+            ["app/framework/api/app.py:1 -> app.business"],
+        )
+
+    def test_dependency_matrix(self):
+        for file, text in [
+            ("app/bootstrap.py", "from .business import application"),
+            ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import Run"),
+            ("tests/business/test_agent.py", "from support.runs import replay"),
+            ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
+        ]:
+            with self.subTest(file=file):
+                self.assertEqual(violations(file, text), [])
+        for file, text in [
+            ("app/framework/runtime/runs.py", "from ..db import store"),
+            ("app/framework/runtime/runs.py", "import pydantic as p"),
+            ("app/framework/tools/catalog.py", "import agentscope"),
+            ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
+            ("app/framework/api/app.py", "from ..db import store"),
+            ("app/business/agent.py", "from ..framework import extensions"),
+            ("tests/business/test_agent.py", "from framework import test_runs"),
+            ("tests/business/test_agent.py", "from ..framework import test_runs"),
+            ("tests/framework/test_agent.py", "import examples.clock"),
+        ]:
+            with self.subTest(file=file, text=text):
+                self.assertTrue(violations(file, text))
+
+    def test_literal_dynamic_imports(self):
+        for text in [
+            "import importlib as lib\nlib.import_module('..business', __package__)",
+            "from importlib import import_module as load\nload('app.business')",
+            "__import__('app.business')",
+        ]:
+            with self.subTest(text=text):
+                self.assertTrue(violations("app/framework/extensions.py", text))
+
+    def test_repository(self):
+        errors = []
+        for folder in ("app", "tests"):
+            for path in sorted((ROOT / folder).rglob("*.py")):
+                errors.extend(violations(path.relative_to(ROOT).as_posix(), path.read_text("utf-8-sig")))
+        self.assertFalse(errors, "\n".join(errors))
+
+
+def violations(file, text):
+    package = ".".join(Path(file).parent.parts)
+    errors = []
+    nodes = list(ast.walk(ast.parse(text, file)))
+    loaders = {"__import__", "importlib.import_module"}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            loaders.update((a.asname or a.name) + ".import_module" for a in node.names if a.name == "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            loaders.update(a.asname or a.name for a in node.names if a.name == "import_module")
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            targets = [f"{base}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.Import):
+            targets = [alias.name for alias in node.names]
+        elif isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in loaders:
+            name = node.args[0]
+            if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
+                continue
+            anchor = node.args[1] if len(node.args) > 1 else None
+            targets = [resolve_name(name.value, anchor.value if isinstance(anchor, ast.Constant) else package)]
+        else:
+            continue
+        for target in targets:
+            if not allowed(file, target):
+                errors.append(f"{file}:{node.lineno} -> {target}")
+    return errors
+
+
+def under(target, *roots):
+    return any(target == root or target.startswith(root + ".") for root in roots)
+
+
+CONTRACTS = ("runtime.contracts", "runtime.errors")
+DEPENDENCIES = {
+    "runtime": (),
+    "config": (),
+    "extensions": (*CONTRACTS, "db.declarations"),
+    "api": ("runtime", "extensions"),
+    "agentscope": (*CONTRACTS, "extensions", "tools", "config"),
+    "tools": ("config",),
+    "db": (*CONTRACTS, "config"),
+}
+
+
+def allowed(file, target):
+    if under(target, "examples", "app.examples", "tests.examples"):
+        return False
+    if file.startswith("tests/"):
+        if not file.startswith("tests/business/"):
+            return True
+        if under(target, "framework", "tests.framework"):
+            return False
+    elif under(target, "tests", "support", "framework"):
+        return False
+
+    if file.startswith("app/framework/runtime/") and target.partition(".")[0] in sys.stdlib_module_names:
+        return True
+    if not under(target, "app"):
+        if file.startswith(("app/framework/api/", "app/framework/tools/", "app/framework/db/")):
+            return not under(target, "agentscope")
+        return not file.startswith("app/framework/runtime/")
+
+    if file.startswith(("app/business/", "tests/business/")):
+        return under(target, "app.extensions", "app.business")
+    if file == "app/bootstrap.py":
+        return under(target, "app.framework", "app.business")
+    if file in ("app/main.py", "app/migrate.py"):
+        return under(target, "app.bootstrap")
+    if file == "app/extensions.py":
+        return under(target, "app.framework.extensions")
+    if file == "app/db/errors.py":
+        return under(target, "app.framework.db.errors")
+    if file == "app/framework/db/alembic/versions/0003_run_context.py" and target == "app.db.errors.DatabaseStartupError":
+        return True
+    if not file.startswith("app/framework/") or not target.startswith("app.framework."):
+        return False
+    layer = file.split("/")[2].removesuffix(".py")
+    return under(target.removeprefix("app.framework."), layer, *DEPENDENCIES.get(layer, ()))
