@@ -36,3 +36,4 @@ Blocked by: [20 原生 Agent 与工具接入](20-native-agent-tools.md)、[21 �
 ## 合入前评审复验
 
 - [x] 后端 `test_literal_dynamic_imports` 检查关键字 `name`、`package` 和导入别名，核对实际目标为 `app.business`。前端构建检查 `#/*` 别名以及 `import.meta.glob` 的相对路径、根路径和排除模式，允许公开入口并拒绝通用 Hook 加载 Chat。前后端完整回归通过。
+- [x] 二次复审覆盖 `__import__` 的位置和关键字 `level`、`fromlist` 及 `builtins` 别名。Vite 内存构建确认经 `base`、配置别名及仓库根目录示例路径均能加载目标文件，在无示例副本用 `node scripts/check-imports.mjs` 验证三处违规均被拒绝。常规 `npm run test:contract` 和 `npm run test:e2e` 分别通过 13 项和 16 项，构建通过，仍有 aiosqlite 清理任务未完成提示。

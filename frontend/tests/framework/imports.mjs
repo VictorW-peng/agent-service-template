@@ -13,6 +13,19 @@ export function checkFixtures(check) {
   assert.deepEqual(check(hook, 'import.meta.glob(["../chat/Chat*.tsx", "!../chat/Chat*.tsx"])'), []);
   assert.deepEqual(check(hook, 'import.meta.glob(["/src/framework/chat/ChatPage.tsx"], { eager: true })'),
     [hook + ":1 -> src/framework/chat/ChatPage"]);
+  const app = "src/business/App.tsx";
+  const page = [app + ":1 -> src/framework/chat/ChatPage"];
+  assert.deepEqual(check(app, 'import.meta.glob("./ChatPage.tsx", { base: "../framework/chat", eager: true })'), page);
+  assert.deepEqual(check(app, 'import.meta.glob("./ChatPage.tsx", { "base": "/src/framework/chat" })'), page);
+  assert.deepEqual(check(app, 'import.meta.glob("./*.tsx", { base: "/src/business" })'), []);
+  assert.deepEqual(check(app, 'import.meta.glob("@/framework/chat/ChatP?ge.tsx")', aliases), page);
+  assert.deepEqual(check(app, 'import.meta.glob("#/framework/chat/ChatPage.*")', hash), page);
+  const viteAliases = [{ find: "~chat", replacement: process.cwd() + "/src/framework/chat" }];
+  assert.deepEqual(check(app, 'import.meta.glob("~chat/ChatPage.*")', {}, viteAliases), page);
+  assert.deepEqual(check(app, 'import "~chat/ChatPage"', {}, viteAliases), page);
+  assert.deepEqual(check(app, 'import.meta.glob(["~chat/Chat*.tsx", "!~chat/Chat*.tsx"])', {}, viteAliases), []);
+  assert.ok(check(app, 'import.meta.glob("../../../examples/**/*.md")').length);
+  assert.ok(check(app, 'import.meta.glob("./*.json", {base: "../../../examples"})').length);
 
   for (const [file, source] of [
     ["src/main.tsx", 'import App from "./business/App"'],

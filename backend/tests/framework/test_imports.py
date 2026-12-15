@@ -48,6 +48,10 @@ class ImportPolicy(unittest.TestCase):
             "importlib.import_module('.business', package='app')",
             "from importlib import import_module as load\nload(package='app', name='.business')",
             "__import__('app.business')",
+            "__import__('business', globals(), level=2)",
+            "__import__('', globals(), locals(), ('business',), 2)",
+            "from builtins import __import__ as load\nload('app.business')",
+            "import builtins as b\nb.__import__('business', globals(), None, (), 2)",
         ]:
             with self.subTest(text=text):
                 self.assertEqual(violations("app/framework/extensions.py", text),
@@ -61,29 +65,60 @@ class ImportPolicy(unittest.TestCase):
         self.assertFalse(errors, "\n".join(errors))
 
 
+def dynamic_loaders(nodes):
+    modules = {"builtins": "__import__", "importlib": "import_module"}
+    loaders = {f"{module}.{name}": name for module, name in modules.items()}
+    loaders["__import__"] = "__import__"
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in modules:
+                    name = modules[alias.name]
+                    loaders[f"{alias.asname or alias.name}.{name}"] = name
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module in modules:
+            name = modules[node.module]
+            loaders.update({a.asname or name: name for a in node.names if a.name == name})
+    return loaders
+
+
+def dynamic_targets(call, loader, package):
+    keywords = {arg.arg: arg.value for arg in call.keywords}
+
+    def argument(index, key):
+        return call.args[index] if len(call.args) > index else keywords.get(key)
+
+    name = argument(0, "name")
+    if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
+        return []
+    if loader == "import_module":
+        anchor = argument(1, "package")
+        return [resolve_name(name.value, anchor.value if isinstance(anchor, ast.Constant) else package)]
+
+    # __import__(name, globals, locals, fromlist, level) uses the caller's package.
+    level = argument(4, "level")
+    depth = level.value if isinstance(level, ast.Constant) and isinstance(level.value, int) else 0
+    base = resolve_name("." * depth + name.value, package)
+    members = argument(3, "fromlist")
+    if isinstance(members, (ast.Tuple, ast.List)):
+        names = [item.value for item in members.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+        if names:
+            return [f"{base}.{member}" for member in names]
+    return [base]
+
+
 def violations(file, text):
     package = ".".join(Path(file).parent.parts)
     errors = []
     nodes = list(ast.walk(ast.parse(text, file)))
-    loaders = {"__import__", "importlib.import_module"}
-    for node in nodes:
-        if isinstance(node, ast.Import):
-            loaders.update((a.asname or a.name) + ".import_module" for a in node.names if a.name == "importlib")
-        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
-            loaders.update(a.asname or a.name for a in node.names if a.name == "import_module")
+    loaders = dynamic_loaders(nodes)
     for node in nodes:
         if isinstance(node, ast.ImportFrom):
             base = resolve_name("." * node.level + (node.module or ""), package)
             targets = [f"{base}.{alias.name}" for alias in node.names]
         elif isinstance(node, ast.Import):
             targets = [alias.name for alias in node.names]
-        elif isinstance(node, ast.Call) and ast.unparse(node.func) in loaders:
-            keywords = {arg.arg: arg.value for arg in node.keywords}
-            name = node.args[0] if node.args else keywords.get("name")
-            if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
-                continue
-            anchor = node.args[1] if len(node.args) > 1 else keywords.get("package")
-            targets = [resolve_name(name.value, anchor.value if isinstance(anchor, ast.Constant) else package)]
+        elif isinstance(node, ast.Call) and (loader := loaders.get(ast.unparse(node.func))):
+            targets = dynamic_targets(node, loader, package)
         else:
             continue
         for target in targets:
