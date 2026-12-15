@@ -162,6 +162,36 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
              ("reused", "A", None, "one"), ("reused", "B", None, "two")],
         )
 
+    async def test_list_hides_session_deleted_during_title_read(self):
+        removed = await self.store.accept("removed")
+        await self.store.finish(removed["run_id"], "completed", state={})
+        kept = await self.store.accept("kept")
+
+        async def title(sid):
+            if sid == removed["session_id"]:
+                await self.store.delete(sid)
+                return "stale title"
+            return "visible title"
+
+        history = Sessions(self.store, title=title)
+        summaries = await history.sessions()
+        self.assertEqual([(row["session_id"], row["title"]) for row in summaries],
+                         [(kept["session_id"], "visible title")])
+
+    async def test_detail_hides_session_deleted_during_title_read(self):
+        from app.framework.runtime.errors import Missing
+
+        ids = await self.store.accept("removed")
+        await self.store.finish(ids["run_id"], "completed", state={})
+
+        async def title(sid):
+            await self.store.delete(sid)
+            return "stale title"
+
+        history = Sessions(self.store, title=title)
+        with self.assertRaises(Missing):
+            await history.session(ids["session_id"])
+
     async def test_sdk_read_cannot_publish_a_concurrently_deleted_run(self):
         from app.framework.runtime.errors import Missing
 

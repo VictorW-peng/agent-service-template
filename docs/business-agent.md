@@ -1,6 +1,6 @@
 # 从聊天助手接入业务流程
 
-默认助手的后端入口是 [application](../backend/app/business/__init__.py)，前端入口是 [App](../frontend/src/business/App.tsx)。初始化后的仓库可直接修改这两个文件。完整实现见[设备分析示例](../examples/equipment/README.md)。升级已有应用先读[旧版本衔接步骤](releases/existing-app.md)。
+默认助手的后端入口是 [application](../backend/app/business/agent.py)，前端入口是 [App](../frontend/src/business/App.tsx)。初始化后的仓库可直接修改这两个文件。只需更改提示词时，编辑 [system.md](../backend/app/business/prompts/system.md)。升级已有应用先读[旧版本衔接步骤](releases/existing-app.md)。
 
 ## 给每次提问绑定业务逻辑
 
@@ -31,12 +31,12 @@ def bind(run):
 业务首页导出默认组件和 `chatOptions`。将 `home` 设为 `"/chat"` 可把首页留给业务页面。`/chat/{session_id}` 始终进入完整对话。业务路由使用相对路径的 `APIRouter`，传给 `BusinessApp.router` 后统一挂载到 `/api/business`。
 
 ```tsx
-import { ChatPanel, useChatBinding } from "../chat";
+import { ChatPanel, useChatBinding } from "../framework/chat";
 
-function Assistant({ workshop, device }: { workshop: string; device: string }) {
+function Assistant({ reference }: { reference: string }) {
   const binding = useChatBinding({
-    key: JSON.stringify([workshop, device]),
-    context: { workshop_id: workshop, device_id: device },
+    key: reference,
+    context: { reference },
   });
   return <ChatPanel binding={binding} />;
 }
@@ -58,4 +58,4 @@ function Assistant({ workshop, device }: { workshop: string; device: string }) {
 
 只有成功终态推进追问起点。已经提交的业务写入在停止或失败后仍然保留。用 `original_run_id`、对象和操作类型组成查重键，用 `run_id` 记录每次尝试。`retry_of_run_id` 只指向直接来源。写入响应丢失时先按查重键核对，再决定复用或补偿。
 
-有业务表时声明 [BusinessSchema](../backend/app/db/business.py)，由管理员准备独立 schema。通过 `async with run.transaction() as conn` 或 `async with business_transaction(request) as conn` 使用短事务，在外部模型或工具调用之前结束事务。用 `python -m app.migrate` 核对迁移和运行权限。
+有业务表时声明 [BusinessSchema](../backend/app/framework/db/declarations.py)，由管理员准备独立 schema。通过 `async with run.transaction() as conn` 或 `async with business_transaction(request) as conn` 使用短事务，在外部模型或工具调用之前结束事务。用 `python -m app.migrate` 核对迁移和运行权限。

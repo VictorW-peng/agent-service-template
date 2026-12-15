@@ -25,7 +25,7 @@
 
 ## 关键数据流
 
-1. [HTTP 接口](../../backend/app/main.py)校验后，[运行存储](../../backend/app/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/runs.py)交给 [Agent Service 适配层](../../backend/app/agent.py)。
+1. [HTTP 接口](../../backend/app/framework/api/runs.py)校验后，[运行存储](../../backend/app/framework/db/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/framework/runtime/runs.py)交给 [Agent Service 适配层](../../backend/app/framework/agentscope/service.py)。
 2. SDK 在 `agentscope` 保存消息和状态。模板在 `agent_app` 使用 `t_session`、`t_run` 和 `log_session_event` 记录会话控制信息、执行尝试和可恢复的事件。双方共享 SQLAlchemy 异步引擎，分别管理事务。
-3. [内容合并](../../backend/app/run_content.py)优先采用已持久化的回复块，缺失部分从事件恢复。同一运行内按 `reply_id` 与 `tool_call_id` 配对，避免不同回复复用调用 ID 时结果串联。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
+3. [内容合并](../../backend/app/framework/runtime/content.py)优先采用已持久化的回复块，缺失部分从事件恢复。同一运行内按 `reply_id` 与 `tool_call_id` 配对，避免不同回复复用调用 ID 时结果串联。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
 4. [网页](web-chat.md)与 API 根据同一会话快照继续追问。调用方只发送本轮输入和会话 ID，上下文由后端恢复。
