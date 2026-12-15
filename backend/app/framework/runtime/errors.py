@@ -1,0 +1,68 @@
+ERROR_CODE_LIMIT = 64
+
+
+class Missing(LookupError):
+    pass
+
+
+class ContextChanged(Exception):
+    pass
+
+
+class StorageError(Exception):
+    pass
+
+
+class DatabaseUnavailable(StorageError):
+    pass
+
+
+class AdmissionUnconfirmed(DatabaseUnavailable):
+    def __init__(self, ids):
+        self.ids = ids
+        super().__init__("Admission commit not confirmed")
+
+
+class Busy(Exception):
+    def __init__(self, active_run_id):
+        self.active_run_id = active_run_id
+        super().__init__(active_run_id)
+
+
+class BusinessFailure(Exception):
+    """Override these constants on a subclass. Exception details stay private."""
+
+    code = "business_error"
+    public_message = "业务处理失败。"
+
+
+class AgentStopped(Exception):
+    pass
+
+
+class IncompleteModelReply(RuntimeError):
+    pass
+
+
+def valid_public_text(value):
+    return (isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+            and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
+
+
+class ModelAccessDenied(Exception):
+    pass
+
+
+def failure(error):
+    if isinstance(error, BusinessFailure):
+        code, message = type(error).code, type(error).public_message
+        if not valid_public_text(code) or len(code) > ERROR_CODE_LIMIT:
+            code = BusinessFailure.code
+        return code, message if valid_public_text(message) else BusinessFailure.public_message
+    if isinstance(error, TimeoutError):
+        return "timeout", "本次请求超时。"
+    if isinstance(error, ModelAccessDenied):
+        return "model_access_denied", "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
+    if isinstance(error, IncompleteModelReply):
+        return "incomplete_reply", "模型回答未完整结束，请重新提问。"
+    return "agent_error", "Agent 运行失败，请检查模型端点、凭据及工具支持。"

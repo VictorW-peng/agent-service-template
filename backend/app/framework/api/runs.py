@@ -1,0 +1,75 @@
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from ..runtime.errors import ContextChanged
+from .schemas import RunRequest, public_run
+
+api = APIRouter(prefix="/api")
+
+
+def require_model(request):
+    if missing := request.app.state.missing:
+        raise HTTPException(503, "后端缺少模型配置：" + "、".join(missing))
+
+
+async def authorize(policy, request, context):
+    try:
+        await policy.authorize(request, context)
+    except PermissionError:
+        raise HTTPException(403, "无权访问该业务对象。") from None
+    except Exception:
+        raise HTTPException(503, "业务授权服务暂时不可用。") from None
+
+
+def register_runs(app, policy):
+    body_type = RunRequest
+    if policy:
+        class ContextRequest(RunRequest):
+            context: policy.schema = None
+
+        body_type = ContextRequest
+
+    @app.post("/api/runs", status_code=202)
+    async def create_run(request: Request, body: body_type):
+        require_model(request)
+        runs = request.app.state.runs
+        context = body.context if policy else None
+        saved = None
+        if policy:
+            if context is not None:
+                try:
+                    saved = policy.snapshot(context)
+                except Exception:
+                    raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
+            await authorize(policy, request, context)
+        return await runs.accept(body.input, body.session_id, saved, context)
+
+    @app.post("/api/runs/{rid}/retry", status_code=202)
+    async def retry_run(request: Request, rid: str):
+        if await request.body() or request.query_params:
+            raise HTTPException(422, "重试不接受替换参数。")
+        require_model(request)
+        runs = request.app.state.runs
+        saved = await runs.retry_context(rid)
+        context = None
+        if saved is not None:
+            if policy is None:
+                raise ContextChanged
+            try:
+                context = policy.restore(saved)
+            except Exception:
+                raise ContextChanged from None
+        if policy:
+            await authorize(policy, request, context)
+        return await runs.retry(rid, saved, context)
+
+
+@api.get("/runs/{rid}")
+async def read_run(request: Request, rid: str):
+    return public_run(await request.app.state.runs.history.run(rid))
+
+
+@api.post("/runs/{rid}/stop")
+async def stop_run(request: Request, rid: str):
+    status = await request.app.state.runs.stop(rid)
+    return JSONResponse({"run_id": rid, "status": status}, status_code=202 if status == "stopping" else 200)

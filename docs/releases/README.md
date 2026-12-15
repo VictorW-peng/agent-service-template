@@ -11,8 +11,26 @@
 ## 创建和升级业务应用
 
 1. 在 GitHub 模板页点 **Use this template**，仅复制默认分支。克隆新仓库，运行 `python scripts/template.py init quality-agent 0.1.0`，提交生成的 `application.json`。初始化核对首次提交的文件树及当时复制的模板声明。先初始化，再开始业务定制。
-2. 在干净的业务升级分支运行 `python scripts/template.py upgrade v0.2.0`。本机需要模板读取权限。工具在私有引用中获取标签，使用上一次完整采纳的模板作为合并基线。修改过同一区域的文件在工作区解决冲突，按处理结果使用 git add 或 git rm。
+2. 若脚本尚未保护业务目录，先按下节单独取得新版脚本。在干净的业务升级分支运行 `python scripts/template.py upgrade v0.2.0`。本机需要模板读取权限。工具在私有引用中获取标签，使用上一次完整采纳的模板作为合并基线。修改过同一区域的文件在工作区解决冲突，按处理结果使用 git add 或 git rm。
 3. 检查业务定制，完成后端、前端及部署回归。在同一分支、同一次提交之前运行 `python scripts/template.py finish`，然后将适配代码及基线变更一起提交 PR。若要放弃，先保留有价值的修改，在专用升级分支恢复工作区及索引至开始提交，然后移除 `git rev-parse --git-path template-upgrade.json` 所示的本次状态文件。单独摘取修复时只记录来源。
+
+### 首次升级到业务目录拆分版
+
+先结束或放弃尚未完成的旧版升级。旧脚本会把业务样板一起合并。请在干净的升级分支按以下步骤取回脚本，示例中的仓库地址使用 `application.json` 的 `template`，标签替换为实际正式版。
+
+```sh
+git fetch --no-tags <模板仓库地址> refs/tags/v0.2.0
+git diff HEAD FETCH_HEAD -- scripts/template.py
+# 审查通过并确认已保留本地脚本定制后
+git restore --source=FETCH_HEAD -- scripts/template.py
+git add scripts/template.py
+git commit -m "chore(upgrade): adopt business directory protection"
+python scripts/template.py upgrade v0.2.0
+```
+
+单独采纳脚本时保留原基线。整版升级会列出排除的样板增删改，改名按删除和新增分别列出。保护范围包括 `backend/app/business/`（含迁移）、`frontend/src/business/`、`frontend/public/business/`、`backend/tests/business/` 和 `frontend/tests/business/`。检查升级报告所指的发布说明，逐版核对接口变化。共享依赖、锁文件、部署配置和 `examples/` 仍参与合并。
+
+旧项目缺少入口时，可用 `git show refs/template-tags/v0.2.0:backend/app/business/__init__.py` 查看目标样板。若入口从 `.agent` 导出声明，同时核对同目录的 `agent.py` 和 `prompts/system.md`，手动加入缺失文件。同样查看 `frontend/src/business/App.tsx`。将提示词和本地工具注册迁至后端 `application` 定义，将展示配置和路由迁至前端默认导出的 `App`。已有会话或业务表的项目按[存量应用升级](existing-app.md)演练私有修订衔接、数据迁移和故障恢复。保持应用清单名、服务主体和 Agent 标识不变，验证历史链接、旧会话追问及业务功能后再运行 `finish`。
 
 ## 发布应用
 

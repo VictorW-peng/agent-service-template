@@ -1,0 +1,83 @@
+from functools import wraps
+from pathlib import Path
+
+from agentscope.app.storage._sql._tables import MessageRow
+from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
+from asyncpg import PostgresError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..runtime.errors import StorageError
+
+PURGE_BATCH_SIZE = 1000
+
+
+def sdk_storage_operation(operation):
+    @wraps(operation)
+    async def translated(*args, **kwargs):
+        try:
+            return await operation(*args, **kwargs)
+        except (PostgresError, SQLAlchemyError) as exc:
+            raise StorageError() from exc
+
+    return translated
+
+
+class SessionStorage:
+    """SDK-backed session operations shared by the agent service and history reader."""
+
+    @sdk_storage_operation
+    async def title(self, sid):
+        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        return record.config.name if record else None
+
+    @sdk_storage_operation
+    async def delete_session(self, sid):
+        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        workspace = await self.workspace.get_workspace(
+            self.user, self.agent_id, sid, record.config.workspace_id if record else None
+        )
+        await workspace.purge_session(agent_id=self.agent_id, session_id=sid)
+        # SDK purge logs file-removal errors. Keep the template tombstone until
+        # we can confirm the local session directory has actually disappeared.
+        try:
+            (Path(workspace.workdir) / DEFAULT_SESSIONS_DIR / sid).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise OSError("Session workspace cleanup incomplete")
+        if record is not None:
+            await self._trim_message_batches(sid)
+        await self.session_service.delete_session(self.user, self.agent_id, sid)
+
+    async def _trim_message_batches(self, sid):
+        # SDK 2.0.12 deletes the entire session in one transaction. Leave it one batch.
+        messages = MessageRow.__table__
+        owned = messages.c.session_id == sid
+        batch = (select(messages.c.msg_id).where(owned).order_by(messages.c.msg_id)
+                 .offset(PURGE_BATCH_SIZE).limit(PURGE_BATCH_SIZE))
+        while True:
+            async with self.engine.begin() as conn:
+                result = await conn.execute(messages.delete().where(owned, messages.c.msg_id.in_(batch)))
+            if result.rowcount < PURGE_BATCH_SIZE:
+                return
+
+    @sdk_storage_operation
+    async def read_replies(self, sid, reply_ids):
+        blocks = []
+        for reply in reply_ids:
+            message = await self.storage.get_message(self.user, sid, reply)
+            if message is None:
+                continue
+            text_index = 0
+            for block in message.content:
+                if block.type == "text":
+                    blocks.append(dict(type="text", reply_id=reply, block_index=text_index, text=block.text))
+                    text_index += 1
+                elif block.type == "tool_result":
+                    output = block.output
+                    if isinstance(output, list):
+                        output = "".join(b.text for b in output if b.type == "text")
+                    blocks.append(dict(type="tool", reply_id=reply, tool_call_id=block.id, name=block.name,
+                                       output=block.metadata.get("structured_content", output), status=block.state))
+        return blocks

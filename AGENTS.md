@@ -14,6 +14,8 @@ When triaging an implementation issue, use the five [triage labels](docs/agents/
 
 This project has a single domain context. For glossary terms and architectural decisions, see [domain docs](docs/agents/domain.md).
 
+定制业务 Agent、提示词、工具、中间件、业务 API、业务表或前端页面时，先查[开发指南的任务表](docs/business-agent.md#开发业务-agent)，按任务定位业务目录、公开接口和验证步骤。
+
 ## 开发工作流
 
 调用 `/grill-with-docs` 后，本轮只澄清需求，按需记录术语和架构决策。讨论结束时汇总结论并停下，等用户主动调用 `/to-spec`。用户对设计选项的回答只确认该选项。

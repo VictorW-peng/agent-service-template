@@ -55,15 +55,17 @@ def exercise(directory, window, postgres):
 
 def worker(directory, window, phase, postgres):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from dataclasses import replace
     from unittest.mock import patch
     from fastapi.testclient import TestClient
     from openai import AsyncOpenAI
     import httpx
-    from app.agent import AgentService
+    from app.framework.agentscope.service import AgentService
     from app.main import create_app
-    from app.store import Store
-    from app.tools.catalog import open_catalog
-    from http_fixture import sqlite_database
+    from app.framework.db.store import Store
+    from app.bootstrap import application as default_app
+    from app.extensions import RunHooks
+    from support.http_fixture import sqlite_database
 
     reached = threading.Event()
     armed = threading.Event()
@@ -130,7 +132,12 @@ def worker(directory, window, phase, postgres):
         return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(model)))
 
     kwargs = {} if postgres else {"database": sqlite_database(directory / "records.db")}
-    application = create_app(catalog_factory=lambda: open_catalog(local_tools=[lookup]), **kwargs)
+    def bind(run):
+        async def archive(answer):
+            log_call("archive:" + run.run_id)
+        return RunHooks(after_saved=archive)
+
+    application = create_app(business=replace(default_app, local_tools=(lookup,), bind=bind), **kwargs)
     with patch("openai.AsyncClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:
@@ -153,6 +160,8 @@ def worker(directory, window, phase, postgres):
             rid = attempt.json()["run_id"]
             assert reached.wait(40), "Crash barrier was not reached"
             visible = client.get("/api/runs/" + rid).json()
+            archived = (directory / "calls").read_text(encoding="utf-8").splitlines().count("archive:" + rid)
+            assert archived == int(window in ("sdk-saved", "committed")), archived
             if window == "partial":
                 assert visible["answer"] == "partial", visible
                 assert {t["tool_call_id"] for t in visible["tools"]} == {"known", "pending"}, visible

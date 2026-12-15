@@ -1,0 +1,138 @@
+import asyncio
+import logging
+from collections import defaultdict
+
+from .audit import Invocation, publish_summary
+from .mcp_transport import DiscoveryTiming, ToolCallError
+from .policy import authorized, model_targets, valid_arguments
+
+logger = logging.getLogger(__name__)
+
+
+class RunTools:
+    def __init__(self, catalog, run_id):
+        self.catalog = catalog
+        self.run_id = run_id
+        self._active_calls = {}
+        self.tracks_model_events = False
+        self.targets = {}
+        self.unavailable = list(catalog.unavailable())
+        self.origins = defaultdict(list)
+        for service, state in catalog.services.items():
+            binding = state.binding
+            endpoint = state.endpoint
+            known_names = set(binding.tools or ()) | set(binding.model_tools or ())
+            if endpoint is not None:
+                known_names.update(endpoint.schemas)
+            for name in known_names:
+                self.origins[name].append(binding)
+        models = defaultdict(list)
+        for service, state in catalog.services.items():
+            if state.endpoint is None:
+                continue
+            for name, target in state.targets.items():
+                self.targets[service, name] = target
+                if target.model_allowed:
+                    models[name].append(target)
+        self.local_tools = catalog.local_tools
+        self.model_targets = model_targets(models, self.local_tools, self.unavailable)
+        self.remote_model_names = frozenset(self.model_targets)
+
+    def active_model_call(self, reply, call):
+        return self._active_calls.get((reply, call))
+
+    def model_event(self, reply, call, name, state):
+        # The SDK can reuse the pair across reasoning steps in one reply.
+        self.tracks_model_events = True
+        key = reply, call
+        invocation = self._active_calls.get(key)
+        if invocation is None:
+            invocation = self.model_invocation(name)
+            self._active_calls[key] = invocation
+            invocation.audit()
+        if state is not None:
+            del self._active_calls[key]
+            if invocation.source != "local" and invocation.name not in self.remote_model_names:
+                invocation.audit("denied")
+            else:
+                invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
+                                 .get(state, "unknown"))
+        return invocation
+
+    def model_invocation(self, name):
+        if name in self.local_tools:
+            return Invocation(self.run_id, name, "model", "local")
+        candidates = self.origins.get(name, ())
+        model_tool = self.model_targets.get(name)
+        if model_tool:
+            binding = model_tool.binding
+        else:
+            binding = candidates[0] if len(candidates) == 1 else None
+        return Invocation(self.run_id, name, "model", "mcp" if candidates else "unknown",
+                          binding.name if binding else "-", binding.version if binding else "-")
+
+    async def call(self, service, name, arguments, *, summarize=None, emit=None):
+        result, invocation = await self._call(service, name, arguments, "business")
+        await publish_summary(invocation, result, summarize, emit)
+        return result
+
+    async def call_model(self, name, arguments, invocation=None):
+        target = self.model_targets[name]
+        result, _ = await self._call(target.binding.name, name, arguments, "model", invocation)
+        return result
+
+    async def _call(self, service, name, arguments, initiator, invocation=None):
+        target = self.targets.get((service, name))
+        state = self.catalog.services.get(service)
+        binding = target.binding if target else self.catalog.binding_for(service)
+        version = binding.version if binding else "-"
+        if invocation is None:
+            invocation = Invocation(self.run_id, name, initiator, "mcp", service, version)
+            invocation.audit()
+        status = "denied"
+
+        def check_access():
+            nonlocal status
+            if (target is None or not authorized(self.catalog, target, initiator)
+                    or initiator == "model" and name not in self.remote_model_names):
+                status = "denied"
+                raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。")
+
+        def before_send():
+            nonlocal status
+            check_access()
+            # No confirmed reply after dispatch means that the operation may have run.
+            status = "unknown"
+
+        try:
+            check_access()
+            status = "invalid_arguments"
+            if not valid_arguments(target, arguments):
+                raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
+            status = "failed"
+            await self.catalog.verify_policy()
+            check_access()
+            if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
+                logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+            check_access()
+            epoch = state.epoch
+            timing = DiscoveryTiming("tool_call")
+            try:
+                async with asyncio.timeout(self.catalog.call_timeout):
+                    result = await self.catalog.transport.call(target.endpoint, name, arguments,
+                                                               before_send=before_send)
+            except ToolCallError:
+                if status == "unknown":
+                    status = "failed"  # Explicit endpoint error.
+                raise
+            except Exception as exc:
+                if self.catalog.services.get(service) is state and state.epoch == epoch:
+                    self.catalog.offline(state, exc, timing)
+                raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
+            if result.is_error:
+                status = "failed"
+                raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
+            status = "success"
+            return result, invocation
+        finally:
+            invocation.audit(status)

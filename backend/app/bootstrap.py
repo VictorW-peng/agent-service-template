@@ -1,0 +1,119 @@
+"""Load and check the business entry before opening external dependencies."""
+import os
+from contextlib import asynccontextmanager
+from inspect import iscoroutinefunction, isfunction, signature
+
+from agentscope.agent import Agent
+from agentscope.app.storage import AgentData
+from fastapi import APIRouter
+from pydantic import BaseModel, TypeAdapter
+
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, missing_settings
+from .framework.config.paths import site_directory
+from .framework.agentscope.schema import sdk_schema
+from .framework.db.startup import postgres_database as open_database
+from .business import application
+from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
+
+
+def postgres_database(business=None):
+    return open_database(sdk_schema(), business)
+
+
+async def migrate():
+    async with postgres_database(application.database):
+        pass
+
+
+def validate_business(business: BusinessApp) -> None:
+    if not isinstance(business, BusinessApp):
+        raise ValueError("app.business.application must be a BusinessApp")
+    if not isinstance(business.agent, AgentData):
+        raise ValueError("app.business.application.agent must be AgentData")
+    branding = business.branding
+    if not isinstance(branding, Branding):
+        raise ValueError("app.business.application.branding must be Branding")
+    if branding.name is not None and not isinstance(branding.name, str):
+        raise ValueError("app.business.application.branding.name must be a string")
+    if not isinstance(branding.welcome, str):
+        raise ValueError("app.business.application.branding.welcome must be a string")
+    if not isinstance(branding.suggestions, tuple) or not all(isinstance(s, str) for s in branding.suggestions):
+        raise ValueError("app.business.application.branding.suggestions must be a tuple of strings")
+    tools = business.local_tools
+    if not isinstance(tools, tuple) or not all(isfunction(tool) for tool in tools):
+        raise ValueError("app.business.application.local_tools must be a tuple of functions")
+    if len({tool.__name__ for tool in tools}) != len(tools):
+        raise ValueError("app.business.application.local_tools contains duplicate names")
+    if not isinstance(business.agent_cls, type) or not issubclass(business.agent_cls, Agent):
+        raise ValueError("app.business.application.agent_cls must be an Agent subclass")
+    if (policy := business.context) is not None:
+        if not isinstance(policy, ContextPolicy):
+            raise ValueError("app.business.application.context must be a ContextPolicy")
+        schema = policy.schema
+        if (not isinstance(schema, type) or not issubclass(schema, BaseModel)
+                or not schema.model_config.get("strict") or not schema.model_config.get("frozen")
+                or schema.model_config.get("extra") != "forbid"):
+            raise ValueError("app.business.application.context.schema must be strict, frozen and forbid extras")
+        if not iscoroutinefunction(policy.authorize):
+            raise ValueError("app.business.application.context.authorize must be async")
+        try:
+            signature(policy.authorize).bind(None, None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.context.authorize must accept request and context") from exc
+    if business.bind is not None:
+        if iscoroutinefunction(business.bind):
+            raise ValueError("app.business.application.bind must be synchronous")
+        try:
+            signature(business.bind).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.bind must accept a run") from exc
+    if business.router is not None and not isinstance(business.router, APIRouter):
+        raise ValueError("app.business.application.router must be an APIRouter")
+    if business.database is not None and not isinstance(business.database, BusinessSchema):
+        raise ValueError("app.business.application.database must be BusinessSchema")
+
+
+def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None):
+    from .framework.agentscope.service import open_agent_service
+    from sqlalchemy.exc import SQLAlchemyError
+    from .framework.api.app import build_app
+    from .framework.api.errors import unavailable
+    from .framework.db.store import Store
+    from .framework.runtime.runs import Runs
+    from .framework.agentscope.tools import public_tools, validate_local_tools
+    from .framework.tools.catalog import open_catalog
+
+    validate_business(business)
+    validate_local_tools(business.local_tools)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.missing = missing_settings()
+        branding = business.branding
+        suggestions = os.getenv("AGENT_SUGGESTIONS")
+        app.state.branding = {
+            "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
+            "welcome": os.getenv("AGENT_WELCOME", branding.welcome),
+            "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
+                            if suggestions is not None else branding.suggestions),
+        }
+        tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
+        db = database() if database else postgres_database(business.database)
+        async with db as (engine, url), tools as catalog:
+            app.state.business_transaction = engine.begin
+            app.state.catalog = catalog
+            app.state.public_tools = lambda: public_tools(catalog)
+            async with open_agent_service(engine, url, catalog, business, transaction=engine.begin) as service:
+                store = Store(engine, service.agent_id)
+                runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump)
+                await runs.restore()
+                try:
+                    yield
+                finally:
+                    await runs.close()
+
+    app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
+                     lifespan=lifespan, business=business, site=site_directory())
+    # Business routes can own SQLAlchemy operations outside the template store.
+    app.add_exception_handler(SQLAlchemyError, unavailable)
+    return app

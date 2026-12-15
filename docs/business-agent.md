@@ -1,0 +1,472 @@
+# Agent 服务模板架构与开发指南
+
+[第一次拿到模板](#初始化并跑通默认助手) · [查目录和依赖](#项目结构与架构设计) · [按任务找修改位置](#开发业务-agent) · [接入业务页面](#开发业务前端) · [验证与升级](#验证交付与升级)
+
+## 模板概览
+
+模板自带一个可运行的聊天助手。派生应用沿用两个入口。
+
+- **后端**在 [agent.py](../backend/app/business/agent.py) 用 AgentScope 定义 Agent，将工具、运行规则等声明组合成一个 `BusinessApp`，导出为 `application`。
+- **前端**在 [App.tsx](../frontend/src/business/App.tsx) 选择聊天首页，或在独立业务页面中嵌入助手。
+
+前后端分开开发，交付一个同时提供网页和 HTTP API 的镜像。
+
+| 能力 | 模板提供 | 业务团队决定 |
+| --- | --- | --- |
+| Agent 执行 | 模型接入、排队、流式执行、工具调度 | 角色、提示词、工具、原生中间件或 Agent 子类 |
+| 对话体验 | 完整聊天页、侧栏、内嵌面板，共用历史、续问、停止与重试 | 首页布局、会话关联、对象引用和工具结果展示 |
+| 服务与数据 | 标准 API、事件回放、运行恢复、迁移与权限检查 | 业务 API、对象授权、完成后写入和业务表 |
+
+```mermaid
+flowchart LR
+    Page[业务页面] --> Chat[完整页 / 侧栏 / 面板]
+    Chat --> API[标准对话 API]
+    Client[其他 HTTP 客户端] --> API
+    API --> Run[运行协调]
+    Run --> SDK[AgentScope 执行服务]
+    SDK --> Agent[业务 Agent 与工具]
+    Page --> Biz[可选业务 API]
+```
+
+## 项目结构与架构设计
+
+### 仓库入口
+
+以下路径相对仓库根目录。标为可选的目录由派生项目按需创建。
+
+```text
+backend/                    Python 服务、Agent 定义和后端测试
+frontend/                   React 应用、对话组件和浏览器测试
+scripts/
+├── template.py             初始化应用、升级模板、确认升级基线
+├── dev.py                  安装锁定依赖、启动开发服务
+├── package_sources.py      构建依赖源配置
+├── release.py              发布与镜像交付
+└── tests/                  模板生命周期、构建源和镜像验证
+template.json               模板身份和版本
+application.json            初始化后生成，记录应用身份、版本和模板基线
+.env.example                运行配置样板，复制为本机 .env
+build.env.example           可选的构建依赖源配置样板
+Dockerfile、compose.yaml    单镜像构建与部署
+docs/                       使用指南、现行文档、架构决策和发布说明
+.scratch/                   规格、设计与工单
+examples/                   可选参考资料，运行和构建均不依赖示例
+```
+
+### 后端
+
+[main.py](../backend/app/main.py) 提供 Web 入口，[migrate.py](../backend/app/migrate.py) 提供独立迁移命令。两者共用 [bootstrap.py](../backend/app/bootstrap.py) 读取 `app.business.application`。业务包导入时只构造声明、读取本地资源，独立迁移无需启动模型、工具订阅或 SDK 工作者。
+
+| `backend/app/` 下的模块 | 职责与依赖 |
+| --- | --- |
+| `business/` | 定义助手和业务扩展。使用原生 AgentScope、[app.extensions](../backend/app/extensions.py) 和业务自己的依赖。 |
+| `framework/extensions.py` | 实现公开声明和本轮能力，向业务代码提供受控工具调用和短事务。 |
+| `framework/api/` | 处理 HTTP 校验、公开响应和 SSE，调用运行服务。 |
+| `framework/runtime/` | 协调会话、执行、停止、重试和恢复。只依赖标准库和运行层自身，由装配入口注入执行与存储实现。 |
+| `framework/agentscope/` | 对接 SDK 的模型、队列、状态和工具，按运行契约转发事件、确认回复已保存。 |
+| `framework/tools/` | 负责 Nacos 发现、MCP 调用、授权复核和审计。由 SDK 适配层将工具交给模型。 |
+| `framework/db/` | 按运行契约保存会话、运行和事件，执行迁移和权限校验。 |
+| `framework/config/` | 解析路径、清单、环境变量和连接参数。 |
+
+<details>
+<summary>展开后端文件树与各文件职责</summary>
+
+```text
+backend/
+├── pyproject.toml、uv.lock、uv.toml  依赖、锁定版本和下载源
+├── app/
+│   ├── main.py                       app.main:app、create_app
+│   ├── bootstrap.py                  加载 application，校验声明，装配与释放资源
+│   ├── migrate.py                    python -m app.migrate
+│   ├── extensions.py                 业务扩展的公开入口
+│   ├── db/errors.py                  历史修订需要的异常导出
+│   ├── business/                     受保护，初始只提供通用聊天助手
+│   │   ├── __init__.py               导出 application
+│   │   ├── agent.py                  AgentData、BusinessApp、展示配置
+│   │   ├── prompts/system.md         通用提示词
+│   │   └── db/versions/              可选，派生项目的独立修订
+│   └── framework/
+│       ├── extensions.py             公开声明、本轮能力与短事务
+│       ├── config/
+│       │   ├── paths.py              项目根、清单、应用和资源路径
+│       │   └── settings.py           配置、环境覆盖、稳定身份与连接参数
+│       ├── api/
+│       │   ├── app.py                健康检查与应用信息
+│       │   ├── runs.py               发问、查询、停止、重试和授权
+│       │   ├── sessions.py           列表、详情与删除
+│       │   ├── events.py             SSE 编码、游标与心跳
+│       │   ├── schemas.py            请求模型和公开字段
+│       │   ├── errors.py             HTTP 状态与安全文案
+│       │   └── site.py               静态资源和页面直达
+│       ├── runtime/
+│       │   ├── contracts.py          AcceptedRun、执行、回复读取、存储、事件回调契约
+│       │   ├── errors.py             运行异常、BusinessFailure 和公开错误限制
+│       │   ├── content.py            合并已保存的回复、工具调用和事件
+│       │   ├── runs.py               受理、派发、超时、停止、重试、终态与关闭
+│       │   ├── sessions.py           协调快照、标题、回复、删除与清理
+│       │   ├── events.py             订阅、增量回放、唤醒与调用配对
+│       │   └── recovery.py           中断恢复、待清理会话与受理结果核对
+│       ├── agentscope/
+│       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
+│       │   ├── agent.py              组装原生子类、中间件与每轮绑定
+│       │   ├── model.py              模型客户端、流式分片和模型异常
+│       │   ├── events.py             RunBus、Attempt 和 SDK 事件转换
+│       │   ├── tools.py              RunToolkit、ModelTool 与 FunctionTool 适配
+│       │   ├── storage.py            SDK 回复、标题、工作区读取及清理
+│       │   └── schema.py             提供 SDK 表清单和官方修订路径
+│       ├── tools/
+│       │   ├── catalog.py            服务目录、刷新、监听和恢复
+│       │   ├── runtime.py            RunTools、本轮快照、分发与发送前复核
+│       │   ├── policy.py             版本、范围、重名与参数约束
+│       │   ├── audit.py              调用身份、审计状态与公开摘要
+│       │   ├── nacos.py              注册发现和订阅
+│       │   └── mcp_transport.py      MCP 连接、列举和调用
+│       └── db/
+│           ├── declarations.py       BusinessSchema、TableGrant 与路径校验
+│           ├── errors.py             DatabaseStartupError 和启动诊断
+│           ├── connection.py         连接与目标库识别
+│           ├── startup.py            启动、迁移、验证和释放
+│           ├── migrations.py         迁移锁与独立修订历史
+│           ├── permissions.py        运行角色和迁移角色的权限
+│           ├── schema.py             agent_app 表、索引和约束
+│           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
+│           └── alembic/
+│               ├── env.py            迁移执行环境
+│               └── versions/         agent_app 修订，已发布版本保持不变
+│                   ├── 0001_runs.py
+│                   ├── 0002_audit_defaults.py
+│                   └── 0003_run_context.py
+└── tests/                             框架回归、测试支持和可选业务用例
+```
+
+</details>
+
+### 前端
+
+[main.tsx](../frontend/src/main.tsx) 装配 `ChatProvider`、标准聊天路由和业务首页。业务页面按需使用两个公开入口。
+
+| `frontend/src/` 下的模块 | 职责与依赖 |
+| --- | --- |
+| `business/` | 定义首页、嵌入位置和展示规则。独立页面可以只使用通用 API。 |
+| [framework/chat/](../frontend/src/framework/chat/index.ts) | 导出对话组件、会话绑定和类型。完整页和面板共用 `Conversation`，侧栏承载面板。 |
+| [framework/api/](../frontend/src/framework/api/index.ts) | 导出 `request`、`ApiError`、`getAppInfo` 和 `getHealth`。对话专用协议留在 `framework/chat/`。 |
+| `framework/components/`、`framework/hooks/` | 框架内部共用的基础组件和 Hooks，和通用 API 一样不依赖聊天或业务模块。 |
+
+<details>
+<summary>展开前端文件树与各文件职责</summary>
+
+```text
+frontend/
+├── package.json、package-lock.json     脚本、依赖和锁定版本
+├── index.html、vite.config.ts          页面入口和开发代理
+├── tsconfig.json                       类型检查范围
+├── playwright*.config.ts               浏览器与契约测试配置
+├── public/business/                    可选，受保护的静态资源
+├── src/
+│   ├── main.tsx                        应用挂载、装配与标准路由
+│   ├── base.css                        字体、主题变量和基础样式
+│   ├── chat/index.ts                   兼容旧导入
+│   ├── business/App.tsx                受保护，默认导出 App 与具名 chatOptions
+│   └── framework/
+│       ├── api/
+│       │   ├── index.ts                公开请求、错误与应用信息接口
+│       │   ├── client.ts               请求前缀、响应和 ApiError
+│       │   └── app.ts                  AppInfo、应用信息与健康检查
+│       ├── components/
+│       │   ├── Icon.tsx                图标与图标按钮
+│       │   └── Modal.tsx               通用弹窗与关闭交互
+│       ├── hooks/useCopy.ts            复制、提示及定时清理
+│       └── chat/
+│           ├── index.ts                对外组件、绑定和类型
+│           ├── ChatProvider.tsx        会话绑定表和工具结果渲染器
+│           ├── ChatPage.tsx            完整对话、共享历史和地址同步
+│           ├── ChatPanel.tsx           按容器宽度布局的内嵌对话
+│           ├── ChatDrawer.tsx          侧栏开合、焦点恢复和面板挂载
+│           ├── api.ts                  会话、运行、停止、重试和 SSE
+│           ├── types.ts                运行、会话、工具与公开组件类型
+│           ├── context.ts              绑定表和渲染器上下文
+│           ├── style.css               三种入口的局部样式
+│           ├── hooks/
+│           │   ├── useChatBinding.ts   关联键、会话选择与待受理请求
+│           │   ├── useSession.ts       快照、订阅、游标恢复和删除
+│           │   └── useConversation.ts  发送、追问、停止、重试与执行状态
+│           └── components/
+│               ├── Conversation.tsx    组合消息、输入、目录和详情
+│               ├── MessageList.tsx     Markdown、阅读位置、输出与复制
+│               ├── MessageInput.tsx    输入、发送和停止
+│               ├── Navigation.tsx      会话历史、搜索和删除
+│               ├── Outline.tsx         提问目录与定位
+│               ├── RunDetails.tsx      运行状态和工具调用
+│               └── ToolResult.tsx      自定义展示与文本、JSON 通用展示
+├── scripts/check-imports.mjs           源码依赖检查
+└── tests/                               框架回归和可选业务用例
+```
+
+</details>
+
+### 代码归属与升级保护
+
+业务定制留在以下五个目录。模板升级会列出这些目录里的样板变化，**由业务团队手动决定是否采纳**。
+
+| 用途 | 后端 | 前端 |
+| --- | --- | --- |
+| 应用代码 | `backend/app/business/`，含提示词和业务迁移 | `frontend/src/business/` |
+| 静态资源 | — | `frontend/public/business/` |
+| 业务回归 | `backend/tests/business/`，含 `__init__.py` | `frontend/tests/business/` |
+
+框架不导入业务实现，业务代码只从公开入口使用框架能力。`app.db.errors` 供历史修订使用，`frontend/src/chat/index.ts` 兼容旧导入。依赖清单、锁文件和部署配置仍参与升级合并。具体约定见[业务代码归属决策](adr/0004-business-code-ownership.md)。
+
+<details>
+<summary>展开测试目录与用例分工</summary>
+
+```text
+backend/tests/
+├── browser_service.py                  Playwright 后端和可控模型
+├── check_restart.py                    多阶段进程中断与恢复
+├── support/
+│   ├── __init__.py
+│   ├── http_fixture.py                 HTTP 测试库
+│   ├── store_fixture.py                会话与运行数据
+│   ├── runs.py                         with_model、model_stream、wait_run、replay
+│   ├── mcp.py                          注册中心、端点、目录测试工厂
+│   └── migrations.py                   迁移链辅助函数
+├── framework/
+│   ├── __init__.py
+│   ├── test_imports.py                 Python 静态依赖检查
+│   └── test_*.py                       所有通用回归，含业务扩展契约
+└── business/                           可选，业务自有用例，带 __init__.py
+frontend/tests/
+├── framework/
+│   ├── chat.spec.ts                    浏览器端到端
+│   ├── contract.spec.ts                请求、事件和交互契约
+│   ├── embedded.spec.ts                面板、侧栏与会话切换
+│   ├── host.config.ts、host.html、host.tsx  嵌入测试用的宿主页面
+│   ├── imports.mjs                     导入规则回归
+│   └── teardown.ts                     测试收尾
+└── business/                           可选，业务自有用例
+```
+
+</details>
+
+### 一次对话如何完成
+
+```mermaid
+sequenceDiagram
+    participant UI as 网页或 API 客户端
+    participant API as 标准 API
+    participant R as 运行协调
+    participant S as AgentScope 与业务 Agent
+    UI->>API: POST /api/runs
+    API->>R: 校验输入和对象权限后受理
+    R-->>API: 返回受理结果
+    API-->>UI: 202、session_id、run_id
+    R->>S: 从本次起点执行，绑定本轮扩展
+    UI->>API: 读取会话快照，按游标订阅 SSE
+    S-->>R: 回复片段和工具事件
+    R-->>API: 保存事件并通知订阅者
+    API-->>UI: 增量更新
+    S->>S: 保存回复和状态，执行可选的 after_saved
+    S-->>R: 返回结果
+    R->>R: 提交终态
+    API-->>UI: run.ended
+    UI->>API: 读取终稿
+```
+
+一个 `session_id` 对应一段共享历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
+
+同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
+
+| schema | 保存内容 | 由谁维护 |
+| --- | --- | --- |
+| `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
+| `agent_app` | `t_session` 会话、`t_run` 运行与起点、`log_session_event` 回放事件 | 模板的 `framework/db/alembic/versions/` |
+| 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
+
+## 开发业务 Agent
+
+下表中的后端文件相对 [backend/app/business/](../backend/app/business/)，前端文件相对 [frontend/src/business/](../frontend/src/business/)。标为“可新建”的文件名只是拆分建议。
+
+| 我要做什么 | 修改位置 | 接入方式 |
+| --- | --- | --- |
+| 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
+| 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
+| 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
+| 让助手知道当前页面选中的对象 | `App.tsx`、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
+| 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
+| 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`、`db/versions/` | [router 与 database](#增加业务接口和表) |
+| 调整首页、嵌入助手或展示工具结果 | `App.tsx` 及同目录组件 | [对话组件与 ToolRenderer](#开发业务前端) |
+
+### 初始化并跑通默认助手
+
+1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
+2. 按[本机启动](../README.md#本机启动)配置 PostgreSQL 和模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
+3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
+
+### 定义助手
+
+只改回答风格时，编辑 [prompts/system.md](../backend/app/business/prompts/system.md) 并重启后端。需要定制展示或能力时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
+
+```python
+from pathlib import Path
+
+from agentscope.app.storage import AgentData
+from app.extensions import Branding, BusinessApp
+
+prompt = (Path(__file__).parent / "prompts/system.md").read_text(encoding="utf-8").strip()
+application = BusinessApp(
+    agent=AgentData(name="assistant", system_prompt=prompt),
+    branding=Branding(welcome="有什么可以帮你？", suggestions=("帮我整理一份提纲",)),
+)
+```
+
+`AgentData` 定义角色，`Branding` 控制页面展示。`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
+
+### 扩展原生执行过程
+
+**原生中间件适合处理推理前后的规则。** 例如，只在重试时提醒模型重新核实结论。把下面的定义放在 `agent.py` 的 `application` 之前，在已有的 `BusinessApp(...)` 中加入 `bind=bind`。
+
+```python
+from agentscope.middleware import MiddlewareBase
+from app.extensions import Run, RunHooks
+
+def bind(run: Run) -> RunHooks:
+    class OutputPolicy(MiddlewareBase):
+        async def on_system_prompt(self, agent, current_prompt):
+            if run.retry_of_run_id is None:
+                return current_prompt
+            return current_prompt + "\n请重新核实结论和依据。"
+
+    return RunHooks(middlewares=(OutputPolicy(),))
+```
+
+框架每次尝试调用一次同步的 `bind(run)`，重试会创建新的中间件实例。一次尝试可能多次调用模型。只做一次的预查放在 `on_reply` 委托前，将允许传给模型的字段缓存在本次实例上，`on_system_prompt` 仅读取缓存。
+
+<details>
+<summary>需要控制流式执行时，使用原生 Agent 子类</summary>
+
+在同一个 `BusinessApp(...)` 中加入 `agent_cls=Assistant`。以下子类记录本次运行 ID，保留服务注入的模型、状态、工具和中间件。
+
+```python
+import logging
+from contextlib import aclosing
+
+from agentscope.agent import Agent
+from app.extensions import run_for
+
+class Assistant(Agent):
+    async def reply_stream(self, *args, **kwargs):
+        run = run_for(self)
+        logging.getLogger(__name__).info("run_id=%s", run.run_id)
+        async with aclosing(super().reply_stream(*args, **kwargs)) as stream:
+            async for event in stream:
+                yield event
+```
+
+服务调用 `reply_stream`，只改 `reply` 不会生效。在流内取 `run_for(self)`，逐条转发事件，退出时关闭子流并让异常和取消继续传播。用一次完整回答和一次中途停止验证，检查运行终态和后续追问。
+
+</details>
+
+### 接入工具
+
+**本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
+
+```python
+def count_characters(text: str) -> str:
+    """统计文本字符数，包含空格和标点。"""
+    return str(len(text))
+```
+
+在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
+
+**远程 MCP 工具**按[环境配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。省略时继承 `tools`，设为 `[]` 时只允许业务代码调用。
+
+业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
+
+### 关联页面对象
+
+1. 在后端给 `BusinessApp` 设置 `context=ContextPolicy(schema=Reference, authorize=authorize)`。`Reference` 是 Pydantic 模型，只含必要标识（如 `reference: str`），启用 `strict=True`、`frozen=True`、`extra="forbid"`。字段必须能按原名保存为 JSON 并原样恢复。
+2. 实现异步 `authorize(request, context)`。省略对象时收到 `None`，无权访问抛出 `PermissionError`（403），授权服务异常返回 503。实际读写对象时也要检查权限。
+3. 页面用 `useChatBinding({ key: reference, context: { reference } })`。对应的 `POST /api/runs` 请求携带 `context`，在 `bind` 中通过 `run.context` 取得已验证的对象。未声明或无法原样保存的引用返回 422。
+
+重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。对象授权仅控制本次操作，应用内的会话历史仍然共享。
+
+### 保存结果与重试
+
+- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 保存回复和状态后执行，耗时计入运行时限。最终正文为空时运行失败并跳过归档。
+- **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
+- **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
+
+### 增加业务接口和表
+
+- 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。
+- 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。每个 schema 保持一个迁移头。
+- 在运行中用 `async with run.transaction() as conn`，在路由中用 `async with business_transaction(request) as conn`。短事务在调用外部模型或工具前结束。
+
+## 开发业务前端
+
+[App.tsx](../frontend/src/business/App.tsx) 默认导出首页组件 `App`，具名导出 `chatOptions`。`/chat` 和 `/chat/{session_id}` 始终打开完整对话，其他路径交给 `App`。`chatOptions.home` 决定完整页新建对话时回到哪里。
+
+| 产品入口 | 如何接入 | 页面负责什么 |
+| --- | --- | --- |
+| 聊天是首页 | 保留 `home: "/"` 和 `<ChatPage />` | 完整页管理历史、搜索和会话地址 |
+| 独立页面搭配侧栏 | 设 `home: "/chat"`，使用 `ChatDrawer` | 业务页面控制入口和开合 |
+| 对话嵌入页面 | 设 `home: "/chat"`，使用 `ChatPanel` | 业务页面分配容器和会话 |
+
+### 在首页打开侧栏
+
+以下代码可直接替换默认的 `App.tsx`。根节点已提供 `ChatProvider`，页面只管理开合和会话选择。
+
+```tsx
+import { useState } from "react";
+import { ChatDrawer, useChatBinding, type ChatOptions } from "../framework/chat";
+
+export const chatOptions = { home: "/chat" } satisfies ChatOptions;
+
+export default function App() {
+  const [open, setOpen] = useState(false);
+  const binding = useChatBinding({ key: "assistant" });
+  return (
+    <main>
+      <button onClick={() => setOpen(true)}>打开助手</button>
+      <ChatDrawer binding={binding} open={open} onClose={() => setOpen(false)} />
+    </main>
+  );
+}
+```
+
+收起侧栏只关闭界面，运行仍会继续。要常驻在页面中，从同一入口导入 `ChatPanel`，保留 `binding`，将按钮和侧栏换成 `<div style={{ height: 480 }}><ChatPanel binding={binding} /></div>`。
+
+### 选择会话
+
+- `key` 决定当前页面内复用哪段对话。固定键可跨对象共用会话，按对象分配稳定键可分别续问，每次进入分配新键可另起对话。
+- `sessionId` 用于指定已有会话。整页刷新后要恢复面板，由宿主保存 `binding.sid`，重新挂载时传回 `sessionId`。
+- `context` 只随本次提问传递[已声明的对象引用](#关联页面对象)。切换对象后重试历史问题，仍使用原引用。
+
+### 展示工具结果
+
+默认详情支持文本和 JSON。需要定制时，在 `App.tsx` 导入 `type ToolRenderer` 并定义展示函数。以下代码只处理前文的本地计数工具。
+
+```tsx
+import type { ToolRenderer } from "../framework/chat";
+
+const renderCount: ToolRenderer = ({ source, name, status, output }) => {
+  if (source !== "local" || name !== "count_characters" || status !== "success") return null;
+  if (typeof output !== "string" || !/^\d+$/.test(output)) return null;
+  return <strong>共 {output} 个字符</strong>;
+};
+```
+
+把函数定义放在 `chatOptions` 之前，给现有配置加上 `renderers: [renderCount]`。渲染器只收到 `initiator`、`source`、`name`、`status` 和 `output` 的公开副本。返回 `null` 交给下一项，无匹配或渲染异常时使用默认展示。
+
+## 验证、交付与升级
+
+按改动选择检查项，在业务测试目录补充对应回归。先按[定制与验证](../README.md#定制与验证)准备浏览器或测试库，记录实际执行的命令和结果。
+
+| 改动 | 运行位置与命令 | 验收重点 |
+| --- | --- | --- |
+| Agent、工具、运行规则 | `backend/` 下 `uv run --locked python -m unittest discover -s tests` | 导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
+| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
+| 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
+
+- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证同一镜像的页面和 API，再按[发布指南](releases/README.md#发布应用)交付。
+- **升级**时按[创建和升级业务应用](releases/README.md#创建和升级业务应用)在干净分支执行 `upgrade`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，验证旧会话、业务迁移与自定义行为后，提交前执行 `finish`。
