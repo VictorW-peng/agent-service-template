@@ -35,6 +35,7 @@ function Panel({ binding }: { binding: ChatBinding }) {
         app={app}
         sid={binding.sid}
         start={binding.start}
+        retry={binding.retry}
         sending={binding.pending}
         session={session}
         readError={error}

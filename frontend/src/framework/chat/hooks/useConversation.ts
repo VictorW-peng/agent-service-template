@@ -5,6 +5,7 @@ import type { Session } from "../types";
 export interface ConversationActions {
   sid?: string;
   start?: (input: string) => ReturnType<typeof startRun>;
+  retry?: (id: string) => ReturnType<typeof controlRun>;
   sending?: boolean;
   session?: Session;
   navigate: (id?: string, replace?: boolean) => void;
@@ -12,7 +13,7 @@ export interface ConversationActions {
   changed: () => void;
 }
 
-export function useConversation({ sid, start, sending, session, navigate, refresh, changed }: ConversationActions) {
+export function useConversation({ sid, start, retry, sending, session, navigate, refresh, changed }: ConversationActions) {
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -31,12 +32,12 @@ export function useConversation({ sid, start, sending, session, navigate, refres
   const [stopping, setStopping] = useState<string>();
   const awaitingRun = !!accepted && !turns?.some((r) => r.run_id === accepted);
   async function control(id: string, action: "retry" | "stop") {
-    if (posting.current || awaitingRun) return;
+    if (sending || posting.current || awaitingRun) return;
     posting.current = true;
     setPending(true);
     setError("");
     try {
-      const result = await controlRun(id, action);
+      const result = await (action === "retry" && retry ? retry(id) : controlRun(id, action));
       if (alive.current) {
         if (action === "retry") {
           setAccepted(result.run_id);

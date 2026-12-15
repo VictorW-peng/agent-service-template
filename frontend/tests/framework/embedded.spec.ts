@@ -121,3 +121,31 @@ test("a manual reset defeats a late first acceptance and deleted sessions can st
   await ask(page, "recall");
   await expect(page.locator(".answer")).toHaveText("fresh");
 });
+
+test("reopening a drawer keeps a retry pending until acceptance", async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let attempts = 0;
+  await page.route("**/api/runs/*/retry", async (route) => {
+    attempts++;
+    await gate;
+    await route.continue();
+  });
+  await page.goto(host + "?drawer");
+  await button(page, "Open").click();
+  await ask(page, "once");
+  const retry = button(page, "重新生成");
+  const sent = page.waitForRequest("**/api/runs/*/retry");
+  await retry.click();
+  await sent;
+  try {
+    await button(page, "收起助手").click();
+    await button(page, "Open").click();
+    await expect(retry).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.locator(".answer")).toHaveText(["received once", "received once"]);
+  await expect(retry.last()).toBeEnabled();
+  expect(attempts).toBe(1);
+});
