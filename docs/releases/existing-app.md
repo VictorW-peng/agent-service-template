@@ -7,6 +7,19 @@
 - 在 `frontend/src/business/App.tsx` 导出首页和 `chatOptions`，业务首页使用 `home: "/chat"`，保留 `/chat/<session_id>`。检查展示组件、资源地址、依赖声明、锁文件和部署配置，逐个处理共享文件冲突。
 - 若模板修订头已是受支持的官方版本且没有私有对象，直接进行下文的升级验证。未声明业务域的应用仍只需 `agentscope` 和 `agent_app`。
 
+## 已经有业务目录的应用
+
+升级脚本不会改写业务入口或业务测试。原来在 `app/business/__init__.py` 直接定义的 `application` 可继续使用。若采用新版布局，把声明放在同目录的 `agent.py`，从包入口导出，提示词随包放在 `prompts/system.md`。不要只复制新版包入口。
+
+| 旧项目的引用 | 升级选择 |
+| --- | --- |
+| `app.extensions`、AgentScope 原生 API | 保持原导入。历史修订中的 `app.db.errors.DatabaseStartupError` 也可保留。 |
+| `app.agent`、`app.runs`、`app.store`、`app.tools` 和其他内部模块 | 通过 `BusinessApp`、`RunHooks`、`run_for` 和 `run.call_mcp` 扩展执行。读写业务表用 `run.transaction()` 或 `business_transaction(request)`。通过 `BusinessSchema` 声明独立修订，用 `python -m app.migrate` 升级。 |
+| `../chat` | 原导出继续可用。新页面从 `../framework/chat` 导入组件、绑定与类型，从 `../framework/api` 导入 `request`。将直接引用内部组件、状态或 `run.ts` 的代码改用上述入口。 |
+| 模板测试、共享夹具、示例函数 | 在业务目录维护自己的函数和测试辅助代码。使用 `app.main.create_app` 的注入参数或通过 HTTP 验证。后端业务测试包须含 `__init__.py`，前端业务测试用 `*.spec.ts`，避开契约专用文件名。 |
+
+先运行后端离线测试和前端构建排查跨层引用，再执行浏览器回归。若受保护目录中有旧引用，依据检查输出的来源和目标逐处适配。下文的私有修订示例只在原版本环境执行。
+
 ## 先在副本演练私有修订衔接
 
 暂停所有写入和自动重启，备份数据库、权限和工作区，保存原镜像、配置和已发布的完整修订目录。在隔离副本核实可恢复性，再安排正式窗口。记录以下查询的结果，并用旧代码核对从最后一个官方版本开始的每次升级和降级操作。

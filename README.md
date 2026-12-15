@@ -48,7 +48,7 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 首次启动时，读到配置后默认最多再等待 5 秒，慢端点可在后台完成发现。切换版本、撤权、确认下线和工具契约失效时，立即停用受影响的能力。已验证端点首次刷新遇到连接中断或超时，可暂时沿用仍获准的工具。发送前仍核对权限和实时契约。连续两次刷新失败则下线该服务，后台只重试发现，不重放业务调用。
 
-排障时先看 `stage` 和 `elapsed_ms`。例如 `nacos_resolve` 表示查询指定版本，`tcp` 和 `tls` 表示建连和握手，`mcp_session` 表示 MCP 会话初始化，`tools/list` 表示列举工具。失败日志附分段耗时，开启 `app.tools.catalog` 的 DEBUG 日志可查看成功发现的耗时。
+排障时先看 `stage` 和 `elapsed_ms`。例如 `nacos_resolve` 表示查询指定版本，`tcp` 和 `tls` 表示建连和握手，`mcp_session` 表示 MCP 会话初始化，`tools/list` 表示列举工具。失败日志附分段耗时，开启 `app.framework.tools.catalog` 的 DEBUG 日志可查看成功发现的耗时。
 
 相同阶段和原因的离线故障在第 1、5、10 次及后续每 5 次失败时记录告警。默认每 30 秒检查恢复队列，连续同类故障按 1、2、4 个周期重试，最长 4 个周期。订阅通知可提前触发核对。
 
@@ -129,12 +129,12 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 
 ## 定制与验证
 
-从[业务开发指南](docs/business-agent.md)选择接入方式。完整的[设备分析示例](examples/equipment/)需要手动选用。
+从[业务开发指南](docs/business-agent.md)选择接入方式。只配置数据库和模型即可聊天。启动、构建、测试和升级都不需要示例目录。
 
-- 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/db/business.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
-- 模板和初始化后的项目都从 [业务定义](backend/app/business/__init__.py) 加载 `application`。在 `AgentData` 中修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
-- [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册 [工具展示函数](examples/equipment/frontend/src/business/App.tsx)。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
-- 默认模型工具集为空。把 [时钟工具示例](backend/examples/clock.py) 复制到 `backend/app/business/clock.py`，在业务定义中添加 `from .clock import get_current_time`，再向 `BusinessApp` 传入 `local_tools=(get_current_time,)` 即可显式启用。MCP 沿用上文的环境绑定。
+- 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/framework/db/declarations.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/framework/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
+- 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [system.md](backend/app/business/prompts/system.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
+- [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
+- 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
 - 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
