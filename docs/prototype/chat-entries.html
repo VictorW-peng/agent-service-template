@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>设备巡检 · 一车间</title>
+<title>对话入口原型 · 模拟宿主页</title>
 <style>
   * { box-sizing: border-box }
   [hidden] { display: none !important }
@@ -61,7 +61,7 @@
   }
 </style>
 <header class="bar">
-  <strong>一车间 · 设备巡检</strong>
+  <strong>对话入口原型 · 模拟宿主页</strong>
   <div class="bar" id="devices"><button aria-pressed="true">A08</button><button>B09</button></div>
   <select id="policy" aria-label="会话选择">
     <option value="device">按设备关联</option><option value="global">全局会话</option><option value="new">每次新建</option>
@@ -91,15 +91,15 @@
     <div id="records"></div>
   </div>
 </section>
-<aside>
+<aside aria-label="对话助手">
   <header class="bar"><strong id="nameplate">A08 · 分析助手</strong>
     <button id="index" aria-expanded="false">提问目录</button>
-    <button id="close">收起</button>
+    <button id="close">收起助手</button>
   </header>
   <nav aria-label="提问目录" hidden></nav>
   <div id="feed"><div id="messages"></div></div>
   <form>
-    <input aria-label="问题" placeholder="它为什么报警？" required>
+    <input aria-label="本轮问题" placeholder="输入你的问题…" required>
     <button class="primary" id="send">发送</button>
   </form>
 </aside>
@@ -112,6 +112,7 @@
   let device = 'A08';
   // A run keeps its original device even if the global conversation follows the user.
   const sessions = new Map();
+  let nextSession = 1, nextRun = 1;
   let runs;
   const readings = { A08: 86, B09: 89 };
 
@@ -122,6 +123,7 @@
     device = next;
     const key = policy.value === 'global' ? 'global' : device;
     runs = policy.value === 'new' ? [] : sessions.get(key) ?? [];
+    runs.sid ??= 'session_' + nextSession++;
     if (policy.value !== 'new') sessions.set(key, runs);
     for (const button of $('#devices').children) button.setAttribute('aria-pressed', String(button.textContent === device));
     $('#nameplate').textContent = device + ' · 分析助手';
@@ -180,7 +182,13 @@
         article.focus({ preventScroll: true });
       }));
       const tools = create('div', '', 'bar tools');
-      const detail = create('p', '主轴温度 ' + readings[run.device] + ' °C · 上限 80 °C', 'detail');
+      const head = runs.findLast(item => item.status === '已完成');
+      const fields = ['运行 ID ' + run.id, '会话 ID ' + runs.sid,
+        '本轮上下文起点 ' + (run.base || '初始状态'), '下次追问起点 ' + (head?.id || '初始状态')];
+      if (run.retry) fields.push('重试来源 ' + run.retry);
+      fields.push('本轮没有工具调用');
+      const detail = create('div', '', 'detail');
+      for (const field of fields) detail.append(create('div', field));
       detail.hidden = !expanded.has(run);
       const more = action('运行详情', () => {
         detail.hidden = !detail.hidden;
@@ -192,17 +200,26 @@
       more.setAttribute('aria-expanded', String(!detail.hidden));
       more.disabled = run.status === '等待受理';
       tools.append(create('span', run.status, 'status'), more);
-      if (run.active && run.status === '生成中') tools.append(action('停止', () => stopRun(run)));
-      if (!runs.at(-1).active && run.status !== '报告已归档') {
-        tools.append(action('重试', () => start(run.question, run.device)));
+      if (!run.active) {
+        const retry = action(run.status === '已完成' ? '重新生成' : '重试', () => start(run.question, run));
+        retry.disabled = runs.at(-1).active;
+        tools.append(retry);
       }
-      if (run.status.startsWith('归档失败')) tools.firstChild.classList.add('failure');
+      if (run.status === '失败') {
+        tools.firstChild.classList.add('failure');
+        tools.append(create('span', '报告归档未确认，请核对后重试', 'failure'));
+      }
       article.append(create('p', run.question, 'question'), create('small', run.device + ' · 设备分析'),
         create('p', run.body, 'body'), tools, detail);
       messages.append(article);
     });
     $('#index').disabled = !runs.length;
-    $('#send').disabled = !!runs.at(-1)?.active;
+    const active = runs.at(-1)?.active ? runs.at(-1) : null;
+    const pending = active?.status === '等待受理' || active?.status === '正在停止';
+    $('#send').disabled = pending;
+    $('#send').textContent = pending ? active.status : active ? '停止本轮' : '发送';
+    $('#send').type = active ? 'button' : 'submit';
+    $('#send').onclick = active && !pending ? () => stopRun(active) : null;
     feed.scrollTop = follow ? feed.scrollHeight : previousTop;
   }
 
@@ -212,7 +229,8 @@
 
   function stopRun(run) {
     clearInterval(run.timer);
-    run.status = '等待停止确认';
+    clearTimeout(run.archiveTimer);
+    run.status = '正在停止';
     update(run);
     setTimeout(() => {
       run.status = '已停止';
@@ -221,23 +239,29 @@
     }, 1800);
   }
 
-  function start(question, target = device) {
+  function start(question, retry = null) {
     if (!question || runs.at(-1)?.active) return;
-    const run = { question, device: target, status: '等待受理', body: '', active: true };
+    const head = runs.findLast(item => item.status === '已完成');
+    const run = { question, device: retry?.device ?? device, id: 'run_' + nextRun++,
+      base: retry ? retry.base : head?.id, retry: retry?.id,
+      status: '等待受理', body: '', active: true };
     runs.push(run);
     input.value = '';
     render();
     setTimeout(() => {
-      run.status = '生成中';
+      run.status = '正在回答';
       const answer = run.device + ' 主轴温度达到 ' + readings[run.device] + ' °C，超过 80 °C 告警线。建议先核对冷却回路流量与最近一次点检记录。';
       run.timer = setInterval(() => {
         run.body = answer.slice(0, run.body.length + 2);
+        if (run.status === '正在回答') {
+          run.status = '执行中，结果尚未确认';
+          update(run);
+        }
         if (run.body === answer) {
           clearInterval(run.timer);
-          run.status = '正在归档';
-          setTimeout(() => {
+          run.archiveTimer = setTimeout(() => {
             const simulation = $('#archive');
-            run.status = simulation.selectedIndex ? '归档失败，请重试' : '报告已归档';
+            run.status = simulation.selectedIndex ? '失败' : '已完成';
             simulation.selectedIndex = 0;
             run.active = false;
             update(run);
@@ -287,7 +311,7 @@
   for (const button of $('#modes').children) button.onclick = () => showMode(button.textContent);
   $('#launch').onclick = () => {
     showMode('侧边栏', true);
-    input.focus({ preventScroll: true });
+    $('#close').focus({ preventScroll: true });
   };
   $('#close').onclick = () => {
     showMode('侧边栏');

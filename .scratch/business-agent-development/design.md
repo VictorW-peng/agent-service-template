@@ -189,10 +189,13 @@ from pathlib import Path
 from agentscope.app.storage import AgentData
 from app.extensions import Branding, BusinessApp
 
-prompt = Path(__file__).with_name("prompts").joinpath("system.md").read_text(encoding="utf-8")
+prompt = Path(__file__).with_name("prompts").joinpath("system.md").read_text(encoding="utf-8").strip()
 application = BusinessApp(
     agent=AgentData(name="assistant", system_prompt=prompt),
-    branding=Branding(welcome="有什么可以帮你？", suggestions=("帮我起草一封工作邮件",)),
+    branding=Branding(
+        welcome="有什么可以帮你？",
+        suggestions=("帮我起草一封工作邮件", "如何把一个复杂任务拆成可执行的步骤？"),
+    ),
 )
 ```
 
@@ -436,7 +439,11 @@ backend/tests/
 frontend/tests/
 ├── framework/
 │   ├── chat.spec.ts                    浏览器端到端
-│   └── contract.spec.ts                请求、事件和交互契约
+│   ├── contract.spec.ts                请求、事件和交互契约
+│   ├── embedded.spec.ts                三种入口、会话绑定与工具展示
+│   ├── host.config.ts、host.html、host.tsx  独立的浏览器测试宿主
+│   ├── imports.mjs                     前端依赖规则回归
+│   └── teardown.ts                     回收浏览器测试会话
 └── business/                           可选，业务自有用例
 ```
 
@@ -512,3 +519,4 @@ frontend/tests/
 | --- | --- | --- |
 | 2026-12-14 | 首版，提交设计评审 | 明确业务开发入口、运行成败与重试、对话复用、升级保护、独立迁移和验收方法。 |
 | 2026-12-15 | 确认前后端分层、公开导入、测试和工单 17–22 | 默认交付与验收统一使用通用聊天助手。示例另议，保留既有验收记录。 |
+| 2026-12-15 | 按合入版本同步默认声明、测试目录和启动校验 | 默认助手保留两个推荐问题。前端使用独立的测试宿主。启动时按 SDK 生成的必填参数及全部参数分别检查本地函数的关键字绑定，不执行工具。 |

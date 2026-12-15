@@ -105,10 +105,10 @@ if ($run.status -eq 'completed') {
 
 | 操作 | 路径和语义 |
 | --- | --- |
-| 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
+| 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
 | 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。 |
-| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。每条 SSE 带事件名称和 ID。同一运行内按 `reply_id` 和 `tool_call_id` 区分工具调用。收到 `reset` 重新读取快照，收到 `run.ended` 读取终稿。 |
-| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 从原问题执行前的状态重新运行，返回新运行 ID。成功后续问沿新的成功结果继续。 |
+| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。每条 SSE 带事件名称和 ID。按 `invocation_id` 区分工具调用，缺失时用 `reply_id` 和 `tool_call_id` 配对。收到 `reset` 重新读取快照，收到 `run.ended` 读取终稿。 |
+| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点和原对象，重新鉴权后返回新运行 ID。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
 | 公开信息 | `GET /api/app` 提供页面展示内容和工具说明。`GET /api/health` 提供应用名、版本及模型配置状态。 |
 

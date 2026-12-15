@@ -67,3 +67,9 @@
 | 派生应用 | `python scripts/release.py app v1.0.0 --registry localhost --output <临时目录>`、`docker compose run --rm --no-deps app .venv/bin/python -m app.migrate`、`docker compose up -d --no-build --pull never --wait`、`docker compose restart app` | 提示词、站点和修订齐全。真实模型网页首问、HTTP 续问、重启后原链接再次追问，三次测试标记一致。 |
 
 首次复验期间 WSL 空闲退出，临时数据库连接中断。重建隔离库后保持 WSL 会话，重新执行受影响的测试。脚本回归首次配置了不存在的本机镜像仓库，改为仅本地导出，另复验了 Windows 临时目录清理。
+
+## 合入与文档同步
+
+2026-12-15，[实现 PR #8](https://github.com/VictorW-peng/agent-service-template/pull/8) 已 Squash 合入 main。`git diff --exit-code codex/business-agent-development main` 确认两棵文件树一致。合入后在 main 复验默认应用的网页、健康信息、空工具和双 schema。设置隔离库的 `BROWSER_TEST_POSTGRESQL_URL` 后在 frontend 执行 `npm run test:e2e`，构建及 16 项浏览器回归全部通过。
+
+按 doc-sync 同步[现行文档索引](../../docs/current/README.md)、运行规则、HTTP 契约与网页对话。Playwright 直接打开两份 HTML，验证完整页直达、工具调用信息、流式状态、侧栏焦点、收起重开、原对象重试、停止确认及窄屏布局。工具授权、升级保护与术语在实现 PR 中已同步，未发现需要修改的决策。
