@@ -1,0 +1,89 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { controlRun, startRun } from "../api";
+import type { Session } from "../types";
+
+export interface ConversationActions {
+  sid?: string;
+  start?: (input: string) => ReturnType<typeof startRun>;
+  sending?: boolean;
+  session?: Session;
+  navigate: (id?: string, replace?: boolean) => void;
+  refresh: () => void;
+  changed: () => void;
+}
+
+export function useConversation({ sid, start, sending, session, navigate, refresh, changed }: ConversationActions) {
+  const [draft, setDraft] = useState("");
+  const [busy, setPending] = useState(false);
+  const pending = busy || sending;
+  const [error, setError] = useState("");
+  const sticky = useRef(true);
+  const posting = useRef(false);
+  const alive = useRef(true);
+  useLayoutEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const turns = session?.runs;
+  const [accepted, setAccepted] = useState<string>();
+  const [stopping, setStopping] = useState<string>();
+  const awaitingRun = !!accepted && !turns?.some((r) => r.run_id === accepted);
+  async function control(id: string, action: "retry" | "stop") {
+    if (posting.current || awaitingRun) return;
+    posting.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const result = await controlRun(id, action);
+      if (alive.current) {
+        if (action === "retry") {
+          setAccepted(result.run_id);
+          sticky.current = true;
+        } else setStopping(id);
+      }
+    } catch (e) {
+      if (alive.current) setError((e as Error).message);
+    } finally {
+      posting.current = false;
+      changed();
+      if (alive.current) {
+        setPending(false);
+        refresh();
+      }
+    }
+  }
+  async function send(value: string) {
+    const input = value.trim();
+    if (!input || sending || posting.current || awaitingRun || session?.active_run_id) return;
+    posting.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const result = await (start ? start(input) : startRun(input, sid));
+      changed();
+      if (!alive.current) return;
+      setDraft("");
+      sticky.current = true;
+      if (!sid) {
+        if (!start) navigate(result.session_id, true);
+      } else {
+        setAccepted(result.run_id);
+        refresh();
+      }
+    } catch (e) {
+      if (alive.current) {
+        setError((e as Error).message);
+        refresh();
+      }
+      changed();
+    } finally {
+      posting.current = false;
+      if (alive.current) setPending(false);
+    }
+  }
+  const active = session?.active_run_id;
+  const isStopping = !!active && (stopping === active || !!turns?.some((run) => run.status === "stopping"));
+  return { draft, setDraft, pending: !!pending || awaitingRun, error, sticky, send, control, active, isStopping };
+}

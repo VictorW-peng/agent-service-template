@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { toolKey, ApiError, request, runUrl, sessionUrl, type Session, type Run, type ToolCall } from "./run";
+import { ApiError } from "../../api";
+import { getRun, getSession, subscribe } from "../api";
+import { toolKey, type Session, type Run, type ToolCall } from "../types";
 
 interface Change extends Partial<ToolCall> {
   session_id: string;
@@ -43,7 +45,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     setError("");
     setDeleted(false);
     if (!sid) return;
-    const url = sessionUrl(sid);
+    const sessionId = sid;
     const controller = new AbortController();
     const { signal } = controller;
     let feed: EventSource | undefined;
@@ -55,12 +57,12 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     }
     async function connect() {
       try {
-        const snapshot = await request<Session>(url, { signal });
+        const snapshot = await getSession(sessionId, signal);
         if (signal.aborted) return;
         setSession(snapshot);
         setError("");
         let seq = Number(snapshot.cursor.split(":").at(-1));
-        feed = new EventSource("/api/" + url + "/events?after=" + encodeURIComponent(snapshot.cursor));
+        feed = subscribe(sessionId, snapshot.cursor);
         feed.onerror = () => reload(1000);
         feed.addEventListener("reset", () => reload());
         feed.addEventListener("session.deleted", () => {
@@ -96,7 +98,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             seq = next;
             if (type === "run.ended") {
               feed?.close();
-              void request<Run>(runUrl(data.run_id), { signal })
+              void getRun(data.run_id, signal)
                 .then((final) => {
                   if (signal.aborted) return;
                   setSession(

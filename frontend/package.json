@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test:e2e": "npm run build && playwright test",
-    "test:contract": "npm run build && playwright test --config playwright.contract.config.ts tests/contract.spec.ts"
+    "test:contract": "npm run build && playwright test --config playwright.contract.config.ts tests/framework/contract.spec.ts"
   },
   "dependencies": {
     "antd": "6.3.6",

@@ -1,4 +1,4 @@
-import { ChatPage, type ChatOptions } from "../chat";
+import { ChatPage, type ChatOptions } from "../framework/chat";
 
 export const chatOptions = { home: "/" } satisfies ChatOptions;
 

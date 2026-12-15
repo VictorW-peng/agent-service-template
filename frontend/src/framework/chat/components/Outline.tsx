@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { Run } from "./run";
+import type { Run } from "../types";
 
 export function Outline({
   runs,

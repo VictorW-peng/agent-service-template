@@ -1,16 +1,3 @@
-:root {
-  --ink: #182e29;
-  --muted: #566b62;
-  --line: #dfe6e0;
-  --green: #176551;
-  font:
-    14px/1.65 Inter,
-    "Microsoft YaHei UI",
-    "PingFang SC",
-    sans-serif;
-  color: var(--ink);
-  background: white;
-}
 body:has(.shell) {
   margin: 0;
 }

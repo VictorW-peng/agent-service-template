@@ -1,6 +1,8 @@
-import { Component, createContext, useContext, useLayoutEffect, useRef, type ReactElement } from "react";
-import { drawerKeys, IconButton } from "./Navigation";
-import { toolKey, type Run, type Status, type ToolCall } from "./run";
+import { useLayoutEffect, useRef } from "react";
+import { IconButton } from "../../components/Icon";
+import { drawerKeys } from "./Navigation";
+import { ToolResult } from "./ToolResult";
+import { toolKey, type Run, type Status } from "../types";
 
 const statusLabels: Record<Status, string> = {
   accepted: "已受理",
@@ -27,33 +29,6 @@ const toolLabels: Record<string, string> = {
   failed: "失败",
   unknown: "结果未知",
 };
-
-export type ToolRenderer = (result: Readonly<Pick<ToolCall, "initiator" | "source" | "name" | "status" | "output">>) => ReactElement | null;
-export const ToolRenderers = createContext<readonly ToolRenderer[]>([]);
-
-function DefaultOutput({ output }: { output: unknown }) {
-  return <pre>{typeof output === "string" ? output : JSON.stringify(output, null, 2)}</pre>;
-}
-
-function RenderOutput({ tool }: { tool: ToolCall }) {
-  const { initiator, source, name, status, output } = tool;
-  for (const render of useContext(ToolRenderers)) {
-    const view = render({ initiator, source, name, status, output: structuredClone(output) });
-    if (view != null) return view;
-  }
-  return <DefaultOutput output={output} />;
-}
-
-class ToolOutput extends Component<{ tool: ToolCall }> {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  render() {
-    const { tool } = this.props;
-    return this.state.failed ? <DefaultOutput output={tool.output} /> : <RenderOutput tool={tool} />;
-  }
-}
 
 export function RunDetails({
   run,
@@ -114,7 +89,7 @@ export function RunDetails({
             {tool.initiator === "model" && " · 模型"}
             {tool.invocation_id && " · " + tool.invocation_id}
           </p>
-          {tool.output != null && <ToolOutput tool={tool} />}
+          {tool.output != null && <ToolResult tool={tool} />}
         </section>
       ))}
       {run.error && <p role="alert">{run.error}</p>}

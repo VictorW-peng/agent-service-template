@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ToolRenderer } from "./RunDetails";
-import { useCopy } from "./useCopy";
-import { Conversation } from "./Conversation";
-import { IconButton, narrow, Modal, Sidebar, Search } from "./Navigation";
-import { useSession } from "./useSession";
-import { request, sessionUrl, type AppInfo, type SessionSummary } from "./run";
+import { getAppInfo, type AppInfo } from "../api";
+import { IconButton } from "../components/Icon";
+import { Modal } from "../components/Modal";
+import { useCopy } from "../hooks/useCopy";
+import { Conversation } from "./components/Conversation";
+import { narrow, Sidebar, Search } from "./components/Navigation";
+import { useSession } from "./hooks/useSession";
+import { listSessions, deleteSession } from "./api";
+import type { ChatOptions, SessionSummary } from "./types";
 
 function sessionAtLocation() {
   const id = /^\/chat\/([^/]+)\/?$/.exec(location.pathname)?.[1];
@@ -15,9 +18,6 @@ function sessionAtLocation() {
     return id;
   }
 }
-
-
-export type ChatOptions = { home: "/" | "/chat"; renderers?: readonly ToolRenderer[] };
 
 export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
   const [app, setApp] = useState<AppInfo>();
@@ -50,7 +50,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
     do {
       listRefreshQueued.current = false;
       try {
-        setSessions(await request<SessionSummary[]>("sessions"));
+        setSessions(await listSessions());
         setListError("");
       } catch {
         setListError("共享会话列表加载失败");
@@ -60,7 +60,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
   }, []);
   const { session, error, deleted } = useSession(sid, revision, loadList);
   useEffect(() => {
-    void request<AppInfo>("app")
+    void getAppInfo()
       .then((info) => {
         setApp(info);
         document.title = info.name;
@@ -104,7 +104,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
     deleteLock.current = true;
     setDeletePending(true);
     try {
-      await request(sessionUrl(deleting.session_id), { method: "DELETE" });
+      await deleteSession(deleting.session_id);
       if (sessionAtLocation() === deleting.session_id) navigate();
     } catch (e) {
       setNotice((e as Error).message);
