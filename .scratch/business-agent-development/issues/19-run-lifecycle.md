@@ -1,6 +1,6 @@
 # 19: 运行协调与恢复
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: [18 独立迁移与旧会话](18-storage-migration.md)
 
@@ -26,8 +26,8 @@ Blocked by: [18 独立迁移与旧会话](18-storage-migration.md)
   - **结果**　`test_store` 验证跨事务读标题、终稿期间删除会话时不返回旧结果，去掉复查可重现失败。`test_runs`、`test_stream_calls` 和浏览器契约测试覆盖游标、回放、工具配对与截断。
 - [x] **终态与重试**　在排队、执行和保存确认期间停止，覆盖与终态提交竞争、必要步骤失败和事务重试。验证只有成功才推进起点，连续重试保留直接来源和原始运行，终态重试不重放模型或工具。
   - **结果**　`test_agent_service`、`test_archive`、`test_runs` 和 `test_store` 覆盖排队、执行和保存期间停止，核对终态重试、成功起点和原始运行。
-- [ ] **重启**　运行后端离线回归及重启脚本，检查未结束尝试被标记中断，已完成内容仍可读，后续追问使用上次成功状态。用正式服务复验数据库、工具目录、SDK、恢复、就绪和关闭顺序。
-  - **结果**　`uv run --locked python tests/check_restart.py` 使用 SQLite，accepted、partial、sdk-saved、committed 四个窗口通过。使用正式 app.main:app、可控模型和临时库启动与退出，尚未在真实 PostgreSQL 环境复验。
+- [x] **重启**　运行后端离线回归及重启脚本，检查未结束尝试被标记中断，已完成内容仍可读，后续追问使用上次成功状态。用正式服务复验数据库、工具目录、SDK、恢复、就绪和关闭顺序。
+  - **结果**　在 `backend/` 执行 `uv run --locked python tests/check_restart.py` 及带 `--postgres` 的命令。SQLite 和独立 PostgreSQL 均通过 accepted、partial、sdk-saved、committed 四个窗口。复核启动和关闭顺序，Compose 重启后原链接可读、可续问。
 
 ## 合入前评审复验
 

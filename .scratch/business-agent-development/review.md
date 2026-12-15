@@ -50,3 +50,20 @@
 在 `backend/` 设置 `STORE_TEST_POSTGRESQL_URL` 后执行 `uv run --locked python -m unittest discover -s tests`，159 项全部通过。随后新增的工具前置说明用例通过 `PYTHONPATH=tests uv run --locked python -m unittest test_archive.ArchiveTests.test_tool_preamble_does_not_count_as_a_final_answer` 单独验证。设备迁移用例在派生业务配置下独立执行。
 
 保留已有合并提交 `6fee99c`、`b1b420c` 的历史。最终合入时可按仓库提交格式进行 Squash。
+
+## 分层实现合入前复验
+
+2026-12-15。合入前的评审修复覆盖取消和停止的终态、侧栏重开后的重试状态、工具参数预检、导入别名和动态路径。对应回归见工单 19–22。此前记录中的“全部勾选”只覆盖当时的 01–16。
+
+本次使用隔离的 PostgreSQL 15.20、独立角色和 WSL Docker。用本地测试标签从已提交的源码制作无示例模板，执行 `python scripts/template.py init verify-chat-53be 1.0.0`，在派生副本提交应用清单并打本地版本标签。未使用现有应用库，未发布镜像。
+
+| 工作目录 | 实际执行 | 结果 |
+| --- | --- | --- |
+| backend | `uv run --locked python -m unittest discover -s tests` | 离线 185 项通过、3 项跳过。设置 `STORE_TEST_POSTGRESQL_URL` 后 188 项全部通过。 |
+| backend | `uv run --locked python tests/check_restart.py` 及追加 `--postgres` | 两种数据库均通过受理、回答中、SDK 已保存、终态已提交四个强制退出窗口。 |
+| frontend | `npm run test:contract`、`npm run test:e2e`，均含 `npm run build` | 类型和构建通过，13 项契约及 16 项浏览器回归通过。 |
+| 仓库根目录 | 启用 `RUN_IMAGE_RELEASE_TEST=1` 和 `AGENT_DOCKER_WSL=1`，执行 `python -m unittest discover -s scripts/tests` | 9 项通过，覆盖本地初始化、升级、镜像导出和重新加载。 |
+| 模板及派生应用 | `python -m app.migrate`、`app.main:app`、Playwright 和 HTTP | 空库、旧库、重复迁移、分角色和失败回滚见工单 18。旧链接、连续重试、SDK 消息、事件游标和追问起点保持一致。 |
+| 派生应用 | `python scripts/release.py app v1.0.0 --registry localhost --output <临时目录>`、`docker compose run --rm --no-deps app .venv/bin/python -m app.migrate`、`docker compose up -d --no-build --pull never --wait`、`docker compose restart app` | 提示词、站点和修订齐全。真实模型网页首问、HTTP 续问、重启后原链接再次追问，三次测试标记一致。 |
+
+首次复验期间 WSL 空闲退出，临时数据库连接中断。重建隔离库后保持 WSL 会话，重新执行受影响的测试。脚本回归首次配置了不存在的本机镜像仓库，改为仅本地导出，另复验了 Windows 临时目录清理。
