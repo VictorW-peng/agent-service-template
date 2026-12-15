@@ -2,6 +2,8 @@
 
 Status: done
 
+> 本工单保留首次交付的验收记录。2026-12-15 已确认本轮只交付通用聊天助手，示例另议。后续验收见[分层验收](../spec.md#分层验收)和[工单 22](22-layered-delivery.md)。
+
 Blocked by: [06 按需启用业务数据](06-business-schema.md)、[09 侧边栏助手与会话关联](09-assistant-sessions.md)、[12 公开调用摘要与定制工具详情](12-tool-visibility.md)、[14 连续重试复用已创建的工单](14-work-order-deduplication.md)
 
 ## 交付目标
