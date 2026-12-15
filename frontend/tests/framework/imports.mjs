@@ -13,6 +13,8 @@ export function checkFixtures(check) {
   ]) assert.deepEqual(check(file, source), []);
 
   for (const [file, source] of [
+    ["src/business/App.tsx", 'import "/src/business/../framework/chat/types"'],
+    ["src/framework/hooks/useCopy.ts", 'import "/src/framework/hooks/../chat"'],
     ["src/framework/chat/types.ts", 'export * from "../../business/App"'],
     ["src/framework/api/client.ts", 'import type { Run } from "../chat/types"'],
     ["src/framework/hooks/useCopy.ts", 'import("../chat")'],

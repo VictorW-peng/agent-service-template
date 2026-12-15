@@ -35,7 +35,7 @@ function resolve(file, specifier, compilerOptions) {
   const result = ts.resolveModuleName(name, path.resolve(file), compilerOptions, ts.sys).resolvedModule;
   if (result && !result.isExternalLibraryImport) return relative(result.resolvedFileName);
   if (name.startsWith(".")) return relative(path.resolve(path.dirname(file), name));
-  if (name.startsWith("/")) return name.slice(1);
+  if (name.startsWith("/")) return path.posix.normalize(name).slice(1);
   if (/^(src|tests|examples)\//.test(name)) return name;
 }
 
