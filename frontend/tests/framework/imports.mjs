@@ -4,6 +4,15 @@ export function checkFixtures(check) {
   const aliases = { paths: { "@/*": [process.cwd() + "/src/*"] } };
   assert.deepEqual(check("src/business/App.tsx", 'import "@/framework/chat/types"', aliases),
     ["src/business/App.tsx:1 -> src/framework/chat/types"]);
+  const hash = { paths: { "#/*": [process.cwd() + "/src/*"] } };
+  assert.deepEqual(check("src/business/App.tsx", 'import type { Run } from "#/framework/chat/types"', hash),
+    ["src/business/App.tsx:1 -> src/framework/chat/types"]);
+  assert.deepEqual(check("src/business/App.tsx", 'import { ChatPage } from "#/framework/chat"', hash), []);
+  const hook = "src/framework/hooks/useCopy.ts";
+  assert.ok(check(hook, 'import.meta.glob("../chat/**/*.tsx")').includes(hook + ":1 -> src/framework/chat/ChatPage"));
+  assert.deepEqual(check(hook, 'import.meta.glob(["../chat/Chat*.tsx", "!../chat/Chat*.tsx"])'), []);
+  assert.deepEqual(check(hook, 'import.meta.glob(["/src/framework/chat/ChatPage.tsx"], { eager: true })'),
+    [hook + ":1 -> src/framework/chat/ChatPage"]);
 
   for (const [file, source] of [
     ["src/main.tsx", 'import App from "./business/App"'],

@@ -8,6 +8,7 @@ const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
 const relative = file => path.relative(root, file).split(path.sep).join("/");
 const chat = "src/framework/chat";
 const api = "src/framework/api";
+const files = ["src", "tests"].flatMap(folder => ts.sys.readDirectory(folder).map(relative));
 
 function allowed(file, target) {
   if (/^(?:\.\.\/)*(?:src\/|tests\/)?examples(?:\/|$)/.test(target)) return false;
@@ -31,7 +32,8 @@ function allowed(file, target) {
 }
 
 function resolve(file, specifier, compilerOptions) {
-  const name = specifier.split(/[?#]/)[0];
+  // A leading # can be part of a TypeScript or package import alias.
+  const name = specifier.replace(/(?!^)[?#].*$/, "");
   const result = ts.resolveModuleName(name, path.resolve(file), compilerOptions, ts.sys).resolvedModule;
   if (result && !result.isExternalLibraryImport) return relative(result.resolvedFileName);
   if (name.startsWith(".")) return relative(path.resolve(path.dirname(file), name));
@@ -42,6 +44,29 @@ function resolve(file, specifier, compilerOptions) {
 function check(file, source, compilerOptions = options) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
   const errors = [];
+  function checkTarget(node, resolved) {
+    const target = resolved?.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+    if (target && !allowed(file, target)) {
+      const { line } = tree.getLineAndCharacterOfPosition(node.getStart(tree));
+      errors.push(`${file}:${line + 1} -> ${target}`);
+    }
+  }
+  function checkGlob(argument) {
+    const patterns = ts.isArrayLiteralExpression(argument) ? argument.elements : [argument];
+    const include = [], exclude = [];
+    for (const pattern of patterns) {
+      if (!ts.isStringLiteralLike(pattern)) continue;
+      const negative = pattern.text.startsWith("!");
+      const name = negative ? pattern.text.slice(1) : pattern.text;
+      const glob = name.startsWith("/") ? path.posix.normalize(name).slice(1)
+        : path.posix.join(path.posix.dirname(file), name);
+      (negative ? exclude : include).push(glob);
+    }
+    for (const candidate of files) {
+      const matches = glob => path.posix.matchesGlob(candidate, glob);
+      if (include.some(matches) && !exclude.some(matches)) checkTarget(argument, candidate);
+    }
+  }
   function visit(node) {
     let literal;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal = node.moduleSpecifier;
@@ -49,14 +74,11 @@ function check(file, source, compilerOptions = options) {
     if (ts.isExternalModuleReference(node)) literal = node.expression;
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === "require"))) literal = node.arguments[0];
-    if (literal && ts.isStringLiteralLike(literal)) {
-      const target = resolve(file, literal.text, compilerOptions)
-        ?.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
-      if (target && !allowed(file, target)) {
-        const { line } = tree.getLineAndCharacterOfPosition(literal.getStart(tree));
-        errors.push(`${file}:${line + 1} -> ${target}`);
-      }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ts.isMetaProperty(node.expression.expression) && node.expression.name.text === "glob" && node.arguments.length) {
+      checkGlob(node.arguments[0]);
     }
+    if (literal && ts.isStringLiteralLike(literal)) checkTarget(literal, resolve(file, literal.text, compilerOptions));
     ts.forEachChild(node, visit);
   }
   visit(tree);
@@ -67,11 +89,10 @@ if (existsSync("tests")) {
   const { checkFixtures } = await import("../tests/framework/imports.mjs");
   checkFixtures(check);
 }
-for (const folder of ["src", "tests"]) {
-  for (const file of ts.sys.readDirectory(folder, [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"])) {
-    for (const error of check(relative(file), readFileSync(file, "utf8"))) {
-      console.error(error);
-      process.exitCode = 1;
-    }
+for (const file of files) {
+  if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+  for (const error of check(file, readFileSync(file, "utf8"))) {
+    console.error(error);
+    process.exitCode = 1;
   }
 }

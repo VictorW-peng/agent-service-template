@@ -44,10 +44,14 @@ class ImportPolicy(unittest.TestCase):
         for text in [
             "import importlib as lib\nlib.import_module('..business', __package__)",
             "from importlib import import_module as load\nload('app.business')",
+            "importlib.import_module(name='app.business')",
+            "importlib.import_module('.business', package='app')",
+            "from importlib import import_module as load\nload(package='app', name='.business')",
             "__import__('app.business')",
         ]:
             with self.subTest(text=text):
-                self.assertTrue(violations("app/framework/extensions.py", text))
+                self.assertEqual(violations("app/framework/extensions.py", text),
+                                 [f"app/framework/extensions.py:{len(text.splitlines())} -> app.business"])
 
     def test_repository(self):
         errors = []
@@ -73,11 +77,12 @@ def violations(file, text):
             targets = [f"{base}.{alias.name}" for alias in node.names]
         elif isinstance(node, ast.Import):
             targets = [alias.name for alias in node.names]
-        elif isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in loaders:
-            name = node.args[0]
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) in loaders:
+            keywords = {arg.arg: arg.value for arg in node.keywords}
+            name = node.args[0] if node.args else keywords.get("name")
             if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
                 continue
-            anchor = node.args[1] if len(node.args) > 1 else None
+            anchor = node.args[1] if len(node.args) > 1 else keywords.get("package")
             targets = [resolve_name(name.value, anchor.value if isinstance(anchor, ast.Constant) else package)]
         else:
             continue
