@@ -28,3 +28,8 @@ Blocked by: [18 独立迁移与旧会话](18-storage-migration.md)
   - **结果**　`test_agent_service`、`test_archive`、`test_runs` 和 `test_store` 覆盖排队、执行和保存期间停止，核对终态重试、成功起点和原始运行。
 - [ ] **重启**　运行后端离线回归及重启脚本，检查未结束尝试被标记中断，已完成内容仍可读，后续追问使用上次成功状态。用正式服务复验数据库、工具目录、SDK、恢复、就绪和关闭顺序。
   - **结果**　`uv run --locked python tests/check_restart.py` 使用 SQLite，accepted、partial、sdk-saved、committed 四个窗口通过。使用正式 app.main:app、可控模型和临时库启动与退出，尚未在真实 PostgreSQL 环境复验。
+
+## 合入前评审复验
+
+- [x] 用 SQLite 和契约执行器发出 `run.started` 后取消子任务。修复前活动运行一直存在，修复后记录单个中断终态、释放会话，后续停止不改变终态，同会话可立即追问。未在真实 AgentScope 执行器中复现内部取消。
+- [x] 无示例副本运行 `uv run --locked python -m unittest discover -s tests`，185 项中 182 通过、3 项需 PostgreSQL。运行 `uv run --locked python tests/check_restart.py`，四个窗口均通过。

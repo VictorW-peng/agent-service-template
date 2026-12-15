@@ -23,6 +23,7 @@ class Runs:
         self.events = Events(store)
         self.boot_id = uuid4().hex
         self.active = {}
+        self.closing = False
         self.reader = reader
         self.recovery = Recovery(store, self.purge, self.finish, self.events.notify)
 
@@ -56,6 +57,7 @@ class Runs:
         return self.dispatch(ids, context)
 
     async def close(self):
+        self.closing = True
         active = self.active.copy()
         tasks = [task for _, _, task in active.values()]
         tasks.extend(self.recovery.reconciliations)
@@ -124,6 +126,13 @@ class Runs:
                                                    accepted=accepted)
         except AgentStopped:
             await self.finish(rid, "stopped")
+        except asyncio.CancelledError:
+            # A cancelled child can unwind the executor even while the service
+            # stays online. During shutdown close() owns the bounded final write.
+            if not self.closing:
+                await self.finish(rid, "interrupted", error_code="service_interrupted",
+                                  error_message="运行已中断。")
+            raise
         except Exception as exc:
             code, message = failure(exc)
             logger.warning("Run %s failed (%s)", rid, type(exc).__name__)

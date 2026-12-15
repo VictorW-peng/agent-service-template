@@ -1,6 +1,10 @@
+import asyncio
 import unittest
+from unittest.mock import AsyncMock
 
 from app.framework.db.store import Store
+from app.framework.runtime.contracts import Executor, ReplyReader
+from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
 from support.store_fixture import make_store_engine
 
@@ -11,6 +15,31 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.store = Store(self.engine, "test")
         self.history = Sessions(self.store)
+
+    async def test_cancelled_executor_releases_session_without_restart(self):
+        executor = AsyncMock(spec=Executor)
+        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.close)
+
+        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted):
+            await emit("run.started", {"_entry_id": "started"})
+            child = asyncio.create_task(asyncio.sleep(0))
+            child.cancel()
+            await child
+
+        executor.execute.side_effect = execute
+        ids = await runs.accept("first")
+        sid, rid = ids["session_id"], ids["run_id"]
+        with self.assertRaises(asyncio.CancelledError):
+            await runs.active[rid][2]
+        view = await self.history.session(sid)
+        self.assertIsNone(view["active_run_id"])
+        self.assertEqual(view["runs"][0]["status"], "interrupted")
+        self.assertIsNone(view["context_head_run_id"])
+        self.assertEqual((await self.store.events(sid, 0))[-1]["type"], "run.ended")
+        self.assertEqual(await runs.stop(rid), "interrupted")
+        follow = await runs.accept("follow up", sid)
+        self.assertEqual(follow["session_id"], sid)
 
     async def test_history_refreshes_cursor_after_reply_read(self):
         ids = await self.store.accept("first")
@@ -124,7 +153,6 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await history.sessions())[0]["title"], "SDK title")
 
     async def test_polling_one_run_only_reads_its_own_sdk_replies(self):
-        from unittest.mock import AsyncMock
         read = AsyncMock(return_value=[])
         store = self.store
         history = Sessions(store, read_replies=read)
