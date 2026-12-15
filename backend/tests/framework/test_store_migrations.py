@@ -1,22 +1,19 @@
 import os
 import traceback
 import unittest
-from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from alembic.script import ScriptDirectory
 from sqlalchemy import create_mock_engine
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.db.connection import create_engine
-from app.db.migrations import migration_config, upgrade, verify
+from app.db.migrations import upgrade, verify
 from app.db.schema import metadata
 from app.main import postgres_database
+from support.migrations import capture_ddl, history_for
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
@@ -143,24 +140,16 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
 class MigrationTests(unittest.TestCase):
     def test_audit_default_upgrade_preserves_the_original_revision(self):
-        history = ScriptDirectory.from_config(migration_config("agent_app"))
-        output = StringIO()
-        context = MigrationContext.configure(
-            dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
-        )
-        with Operations.context(context):
+        history = history_for("agent_app")
+        with capture_ddl() as output:
             history.get_revision("0001_runs").module.upgrade()
             self.assertEqual(output.getvalue().count("DEFAULT now()"), 6)
             history.get_revision("0002_audit_defaults").module.upgrade()
         self.assertEqual(output.getvalue().count("SET DEFAULT CURRENT_TIMESTAMP"), 6)
 
     def test_downgrade_to_base_tolerates_missing_application_tables(self):
-        history = ScriptDirectory.from_config(migration_config("agent_app"))
-        output = StringIO()
-        context = MigrationContext.configure(
-            dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
-        )
-        with Operations.context(context):
+        history = history_for("agent_app")
+        with capture_ddl() as output:
             for revision in history.iterate_revisions("head", "base"):
                 revision.module.downgrade()
         ddl = output.getvalue()
@@ -170,10 +159,10 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            ScriptDirectory.from_config(migration_config("agent_app")).get_current_head(), "0003_run_context"
+            history_for("agent_app").get_current_head(), "0003_run_context"
         )
         self.assertEqual(
-            ScriptDirectory.from_config(migration_config("agentscope")).get_current_head(),
+            history_for("agentscope").get_current_head(),
             "0005_voice_profiles",
         )
         ddl = []

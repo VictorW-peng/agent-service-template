@@ -4,140 +4,57 @@ import os
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from fastapi.testclient import TestClient
-from openai import AsyncOpenAI
 
 from app.bootstrap import application
 from app.extensions import RunHooks
 from app.main import create_app
-from http_fixture import sqlite_database
-
-
-def model_stream(delta, finish):
-    choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1,
-             "model": "test-model", "choices": [choice]}
-    terminal = "data: [DONE]\n\n" if finish else ""
-    return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                          text=f"data: {json.dumps(chunk)}\n\n{terminal}")
-
-
-@contextmanager
-def with_model(respond, *, data_id="", catalog_factory=None, business=None, **environment):
-    def test_client(**kwargs):
-        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
-
-    with tempfile.TemporaryDirectory() as directory:
-        env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
-               "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
-               "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
-        options = {"catalog_factory": catalog_factory} if catalog_factory else {}
-        if business is not None:
-            options["business"] = business
-        with patch.dict(os.environ, env), patch("openai.AsyncClient", test_client):
-            app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
-            with TestClient(app) as client:
-                yield client
-
-
-def wait_run(client, rid):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/runs/{rid}")
-        response.raise_for_status()
-        run = response.json()
-        if run["status"] not in ("accepted", "running", "stopping"):
-            return run
-        time.sleep(0.02)
-    raise AssertionError(f"Run {rid} did not terminate")
-
-
-def replay(client, sid, *, after=None, last_id=None, opened=None):
-    """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
-    async def consume():
-        path = f"/api/sessions/{sid}/events"
-        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
-                 "http_version": "1.1", "scheme": "http", "method": "GET", "path": path,
-                 "raw_path": path.encode(), "query_string": ("after=" + (after or f"{sid}:0")).encode(),
-                 "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
-                 "client": ("testclient", 1), "server": ("testserver", 80)}
-        done = asyncio.Event()
-        events = []
-
-        async def send(message):
-            if message["type"] == "http.response.start":
-                assert message["status"] == 200
-                if opened:
-                    opened.set()
-                return
-            lines = message.get("body", b"").decode().splitlines()
-            if not lines or lines[0].startswith(":"):
-                return
-            key, name, data = lines[:3]
-            item = json.loads(data.removeprefix("data: "))
-            assert name == "event: " + item["type"]
-            assert key.startswith(f"id: {sid}:")
-            events.append(item)
-            if item["type"] in ("run.ended", "reset", "session.deleted"):
-                done.set()
-
-        async def receive():
-            await done.wait()
-            return {"type": "http.disconnect"}
-
-        async with asyncio.timeout(5):
-            await client.app(scope, receive, send)
-        return events
-    return client.portal.call(consume)
+from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
     def test_invalid_business_definition_identifies_the_entry_and_field(self):
         from agentscope.app.storage import AgentData
         from app.extensions import Branding, BusinessApp
-        from examples.clock import get_current_time
 
         for field, business in (
             ("agent", BusinessApp(None, branding=Branding())),
             ("branding", BusinessApp(AgentData(name="helper"), branding=Branding(suggestions="bad"))),
             ("local_tools", BusinessApp(AgentData(name="helper"), branding=Branding(),
-                                        local_tools=(get_current_time, get_current_time))),
+                                        local_tools=(read_marker, read_marker))),
         ):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "app.business.application." + field):
                 create_app(business=business)
 
-    def test_business_prompt_and_explicit_example_tool(self):
+    def test_business_prompt_and_explicit_local_tool(self):
         from agentscope.app.storage import AgentData
         from app.extensions import Branding, BusinessApp
-        from examples.clock import get_current_time
 
         requests = []
 
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
-                call = {"index": 0, "id": "time", "type": "function",
-                        "function": {"name": "get_current_time", "arguments": "{}"}}
+                call = {"index": 0, "id": "marker", "type": "function",
+                        "function": {"name": "read_marker", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             return model_stream({"content": "ok"}, "stop")
 
-        agent = AgentData(name="clock", system_prompt="Check UTC before responding.")
+        agent = AgentData(name="helper", system_prompt="Read the marker before responding.")
         original = agent.model_dump()
-        business = BusinessApp(agent, branding=Branding(), local_tools=(get_current_time,))
+        business = BusinessApp(agent, branding=Branding(), local_tools=(read_marker,))
         with with_model(respond, business=business) as client:
-            rid = client.post("/api/runs", json={"input": "time?"}).json()["run_id"]
+            rid = client.post("/api/runs", json={"input": "marker?"}).json()["run_id"]
             run = wait_run(client, rid)
             self.assertEqual(run["status"], "completed")
-            self.assertIn("Check UTC before responding.", str(requests[0]["messages"]))
-            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["get_current_time"])
+            self.assertIn("Read the marker before responding.", str(requests[0]["messages"]))
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["read_marker"])
             self.assertEqual(run["tools"][0]["source"], "local")
-            self.assertIn("+00:00", str(run["tools"][0]["output"]))
+            self.assertEqual(run["tools"][0]["output"], "sample-marker")
             self.assertEqual(agent.model_dump(), original)
 
     def test_reused_sdk_call_id_in_one_reply_keeps_each_result_and_audit(self):

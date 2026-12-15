@@ -65,7 +65,7 @@ def worker(directory, window, phase, postgres):
     from app.store import Store
     from app.bootstrap import application as default_app
     from app.extensions import RunHooks
-    from http_fixture import sqlite_database
+    from support.http_fixture import sqlite_database
 
     reached = threading.Event()
     armed = threading.Event()

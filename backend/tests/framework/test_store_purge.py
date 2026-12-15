@@ -60,7 +60,7 @@ class PurgeTests(unittest.TestCase):
     def test_restart_finishes_bounded_batches_and_preserves_other_session(self):
         from fastapi.testclient import TestClient
         from app.main import create_app
-        from http_fixture import sqlite_database
+        from support.http_fixture import sqlite_database
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ, {"AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": ""}

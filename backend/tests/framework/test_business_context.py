@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks
-from test_runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, replay, wait_run, with_model
 
 
 class ObjectRef(BaseModel):

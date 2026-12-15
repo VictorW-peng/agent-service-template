@@ -5,7 +5,7 @@ from dataclasses import replace
 import httpx
 
 from app.bootstrap import application
-from test_runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, replay, wait_run, with_model
 
 
 def call(index):

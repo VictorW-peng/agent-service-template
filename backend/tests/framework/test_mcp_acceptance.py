@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -11,67 +11,13 @@ import httpx
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.tools.catalog import ToolCallError, open_catalog
-from app.tools.nacos import Binding, Endpoint, RegistryError
-from test_runs import model_stream, wait_run, with_model, replay
+from app.tools.nacos import Binding, RegistryError
+from support.runs import model_stream, wait_run, with_model, replay
+from support.mcp import SCHEMA, Registry, catalog_factory, endpoint, wait_for_tools
 
 
-SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
 EQUIPMENT = Binding("equipment", "1.2", None, None, "设备状态")
 ORDERS = Binding("orders", "2", None, None, "工单")
-
-
-class Registry:
-    namespace = "plant"
-    configured = True
-
-    def __init__(self, data_id, policies, endpoints):
-        self.data_id = data_id
-        self.policies = policies
-        self.endpoints = endpoints
-        self.listeners = {}
-        self.discovered = []
-
-    def watch(self, key, callback):
-        self.listeners[key] = callback
-        handle = AsyncExitStack()
-        handle.callback(self.listeners.pop, key)
-        return handle
-
-    async def watch_bindings(self, on_change):
-        return self.watch(self.data_id, on_change)
-
-    async def watch_service(self, key, on_change):
-        return self.watch(key, on_change)
-
-    async def read_bindings(self):
-        policy = self.policies.get(self.data_id, {})
-        if isinstance(policy, RegistryError):
-            raise policy
-        return policy.copy()
-
-    async def resolve(self, binding):
-        key = f"{binding.name}/{binding.version}"
-        self.discovered.append(key)
-        endpoints = self.endpoints.get(key)
-        if not endpoints:
-            raise RegistryError("missing version", retryable=True)
-        if isinstance(endpoints, RegistryError):
-            raise endpoints
-        return endpoints
-
-
-def endpoint(path, *names):
-    return Endpoint(f"https://fixture.test/{path}", "streamable_http",
-                    {"Authorization": "private-test-key"}, dict.fromkeys(names, SCHEMA))
-
-
-async def wait_for_tools(catalog, *names):
-    async with asyncio.timeout(2):
-        while True:
-            run = await catalog.for_run("observe")
-            if run.remote_model_names == set(names):
-                return run
-            await asyncio.sleep(0)
 
 
 class AcceptanceTests(TestCase):
@@ -121,8 +67,7 @@ class AcceptanceTests(TestCase):
     def agent(self, data_id, *, respond=None, recovery_interval=30, **timeouts):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
-        def catalog():
-            return open_catalog(registry=nullcontext(self.registry), recovery_interval=recovery_interval, **timeouts)
+        catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog) as client:
                 yield client

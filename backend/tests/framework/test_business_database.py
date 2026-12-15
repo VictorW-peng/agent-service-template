@@ -128,7 +128,7 @@ class TransactionTests(unittest.TestCase):
         from app.bootstrap import application
         from app.extensions import RunHooks, business_transaction
         from agentscope.middleware import MiddlewareBase
-        from test_runs import with_model, wait_run, model_stream
+        from support.runs import with_model, wait_run, model_stream
 
         router = APIRouter()
         attempts = []

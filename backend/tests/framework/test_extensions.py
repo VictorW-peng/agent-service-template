@@ -10,8 +10,7 @@ from agentscope.middleware import MiddlewareBase
 
 from app.bootstrap import application
 from app.extensions import RunHooks, run_for
-from examples.clock import get_current_time
-from test_runs import model_stream, wait_run, with_model
+from support.runs import model_stream, read_marker, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
@@ -43,15 +42,15 @@ class ExtensionTests(TestCase):
             body = json.loads(request.content)
             requests.append(body)
             if len(requests) == 1:
-                call = {"index": 0, "id": "time", "type": "function",
-                        "function": {"name": "get_current_time", "arguments": "{}"}}
+                call = {"index": 0, "id": "marker", "type": "function",
+                        "function": {"name": "read_marker", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             if len(requests) == 2:
                 waiting.set()
                 await asyncio.Event().wait()
             return model_stream({"content": "ok"}, "stop")
 
-        app = replace(application, agent_cls=Analysis, bind=bind, local_tools=(get_current_time,))
+        app = replace(application, agent_cls=Analysis, bind=bind, local_tools=(read_marker,))
         with with_model(respond, business=app) as client:
             first = client.post("/api/runs", json={"input": "inspect"}).json()
             rid, sid = first["run_id"], first["session_id"]
@@ -79,7 +78,7 @@ class ExtensionTests(TestCase):
             messages = str(body["messages"])
             self.assertIn(f"analysis={marker}", messages)
             self.assertEqual(messages.count("analysis="), 1)
-            self.assertEqual([t["function"]["name"] for t in body["tools"]], ["get_current_time"])
+            self.assertEqual([t["function"]["name"] for t in body["tools"]], ["read_marker"])
         self.assertIn("inspect", str(requests[-1]["messages"]))
 
     def test_exception_after_reply_end_keeps_answer_but_fails_the_run(self):

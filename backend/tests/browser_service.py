@@ -13,7 +13,7 @@ from app.bootstrap import application
 from app.extensions import BusinessFailure, RunHooks
 from app.main import create_app, postgres_database
 from app.site import AgentSite
-from http_fixture import sqlite_database
+from support.http_fixture import sqlite_database
 
 
 @asynccontextmanager

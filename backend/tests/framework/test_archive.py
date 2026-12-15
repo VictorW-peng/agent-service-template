@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from app.bootstrap import application
 from app.extensions import RunHooks
-from test_runs import model_stream, wait_run, with_model, replay
+from support.runs import model_stream, wait_run, with_model, replay
 
 
 def respond(request):

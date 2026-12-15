@@ -1,7 +1,7 @@
 import unittest
 
 from app.store import Store
-from store_fixture import make_store_engine
+from support.store_fixture import make_store_engine
 
 
 class StoreTests(unittest.IsolatedAsyncioTestCase):

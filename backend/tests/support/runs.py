@@ -1,0 +1,98 @@
+import asyncio
+import json
+import os
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+from openai import AsyncOpenAI
+
+from app.main import create_app
+from .http_fixture import sqlite_database
+
+
+def model_stream(delta, finish):
+    choice = {"index": 0, "delta": delta, "finish_reason": finish}
+    chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1,
+             "model": "test-model", "choices": [choice]}
+    terminal = "data: [DONE]\n\n" if finish else ""
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          text=f"data: {json.dumps(chunk)}\n\n{terminal}")
+
+
+@contextmanager
+def with_model(respond, *, data_id="", catalog_factory=None, business=None, **environment):
+    def test_client(**kwargs):
+        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    with tempfile.TemporaryDirectory() as directory:
+        env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
+               "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
+               "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
+        options = {"catalog_factory": catalog_factory} if catalog_factory else {}
+        if business is not None:
+            options["business"] = business
+        with patch.dict(os.environ, env), patch("openai.AsyncClient", test_client):
+            app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
+            with TestClient(app) as client:
+                yield client
+
+
+def wait_run(client, rid):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/runs/{rid}")
+        response.raise_for_status()
+        run = response.json()
+        if run["status"] not in ("accepted", "running", "stopping"):
+            return run
+        time.sleep(0.02)
+    raise AssertionError(f"Run {rid} did not terminate")
+
+
+def replay(client, sid, *, after=None, last_id=None, opened=None):
+    """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
+    async def consume():
+        path = f"/api/sessions/{sid}/events"
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "scheme": "http", "method": "GET", "path": path,
+                 "raw_path": path.encode(), "query_string": ("after=" + (after or f"{sid}:0")).encode(),
+                 "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
+                 "client": ("testclient", 1), "server": ("testserver", 80)}
+        done = asyncio.Event()
+        events = []
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                if opened:
+                    opened.set()
+                return
+            lines = message.get("body", b"").decode().splitlines()
+            if not lines or lines[0].startswith(":"):
+                return
+            key, name, data = lines[:3]
+            item = json.loads(data.removeprefix("data: "))
+            assert name == "event: " + item["type"]
+            assert key.startswith(f"id: {sid}:")
+            events.append(item)
+            if item["type"] in ("run.ended", "reset", "session.deleted"):
+                done.set()
+
+        async def receive():
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async with asyncio.timeout(5):
+            await client.app(scope, receive, send)
+        return events
+    return client.portal.call(consume)
+
+
+def read_marker() -> str:
+    """Return a fixed marker for local tool calls."""
+    return "sample-marker"

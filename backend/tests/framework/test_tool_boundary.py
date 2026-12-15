@@ -7,7 +7,7 @@ from agentscope.agent import Agent
 from agentscope.tool import FunctionTool
 
 from app.bootstrap import application
-from test_runs import model_stream, wait_run, with_model
+from support.runs import model_stream, wait_run, with_model
 
 
 class ToolBoundaryTests(TestCase):
