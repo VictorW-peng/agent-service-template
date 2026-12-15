@@ -41,6 +41,46 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         follow = await runs.accept("follow up", sid)
         self.assertEqual(follow["session_id"], sid)
 
+    async def test_stop_cancelling_executor_child_ends_as_stopped(self):
+        executor = AsyncMock(spec=Executor)
+        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.close)
+        started = asyncio.Event()
+
+        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted):
+            await emit("run.started", {"_entry_id": "started"})
+            child = asyncio.create_task(asyncio.Event().wait())
+            executor.stop.side_effect = lambda target: child.cancel()
+            started.set()
+            await child
+
+        executor.execute.side_effect = execute
+        ids = await runs.accept("cancel me")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await asyncio.wait_for(started.wait(), 1)
+        task = runs.active[rid][2]
+        self.assertEqual(await runs.stop(rid), "stopping")
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        events = await self.store.events(sid, 0)
+        self.assertEqual([e["type"] for e in events], ["run.accepted", "run.started", "run.stopping", "run.ended"])
+        self.assertEqual(events[-1]["status"], "stopped")
+        self.assertIsNone(events[-1]["error_code"])
+        self.assertIsNone((await self.history.session(sid))["active_run_id"])
+
+    async def test_close_and_restart_interrupt_pending_stops(self):
+        runs = Runs(self.store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
+        for shutdown in (True, False):
+            ids = await self.store.accept("stop")
+            rid = ids["run_id"]
+            await self.store.stop(rid)
+            if shutdown:
+                runs.dispatch(ids, None)
+                await runs.close()
+            else:
+                await self.store.recover()
+            self.assertEqual((await self.history.run(rid))["status"], "interrupted")
+
     async def test_history_refreshes_cursor_after_reply_read(self):
         ids = await self.store.accept("first")
         sid, rid = ids["session_id"], ids["run_id"]
@@ -56,17 +96,16 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["runs"][0]["answer"], "saved")
         self.assertEqual(view["runs"][1]["input"], "follow up")
 
-    async def test_stop_wins_over_late_success_and_failure_but_not_recovery(self):
+    async def test_committed_stop_wins_over_all_online_outcomes(self):
         for status in ("completed", "failed", "interrupted"):
             ids = await self.store.accept("question")
             sid, rid = ids["session_id"], ids["run_id"]
             self.assertEqual(await self.store.stop(rid), "stopping")
             result = await self.store.finish(rid, status, state={}, error_message="candidate")
-            expected = "interrupted" if status == "interrupted" else "stopped"
-            self.assertEqual(result, expected)
+            self.assertEqual(result, "stopped")
             self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
-            self.assertEqual((await self.history.run(rid))["error"], "candidate" if status == "interrupted" else None)
-            self.assertEqual(await self.store.finish(rid, "completed", state={}), expected)
+            self.assertIsNone((await self.history.run(rid))["error"])
+            self.assertEqual(await self.store.finish(rid, "completed", state={}), "stopped")
             self.assertEqual(len([e for e in await self.store.events(sid, 0) if e["type"] == "run.ended"]), 1)
 
     async def test_first_input_commits_run_and_event_at_same_cursor(self):

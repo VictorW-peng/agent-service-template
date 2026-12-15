@@ -33,3 +33,4 @@ Blocked by: [18 独立迁移与旧会话](18-storage-migration.md)
 
 - [x] 用 SQLite 和契约执行器发出 `run.started` 后取消子任务。修复前活动运行一直存在，修复后记录单个中断终态、释放会话，后续停止不改变终态，同会话可立即追问。未在真实 AgentScope 执行器中复现内部取消。
 - [x] 无示例副本运行 `uv run --locked python -m unittest discover -s tests`，185 项中 182 通过、3 项需 PostgreSQL。运行 `uv run --locked python tests/check_restart.py`，四个窗口均通过。
+- [x] 二次复审用 SQLite 与契约执行器验证主动停止后取消子任务，事件以 `run.ended(stopped)` 结束且会话释放。停止已提交但信号尚未送达时同样以停止为准。意外取消、服务关闭和重启恢复保留 `interrupted`。无示例副本复跑上述命令，188 项中 185 通过、3 项需 PostgreSQL，四个重启窗口通过。

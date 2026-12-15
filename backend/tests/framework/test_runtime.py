@@ -94,7 +94,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.runs.close()
         self.executor.execute.assert_not_awaited()
         self.store.finish.assert_awaited_once_with(
-            "r", "interrupted", error_code="service_interrupted", error_message="服务关闭，运行已中断。",
+            "r", "interrupted", recovery=True, error_code="service_interrupted", error_message="服务关闭，运行已中断。",
         )
 
     async def test_unconfirmed_admission_reconciles_without_execution(self):

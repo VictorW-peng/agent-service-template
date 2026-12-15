@@ -287,7 +287,7 @@ class Store:
             )
 
     @storage_operation
-    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None):
+    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None, recovery=False):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -298,7 +298,8 @@ class Store:
             session, row = await self._locked_run(conn, rid)
             if row["status"] > STATUS["stopping"]:
                 return NAMES[row["status"]]
-            if row["status"] == STATUS["stopping"] and status != "interrupted":
+            # stop() can commit before the executor sees the in-memory signal.
+            if row["status"] == STATUS["stopping"] and not (recovery and status == "interrupted"):
                 status = "stopped"
                 error_code = error_message = None
             changes = dict(
@@ -416,7 +417,7 @@ class Store:
             ).all()
         for rid in ids:
             await self.finish(
-                rid, "interrupted", error_code="service_interrupted", error_message="服务重启，运行已中断。"
+                rid, "interrupted", recovery=True, error_code="service_interrupted", error_message="服务重启，运行已中断。"
             )
 
     @storage_operation

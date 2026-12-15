@@ -69,7 +69,7 @@ class Runs:
         for rid, (sid, _, task) in active.items():
             if task.cancelled():
                 try:
-                    await self.store.finish(rid, "interrupted", error_code="service_interrupted",
+                    await self.store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
                                             error_message="服务关闭，运行已中断。")
                 except Exception as exc:
                     logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
@@ -129,7 +129,9 @@ class Runs:
         except asyncio.CancelledError:
             # A cancelled child can unwind the executor even while the service
             # stays online. During shutdown close() owns the bounded final write.
-            if not self.closing:
+            if not self.closing and stopping.is_set():
+                await self.finish(rid, "stopped")
+            elif not self.closing:
                 await self.finish(rid, "interrupted", error_code="service_interrupted",
                                   error_message="运行已中断。")
             raise
