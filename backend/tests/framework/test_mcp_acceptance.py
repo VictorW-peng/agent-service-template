@@ -10,8 +10,9 @@ from unittest.mock import patch
 import httpx
 from mcp.types import CallToolResult, TextContent, Tool
 
-from app.tools.catalog import ToolCallError, open_catalog
-from app.tools.nacos import Binding, RegistryError
+from app.framework.tools.catalog import open_catalog
+from app.framework.tools.mcp_transport import ToolCallError
+from app.framework.tools.nacos import Binding, RegistryError
 from support.runs import model_stream, wait_run, with_model, replay
 from support.mcp import SCHEMA, Registry, catalog_factory, endpoint, wait_for_tools
 
@@ -68,7 +69,7 @@ class AcceptanceTests(TestCase):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
         catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
-        with patch("app.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
+        with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog) as client:
                 yield client
 
@@ -197,7 +198,7 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.visible[-1], {"status", "alarms"})
             self.listed["equipment/1.2"].update(events=SCHEMA, extra=SCHEMA, alarms={"type": "object"})
             self.calls.clear()
-            with self.assertLogs("app.tools.catalog", level="WARNING") as logs:
+            with self.assertLogs("app.framework.tools", level="WARNING") as logs:
                 answer = self.ask(client, "events status extra alarms")
             self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
@@ -288,7 +289,7 @@ class AcceptanceTests(TestCase):
                     return model_stream({"role": "assistant", "content": "工单 7 已查到，设备状态无法核实。"}, "stop")
             return self.model_response(request)
 
-        with patch.object(self, "connect", observe_recovery), self.assertLogs("app.tools.catalog", "WARNING") as logs:
+        with patch.object(self, "connect", observe_recovery), self.assertLogs("app.framework.tools", "WARNING") as logs:
             with self.agent("general", respond=respond, recovery_interval=0.05) as client:
                 self.assertEqual(self.ask(client, "设备与工单", requested_tools=["order"]), "工单 7 已查到，设备状态无法核实。")
                 self.assertEqual(self.visible[-1], {"order"})
@@ -377,7 +378,7 @@ class AcceptanceTests(TestCase):
             await wait_for_tools(client.app.state.catalog, "status", "alarms")
 
         with patch.object(self, "connect", disconnect_after_send), self.agent("general", recovery_interval=0.02) as client:
-            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit, self.assertLogs("app.tools.catalog") as logs:
+            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit, self.assertLogs("app.framework.tools") as logs:
                 client.portal.call(workflow)
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 913579})])
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))

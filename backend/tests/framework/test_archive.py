@@ -14,6 +14,33 @@ def respond(request):
 
 
 class ArchiveTests(TestCase):
+    def test_lost_confirmation_retries_share_one_write_but_manual_resubmit_is_new(self):
+        attempts = []
+        writes = {}
+
+        def bind(run):
+            async def save(answer):
+                attempts.append((run.run_id, run.retry_of_run_id, run.original_run_id))
+                writes.setdefault(run.original_run_id, (run.run_id, answer))
+                if len(attempts) <= 2:
+                    raise TimeoutError("confirmation lost")
+
+            return RunHooks(after_saved=save)
+
+        with with_model(respond, business=replace(application, bind=bind)) as client:
+            first = client.post("/api/runs", json={"input": "save"}).json()
+            original = first["run_id"]
+            self.assertEqual(wait_run(client, original)["status"], "failed")
+            retry = client.post(f"/api/runs/{original}/retry").json()["run_id"]
+            self.assertEqual(wait_run(client, retry)["status"], "failed")
+            final = client.post(f"/api/runs/{retry}/retry").json()["run_id"]
+            self.assertEqual(wait_run(client, final)["status"], "completed")
+            manual = client.post("/api/runs", json={"session_id": first["session_id"], "input": "save"}).json()["run_id"]
+            self.assertEqual(wait_run(client, manual)["status"], "completed")
+            self.assertEqual(attempts, [(original, None, original), (retry, original, original),
+                                        (final, retry, original), (manual, None, manual)])
+            self.assertEqual(writes, {original: (original, "visible"), manual: (manual, "visible")})
+
     def test_tool_preamble_does_not_count_as_a_final_answer(self):
         archived = []
 

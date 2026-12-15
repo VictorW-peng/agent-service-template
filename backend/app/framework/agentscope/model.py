@@ -36,7 +36,7 @@ async def completed_chunks(stream, attempt):
                 if index not in calls:
                     if not call.id or not name:
                         raise IncompleteModelReply("Missing tool call identity")
-                    sdk_id = attempt.tools.sdk_call_id(attempt.reply_ids[-1], call.id)
+                    sdk_id = attempt.sdk_call_id(attempt.reply_ids[-1], call.id)
                     calls[index] = call.id, name, sdk_id
                 original, tool_name, sdk_id = calls[index]
                 if (call.id and call.id != original) or (name and name != tool_name):

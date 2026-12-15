@@ -16,7 +16,7 @@ def build_app(*, name, version, template_version, lifespan, business, site):
     @app.get("/api/app")
     async def application(request: Request):
         state = request.app.state
-        return {**state.branding, "tools": await state.catalog.public_tools()}
+        return {**state.branding, "tools": await state.public_tools()}
 
     register_errors(app)
     runs.register_runs(app, business.context)

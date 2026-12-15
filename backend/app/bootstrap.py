@@ -13,7 +13,7 @@ from .framework.config.paths import site_directory
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database
 from .business import application
-from .extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
+from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
 
 
 def postgres_database(business=None):
@@ -80,7 +80,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
     from .framework.runtime.runs import Runs
-    from .tools.catalog import open_catalog
+    from .framework.agentscope.tools import public_tools
+    from .framework.tools.catalog import open_catalog
 
     validate_business(business)
 
@@ -98,8 +99,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
         db = database() if database else postgres_database(business.database)
         async with db as (engine, url), tools as catalog:
+            app.state.business_transaction = engine.begin
             app.state.catalog = catalog
-            async with open_agent_service(engine, url, catalog, business) as service:
+            app.state.public_tools = lambda: public_tools(catalog)
+            async with open_agent_service(engine, url, catalog, business, transaction=engine.begin) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump)
                 await runs.restore()

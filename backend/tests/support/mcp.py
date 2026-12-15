@@ -1,8 +1,8 @@
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
 
-from app.tools.catalog import open_catalog
-from app.tools.nacos import Endpoint, RegistryError
+from app.framework.tools.catalog import open_catalog
+from app.framework.tools.nacos import Endpoint, RegistryError
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}

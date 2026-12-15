@@ -121,6 +121,20 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TransactionTests(unittest.TestCase):
+    def test_route_can_open_an_injected_transaction_without_run_storage(self):
+        import asyncio
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from app.extensions import business_transaction
+
+        async def route():
+            state = SimpleNamespace(business_transaction=lambda: nullcontext("connection"))
+            request = SimpleNamespace(app=SimpleNamespace(state=state))
+            async with business_transaction(request) as conn:
+                self.assertEqual(conn, "connection")
+
+        asyncio.run(route())
+
     def test_route_can_read_committed_work_but_cannot_reuse_a_finished_run(self):
         from contextlib import aclosing
         from dataclasses import replace
@@ -132,6 +146,7 @@ class TransactionTests(unittest.TestCase):
         from support.runs import with_model, wait_run, model_stream
 
         router = APIRouter()
+        case = self
         attempts = []
 
         def bind(run):
@@ -142,17 +157,30 @@ class TransactionTests(unittest.TestCase):
                     async with run.transaction() as conn:
                         await conn.execute(text("CREATE TABLE reports(body TEXT)"))
                         await conn.execute(text("INSERT INTO reports VALUES ('saved')"))
+                    with case.assertRaises(ValueError):
+                        async with run.transaction() as conn:
+                            await conn.execute(text("UPDATE reports SET body = 'rolled back'"))
+                            raise ValueError
                     async with aclosing(next_handler(**input_kwargs)) as stream:
                         async for event in stream:
                             yield event
 
             return RunHooks(middlewares=(Archive(),))
 
+        @router.post("/reports")
+        async def update(request: Request):
+            async with business_transaction(request) as conn:
+                await conn.execute(text("UPDATE reports SET body = 'updated'"))
+
         @router.get("/reports")
         async def reports(request: Request):
             with self.assertRaises(RuntimeError):
                 async with attempts[0].transaction():
                     self.fail("finished attempt opened another transaction")
+            with self.assertRaises(ValueError):
+                async with business_transaction(request) as conn:
+                    await conn.execute(text("UPDATE reports SET body = 'not committed'"))
+                    raise ValueError
             async with business_transaction(request) as conn:
                 return await conn.scalar(text("SELECT body FROM reports"))
 
@@ -161,3 +189,5 @@ class TransactionTests(unittest.TestCase):
             rid = client.post("/api/runs", json={"input": "archive"}).json()["run_id"]
             self.assertEqual(wait_run(client, rid)["status"], "completed")
             self.assertEqual(client.get("/api/business/reports").json(), "saved")
+            self.assertEqual(client.post("/api/business/reports").status_code, 200)
+            self.assertEqual(client.get("/api/business/reports").json(), "updated")

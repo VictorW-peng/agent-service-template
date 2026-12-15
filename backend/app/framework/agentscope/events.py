@@ -1,5 +1,7 @@
 import asyncio
+from collections import defaultdict
 from contextvars import ContextVar
+from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
@@ -34,8 +36,16 @@ class Attempt:
         self.clients = []
         self.text_indices = {}
         self.tools = None
+        self._sdk_ids = defaultdict(set)
         self.failure = None
         self.closed = False
+
+    def sdk_call_id(self, reply, call):
+        # AgentScope skips execution if a prior step already produced a result for this ID.
+        if call in self._sdk_ids[reply]:
+            call = uuid4().hex
+        self._sdk_ids[reply].add(call)
+        return call
 
     def check_active(self):
         if self.closed or self.stopping:
@@ -82,7 +92,8 @@ class Attempt:
                                              "text": event["delta"]})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
-            invocation = self.tools.model_event(event)
+            state = event["state"] if kind == "TOOL_RESULT_END" else None
+            invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":

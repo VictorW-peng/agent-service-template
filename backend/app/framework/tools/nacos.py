@@ -17,7 +17,7 @@ from v2.nacos.ai.nacos_ai_service import NacosAIService
 from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT, SERVER_ERROR
 from v2.nacos.transport.auth_client import AuthClient
 
-from ..framework.config.settings import NacosSettings
+from ..config.settings import NacosSettings
 
 logger = logging.getLogger(__name__)
 

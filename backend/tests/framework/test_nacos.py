@@ -16,8 +16,9 @@ from v2.nacos.transport.grpc_client import GrpcClient
 from v2.nacos.transport.http_agent import HttpAgent
 from v2.nacos.ai.model.mcp.mcp import McpServerDetailInfo
 
-from app.tools.catalog import ToolCallError, open_catalog
-from app.tools.nacos import NacosRegistry, RegistryError
+from app.framework.tools.catalog import open_catalog
+from app.framework.tools.mcp_transport import ToolCallError
+from app.framework.tools.nacos import NacosRegistry, RegistryError
 
 
 class RegistryTests(unittest.IsolatedAsyncioTestCase):
@@ -31,7 +32,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             "NACOS_CONFIG_GROUP": " ",
             "NACOS_MCP_POLICY_DATA_ID": "agent.json",
         }, clear=True))
-        self.config_factory = self.enterContext(patch("app.tools.nacos.NacosConfigService"))
+        self.config_factory = self.enterContext(patch("app.framework.tools.nacos.NacosConfigService"))
         self.config = self.config_factory.return_value
         self.config.grpc_client_proxy.start = AsyncMock()
         self.rpc = self.config.grpc_client_proxy.fetch_rpc_client = AsyncMock()
@@ -58,7 +59,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((settings.username, settings.password), ("reader", "secret"))
             self.assertTrue(settings.disable_use_config_cache)
             self.assertTrue(Path(settings.cache_dir).is_dir())
-            with self.assertLogs("app.tools.nacos", level="WARNING"):
+            with self.assertLogs("app.framework.tools.nacos", level="WARNING"):
                 bindings = await registry.read_bindings()
         self.assertEqual(set(bindings), {"dedicated", "flow", "chat"})
         self.assertIsNone(bindings["dedicated"].tools)
@@ -79,7 +80,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         })
         async with NacosRegistry() as registry:
             await registry.watch_bindings(AsyncMock())
-            with self.assertLogs("app.tools.nacos", level="WARNING"):
+            with self.assertLogs("app.framework.tools.nacos", level="WARNING"):
                 bindings = await registry.read_bindings()
         self.assertEqual(list(bindings), ["release"])
         self.assertEqual(bindings["release"].version, "1.2.3-rc.2+build.7")
@@ -110,7 +111,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
     def ai_client(self):
         ai = AsyncMock()
         ai.grpc_client_proxy.rpc_client.is_running = Mock(return_value=True)
-        self.enterContext(patch("app.tools.nacos.NacosAIService", return_value=ai))
+        self.enterContext(patch("app.framework.tools.nacos.NacosAIService", return_value=ai))
         return ai
 
     async def test_only_the_registered_version_and_enabled_tools_reach_the_frontend(self):
@@ -231,7 +232,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
                 await registry.watch_bindings(AsyncMock())
             self.config.remove_listener.assert_awaited_once()
             self.config.shutdown.assert_awaited_once()
-            with self.assertLogs("app.tools.nacos", level="WARNING") as logs:
+            with self.assertLogs("app.framework.tools.nacos", level="WARNING") as logs:
                 with self.assertRaises(asyncio.CancelledError):
                     await registry.watch_service(("plant", "equipment", "1.3"), AsyncMock())
             self.assertNotIn("secret", str(logs.output))
@@ -262,7 +263,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RegistryError):
                 await registry.resolve(binding)
             policy["alpha"]["headersFromEnv"]["Authorization"] = "NACOS_ACCESS_TOKEN"
-            with self.assertLogs("app.tools.nacos"), self.subTest("registry credentials stay at registry"):
+            with self.assertLogs("app.framework.tools.nacos"), self.subTest("registry credentials stay at registry"):
                 self.assertEqual(await registry.read_bindings(), {})
 
     async def test_disconnected_ai_client_does_not_report_missing_server_capabilities(self):

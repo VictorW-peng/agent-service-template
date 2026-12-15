@@ -17,7 +17,9 @@ from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, Mod
 from app.framework.agentscope.events import Attempt
 from app.framework.agentscope.service import open_agent_service
 from app.bootstrap import application
-from app.tools.catalog import Invocation, RunTools, open_catalog
+from app.framework.tools.audit import Invocation
+from app.framework.tools.runtime import RunTools
+from app.framework.tools.catalog import open_catalog
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
@@ -39,7 +41,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             "OPENAI_BASE_URL": "http://test.invalid/v1",
         }), patch("openai.AsyncClient", client):
             async with open_catalog(local_tools=local_tools, registry=nullcontext(SimpleNamespace(configured=False))) as catalog:
-                async with open_agent_service(engine, url, catalog, application) as service:
+                async with open_agent_service(engine, url, catalog, application, transaction=engine.begin) as service:
                     yield service
         self.assertTrue(all(client.is_closed for client in clients))
 

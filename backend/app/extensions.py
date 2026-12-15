@@ -1,109 +1,11 @@
-"""Public declarations for the business application."""
-import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
-from dataclasses import KW_ONLY, dataclass, field
+"""Public business extension API."""
 
-from agentscope.agent import Agent
-from agentscope.middleware import MiddlewareBase
-from agentscope.app.storage import AgentData
-from fastapi import APIRouter, Request
-from mcp.types import CallToolResult
-from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from .framework.extensions import (
+    Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
+    Run, RunHooks, Summarizer, TableGrant, business_transaction, run_for,
+)
 
-from .framework.runtime.errors import BusinessFailure
-from .framework.db.declarations import BusinessSchema, TableGrant
-
-
-@dataclass(frozen=True, kw_only=True)
-class Branding:
-    name: str | None = None
-    welcome: str = ""
-    suggestions: tuple[str, ...] = ()
-
-
-Summarizer = Callable[[CallToolResult], str | dict | None]
-
-
-@dataclass(frozen=True)
-class Run[C]:
-    input: str
-    session_id: str
-    run_id: str
-    retry_of_run_id: str | None
-    original_run_id: str
-    context: C | None
-    _check_active: Callable[[], None] = field(repr=False, compare=False)
-    _engine: AsyncEngine = field(repr=False, compare=False)
-    _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
-
-    async def call_mcp(self, service: str, name: str, arguments: dict, *,
-                       summarize: Summarizer | None = None) -> CallToolResult:
-        """Call a business-selected tool. Never forward a model-selected name."""
-        self._check_active()
-        return await self._call_mcp(service, name, arguments, summarize)
-
-    @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[AsyncConnection]:
-        self._check_active()
-        async with self._engine.begin() as conn:
-            self._check_active()
-            yield conn
-
-
-@asynccontextmanager
-async def business_transaction(request: Request) -> AsyncIterator[AsyncConnection]:
-    async with request.app.state.runs.store.engine.begin() as conn:
-        yield conn
-
-
-def run_for(agent: Agent) -> Run:
-    run = getattr(agent, "_business_run", None)
-    if run is None:
-        raise RuntimeError("Agent is not bound to a run")
-    run._check_active()
-    return run
-
-
-@dataclass(frozen=True, kw_only=True)
-class RunHooks:
-    middlewares: tuple[MiddlewareBase, ...] = ()
-    after_saved: Callable[[str], Awaitable[None]] | None = None
-
-
-@dataclass(frozen=True)
-class ContextPolicy[C: BaseModel]:
-    """Raise PermissionError to deny access. Other authorization failures return 503."""
-
-    schema: type[C]
-    authorize: Callable[[Request, C | None], Awaitable[None]]
-
-    @staticmethod
-    def dump(context: C) -> dict:
-        return context.model_dump(mode="json", by_alias=False, round_trip=True, warnings="error")
-
-    def restore(self, saved: dict) -> C:
-        restored = self.schema.model_validate_json(json.dumps(saved, allow_nan=False), by_name=True, by_alias=False)
-        if self.dump(restored) != saved:
-            raise ValueError("Stored reference changed during validation")
-        return restored
-
-    def snapshot(self, context: C) -> dict:
-        saved = self.dump(context)
-        if not isinstance(saved, dict) or self.restore(saved) != context:
-            raise ValueError("Business reference cannot round-trip")
-        return saved
-
-
-@dataclass(frozen=True)
-class BusinessApp[C]:
-    agent: AgentData
-    _: KW_ONLY
-    branding: Branding
-    local_tools: tuple[Callable, ...] = ()
-    agent_cls: type[Agent] = Agent
-    context: ContextPolicy[C] | None = None
-    bind: Callable[[Run[C]], RunHooks] | None = None
-    router: APIRouter | None = None
-    database: BusinessSchema | None = None
+__all__ = [
+    "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",
+    "Run", "RunHooks", "Summarizer", "TableGrant", "business_transaction", "run_for",
+]

@@ -6,7 +6,7 @@ from unittest import IsolatedAsyncioTestCase
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from app.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
+from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
 
 
 class TransportTests(IsolatedAsyncioTestCase):

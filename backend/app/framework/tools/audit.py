@@ -1,0 +1,53 @@
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+audit_logger = logging.getLogger("uvicorn.error.mcp_audit")
+
+
+@dataclass
+class Invocation:
+    run_id: str
+    name: str
+    initiator: str
+    source: str
+    service: str = "-"
+    version: str = "-"
+    invocation_id: str = field(default_factory=lambda: uuid4().hex)
+    status: str | None = None
+
+    def audit(self, status=None):
+        if self.status is not None:
+            return
+        self.status = status
+        name = self.name if re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
+        audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s "
+                          "invocation_id=%s phase=%s",
+                          self.run_id, self.initiator, self.source, self.service, self.version, name,
+                          status or "unknown", self.invocation_id, "finished" if status else "started")
+
+
+async def publish_summary(invocation, result, summarize, emit):
+    name = invocation.name
+    if summarize is None:
+        audit_logger.debug("Tool summary disabled run=%s invocation_id=%s", invocation.run_id, invocation.invocation_id)
+        return
+    try:
+        output = summarize(result)
+        if not ((isinstance(output, str) and output.strip()) or (isinstance(output, dict) and output)):
+            raise ValueError
+        # Freeze the public copy before yielding control to the event sink.
+        encoded = json.dumps(output, allow_nan=False, ensure_ascii=False)
+        if re.search(r"(?<!\\)(?:\\\\)*\\u0000", encoded):  # PostgreSQL JSONB rejects U+0000.
+            raise ValueError
+        output = json.loads(encoded.encode())
+    except Exception:
+        audit_logger.warning("Tool summary omitted run=%s invocation_id=%s", invocation.run_id, invocation.invocation_id)
+        return
+    payload = dict(invocation_id=invocation.invocation_id, tool_call_id=uuid4().hex, name=name,
+                   reply_id=None, initiator="business", source="mcp")
+    await emit("tool.started", {**payload, "_entry_id": invocation.invocation_id + "/tool.started"})
+    await emit("tool.finished", {**payload, "_entry_id": invocation.invocation_id + "/tool.finished",
+                                 "status": "success", "output": output})

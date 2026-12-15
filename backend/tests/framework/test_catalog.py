@@ -7,8 +7,10 @@ from unittest.mock import ANY, AsyncMock, patch
 
 from mcp.types import CallToolResult, Tool
 
-from app.tools.catalog import open_catalog, ToolCallError
-from app.tools.nacos import Binding, Endpoint, RegistryError
+from app.framework.agentscope.tools import RunToolkit
+from app.framework.tools.catalog import open_catalog
+from app.framework.tools.mcp_transport import ToolCallError
+from app.framework.tools.nacos import Binding, Endpoint, RegistryError
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
@@ -87,7 +89,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
 
             async def model_call():
                 block = ToolCallBlock(id="call", name="alarms", input='{"id":1}')
-                return [item async for item in run.toolkit.call_tool(block, AgentState())][-1]
+                return [item async for item in RunToolkit(run).call_tool(block, AgentState())][-1]
 
             pending = asyncio.create_task(model_call())
             await asyncio.wait_for(ready.wait(), 1)
@@ -326,7 +328,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
                 await cleanup.wait()
                 run = await catalog.for_run("local")
                 self.assertFalse(run.remote_model_names)
-                self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
+                self.assertEqual([s["function"]["name"] for s in await RunToolkit(run).get_tool_schemas()],
                                  ["local_lookup"])
 
     async def test_stalled_config_check_preserves_verified_call_but_cannot_mask_ai_denial(self):
@@ -381,7 +383,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_explicit_approval_reports_unregistered_endpoint_tools(self):
         self.registry.read_bindings.return_value["equipment"] = replace(self.binding, tools=frozenset({"status"}))
         async with self.catalog() as catalog:
-            with self.assertLogs("app.tools.catalog", "WARNING") as logs:
+            with self.assertLogs("app.framework.tools", "WARNING") as logs:
                 run = await catalog.for_run("inspect")
             self.assertTrue(any("version=1.2 tool=extra" in line for line in logs.output))
             self.assertFalse(any("tool=alarms" in line for line in logs.output))
@@ -391,7 +393,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async with self.catalog() as catalog:
             self.registry.resolve.assert_awaited_once_with(self.binding)
             run = await catalog.for_run("r1")
-            schemas = await run.toolkit.get_tool_schemas()
+            schemas = await RunToolkit(run).get_tool_schemas()
             self.assertEqual({s["function"]["name"] for s in schemas}, {"local_lookup", "alarms"})
             result = await run.call("equipment", "status", {"id": 2})
             self.assertEqual(result.structured_content, {"status": "ok"})
@@ -448,7 +450,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
                                          ("alarms", '{"id":"123"}', "error"),
                                          ("alarms", '{"id":123}', "success")]:
                     call = ToolCallBlock(id="call", name=name, input=raw)
-                    result = [item async for item in run.toolkit.call_tool(call, AgentState())][-1]
+                    result = [item async for item in RunToolkit(run).call_tool(call, AgentState())][-1]
                     self.assertEqual(result.state, state)
             self.assertTrue(any("initiator=model source=mcp service=equipment version=1.2 tool=status status=denied" in line
                                 for line in logs.output))
@@ -472,7 +474,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
             runs = [asyncio.create_task(catalog.for_run(str(n))) for n in range(3)]
             await asyncio.wait_for(started.wait(), 1)
             self.transport.call.side_effect = ConnectionError("sensitive detail")
-            with self.assertLogs("app.tools.catalog") as logs, self.assertRaises(ToolCallError) as error:
+            with self.assertLogs("app.framework.tools") as logs, self.assertRaises(ToolCallError) as error:
                 await first.call("equipment", "alarms", {"id": 2})
             self.assertNotIn("sensitive", str(error.exception) + str(logs.output))
             release.set()
@@ -492,10 +494,10 @@ class CatalogTests(IsolatedAsyncioTestCase):
             self.assertFalse(run.remote_model_names)
             from agentscope.exception import ToolNotFoundError
             with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs, self.assertRaises(ToolNotFoundError):
-                await run.toolkit.check_tool_available("status", [])
+                await RunToolkit(run).check_tool_available("status", [])
             self.assertEqual(len(logs.output), 1)
             self.assertIn("initiator=model source=mcp service=- version=- tool=status status=denied", logs.output[0])
-            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()], ["local_lookup"])
+            self.assertEqual([s["function"]["name"] for s in await RunToolkit(run).get_tool_schemas()], ["local_lookup"])
             for service in ["equipment", "orders"]:
                 self.assertEqual(await run.call(service, "local_lookup", {"id": 2}), RESULT)
 
@@ -563,7 +565,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.transport.list_tools.side_effect = stalled
         async with self.catalog(discovery_timeout=0.02) as catalog:
             run = await catalog.for_run("offline")
-            self.assertEqual([s["function"]["name"] for s in await run.toolkit.get_tool_schemas()],
+            self.assertEqual([s["function"]["name"] for s in await RunToolkit(run).get_tool_schemas()],
                              ["local_lookup"])
             self.assertEqual(self.transport.list_tools.await_count, 1)
 
@@ -590,7 +592,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_one_transient_refresh_failure_retains_only_verified_tools(self):
         async with self.catalog() as catalog:
             self.transport.list_tools.side_effect = TimeoutError("private-url")
-            with self.assertLogs("app.tools.catalog", "WARNING") as logs:
+            with self.assertLogs("app.framework.tools", "WARNING") as logs:
                 self.assertEqual((await catalog.for_run("once")).remote_model_names, {"alarms"})
                 self.assertFalse((await catalog.for_run("twice")).remote_model_names)
                 state = catalog.services["equipment"]

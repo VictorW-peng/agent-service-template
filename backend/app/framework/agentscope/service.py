@@ -10,7 +10,7 @@ from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
-from ...extensions import Run, RunHooks
+from ..extensions import Run, RunHooks
 from ..config.settings import service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import AgentStopped, IncompleteModelReply
@@ -21,8 +21,9 @@ from .storage import SessionStorage
 
 
 class AgentService(SessionStorage):
-    def __init__(self, storage, bus, catalog, workspace, engine):
+    def __init__(self, storage, bus, catalog, workspace, engine, transaction):
         self.engine = engine
+        self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user, self.agent_id = service_identity()
         self.credential_id = self.agent_id + "-environment"
@@ -52,7 +53,7 @@ class AgentService(SessionStorage):
         attempt = Attempt(run_id, input_message_id, emit)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
-                          context=accepted.context, _check_active=attempt.check_active, _engine=self.engine,
+                          context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
@@ -182,11 +183,11 @@ class AgentService(SessionStorage):
 
 
 @asynccontextmanager
-async def open_agent_service(engine, database_url, catalog, business):
+async def open_agent_service(engine, database_url, catalog, business, *, transaction):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
-    service = AgentService(storage, bus, catalog, workspace, engine)
+    service = AgentService(storage, bus, catalog, workspace, engine, transaction)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
