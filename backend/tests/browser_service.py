@@ -9,10 +9,10 @@ from pathlib import Path
 
 from fastapi.responses import StreamingResponse
 
-from app.bootstrap import application
+from app.bootstrap import application, postgres_database
 from app.extensions import BusinessFailure, RunHooks
-from app.main import create_app, postgres_database
-from app.site import AgentSite
+from app.main import create_app
+from app.framework.api.site import AgentSite
 from support.http_fixture import sqlite_database
 
 

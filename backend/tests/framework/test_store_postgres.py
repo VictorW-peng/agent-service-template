@@ -10,7 +10,7 @@ from app.framework.agentscope.schema import sdk_schema
 from app.framework.db.connection import create_engine
 from app.framework.db.migrations import verify
 from app.extensions import BusinessFailure
-from app.runs import Runs
+from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
 from app.framework.runtime.errors import Busy
 from app.framework.db.store import Store
@@ -30,7 +30,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         store = Store(engine, f"test-{uuid4().hex}")
         service = AsyncMock()
         service.execute.side_effect = LongCode()
-        runs = Runs(store, service)
+        runs = Runs(store, service, service)
         ids = await store.accept("report")
         sid, rid = ids["session_id"], ids["run_id"]
         try:

@@ -9,7 +9,11 @@ class ContextChanged(Exception):
     pass
 
 
-class DatabaseUnavailable(Exception):
+class StorageError(Exception):
+    pass
+
+
+class DatabaseUnavailable(StorageError):
     pass
 
 
@@ -43,3 +47,22 @@ class IncompleteModelReply(RuntimeError):
 def valid_public_text(value):
     return (isinstance(value, str) and bool(value.strip()) and "\x00" not in value
             and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
+
+
+class ModelAccessDenied(Exception):
+    pass
+
+
+def failure(error):
+    if isinstance(error, BusinessFailure):
+        code, message = type(error).code, type(error).public_message
+        if not valid_public_text(code) or len(code) > ERROR_CODE_LIMIT:
+            code = BusinessFailure.code
+        return code, message if valid_public_text(message) else BusinessFailure.public_message
+    if isinstance(error, TimeoutError):
+        return "timeout", "本次请求超时。"
+    if isinstance(error, ModelAccessDenied):
+        return "model_access_denied", "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
+    if isinstance(error, IncompleteModelReply):
+        return "incomplete_reply", "模型回答未完整结束，请重新提问。"
+    return "agent_error", "Agent 运行失败，请检查模型端点、凭据及工具支持。"

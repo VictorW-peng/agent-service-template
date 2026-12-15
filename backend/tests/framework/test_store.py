@@ -200,3 +200,25 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.store.pending_deletions(), [sid])
         await self.store.purge(sid)
         self.assertEqual(await self.store.pending_deletions(), [])
+
+    async def test_finish_translates_only_transient_driver_failures_as_retryable(self):
+        from unittest.mock import Mock
+        from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
+        from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
+        from app.framework.runtime.errors import DatabaseUnavailable, StorageError
+
+        engine = Mock()
+        store = Store(engine, "test")
+        for error in (ConnectionRefusedError(), CannotConnectNowError(), OSError("dual stack"),
+                      TooManyConnectionsError(), PoolTimeout(),
+                      OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)):
+            with self.subTest(error=type(error).__name__):
+                engine.begin.side_effect = error
+                with self.assertRaises(DatabaseUnavailable) as raised:
+                    await store.finish("r", "failed")
+                self.assertIs(raised.exception.__cause__, error)
+
+        engine.begin.side_effect = OperationalError(None, None, Exception("permanent"))
+        with self.assertRaises(StorageError) as raised:
+            await store.finish("r", "failed")
+        self.assertNotIsInstance(raised.exception, DatabaseUnavailable)

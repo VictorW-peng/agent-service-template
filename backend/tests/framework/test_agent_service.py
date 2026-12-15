@@ -13,7 +13,9 @@ from openai import AsyncOpenAI, APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
-from app.agent import AgentStopped, Attempt, IncompleteModelReply, open_agent_service
+from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, ModelAccessDenied
+from app.framework.agentscope.events import Attempt
+from app.framework.agentscope.service import open_agent_service
 from app.bootstrap import application
 from app.tools.catalog import Invocation, RunTools, open_catalog
 
@@ -101,8 +103,8 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 bound.set()
 
         async with self.service(None) as service:
-            with patch("app.agent.enqueue_chat_input", AsyncMock(return_value={"id": "queued"})), \
-                 patch("app.agent.delete_chat_input", new_callable=AsyncMock) as remove:
+            with patch("app.framework.agentscope.service.enqueue_chat_input", AsyncMock(return_value={"id": "queued"})), \
+                 patch("app.framework.agentscope.service.delete_chat_input", new_callable=AsyncMock) as remove:
                 run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
                 try:
                     await asyncio.wait_for(bound.wait(), 1)
@@ -116,7 +118,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                         await asyncio.gather(run, return_exceptions=True)
 
     async def test_claim_can_precede_enqueue_receipt_and_stop_drains_worker(self):
-        from app.agent import enqueue_chat_input
+        from app.framework.agentscope.service import enqueue_chat_input
         claimed, receipt = asyncio.Event(), asyncio.Event()
         bindings = []
 
@@ -135,7 +137,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         async with self.service(held_model) as service:
-            with patch("app.agent.enqueue_chat_input", delayed_receipt):
+            with patch("app.framework.agentscope.service.enqueue_chat_input", delayed_receipt):
                 run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
                 try:
                     async with asyncio.timeout(5):
@@ -265,8 +267,22 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         def timed_out(request):
             raise httpx.ReadTimeout("timeout", request=request)
 
-        for responder, expected in ((denied, PermissionDeniedError), (timed_out, APITimeoutError)):
+        for responder, expected, cause in (
+            (denied, ModelAccessDenied, PermissionDeniedError), (timed_out, TimeoutError, APITimeoutError),
+        ):
             with self.subTest(expected=expected):
                 async with self.service(responder) as service:
-                    with self.assertRaises(expected):
+                    with self.assertRaises(expected) as raised:
                         await service.execute("s", "r", "question", "i", None, AsyncMock())
+                    self.assertIsInstance(raised.exception.__cause__, cause)
+
+    async def test_history_translates_sdk_database_errors(self):
+        from sqlalchemy.exc import OperationalError
+        from app.framework.runtime.errors import StorageError
+
+        async with self.service(None) as service:
+            error = OperationalError(None, None, RuntimeError("private"))
+            with patch.object(service.storage, "get_session", side_effect=error):
+                with self.assertRaises(StorageError) as raised:
+                    await service.title("s")
+                self.assertIs(raised.exception.__cause__, error)

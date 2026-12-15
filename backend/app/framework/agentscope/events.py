@@ -1,0 +1,96 @@
+import asyncio
+from contextvars import ContextVar
+
+from agentscope.app.message_bus import InMemoryMessageBus
+
+from ..runtime.errors import AgentStopped
+
+active_attempt = ContextVar("agent_service_attempt")
+
+
+class RunBus(InMemoryMessageBus):
+    def __init__(self):
+        super().__init__()
+        self.bindings = {}
+
+    async def publish(self, key, payload):
+        binding = self.bindings.get(key)
+        if binding and "_entry_id" in payload:
+            await binding.event(payload)
+        await super().publish(key, payload)
+
+
+class Attempt:
+    def __init__(self, run_id, input_id, emit):
+        self.run_id = run_id
+        self.input_id = input_id
+        self.queue_id = None
+        self.sink = emit
+        self.started = asyncio.get_running_loop().create_future()
+        self.task = None
+        self.stopping = False
+        self.reply_ids = []
+        self.seen = set()
+        self.clients = []
+        self.text_indices = {}
+        self.tools = None
+        self.failure = None
+        self.closed = False
+
+    def check_active(self):
+        if self.closed or self.stopping:
+            raise RuntimeError("Run is no longer active")
+
+    async def event(self, event):
+        entry = event["_entry_id"]
+        if entry in self.seen:
+            return
+        async def emit(kind, payload):
+            # A start also binds the queue item. Identify both durable operations.
+            await self.sink(kind, {**payload, "_entry_id": f"{entry}/{kind}"})
+
+        kind = event["type"]
+        reply = event.get("reply_id")
+        payload = {"reply_id": reply}
+        value = event.get("value", {})
+        name = event.get("name")
+        if kind == "CUSTOM" and name in ("chat_input_started", "chat_input_failed", "chat_input_cancelled"):
+            if self.input_id not in value["message_ids"] and (
+                self.queue_id is None or value.get("queue_item_id") != self.queue_id
+            ):
+                return
+            if name == "chat_input_started":
+                self.task = asyncio.current_task()
+                self.started.set_result(self.task)
+                await emit("queue.bound", {"queue_item_id": value["queue_item_id"]})
+                await emit("run.started", {})
+                if self.stopping:
+                    self.task.cancel()
+            else:
+                self.failure = AgentStopped() if name == "chat_input_cancelled" else RuntimeError("SDK input failed")
+                if not self.started.done():
+                    self.started.set_exception(self.failure)
+        elif kind == "REPLY_START":
+            self.reply_ids.append(reply)
+            self.text_indices[reply] = {}
+            await emit("reply.bound", payload)
+        elif kind == "TEXT_BLOCK_START":
+            indices = self.text_indices[reply]
+            indices[event["block_id"]] = len(indices)
+        elif kind == "TEXT_BLOCK_DELTA":
+            await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
+                                             "text": event["delta"]})
+        elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
+            call = event["tool_call_id"]
+            invocation = self.tools.model_event(event)
+            payload.update(tool_call_id=call, name=invocation.name, initiator="model",
+                           source=invocation.source, invocation_id=invocation.invocation_id)
+            if kind == "TOOL_RESULT_START":
+                await emit("tool.started", payload)
+            elif kind == "TOOL_RESULT_TEXT_DELTA":
+                await emit("tool.output", {**payload, "output": event["delta"]})
+            elif kind == "TOOL_RESULT_END":
+                if "structured_content" in event["metadata"]:
+                    payload["output"] = event["metadata"]["structured_content"]
+                await emit("tool.finished", {**payload, "status": event["state"]})
+        self.seen.add(entry)

@@ -1,0 +1,107 @@
+"""Exercise the run lifecycle with only runtime contracts and the standard library."""
+import asyncio
+import unittest
+from unittest.mock import AsyncMock
+
+from app.framework.runtime.contracts import AcceptedRun, Executor, RunStore, ReplyReader
+from app.framework.runtime.runs import Runs
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.store = AsyncMock(spec=RunStore)
+        self.executor = AsyncMock(spec=Executor)
+        self.runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(self.runs.close)
+        self.ids = {"session_id": "s", "run_id": "r"}
+        self.store.accept.return_value = self.ids
+        self.store.execution.return_value = dict(
+            original_run_id="r", retry_of_run_id=None, status="accepted",
+            context=None, input="hello", input_msg_id="msg", base_state=None,
+        )
+        self.finished = asyncio.Event()
+
+        async def finish(*args, **kwargs):
+            self.finished.set()
+
+        self.store.finish.side_effect = finish
+
+    async def test_admission_dispatches_once_and_commits_returned_state(self):
+        self.executor.execute.return_value = {"history": ["hello"]}
+        self.assertEqual(await self.runs.accept("hello"), self.ids)
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.executor.execute.assert_awaited_once()
+        call = self.executor.execute.await_args
+        self.assertEqual(call.args[:5], ("s", "r", "hello", "msg", None))
+        self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
+        self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]})
+
+    async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
+        saved = {"id": "X"}
+        context = object()
+        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
+        self.addAsyncCleanup(runs.close)
+        self.store.retry_context.return_value = saved
+        self.store.retry.return_value = self.ids
+        self.store.execution.return_value.update(
+            original_run_id="a", retry_of_run_id="b", base_state={"head": "before"}, context=saved,
+        )
+        self.assertEqual(await runs.retry_context("b"), saved)
+        self.assertEqual(await runs.retry("b", saved, context), self.ids)
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.retry.assert_awaited_once_with("b", saved)
+        call = self.executor.execute.await_args
+        self.assertEqual(call.args[2:5], ("hello", "msg", {"head": "before"}))
+        self.assertEqual(call.kwargs["accepted"], AcceptedRun("a", "b", context))
+
+    async def test_stop_signals_only_the_requested_run(self):
+        from app.framework.runtime.errors import AgentStopped
+
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(*args, **kwargs):
+            started.set()
+            await release.wait()
+            if args[6]():
+                raise AgentStopped()
+
+        self.executor.execute.side_effect = execute
+        self.store.stop.return_value = "stopping"
+        await self.runs.accept("hello")
+        await asyncio.wait_for(started.wait(), 1)
+        await self.runs.stop("another")
+        self.executor.stop.assert_not_awaited()
+        await self.runs.stop("r")
+        self.executor.stop.assert_awaited_once_with("r")
+        release.set()
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.finish.assert_awaited_once_with("r", "stopped")
+
+    async def test_deadline_fails_blocked_execution(self):
+        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
+        self.addAsyncCleanup(runs.close)
+        async def wait(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        self.executor.execute.side_effect = wait
+        await runs.accept("hello")
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
+        self.assertEqual(self.store.finish.await_args.kwargs["error_code"], "timeout")
+
+    async def test_close_interrupts_even_before_executor_starts(self):
+        await self.runs.accept("hello")
+        await self.runs.close()
+        self.executor.execute.assert_not_awaited()
+        self.store.finish.assert_awaited_once_with(
+            "r", "interrupted", error_code="service_interrupted", error_message="服务关闭，运行已中断。",
+        )
+
+    async def test_unconfirmed_admission_reconciles_without_execution(self):
+        from app.framework.runtime.errors import AdmissionUnconfirmed
+
+        self.store.accept.side_effect = AdmissionUnconfirmed(self.ids)
+        with self.assertRaises(AdmissionUnconfirmed):
+            await self.runs.accept("hello")
+        self.executor.execute.assert_not_awaited()
+        self.assertEqual(self.store.finish.await_args.args, ("r", "interrupted"))

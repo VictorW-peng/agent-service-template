@@ -13,6 +13,7 @@ import httpx
 from app.bootstrap import application
 from app.extensions import RunHooks
 from app.main import create_app
+from app.framework.runtime.errors import DatabaseUnavailable
 from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
@@ -147,7 +148,7 @@ class RunTests(unittest.TestCase):
                     nonlocal failures
                     if failures:
                         failures -= 1
-                        raise ConnectionRefusedError()
+                        raise DatabaseUnavailable()
                     return await finish(*args, **kwargs)
 
                 with patch.object(AsyncTransaction, "__aexit__", drop_ack), patch.object(store, "finish", reconnect):
@@ -227,8 +228,6 @@ class RunTests(unittest.TestCase):
 
     def test_terminal_connection_loss_retries_commit_without_replaying_model(self):
         from unittest.mock import Mock
-        from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
-        from sqlalchemy.exc import OperationalError
         model = Mock(side_effect=lambda req: model_stream({"content": "once"}, "stop"))
         archive = AsyncMock()
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
@@ -239,17 +238,11 @@ class RunTests(unittest.TestCase):
 
             async def disconnect(*args, **kwargs):
                 attempts.append(args)
-                if len(attempts) == 1:
-                    raise ConnectionRefusedError()
-                if len(attempts) == 2:
-                    raise CannotConnectNowError("database is starting")
-                if len(attempts) == 3:
-                    raise OSError("Multiple exceptions: connect failed on IPv4 and IPv6")
-                if len(attempts) == 4:
-                    raise TooManyConnectionsError()
+                if len(attempts) < 5:
+                    raise DatabaseUnavailable()
                 result = await finish(*args, **kwargs)
                 if len(attempts) == 5:
-                    raise OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)
+                    raise DatabaseUnavailable()  # Lost acknowledgement after commit.
                 return result
 
             with patch.object(store, "finish", disconnect):
@@ -269,7 +262,7 @@ class RunTests(unittest.TestCase):
         reached = Event()
         async def offline(*args, **kwargs):
             reached.set()
-            raise ConnectionRefusedError()
+            raise DatabaseUnavailable()
 
         archive = AsyncMock()
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
@@ -535,7 +528,7 @@ class RunTests(unittest.TestCase):
         async def catalog():
             yield SimpleNamespace(for_run=stalled)
 
-        with patch("app.runs.RUN_TIMEOUT_SECONDS", 0.15):
+        with patch("app.framework.runtime.runs.RUN_TIMEOUT_SECONDS", 0.15):
             with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog) as client:
                 ids = client.post("/api/runs", json={"input": "hi"}).json()
                 run = wait_run(client, ids["run_id"])

@@ -60,7 +60,7 @@ def worker(directory, window, phase, postgres):
     from fastapi.testclient import TestClient
     from openai import AsyncOpenAI
     import httpx
-    from app.agent import AgentService
+    from app.framework.agentscope.service import AgentService
     from app.main import create_app
     from app.framework.db.store import Store
     from app.bootstrap import application as default_app

@@ -1,12 +1,13 @@
 """Persistent session commands and snapshots. Each mutation locks the session row."""
 
+from functools import wraps
 from uuid import uuid4
 
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
 from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing
+from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, StorageError
 
 STATUS = {
     name: i
@@ -22,6 +23,25 @@ async def lock_admission(conn, rid):
     # A replacement connection must wait for the original COMMIT or rollback.
     if conn.dialect.name == "postgresql":
         await conn.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:rid, 0))"), {"rid": rid})
+
+
+def storage_operation(operation):
+    """Translate driver errors before they cross the storage boundary."""
+    @wraps(operation)
+    async def translated(*args, **kwargs):
+        try:
+            return await operation(*args, **kwargs)
+        except (OSError, sa.exc.TimeoutError) as exc:
+            raise DatabaseUnavailable() from exc
+        except (PostgresError, sa.exc.SQLAlchemyError) as exc:
+            # asyncpg can fail before SQLAlchemy creates its DBAPI adapter.
+            sqlstate = getattr(getattr(exc, "orig", exc), "sqlstate", "") or ""
+            disconnected = isinstance(exc, sa.exc.DBAPIError) and exc.connection_invalidated
+            if disconnected or sqlstate.startswith("08") or sqlstate in {"53300", "57P01", "57P02", "57P03"}:
+                raise DatabaseUnavailable() from exc
+            raise StorageError() from exc
+
+    return translated
 
 
 class Store:
@@ -120,10 +140,12 @@ class Store:
             .order_by(e.c.seq)
         )
 
+    @storage_operation
     async def revision(self, sid):
         async with self.engine.connect() as conn:
             return (await self._session(conn, sid))["revision"]
 
+    @storage_operation
     async def tool_starts_at_cursor(self, sid, seq):
         # A session has one active run. Only the run spanning the cursor can have
         # tool updates ahead whose starts a reconnecting subscriber has missed.
@@ -137,6 +159,7 @@ class Store:
                 ).order_by(e.c.seq)
             )).all()
 
+    @storage_operation
     async def events(self, sid, after):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)
@@ -146,6 +169,7 @@ class Store:
                 for row in rows
             ]
 
+    @storage_operation
     async def snapshot(self, sid):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)
@@ -223,6 +247,7 @@ class Store:
         )
         return session, row
 
+    @storage_operation
     async def retry_context(self, rid):
         async with self.engine.connect() as conn:
             row = (await conn.execute(
@@ -244,6 +269,7 @@ class Store:
             )
         )).all())
 
+    @storage_operation
     async def execution(self, rid):
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
@@ -259,6 +285,7 @@ class Store:
                 status=NAMES[row["status"]],
             )
 
+    @storage_operation
     async def finish(self, rid, status, *, state=None, error_code=None, error_message=None):
         if status not in ("completed", "stopped", "failed", "interrupted"):
             raise ValueError("Invalid terminal status")
@@ -295,6 +322,7 @@ class Store:
             )
             return status
 
+    @storage_operation
     async def run_snapshot(self, rid):
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
@@ -304,6 +332,7 @@ class Store:
             events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
         return view, events
 
+    @storage_operation
     async def bind(self, rid, queue_item_id=None, reply_id=None):
         async with self.engine.begin() as conn:
             _, row = await self._locked_run(conn, rid)
@@ -322,6 +351,7 @@ class Store:
                     r.update().where(r.c.id == row["id"]).values(**changes, updated_at=sa.func.now())
                 )
 
+    @storage_operation
     async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None):
         if event_type not in {"run.started", "answer.delta", "tool.started", "tool.output", "tool.finished"}:
             raise ValueError("Unsupported run event")
@@ -359,6 +389,7 @@ class Store:
                 str(source_entry_id) if source_entry_id is not None else None,
             )
 
+    @storage_operation
     async def stop(self, rid):
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
@@ -372,6 +403,7 @@ class Store:
             await self._event(conn, session, row["id"], "run.stopping", {"status": "stopping"})
             return "stopping"
 
+    @storage_operation
     async def recover(self):
         async with self.engine.connect() as conn:
             ids = (
@@ -386,6 +418,7 @@ class Store:
                 rid, "interrupted", error_code="service_interrupted", error_message="服务重启，运行已中断。"
             )
 
+    @storage_operation
     async def sessions(self):
         first = (
             sa.select(r.c.input).where(r.c.session_id == s.c.id).order_by(r.c.id).limit(1).scalar_subquery()
@@ -407,12 +440,14 @@ class Store:
             row["title"] = row["title"][:48]
         return summaries
 
+    @storage_operation
     async def visible_sessions(self):
         async with self.engine.connect() as conn:
             return set(await conn.scalars(
                 sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
             ))
 
+    @storage_operation
     async def delete(self, sid):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)
@@ -423,6 +458,7 @@ class Store:
                 s.update().where(s.c.id == session["id"]).values(is_deleted=1, updated_at=sa.func.now())
             )
 
+    @storage_operation
     async def pending_deletions(self):
         async with self.engine.connect() as conn:
             return list(
@@ -431,6 +467,7 @@ class Store:
                 )
             )
 
+    @storage_operation
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()

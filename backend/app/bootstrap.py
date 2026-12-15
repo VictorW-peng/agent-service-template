@@ -1,12 +1,15 @@
 """Load and check the business entry before opening external dependencies."""
+import os
+from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction, isfunction, signature
 
 from agentscope.agent import Agent
 from agentscope.app.storage import AgentData
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
-from .framework.config import settings  # Load environment before the business declaration.
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, missing_settings
+from .framework.config.paths import site_directory
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database
 from .business import application
@@ -68,3 +71,45 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.router must be an APIRouter")
     if business.database is not None and not isinstance(business.database, BusinessSchema):
         raise ValueError("app.business.application.database must be BusinessSchema")
+
+
+def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None):
+    from .framework.agentscope.service import open_agent_service
+    from sqlalchemy.exc import SQLAlchemyError
+    from .framework.api.app import build_app
+    from .framework.api.errors import unavailable
+    from .framework.db.store import Store
+    from .framework.runtime.runs import Runs
+    from .tools.catalog import open_catalog
+
+    validate_business(business)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.missing = missing_settings()
+        branding = business.branding
+        suggestions = os.getenv("AGENT_SUGGESTIONS")
+        app.state.branding = {
+            "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
+            "welcome": os.getenv("AGENT_WELCOME", branding.welcome),
+            "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
+                            if suggestions is not None else branding.suggestions),
+        }
+        tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
+        db = database() if database else postgres_database(business.database)
+        async with db as (engine, url), tools as catalog:
+            app.state.catalog = catalog
+            async with open_agent_service(engine, url, catalog, business) as service:
+                store = Store(engine, service.agent_id)
+                runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump)
+                await runs.restore()
+                try:
+                    yield
+                finally:
+                    await runs.close()
+
+    app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
+                     lifespan=lifespan, business=business, site=site_directory())
+    # Business routes can own SQLAlchemy operations outside the template store.
+    app.add_exception_handler(SQLAlchemyError, unavailable)
+    return app

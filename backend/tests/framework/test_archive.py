@@ -57,7 +57,7 @@ class ArchiveTests(TestCase):
 
     def test_invalid_failure_constants_cannot_block_retry(self):
         from app.extensions import BusinessFailure
-        from app.runs import failure
+        from app.framework.runtime.errors import failure
 
         class InvalidCode(BusinessFailure):
             code = "x" * 65
@@ -180,7 +180,7 @@ class ArchiveTests(TestCase):
                 run = wait_run(client, rid)
                 self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
                 self.assertFalse(entered.is_set())
-            with patch("app.runs.RUN_TIMEOUT_SECONDS", 3):
+            with patch("app.framework.runtime.runs.RUN_TIMEOUT_SECONDS", 3):
                 rid = client.post("/api/runs", json={"input": "timeout"}).json()["run_id"]
                 run = wait_run(client, rid)
                 self.assertTrue(entered.is_set())
