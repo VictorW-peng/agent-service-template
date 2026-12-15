@@ -18,6 +18,19 @@ from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
+    def test_invalid_local_tool_schema_fails_before_serving_requests(self):
+        class Unsupported:
+            pass
+
+        def invalid_tool(value: Unsupported) -> str:
+            """Read an unsupported argument."""
+            return str(value)
+
+        business = replace(application, local_tools=(invalid_tool,))
+        with self.assertRaisesRegex(ValueError, r"app\.business\.application\.local_tools.*invalid_tool"):
+            with with_model(None, business=business):
+                self.fail("Invalid local tool passed startup validation")
+
     def test_invalid_business_definition_identifies_the_entry_and_field(self):
         from agentscope.app.storage import AgentData
         from app.extensions import Branding, BusinessApp

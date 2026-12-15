@@ -80,10 +80,11 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
     from .framework.runtime.runs import Runs
-    from .framework.agentscope.tools import public_tools
+    from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
 
     validate_business(business)
+    validate_local_tools(business.local_tools)
 
     @asynccontextmanager
     async def lifespan(app):

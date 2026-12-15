@@ -40,12 +40,27 @@ class ModelTool(ToolBase):
                          metadata={"structured_content": result.structured_content} if result.structured_content is not None else {})
 
 
+def local_tool(function):
+    permission = PermissionDecision(PermissionBehavior.ALLOW, "Registered local function")
+    return FunctionTool(function, permission=permission)
+
+
+def validate_local_tools(functions):
+    for index, function in enumerate(functions):
+        try:
+            local_tool(function)
+        except Exception as error:
+            raise ValueError(
+                f"app.business.application.local_tools[{index}] ({function.__name__}): "
+                "cannot construct AgentScope function tool"
+            ) from error
+
+
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
     def __init__(self, run):
-        permission = PermissionDecision(PermissionBehavior.ALLOW, "Registered local function")
-        local = {name: FunctionTool(fn, permission=permission) for name, fn in run.local_tools.items()}
+        local = {name: local_tool(fn) for name, fn in run.local_tools.items()}
         remote = [ModelTool(run, target) for target in run.model_targets.values()]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)

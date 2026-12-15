@@ -10,6 +10,8 @@ from unittest.mock import patch
 import httpx
 from mcp.types import CallToolResult, TextContent, Tool
 
+from app.bootstrap import application
+from app.extensions import RunHooks
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
 from app.framework.tools.nacos import Binding, RegistryError
@@ -65,12 +67,13 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, recovery_interval=30, **timeouts):
+    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, **timeouts):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
         catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
-            with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog) as client:
+            with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog,
+                            business=business) as client:
                 yield client
 
     def ask(self, client, question, stream=False, *, requested_tools=None):
@@ -84,6 +87,50 @@ class AcceptanceTests(TestCase):
             events = replay(client, ids["session_id"])
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
+
+    def test_business_summary_is_the_only_public_mcp_result(self):
+        self.policies["probe"] = {"records": Binding("records", "1", None, frozenset(), "")}
+        remote = endpoint("records/1", "read")
+        self.endpoints["records/1"] = [remote]
+        self.listed["records/1"] = remote.schemas
+        self.structured_result = {"count": 3, "secret": "private-marker"}
+
+        def broken(result):
+            raise ValueError(result.structured_content["secret"])
+
+        def bind(run):
+            async def check(answer):
+                result = await run.call_mcp("records", "read", {"id": 7}, summarize=summaries[run.input])
+                self.assertEqual(result.structured_content, self.structured_result)
+            return RunHooks(after_saved=check)
+
+        summaries = {"hidden": None, "public": lambda r: {"count": r.structured_content["count"]}, "broken": broken}
+        with self.agent("probe", business=replace(application, bind=bind),
+                        respond=lambda _: model_stream({"content": "ok"}, "stop")) as client:
+            for mode in summaries:
+                with self.subTest(mode=mode), self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                    ids = client.post("/api/runs", json={"input": mode}).json()
+                    run = wait_run(client, ids["run_id"])
+                    self.assertEqual(run["status"], "completed", run)
+                    history = client.get("/api/sessions/" + ids["session_id"]).json()
+                    events = replay(client, ids["session_id"])
+                    public = json.dumps([run, history, events, audit.output])
+                    for private in ("private-marker", "records/1/read 7", "private-test-key"):
+                        self.assertNotIn(private, public)
+                    self.assertEqual(history["runs"][0]["tools"], run["tools"])
+                    calls = [e for e in events if e["type"].startswith("tool.")]
+                    if mode != "public":
+                        self.assertEqual(run["tools"], [])
+                        self.assertEqual(calls, [])
+                        continue
+                    tool, = run["tools"]
+                    self.assertEqual((tool["source"], tool["initiator"], tool["output"]),
+                                     ("mcp", "business", {"count": 3}))
+                    self.assertEqual([e["type"] for e in calls], ["tool.started", "tool.finished"])
+                    self.assertEqual({e["invocation_id"] for e in calls}, {tool["invocation_id"]})
+                    self.assertEqual(calls[-1]["output"], tool["output"])
+                    self.assertIn("invocation_id=" + tool["invocation_id"], public)
+        self.assertEqual(self.calls, [("records/1", "read", {"id": 7})] * 3)
 
     def test_mixed_tools_preserve_structured_mcp_result_and_local_text(self):
         def format_id(id: int) -> str:

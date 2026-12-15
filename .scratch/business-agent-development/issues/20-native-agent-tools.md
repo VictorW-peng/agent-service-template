@@ -30,3 +30,8 @@ Blocked by: [19 运行协调与恢复](19-run-lifecycle.md)
   - **结果**　`test_archive` 及 `test_runs` 验证暂停、取消、失败与终态事务重试。丢失确认后连续重试按 original_run_id 只写一次，手动重提产生新写入。
 - [x] **恢复默认配置**　撤下测试声明后复跑后端回归和正式网页问答，核对无需工具、业务凭据、上下文、专属路由和业务数据。模板内没有新增领域规则或演示应用。
   - **结果**　撤销临时声明并重建。无示例派生仓库后端 179 项通过、3 项需 PostgreSQL。正式网页与 HTTP 再次交叉问答，`/api/app` 和模型请求均无工具，无业务上下文、路由或表声明。
+
+## 合入前评审复验
+
+- [x] `test_invalid_local_tool_schema_fails_before_serving_requests` 使用真实 SDK 构造不支持的参数类型，应用装配失败并指出 `local_tools` 下的函数名。
+- [x] `test_business_summary_is_the_only_public_mcp_result` 经 `run.call_mcp` 验证未配置摘要、选择性公开、摘要函数抛错。运行查询、会话历史、SSE 与审计均不含私有标记和凭据。两项均纳入无示例后端回归。
