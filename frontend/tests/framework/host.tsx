@@ -15,7 +15,7 @@ function Host() {
   const [key, setKey] = useState("A");
   const [open, setOpen] = useState(false);
   const [health, setHealth] = useState("");
-  const binding = useChatBinding({ key, sessionId: query.get("sid") ?? undefined });
+  const binding = useChatBinding({ key, sessionId: key === "A" ? query.get("sid") ?? undefined : undefined });
   return (
     <div style={{ paddingTop: 600, paddingBottom: 800 }}>
       <button onClick={() => setKey("A")}>A</button>

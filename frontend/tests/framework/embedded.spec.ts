@@ -122,6 +122,32 @@ test("a manual reset defeats a late first acceptance and deleted sessions can st
   await expect(page.locator(".answer")).toHaveText("fresh");
 });
 
+test("returning to an explicit session keeps its pending retry", async ({ page, request }) => {
+  const response = await request.post("/api/runs", { data: { input: "explicit" } });
+  const { session_id } = await response.json();
+  await page.goto(host + "?sid=" + session_id);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/runs/*/retry", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const retry = button(page, "重新生成");
+  const sent = page.waitForRequest("**/api/runs/*/retry");
+  await retry.click();
+  await sent;
+  try {
+    await button(page, "B").click();
+    await expect(page.locator("article")).toHaveCount(0);
+    await button(page, "A").click();
+    await expect(retry).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.locator(".answer")).toHaveText(["received explicit", "received explicit"]);
+  await expect(retry.last()).toBeEnabled();
+});
+
 test("reopening a drawer keeps a retry pending until acceptance", async ({ page }) => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });

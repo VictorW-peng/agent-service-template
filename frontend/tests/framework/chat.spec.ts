@@ -158,17 +158,6 @@ test("a long answer can be used in the next turn", async ({ page }) => {
   await completed(page, "continued");
 });
 
-test.afterAll(async ({ request }) => {
-  if (!process.env.BROWSER_TEST_POSTGRESQL_URL) return;
-  // The test service creates a unique principal for this worker suite.
-  await request.post("/model/release");
-  const sessions = await (await request.get("/api/sessions")).json();
-  for (const { session_id, active_run_id } of sessions) {
-    if (active_run_id) await request.post("/api/runs/" + active_run_id + "/stop");
-    await expect.poll(async () => (await request.delete("/api/sessions/" + session_id)).status()).toBe(204);
-  }
-});
-
 test("archive confirmation gates success and keeps failed answers readable", async ({ page, request }) => {
   await page.goto("/");
   await ask(page, "ARCHIVE_HOLD");

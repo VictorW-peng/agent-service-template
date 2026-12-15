@@ -10,7 +10,13 @@ export function useChatBinding({ key, context, sessionId }: Selection) {
   const [entries, update] = state;
   const { sid, pending, deleted, generation = 0 } = entries.get(key) ?? {};
   function select(id?: string) {
-    update((previous) => new Map(previous).set(key, { sid: id, generation: generation + 1 }));
+    update((previous) => {
+      const current = previous.get(key);
+      // Rebinding an explicit session must not drop its pending request.
+      // A manual reset (no id) always invalidates even a pending first turn.
+      if (id !== undefined && current?.sid === id) return previous;
+      return new Map(previous).set(key, { sid: id, generation: (current?.generation ?? 0) + 1 });
+    });
   }
   useLayoutEffect(() => {
     if (sessionId !== undefined) select(sessionId);

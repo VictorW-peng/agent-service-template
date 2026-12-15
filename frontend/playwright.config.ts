@@ -5,6 +5,7 @@ const baseURL = "http://127.0.0.1:18741";
 export default defineConfig({
   testDir: "./tests",
   testIgnore: "**/framework/contract.spec.ts",
+  globalTeardown: "./tests/framework/teardown.ts",
   workers: 1,
   ...(process.env.BROWSER_TEST_POSTGRESQL_URL && {
     timeout: 180_000,

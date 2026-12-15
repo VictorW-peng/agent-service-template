@@ -28,3 +28,8 @@ Blocked by: [17 默认聊天助手独立运行](17-chat-without-examples.md)
   - **结果**　结构化与文本展示、渲染抛错回退和独立健康请求均已验证。正式临时声明经 `chatOptions.renderers` 展示本地工具输出，刷新后仍可见。
 - [x] **浏览器回归**　执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。核对迁移后的契约测试确实运行，普通回归仍发现受保护的业务测试。若改变可见交互，先按原型流程确认。
   - **结果**　`npm run build` 成功。升级副本 `npm run test:contract` 13 通过，`npm run test:e2e` 16 通过，含 15 项框架用例和 1 项业务用例。保留原页面交互。Vite 提醒主包超过 500 kB，测试服务器记录 SQLite 异步关闭任务未完成警告。
+
+## 合入前评审复验
+
+- [x] 暂缓重新生成请求后将显式绑定的会话从 A 切到 B，再返回 A。修复前按钮可再次点击，修复后保持禁用，受理结束后仅新增一轮。无示例副本 `npm run test:contract` 13 项、`npm run test:e2e` 16 项全部通过，两次构建均成功。
+- [x] 单独运行 `npm run test:e2e -- embedded.spec.ts`，8 项通过。另用临时 Playwright 用例保留两条活动运行，统一收尾后断言会话列表为空。使用 SQLite，未在 PostgreSQL 实例上复验。
