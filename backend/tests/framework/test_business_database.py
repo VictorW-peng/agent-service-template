@@ -4,6 +4,7 @@ import unittest
 
 from sqlalchemy import Column, Integer, MetaData, Table
 
+from app.framework.agentscope.schema import sdk_schema
 from app.extensions import BusinessSchema, TableGrant
 
 
@@ -33,8 +34,8 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from uuid import uuid4
         from sqlalchemy import text
-        from app.db.connection import create_engine
-        from app.db.permissions import existing_relation_oids, grant_if_new
+        from app.framework.db.connection import create_engine
+        from app.framework.db.permissions import existing_relation_oids, grant_if_new
 
         engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
         self.addAsyncCleanup(engine.dispose)
@@ -74,8 +75,8 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import MagicMock
-        from app.db.business import BUSINESS_ROOT
-        from app.db.migrations import upgrade
+        from app.framework.config.paths import BUSINESS_ROOT
+        from app.framework.db.migrations import upgrade
 
         with TemporaryDirectory(dir=BUSINESS_ROOT) as revisions:
             for name in ("first", "second"):
@@ -86,15 +87,15 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
             conn.execute.return_value = MagicMock()
             conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
             with self.assertRaisesRegex(RuntimeError, "reports.*head"):
-                await upgrade(engine, business=domain)
+                await upgrade(engine, sdk_schema(), business=domain)
             conn.run_sync.assert_not_awaited()
 
     async def test_migration_grants_new_sequence_on_existing_table_without_restoring_table_access(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import AsyncMock, MagicMock
         from sqlalchemy.dialects import postgresql
-        from app.db.business import BUSINESS_ROOT
-        from app.db.permissions import apply_runtime_grants
+        from app.framework.config.paths import BUSINESS_ROOT
+        from app.framework.db.permissions import apply_runtime_grants
 
         with TemporaryDirectory(dir=BUSINESS_ROOT) as revisions:
             metadata = MetaData(schema="reports")
@@ -113,7 +114,7 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
 
             conn.scalar.side_effect = lookup
             existing = {1}
-            await apply_runtime_grants(conn, "runtime", existing, domain)
+            await apply_runtime_grants(conn, "runtime", existing, sdk_schema().metadata, domain)
             conn.exec_driver_sql.assert_awaited_once_with(
                 'GRANT USAGE ON SEQUENCE reports.daily_number_seq TO "runtime"'
             )

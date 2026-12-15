@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.db.schema import metadata
+from app.framework.db.schema import metadata
 
 
 async def make_store_engine(url="sqlite+aiosqlite://"):

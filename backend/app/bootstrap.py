@@ -6,8 +6,20 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from .framework.config import settings  # Load environment before the business declaration.
+from .framework.agentscope.schema import sdk_schema
+from .framework.db.startup import postgres_database as open_database
 from .business import application
 from .extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
+
+
+def postgres_database(business=None):
+    return open_database(sdk_schema(), business)
+
+
+async def migrate():
+    async with postgres_database(application.database):
+        pass
 
 
 def validate_business(business: BusinessApp) -> None:

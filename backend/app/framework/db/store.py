@@ -5,8 +5,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from .db.schema import sessions as s, runs as r, events as e, active
-from .run_content import project
+from .schema import sessions as s, runs as r, events as e, active
+from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing
 
 STATUS = {
     name: i
@@ -18,42 +18,16 @@ NAMES = {v: k for k, v in STATUS.items()}
 PURGE_BATCH_SIZE = 1000
 
 
-class Missing(LookupError):
-    pass
-
-
-class ContextChanged(Exception):
-    pass
-
-
-class DatabaseUnavailable(Exception):
-    pass
-
-
-class AdmissionUnconfirmed(DatabaseUnavailable):
-    def __init__(self, ids):
-        self.ids = ids
-        super().__init__("Admission commit not confirmed")
-
-
 async def lock_admission(conn, rid):
     # A replacement connection must wait for the original COMMIT or rollback.
     if conn.dialect.name == "postgresql":
         await conn.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:rid, 0))"), {"rid": rid})
 
 
-class Busy(Exception):
-    def __init__(self, active_run_id):
-        self.active_run_id = active_run_id
-        super().__init__(active_run_id)
-
-
 class Store:
-    def __init__(self, engine, app_id, *, read_replies=None, title=None):
+    def __init__(self, engine, app_id):
         self.engine = engine
         self.app_id = app_id
-        self.read_replies = read_replies
-        self.title = title
 
     @property
     def _audit(self):
@@ -172,35 +146,7 @@ class Store:
                 for row in rows
             ]
 
-    async def session(self, sid):
-        title = None
-        needs_title = self.title is not None
-        finals = {}
-        while True:
-            view, by_run = await self._snapshot(sid)
-            if needs_title:
-                title = await self.title(sid)
-                needs_title = False
-                continue
-            pending = [
-                run
-                for run in view["runs"]
-                if self.read_replies
-                and run["reply_ids"]
-                and STATUS[run["status"]] > 3
-                and run["run_id"] not in finals
-            ]
-            if not pending:
-                for run in view["runs"]:
-                    project(run, by_run[run["run_id"]], finals.get(run["run_id"], []))
-                view["title"] = title or view["title"]
-                return view
-            # SDK owns a separate transaction. Re-read visibility and the cursor
-            # after it returns; immutable terminal runs only need fetching once.
-            for run in pending:
-                finals[run["run_id"]] = await self.read_replies(sid, run["reply_ids"])
-
-    async def _snapshot(self, sid):
+    async def snapshot(self, sid):
         async with self.engine.begin() as conn:
             session = await self._session(conn, sid, lock=True)
             rows = (
@@ -349,21 +295,14 @@ class Store:
             )
             return status
 
-    async def run(self, rid):
+    async def run_snapshot(self, rid):
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
             refs = await self._references(conn, row)
             view = self._run_view(sid, row, refs)
             events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
-        replies = []
-        if self.read_replies and row["status"] > 3 and row["reply_ids"]:
-            replies = await self.read_replies(sid, row["reply_ids"])
-            # Terminal runs are immutable. A later session revision can add other
-            # runs but cannot change this projection. Deletion must still hide it.
-            await self.revision(sid)
-        project(view, events, replies)
-        return view
+        return view, events
 
     async def bind(self, rid, queue_item_id=None, reply_id=None):
         async with self.engine.begin() as conn:
@@ -466,17 +405,13 @@ class Store:
             summaries = [dict(row) for row in (await conn.execute(stmt)).mappings()]
         for row in summaries:
             row["title"] = row["title"][:48]
-            if self.title:
-                row["title"] = (await self.title(row["session_id"])) or row["title"]
-        if self.title and summaries:
-            async with self.engine.connect() as conn:
-                visible = set(
-                    await conn.scalars(
-                        sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
-                    )
-                )
-            summaries = [row for row in summaries if row["session_id"] in visible]
         return summaries
+
+    async def visible_sessions(self):
+        async with self.engine.connect() as conn:
+            return set(await conn.scalars(
+                sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
+            ))
 
     async def delete(self, sid):
         async with self.engine.begin() as conn:

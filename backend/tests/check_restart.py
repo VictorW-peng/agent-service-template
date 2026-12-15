@@ -62,7 +62,7 @@ def worker(directory, window, phase, postgres):
     import httpx
     from app.agent import AgentService
     from app.main import create_app
-    from app.store import Store
+    from app.framework.db.store import Store
     from app.bootstrap import application as default_app
     from app.extensions import RunHooks
     from support.http_fixture import sqlite_database

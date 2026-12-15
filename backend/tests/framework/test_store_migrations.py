@@ -9,16 +9,17 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.db.connection import create_engine
-from app.db.migrations import upgrade, verify
-from app.db.schema import metadata
-from app.main import postgres_database
+from app.framework.agentscope.schema import sdk_schema
+from app.framework.db.connection import create_engine
+from app.framework.db.migrations import upgrade, verify
+from app.framework.db.schema import metadata
+from app.bootstrap import postgres_database
 from support.migrations import capture_ddl, history_for
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_sdk_tables_get_only_required_grants(self):
-        from app.db.permissions import apply_runtime_grants
+        from app.framework.db.permissions import apply_runtime_grants
         conn = AsyncMock()
         conn.dialect = postgresql.dialect()
         conn.scalars.return_value = MagicMock()
@@ -31,7 +32,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
         conn.scalar.side_effect = lookup
         existing = {1}
-        await apply_runtime_grants(conn, "runner", existing)
+        await apply_runtime_grants(conn, "runner", existing, sdk_schema().metadata)
         self.assertEqual([call.args[0] for call in conn.exec_driver_sql.await_args_list], [
             'GRANT SELECT, INSERT, UPDATE ON TABLE agentscope.agents TO "runner"',
             'GRANT SELECT, INSERT, UPDATE ON TABLE agentscope.credentials TO "runner"',
@@ -46,7 +47,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         driver_error.sqlstate = "42501"
         conn.scalars.side_effect = ProgrammingError("sql-secret", (), driver_error)
         with self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*42501") as error:
-            await verify(engine)
+            await verify(engine, sdk_schema())
         self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
 
     async def test_inherited_version_write_access_blocks_startup_after_targeted_revoke(self):
@@ -60,9 +61,9 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         denied = MagicMock()
         denied.all.return_value = ["UPDATE"]
         conn.scalars.return_value = denied
-        with patch("app.db.migrations.existing_relation_oids", return_value={1}), \
+        with patch("app.framework.db.migrations.existing_relation_oids", return_value={1}), \
              self.assertRaisesRegex(RuntimeError, r"agentscope\.alembic_version.*UPDATE.*administrator"):
-            await upgrade(engine, runtime_role='ops "Blue"')
+            await upgrade(engine, sdk_schema(), runtime_role='ops "Blue"')
         conn.exec_driver_sql.assert_awaited_once_with(
             'REVOKE UPDATE ON TABLE agentscope.alembic_version FROM "ops ""Blue"""'
         )
@@ -93,7 +94,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(table=table, privilege=privilege), self.assertRaisesRegex(
                 RuntimeError, rf"runtime verification.*{table}.*{privilege}"
             ):
-                await verify(engine)
+                await verify(engine, sdk_schema())
 
     async def test_lock_denied_aborts_before_either_schema_can_change(self):
         engine = MagicMock()
@@ -106,7 +107,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
         connection.execute.side_effect = reject_lock
         with self.assertRaisesRegex(RuntimeError, "migration lock"):
-            await upgrade(engine)
+            await upgrade(engine, sdk_schema())
 
     async def test_startup_reports_failed_connection_stage_without_driver_secrets(self):
         runtime = "postgresql+asyncpg://runner:runtime-secret@db.example/production"
@@ -139,6 +140,25 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_public_error_code_limit_matches_storage(self):
+        from app.framework.db.schema import runs
+        from app.framework.runtime.errors import ERROR_CODE_LIMIT
+
+        self.assertEqual(ERROR_CODE_LIMIT, 64)
+        self.assertEqual(runs.c.error_code.type.length, ERROR_CODE_LIMIT)
+
+    def test_sdk_history_uses_the_supplied_revision_directory(self):
+        from app.framework.db.migrations import histories
+
+        sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0003_run_context")
+
+    def test_published_run_context_revision_uses_current_startup_error(self):
+        from app.framework.db.errors import DatabaseStartupError
+
+        revision = history_for("agent_app").get_revision("0003_run_context")
+        self.assertIs(revision.module.DatabaseStartupError, DatabaseStartupError)
+
     def test_audit_default_upgrade_preserves_the_original_revision(self):
         history = history_for("agent_app")
         with capture_ddl() as output:

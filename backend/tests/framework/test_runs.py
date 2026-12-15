@@ -495,7 +495,7 @@ class RunTests(unittest.TestCase):
     def test_database_connection_failure_rejects_input_without_dispatch_or_records(self):
         from asyncpg.exceptions import CannotConnectNowError
         from sqlalchemy import event, func, select
-        from app.db.schema import events, runs, sessions
+        from app.framework.db.schema import events, runs, sessions
 
         with with_model(lambda _: self.fail("model reached")) as client:
             coordinator = client.app.state.runs

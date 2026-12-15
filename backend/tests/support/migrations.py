@@ -5,11 +5,12 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 
-from app.db.migrations import migration_config
+from app.framework.agentscope.schema import sdk_schema
+from app.framework.db.migrations import migration_config
 
 
 def history_for(schema):
-    return ScriptDirectory.from_config(migration_config(schema))
+    return ScriptDirectory.from_config(migration_config(schema, sdk_schema()))
 
 
 @contextmanager

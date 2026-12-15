@@ -19,7 +19,7 @@ from jsonschema import SchemaError, validators
 from referencing import Registry
 from referencing.jsonschema import specification_with
 
-from ..settings import timeout_seconds
+from ..framework.config.settings import timeout_seconds
 from .mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError, contracts_match, transient_transport_error
 from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
 

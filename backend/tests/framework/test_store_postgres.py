@@ -6,11 +6,14 @@ import unittest
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from app.db.connection import create_engine
-from app.db.migrations import verify
+from app.framework.agentscope.schema import sdk_schema
+from app.framework.db.connection import create_engine
+from app.framework.db.migrations import verify
 from app.extensions import BusinessFailure
 from app.runs import Runs
-from app.store import Busy, Store
+from app.framework.runtime.sessions import Sessions
+from app.framework.runtime.errors import Busy
+from app.framework.db.store import Store
 
 
 @unittest.skipUnless(
@@ -32,7 +35,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         sid, rid = ids["session_id"], ids["run_id"]
         try:
             await runs.execute(sid, rid, asyncio.Event(), None)
-            run = await store.run(rid)
+            run = await runs.history.run(rid)
             self.assertEqual((run["status"], run["error_code"], run["error"]),
                              ("failed", "business_error", LongCode.public_message))
             retry = await store.retry(rid)
@@ -47,7 +50,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         actor = f"test-{uuid4().hex}"
         engine = create_engine(url)
         self.addAsyncCleanup(engine.dispose)
-        await verify(engine)
+        await verify(engine, sdk_schema())
         store = Store(engine, actor)
         first = await store.accept("initial")
         sid, rid = first["session_id"], first["run_id"]
@@ -77,7 +80,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         restarted = Store(reopened, actor)
         await restarted.recover()
         await restarted.recover()
-        view = await restarted.session(sid)
+        view = await Sessions(restarted).session(sid)
         self.assertEqual(view["context_head_run_id"], rid)
         self.assertEqual([run["status"] for run in view["runs"]], ["completed", "interrupted"])
         self.assertEqual(view["runs"][1]["answer"], "saved")

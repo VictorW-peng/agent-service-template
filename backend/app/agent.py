@@ -5,7 +5,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from uuid import NAMESPACE_URL, uuid5
 
 from agentscope.agent import Agent
 from agentscope.app import create_app
@@ -24,8 +23,10 @@ from agentscope.state import AgentState
 from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 
 from .extensions import Run, RunHooks
-from .settings import PROJECT
-from .store import PURGE_BATCH_SIZE
+from .framework.config.settings import service_identity
+from .framework.runtime.errors import AgentStopped, IncompleteModelReply
+
+PURGE_BATCH_SIZE = 1000
 
 
 @dataclass(frozen=True)
@@ -33,14 +34,6 @@ class AcceptedRun:
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
-
-
-class AgentStopped(Exception):
-    pass
-
-
-class IncompleteModelReply(RuntimeError):
-    pass
 
 
 async def completed_chunks(stream, attempt):
@@ -266,10 +259,7 @@ class AgentService:
     def __init__(self, storage, bus, catalog, workspace, engine):
         self.engine = engine
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
-        self.user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
-        # SDK SQL uses globally unique record IDs even though reads are owner-scoped.
-        agent_name = os.getenv("AGENT_ID") or PROJECT["name"]
-        self.agent_id = uuid5(NAMESPACE_URL, f"template:{len(self.user)}:{self.user}:{agent_name}").hex
+        self.user, self.agent_id = service_identity()
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
 

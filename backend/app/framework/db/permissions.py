@@ -2,7 +2,7 @@
 
 from sqlalchemy import text
 
-from .business import CRUD, TableGrant
+from .declarations import CRUD, TableGrant
 from .errors import DatabaseStartupError, database_stage
 from .schema import events, runs, sessions
 
@@ -69,12 +69,11 @@ async def grant_if_new(conn, existing, kind, name, privileges, quoted_role):
         await conn.exec_driver_sql(f"GRANT {privileges} ON {kind} {name} TO {quoted_role}")
 
 
-async def apply_runtime_grants(conn, runtime_role, existing, business=None):
-    from agentscope.app.storage._sql._tables import _Base
+async def apply_runtime_grants(conn, runtime_role, existing, sdk_metadata, business=None):
 
     quoted_role = conn.dialect.identifier_preparer.quote_identifier(runtime_role)
     tables = managed_tables(conn, business)
-    for sdk_table in _Base.metadata.tables.values():
+    for sdk_table in sdk_metadata.tables.values():
         tables.setdefault(f"agentscope.{sdk_table.name}", ())
     for table, allowed in tables.items():
         with database_stage(f"migration role grants on {table}"):

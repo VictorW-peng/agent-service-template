@@ -9,7 +9,8 @@ from typing import Literal
 from sqlalchemy import MetaData
 from sqlalchemy.dialects.postgresql import dialect
 
-BUSINESS_ROOT = Path(__file__).resolve().parents[1] / "business"
+from ..config.paths import BUSINESS_ROOT
+
 RESERVED = dialect().identifier_preparer.reserved_words
 CRUD = ("SELECT", "INSERT", "UPDATE", "DELETE")
 

@@ -2,7 +2,8 @@ import unittest
 
 import sqlalchemy as sa
 
-from app.db.migrations import upgrade_schema
+from app.framework.agentscope.schema import sdk_schema
+from app.framework.db.migrations import upgrade_schema
 
 
 class RunContextMigrationTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class RunContextMigrationTests(unittest.TestCase):
         with self.conn.begin():
             # Start SQLite DDL in the same transaction as the backfill.
             self.conn.exec_driver_sql("BEGIN")
-            upgrade_schema(self.conn, "agent_app")
+            upgrade_schema(self.conn, "agent_app", sdk_schema())
 
     def test_upgrade_preserves_questions_and_backfills_visible_chains_only(self):
         self.migrate()

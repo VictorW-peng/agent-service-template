@@ -1,20 +1,26 @@
-from pathlib import Path
 import os
 import json
 import math
+from uuid import NAMESPACE_URL, uuid5
 
 from dotenv import load_dotenv
 
+from .paths import APPLICATION_FILE, ENV_FILE, TEMPLATE_FILE
 
-BACKEND = Path(__file__).resolve().parents[1]
-load_dotenv(BACKEND.parent / ".env")
-TEMPLATE = json.loads((BACKEND.parent / "template.json").read_text(encoding="utf-8"))
-application = BACKEND.parent / "application.json"
-PROJECT = (json.loads(application.read_text(encoding="utf-8")) if application.exists()
+load_dotenv(ENV_FILE)
+TEMPLATE = json.loads(TEMPLATE_FILE.read_text(encoding="utf-8"))
+PROJECT = (json.loads(APPLICATION_FILE.read_text(encoding="utf-8")) if APPLICATION_FILE.exists()
            else {"name": "agent-service-template-backend", "version": TEMPLATE["version"]})
 TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
+
+
+def service_identity() -> tuple[str, str]:
+    user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
+    agent_name = os.getenv("AGENT_ID") or PROJECT["name"]
+    # SDK SQL uses globally unique record IDs even though reads are owner-scoped.
+    return user, uuid5(NAMESPACE_URL, f"template:{len(user)}:{user}:{agent_name}").hex
 
 
 def missing_settings() -> list[str]:

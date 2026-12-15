@@ -11,8 +11,8 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.db.schema import events, runs, sessions
-from app.store import Store
+from app.framework.db.schema import events, runs, sessions
+from app.framework.db.store import Store
 
 
 def crash_during_second_batch(path, owner, sid, session_key, initial_count):

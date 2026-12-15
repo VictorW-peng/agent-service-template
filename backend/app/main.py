@@ -9,13 +9,14 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, fiel
 from sqlalchemy.exc import SQLAlchemyError
 
 from .agent import open_agent_service
-from .bootstrap import application as default_business, validate_business
-from .db.startup import postgres_database
+from .bootstrap import application as default_business, postgres_database, validate_business
 from .extensions import BusinessApp
 from .runs import Runs, public_run
-from .settings import PROJECT, TEMPLATE_VERSION, missing_settings
+from .framework.config.paths import site_directory
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, missing_settings
 from .site import AgentSite
-from .store import Busy, ContextChanged, DatabaseUnavailable, Missing, Store
+from .framework.db.store import Store
+from .framework.runtime.errors import Busy, ContextChanged, DatabaseUnavailable, Missing
 from .tools.catalog import open_catalog
 
 
@@ -106,7 +107,7 @@ def register_runs(app, policy):
 
 @api.get("/runs/{rid}")
 async def read_run(request: Request, rid: str):
-    return public_run(await request.app.state.runs.store.run(rid))
+    return public_run(await request.app.state.runs.history.run(rid))
 
 
 @api.post("/runs/{rid}/stop")
@@ -117,12 +118,12 @@ async def stop_run(request: Request, rid: str):
 
 @api.get("/sessions")
 async def sessions(request: Request):
-    return await request.app.state.runs.store.sessions()
+    return await request.app.state.runs.history.sessions()
 
 
 @api.get("/sessions/{sid}")
 async def session(request: Request, sid: str):
-    view = await request.app.state.runs.store.session(sid)
+    view = await request.app.state.runs.history.session(sid)
     view["cursor"] = f"{sid}:{view['cursor']}"
     view["runs"] = [public_run(run) for run in view["runs"]]
     return view
@@ -189,7 +190,7 @@ def create_app(*, business: BusinessApp = default_business, database=None, catal
         async with db as (engine, url), tools as catalog:
             app.state.catalog = catalog
             async with open_agent_service(engine, url, catalog, business) as service:
-                store = Store(engine, service.agent_id, read_replies=service.read_replies, title=service.title)
+                store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service)
                 await runs.restore()
                 try:
@@ -220,7 +221,7 @@ def create_app(*, business: BusinessApp = default_business, database=None, catal
     app.include_router(api)
     if business.router is not None:
         app.include_router(business.router, prefix="/api/business")
-    if site := os.getenv("AGENT_SITE"):
+    if site := site_directory():
         app.mount("/", AgentSite(directory=site, html=True))
     return app
 

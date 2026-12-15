@@ -7,11 +7,14 @@ from asyncpg import PostgresError
 from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
 from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
-from .agent import AcceptedRun, AgentStopped, IncompleteModelReply
-from .db.schema import runs as run_table
-from .extensions import BusinessFailure, ContextPolicy
-from .run_content import tool_identity, tool_key
-from .store import AdmissionUnconfirmed, Missing
+from .agent import AcceptedRun
+from .extensions import ContextPolicy
+from .framework.runtime.content import tool_identity, tool_key
+from .framework.runtime.sessions import Sessions
+from .framework.runtime.errors import (
+    ERROR_CODE_LIMIT, AdmissionUnconfirmed, AgentStopped, BusinessFailure, IncompleteModelReply, Missing,
+    valid_public_text,
+)
 
 logger = logging.getLogger(__name__)
 RUN_TIMEOUT_SECONDS = 90
@@ -28,15 +31,10 @@ def public_run(run):
     return result
 
 
-def valid_public_text(value):
-    return (isinstance(value, str) and bool(value.strip()) and "\x00" not in value
-            and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
-
-
 def failure(error):
     if isinstance(error, BusinessFailure):
         code, message = type(error).code, type(error).public_message
-        if not valid_public_text(code) or len(code) > run_table.c.error_code.type.length:
+        if not valid_public_text(code) or len(code) > ERROR_CODE_LIMIT:
             code = BusinessFailure.code
         return code, message if valid_public_text(message) else BusinessFailure.public_message
     if isinstance(error, (TimeoutError, APITimeoutError)):
@@ -52,6 +50,7 @@ class Runs:
     def __init__(self, store, service):
         self.store = store
         self.service = service
+        self.history = Sessions(store, read_replies=service.read_replies, title=service.title)
         self.boot_id = uuid4().hex
         self.active = {}
         self.reconciliations = set()

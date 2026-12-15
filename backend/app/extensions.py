@@ -12,7 +12,8 @@ from mcp.types import CallToolResult
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .db.business import BusinessSchema, TableGrant
+from .framework.runtime.errors import BusinessFailure
+from .framework.db.declarations import BusinessSchema, TableGrant
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -63,13 +64,6 @@ def run_for(agent: Agent) -> Run:
         raise RuntimeError("Agent is not bound to a run")
     run._check_active()
     return run
-
-
-class BusinessFailure(Exception):
-    """Override these constants on a subclass. Exception details stay private."""
-
-    code = "business_error"
-    public_message = "业务处理失败。"
 
 
 @dataclass(frozen=True, kw_only=True)
