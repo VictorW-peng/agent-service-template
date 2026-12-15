@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from asyncpg import PostgresError
 
 from .schema import sessions as s, runs as r, events as e, active
+from ..runtime.contracts import TERMINAL
 from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, StorageError
 
 STATUS = {
@@ -287,7 +288,7 @@ class Store:
 
     @storage_operation
     async def finish(self, rid, status, *, state=None, error_code=None, error_message=None):
-        if status not in ("completed", "stopped", "failed", "interrupted"):
+        if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
             raise ValueError("Completed runs require a committed SDK state")

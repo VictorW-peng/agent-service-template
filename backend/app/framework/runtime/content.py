@@ -3,6 +3,8 @@
 from collections import defaultdict
 from itertools import chain
 
+from .contracts import TERMINAL
+
 
 def tool_identity(start):
     return {field: start[field] for field in ("name", "source", "invocation_id", "initiator") if start.get(field) is not None}
@@ -29,7 +31,7 @@ def project(run, events, final_blocks):
         elif kind.startswith("tool."):
             call = data["tool_call_id"]
             reply = data.get("reply_id")
-            if not data.get("invocation_id") and reply is None and run["status"] in ("completed", "failed", "stopped", "interrupted"):
+            if not data.get("invocation_id") and reply is None and run["status"] in TERMINAL:
                 # Older events may have only the call ID. Keep ambiguous output separate.
                 candidates = replies_by_call[call] or run["reply_ids"]
                 if len(candidates) == 1:
@@ -66,7 +68,7 @@ def project(run, events, final_blocks):
     # Old adapters could attach another reply's tool name/source to deltas and finishes.
     for key, identity in started.items():
         tools[key].update(identity)
-    if run["status"] in ("completed", "failed", "stopped", "interrupted"):
+    if run["status"] in TERMINAL:
         for tool in tools.values():
             if tool.get("status") == "running":
                 tool["status"] = "unknown"

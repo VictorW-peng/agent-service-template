@@ -3,6 +3,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
+
 
 @dataclass(frozen=True)
 class AcceptedRun:

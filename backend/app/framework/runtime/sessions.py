@@ -1,7 +1,6 @@
 """Combine visible snapshots with separately committed titles and replies."""
 from .content import project
-
-TERMINAL = {"completed", "stopped", "failed", "interrupted"}
+from .contracts import TERMINAL
 
 
 class Sessions:
