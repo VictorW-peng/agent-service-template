@@ -35,3 +35,4 @@ Blocked by: [19 运行协调与恢复](19-run-lifecycle.md)
 
 - [x] `test_invalid_local_tool_schema_fails_before_serving_requests` 使用真实 SDK 构造不支持的参数类型，应用装配失败并指出 `local_tools` 下的函数名。
 - [x] `test_business_summary_is_the_only_public_mcp_result` 经 `run.call_mcp` 验证未配置摘要、选择性公开、摘要函数抛错。运行查询、会话历史、SSE 与审计均不含私有标记和凭据。两项均纳入无示例后端回归。
+- [x] 二次复审增加 `test_local_tools_must_accept_sdk_keywords_without_being_called`。启动预检按 SDK 生成的必填和全部参数分别绑定签名，拒绝仅限位置参数和未绑定实例方法，接受带可选关键字参数的异步函数。验证期间未调用工具。

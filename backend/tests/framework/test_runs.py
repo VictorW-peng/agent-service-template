@@ -18,6 +18,30 @@ from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
+    def test_local_tools_must_accept_sdk_keywords_without_being_called(self):
+        calls = []
+
+        def positional(value: int, /) -> str:
+            calls.append(value)
+            return str(value)
+
+        class Service:
+            def lookup(self, value: int) -> str:
+                calls.append(value)
+                return str(value)
+
+        async def valid(value: int, *, label: str = "ok") -> str:
+            calls.append(value)
+            return label
+
+        create_app(business=replace(application, local_tools=(valid,)))
+        for tool in (positional, Service.lookup):
+            with self.subTest(name=tool.__name__), self.assertRaisesRegex(
+                ValueError, rf"local_tools\[1\].*{tool.__name__}"
+            ):
+                create_app(business=replace(application, local_tools=(valid, tool)))
+        self.assertEqual(calls, [])
+
     def test_invalid_local_tool_schema_fails_before_serving_requests(self):
         class Unsupported:
             pass

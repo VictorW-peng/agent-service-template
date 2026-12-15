@@ -1,4 +1,5 @@
 import json
+from inspect import signature
 
 from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
@@ -48,11 +49,16 @@ def local_tool(function):
 def validate_local_tools(functions):
     for index, function in enumerate(functions):
         try:
-            local_tool(function)
+            schema = local_tool(function).input_schema
+            # FunctionTool invokes the callable with **kwargs. Check both the
+            # minimal payload and every advertised optional keyword, without calling it.
+            parameters = signature(function)
+            parameters.bind(**dict.fromkeys(schema.get("required", ())))
+            parameters.bind(**dict.fromkeys(schema.get("properties", {})))
         except Exception as error:
             raise ValueError(
                 f"app.business.application.local_tools[{index}] ({function.__name__}): "
-                "cannot construct AgentScope function tool"
+                "cannot construct or bind AgentScope function tool"
             ) from error
 
 
