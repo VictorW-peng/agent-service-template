@@ -18,6 +18,7 @@ class ImportPolicy(unittest.TestCase):
         for file, text in [
             ("app/bootstrap.py", "from .business import application"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import Run"),
+            ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
             ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
         ]:
@@ -29,6 +30,8 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/tools/catalog.py", "import agentscope"),
             ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
+            ("app/business/agent.py", "from app.main import create_app"),
+            ("tests/business/test_agent.py", "from app.main import private"),
             ("app/business/agent.py", "from ..framework import extensions"),
             ("tests/business/test_agent.py", "from framework import test_runs"),
             ("tests/business/test_agent.py", "from ..framework import test_runs"),
@@ -105,6 +108,8 @@ def allowed(file, target):
         return False
     if file.startswith("tests/"):
         if not file.startswith("tests/business/"):
+            return True
+        if target in ("app.main.app", "app.main.create_app"):
             return True
         if under(target, "framework", "tests.framework"):
             return False
