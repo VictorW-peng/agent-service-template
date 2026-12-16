@@ -4,7 +4,6 @@ from contextvars import ContextVar
 from time import perf_counter
 from uuid import uuid4
 
-
 from sqlalchemy import event
 
 subscription = ContextVar("subscription", default=False)
@@ -68,6 +67,8 @@ class StreamProbe:
         def commit(conn):
             if kind := conn.info.pop("stream_tx", None):
                 self.stats[kind] += 1
+                if kind == "bodyWrites":
+                    self.stats["bodyEventReads"] = self.stats["eventReads"] - self.initial_reads
 
         @event.listens_for(engine.sync_engine, "rollback")
         def rollback(conn):
@@ -82,6 +83,7 @@ class StreamProbe:
             store = self.app.state.runs.store
             self.append = store.append
             store.append = self.write
+        self.initial_reads = 0
         self.rid = None
         self.delay = delay
         self.stats = dict(bodyWrites=0, controlWrites=0, eventReads=0, snapshots=0, heartbeats=0)
@@ -116,6 +118,8 @@ class StreamProbe:
             group.create_task(produce())
             for _ in range(self.count):
                 chunk = await pending.get()
+                if not self.sent:
+                    self.initial_reads = self.stats["eventReads"]
                 self.sent.append(now())
                 yield chunk
         yield frame({}, "stop")

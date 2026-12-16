@@ -6,7 +6,7 @@ const stage = process.env.STREAM_STAGE ?? "baseline";
 const cases = process.env.STREAM_CASES?.split(",") ?? [];
 const count = Number(process.env.STREAM_COUNT ?? 100);
 const postgres = Boolean(process.env.BROWSER_TEST_POSTGRESQL_URL);
-const revision = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+const revision = cases.length ? execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim() : "";
 const marker = (n: number) => "M" + String(n).padStart(4, "0") + ".";
 
 type Sample = {scenario: string; history: number; windows: number; delay: number;
@@ -160,6 +160,7 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       }
       expect(s.committed).toBe(expected);
       expect(answer).toBe(expected);
+      expect(stats.bodyEventReads).toBeGreaterThanOrEqual(0);
       expect(stats.bodyWrites).toBeGreaterThan(0);
       await Promise.all(extras.map(tab => expect(tab.locator(".answer").last()).toHaveText(expected)));
       await page.reload();
@@ -177,4 +178,3 @@ for (const history of [0, 16001])
     for (const delay of [0, 50])
       for (const trial of [0, 1, 2, 3])
         sample({ scenario: "matrix", history, windows, delay, trial });
-
