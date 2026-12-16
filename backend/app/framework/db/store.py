@@ -1,5 +1,6 @@
 """Persistent session commands and snapshots. Each mutation locks the session row."""
 
+from contextlib import asynccontextmanager
 from functools import wraps
 from uuid import uuid4
 
@@ -7,7 +8,7 @@ import sqlalchemy as sa
 from asyncpg import PostgresError
 
 from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.contracts import TERMINAL
+from ..runtime.contracts import StreamHead, TERMINAL
 from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, StorageError
 
 STATUS = {
@@ -82,6 +83,7 @@ class Store:
         await conn.execute(
             s.update().where(s.c.id == session["id"]).values(revision=seq, updated_at=sa.func.now())
         )
+        return seq
 
     async def _create(self, conn, session, question, base_id, source=None, context=None):
         current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
@@ -141,6 +143,34 @@ class Store:
             .order_by(e.c.seq)
         )
 
+    @asynccontextmanager
+    async def _read_view(self):
+        async with self.engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                await conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            else:
+                # SQLite's legacy transaction mode doesn't issue BEGIN for SELECT.
+                await conn.exec_driver_sql("BEGIN")
+            yield conn
+
+    @storage_operation
+    async def stream_head(self, sid):
+        async with self._read_view() as conn:
+            session = await self._session(conn, sid)
+            seq = session["revision"]
+            current = (await conn.execute(
+                sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], active)
+            )).one_or_none()
+            if current is None:
+                return StreamHead(seq, None, 0)
+            last = await conn.scalar(
+                sa.select(e.c.payload).where(
+                    e.c.session_id == session["id"], e.c.run_id == current.id,
+                    e.c.event_type == "answer.delta", e.c.seq <= seq,
+                ).order_by(e.c.seq.desc()).limit(1)
+            )
+            return StreamHead(seq, current.run_no, last.get("through", 0) if last else 0)
+
     @storage_operation
     async def revision(self, sid):
         async with self.engine.connect() as conn:
@@ -160,11 +190,17 @@ class Store:
                 ).order_by(e.c.seq)
             )).all()
 
-    @storage_operation
     async def events(self, sid, after):
-        async with self.engine.begin() as conn:
-            session = await self._session(conn, sid, lock=True)
-            rows = await conn.execute(self._event_query(session, after))
+        return await self.event_page(sid, after, None, None)
+
+    @storage_operation
+    async def event_page(self, sid, after, through, limit):
+        async with self._read_view() as conn:
+            session = await self._session(conn, sid)
+            query = self._event_query(session, after)
+            if through is not None:
+                query = query.where(e.c.seq <= through)
+            rows = await conn.execute(query.limit(limit))
             return [
                 dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
                 for row in rows
@@ -172,8 +208,8 @@ class Store:
 
     @storage_operation
     async def snapshot(self, sid):
-        async with self.engine.begin() as conn:
-            session = await self._session(conn, sid, lock=True)
+        async with self._read_view() as conn:
+            session = await self._session(conn, sid)
             rows = (
                 (
                     await conn.execute(
@@ -361,18 +397,21 @@ class Store:
             raise ValueError("Source identity requires boot_id and source_entry_id")
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
-            if row["status"] > 3:
-                return
+            sid = session["session_no"]
             if source_entry_id is not None:
-                duplicate = await conn.scalar(
-                    sa.select(e.c.id).where(
+                duplicate = (await conn.execute(
+                    sa.select(e.c.run_id, e.c.seq, e.c.event_type, e.c.payload).where(
                         e.c.session_id == session["id"],
                         e.c.boot_id == boot_id,
                         e.c.source_entry_id == str(source_entry_id),
                     )
-                )
+                )).one_or_none()
                 if duplicate:
-                    return
+                    if (duplicate.run_id, duplicate.event_type, duplicate.payload) != (row["id"], event_type, payload):
+                        raise StorageError("Conflicting event source")
+                    return dict(duplicate.payload, session_id=sid, run_id=rid, seq=duplicate.seq, type=event_type)
+            if row["status"] > STATUS["stopping"]:
+                return
             if event_type == "run.started":
                 if row["status"] != STATUS["accepted"]:
                     return
@@ -381,7 +420,7 @@ class Store:
                     .where(r.c.id == row["id"])
                     .values(status=STATUS["running"], updated_at=sa.func.now())
                 )
-            await self._event(
+            seq = await self._event(
                 conn,
                 session,
                 row["id"],
@@ -390,6 +429,7 @@ class Store:
                 boot_id,
                 str(source_entry_id) if source_entry_id is not None else None,
             )
+        return dict(payload, session_id=sid, run_id=rid, seq=seq, type=event_type)
 
     @storage_operation
     async def stop(self, rid):

@@ -135,6 +135,9 @@ class AgentService(SessionStorage):
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
             state = record.state.model_dump(mode="json")
             if attempt.hooks.after_saved is not None:
+                # The hook can outlive the reply. Its caller must be able to read the saved answer.
+                await emit("reply.saved", {})
+
                 async def after_saved():
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()

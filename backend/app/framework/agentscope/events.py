@@ -33,6 +33,7 @@ class Attempt:
         self.stopping = False
         self.reply_ids = []
         self.seen = set()
+        self.processing = {}
         self.clients = []
         self.text_indices = {}
         self.tools = None
@@ -55,6 +56,26 @@ class Attempt:
         entry = event["_entry_id"]
         if entry in self.seen:
             return
+        if entry in self.processing:
+            await asyncio.shield(self.processing[entry])
+            return
+        result = self.processing[entry] = asyncio.get_running_loop().create_future()
+        try:
+            await self._receive(event, entry)
+        except asyncio.CancelledError:
+            # A large delta may already have been partially accepted. Never restart it.
+            result.cancel()
+            raise
+        except Exception as exc:
+            result.set_exception(exc)
+            result.exception()  # also observed here when there are no other publishers
+            raise
+        else:
+            self.seen.add(entry)
+            del self.processing[entry]
+            result.set_result(None)
+
+    async def _receive(self, event, entry):
         async def emit(kind, payload):
             # A start also binds the queue item. Identify both durable operations.
             await self.sink(kind, {**payload, "_entry_id": f"{entry}/{kind}"})
@@ -104,4 +125,3 @@ class Attempt:
                 if "structured_content" in event["metadata"]:
                     payload["output"] = event["metadata"]["structured_content"]
                 await emit("tool.finished", {**payload, "status": event["state"]})
-        self.seen.add(entry)
