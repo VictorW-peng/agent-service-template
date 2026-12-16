@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from threading import Event
 from unittest import TestCase
+from unittest.mock import AsyncMock
 
 from app.bootstrap import application
 from app.extensions import RunHooks
@@ -107,17 +108,25 @@ class ArchiveTests(TestCase):
             self.assertEqual(retry.status_code, 202)
             self.assertEqual(wait_run(client, retry.json()["run_id"])["status"], "failed")
 
-    def test_saved_answer_stays_live_until_archive_succeeds(self):
+    def test_saved_answer_waits_for_archive_but_survives_optional_notification_failure(self):
         entered, release = Event(), asyncio.Event()
-        answers = []
+        notify = AsyncMock(side_effect=OSError("optional notification failed"))
+        requests = []
+
+        def model(request):
+            requests.append(json.loads(request.content)["messages"])
+            return respond(request)
 
         async def archive(answer):
-            answers.append(answer)
             entered.set()
             await release.wait()
+            try:
+                await notify(answer)
+            except OSError:
+                pass
 
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
-        with with_model(respond, business=app) as client:
+        with with_model(model, business=app) as client:
             ids = client.post("/api/runs", json={"input": "report"}).json()
             rid, sid = ids["run_id"], ids["session_id"]
             self.assertTrue(entered.wait(5))
@@ -126,11 +135,12 @@ class ArchiveTests(TestCase):
             self.assertIsNone(client.get(f"/api/sessions/{sid}").json()["context_head_run_id"])
             client.portal.call(release.set)
             self.assertEqual(wait_run(client, rid)["status"], "completed")
-            self.assertEqual(answers, ["visible"])
+            notify.assert_awaited_once_with("visible")
             self.assertEqual(replay(client, sid)[-1]["status"], "completed")
             self.assertEqual(client.post(f"/api/runs/{rid}/stop").json()["status"], "completed")
             follow = client.post("/api/runs", json={"input": "again", "session_id": sid}).json()
             self.assertEqual(wait_run(client, follow["run_id"])["base_run_id"], rid)
+            self.assertIn("visible", str(requests[-1]))
 
     def test_business_error_uses_only_class_constants(self):
         from app.extensions import BusinessFailure
@@ -212,6 +222,36 @@ class ArchiveTests(TestCase):
             self.assertTrue(entered.is_set())
             self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
             self.assertIn("超时", run["error"])
+
+    def test_archive_returning_after_run_deadline_cannot_advance_context(self):
+        messages = []
+        cancelled = Event()
+
+        def model(request):
+            messages.append(json.loads(request.content)["messages"])
+            return model_stream({"content": f"answer-{len(messages)}"}, "stop")
+
+        async def archive(answer):
+            if answer == "answer-2":
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(model, business=app, RUN_TIMEOUT_SECONDS="1.5") as client:
+            first = client.post("/api/runs", json={"input": "first"}).json()
+            sid = first["session_id"]
+            self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+            run = client.post("/api/runs", json={"input": "report", "session_id": sid}).json()
+            result = wait_run(client, run["run_id"])
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual((result["status"], result["error"], result["answer"]),
+                             ("failed", "本次请求超时。", "answer-2"))
+            follow = client.post("/api/runs", json={"input": "next", "session_id": sid}).json()
+            self.assertEqual(wait_run(client, follow["run_id"])["base_run_id"], first["run_id"])
+            self.assertIn("answer-1", str(messages[-1]))
+            self.assertNotIn("answer-2", str(messages[-1]))
 
     def test_retry_restores_a_and_only_confirmed_archive_replaces_c(self):
         messages = []

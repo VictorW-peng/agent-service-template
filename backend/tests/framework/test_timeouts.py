@@ -2,6 +2,7 @@ import asyncio
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -143,6 +144,74 @@ class TimeoutTests(unittest.TestCase):
             self.assertEqual(wait_run(client, rid)["base_run_id"], ids["run_id"])
             self.assertIn("baseline", messages[-1])
             self.assertNotIn("partial", messages[-1])
+
+    def test_interrupted_stream_drains_preview_before_ending_and_keeps_last_good_context(self):
+        messages = []
+
+        class Partial(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield model_stream({"content": "pending-"}, None).content
+                yield model_stream({"content": "tail"}, None).content
+                try:
+                    while outcome == "run":
+                        await asyncio.sleep(0.1)
+                        yield model_stream({"reasoning_content": "thinking"}, None).content
+                    if outcome != "truncated":
+                        await asyncio.Event().wait()
+                finally:
+                    closed.set()
+
+        def respond(request):
+            messages.append(request.content.decode())
+            if outcome is None:
+                return model_stream({"content": "baseline"}, "stop")
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Partial())
+
+        outcome = None
+        with with_model(respond, RUN_TIMEOUT_SECONDS="2", MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.5") as client:
+            ids = client.post("/api/runs", json={"input": "first"}).json()
+            sid, head = ids["session_id"], ids["run_id"]
+            self.assertEqual(wait_run(client, head)["status"], "completed")
+            runs = client.app.state.runs
+            append = runs.store.append
+
+            async def paused(target, kind, data, **kwargs):
+                if kind == "answer.delta":
+                    blocked.set()
+                    await release.wait()
+                return await append(target, kind, data, **kwargs)
+
+            for outcome, status, error in (
+                ("stop", "stopped", None),
+                ("truncated", "failed", "模型回答未完整结束，请重新提问。"),
+                ("idle", "failed", "本次请求超时。"),
+                ("run", "failed", "本次请求超时。"),
+            ):
+                blocked, closed, release = Event(), Event(), asyncio.Event()
+                with self.subTest(outcome=outcome), patch.object(runs.store, "append", paused):
+                    rid = client.post("/api/runs", json={"input": outcome, "session_id": sid}).json()["run_id"]
+                    try:
+                        self.assertTrue(blocked.wait(5))
+                        if outcome == "stop":
+                            self.assertEqual(client.post(f"/api/runs/{rid}/stop").json()["status"], "stopping")
+                        self.assertTrue(closed.wait(5))
+                        view = client.get(f"/api/sessions/{sid}").json()
+                        self.assertEqual((view["active_run_id"], view["runs"][-1]["answer"]), (rid, ""))
+                    finally:
+                        client.portal.call(release.set)
+                    result = wait_run(client, rid)
+                    self.assertEqual((result["status"], result["error"], result["answer"]),
+                                     (status, error, "pending-tail"))
+                    view = client.get(f"/api/sessions/{sid}").json()
+                    self.assertEqual(view["runs"][-1]["answer"], "pending-tail")
+                    self.assertEqual(view["context_head_run_id"], head)
+            outcome = None
+            follow = client.post("/api/runs", json={"input": "next", "session_id": sid}).json()
+            self.assertEqual(client.post(f"/api/runs/{rid}/stop").json()["status"], "failed")
+            self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
+            for request in messages[1:]:
+                self.assertIn("baseline", request)
+                self.assertNotIn("pending-", request)
 
     def test_recognized_reasoning_resets_idle_without_public_text_or_log(self):
         def respond(request):

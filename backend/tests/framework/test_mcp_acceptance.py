@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -12,6 +12,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
 from app.extensions import RunHooks
+from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
 from app.framework.tools.nacos import Binding, RegistryError
@@ -131,6 +132,79 @@ class AcceptanceTests(TestCase):
                     self.assertEqual(calls[-1]["output"], tool["output"])
                     self.assertIn("invocation_id=" + tool["invocation_id"], public)
         self.assertEqual(self.calls, [("records/1", "read", {"id": 7})] * 3)
+
+    def test_live_and_resumed_tool_results_survive_lost_receipts_without_reexecution(self):
+        start = asyncio.Event()
+        answers = iter([(1, "first"), (2, "second"), (None, "done")])
+
+        async def respond(request):
+            await start.wait()
+            key, text = next(answers)
+            if key is None:
+                return model_stream({"content": text}, "stop")
+            call = {"index": 0, "id": "same", "type": "function",
+                    "function": {"name": "status", "arguments": json.dumps({"id": key})}}
+            return model_stream({"content": text, "tool_calls": [call]}, "tool_calls")
+
+        def bind(run):
+            async def archive(answer):
+                await run.call_mcp("equipment", "status", {"id": 3}, summarize=lambda result: "public")
+            return RunHooks(after_saved=archive)
+
+        with self.agent("general", respond=respond, business=replace(application, bind=bind)) as client:
+            runs = client.app.state.runs
+            append = runs.store.append
+            lose = {"answer.delta", "tool.finished"}
+            committed = set()
+
+            async def delayed(target, kind, data, **source):
+                receipt = await append(target, kind, data, **source)
+                if kind.startswith("tool."):
+                    committed.add(receipt["seq"])
+                if kind in lose:
+                    lose.remove(kind)
+                    raise DatabaseUnavailable()
+                return receipt
+
+            async def collect(sid):
+                async with asyncio.timeout(8), aclosing(runs.subscribe(sid, 0, live=True)) as stream:
+                    rows = []
+                    async for row in stream:
+                        if row["type"] == "stream.ready":
+                            start.set()
+                        if row["type"].startswith("tool."):
+                            self.assertIn(row["seq"], committed)
+                        rows.append(row)
+                        if row["type"] == "run.ended":
+                            return rows
+
+            with patch.object(runs.store, "append", delayed):
+                ids = client.post("/api/runs", json={"input": "inspect"}).json()
+                sid = ids["session_id"]
+                live = client.portal.call(collect, sid)
+            result = wait_run(client, ids["run_id"])
+            self.assertEqual((result["status"], result["answer"]), ("completed", "firstseconddone"))
+            self.assertEqual(lose, set())
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": i}) for i in (1, 2, 3)])
+            self.assertEqual([e.get("text", e["type"]) for e in live
+                              if e["type"] in ("answer.preview", "tool.started")],
+                             ["first", "tool.started", "second", "tool.started", "done", "tool.started"])
+            cursor = next(e["seq"] for e in live if e["type"] == "tool.started")
+            resumed = replay(client, sid, after=f"{sid}:{cursor}")
+            tools = result["tools"]
+            self.assertEqual([(t["initiator"], t["source"], t["output"]) for t in tools], [
+                ("model", "mcp", "equipment/1.2/status 1"), ("model", "mcp", "equipment/1.2/status 2"),
+                ("business", "mcp", "public")])
+            self.assertEqual(len({t["invocation_id"] for t in tools}), 3)
+            for stream in (live, resumed):
+                finished = [e for e in stream if e["type"] == "tool.finished"]
+                for key in ("invocation_id", "initiator", "source", "name", "tool_call_id", "reply_id", "status"):
+                    self.assertEqual([e[key] for e in finished], [t[key] for t in tools])
+                for tool, end in zip(tools, finished):
+                    text = "".join(e["output"] for e in stream if e["type"] == "tool.output"
+                                   and e["invocation_id"] == tool["invocation_id"])
+                    self.assertEqual(end.get("output", text), tool["output"])
+                self.assertNotIn("equipment/1.2/status 3", str(stream))
 
     def test_mixed_tools_preserve_structured_mcp_result_and_local_text(self):
         def format_id(id: int) -> str:

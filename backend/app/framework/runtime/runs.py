@@ -101,6 +101,10 @@ class Runs:
         try:
             async with deadline:
                 yield
+            # A business hook may handle cancellation and return normally.
+            # Its late return cannot turn an expired run into a success.
+            if deadline.expired():
+                raise TimeoutError
         except TimeoutError:
             if deadline.expired():
                 logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (loop.time() - started) * 1000)

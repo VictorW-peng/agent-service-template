@@ -316,11 +316,16 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         executor = AsyncMock(spec=Executor)
         executor.execute.side_effect = execute
         runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        before = asyncio.all_tasks()
         with patch.object(self.store, "append", offline):
             ids = await runs.accept("offline")
             await asyncio.wait_for(paused.wait(), 2)
-            await asyncio.wait_for(runs.close(), 1)
+            async with aclosing(runs.subscribe(ids["session_id"], 2, live=True)) as live:
+                self.assertEqual((await anext(live))["type"], "stream.ready")
+                await asyncio.wait_for(runs.close(), 1)
+                self.assertIsNone(await asyncio.wait_for(anext(live, None), 1))
         self.assertTrue(exited.is_set())
+        self.assertFalse(asyncio.all_tasks() - before)
         rows = await self.store.events(ids["session_id"], 2)
         self.assertEqual([r["status"] for r in rows], ["interrupted"])
 
