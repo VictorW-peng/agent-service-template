@@ -3,7 +3,8 @@ import json
 import os
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from inspect import isawaitable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,19 +26,18 @@ def model_stream(delta, finish):
 
 
 def model_client(respond, *, connect=None, **kwargs):
-    transport = httpx.MockTransport(respond)
-
     async def send(request):
         if connect is not None:
             await connect(request)
         await request.extensions["trace"]("http11.send_request_headers.started", {"request": request})
-        return await transport.handle_async_request(request)
+        response = respond(request)
+        return await response if isawaitable(response) else response
 
     return DefaultAsyncHttpxClient(**kwargs, transport=httpx.MockTransport(send))
 
 
 @contextmanager
-def with_model(respond, *, connect=None, data_id="", catalog_factory=None, business=None, **environment):
+def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
@@ -48,7 +48,9 @@ def with_model(respond, *, connect=None, data_id="", catalog_factory=None, busin
         options = {"catalog_factory": catalog_factory} if catalog_factory else {}
         if business is not None:
             options["business"] = business
-        with patch.dict(os.environ, env), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client):
+        transport = nullcontext() if loopback else patch(
+            "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
+        with patch.dict(os.environ, env), transport:
             app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
             with TestClient(app) as client:
                 yield client

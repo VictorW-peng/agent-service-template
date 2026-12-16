@@ -402,6 +402,32 @@ class AcceptanceTests(TestCase):
                     self.ask(client, "order")
                     self.assertNotIn("status", self.visible[-1])
 
+    def test_configured_timeout_after_send_returns_tool_error_without_replay(self):
+        registry = Registry("general", self.policies, self.endpoints)
+
+        @asynccontextmanager
+        async def stall_after_send(endpoint):
+            async with self.connect(endpoint) as remote:
+                send = remote.session.call_tool
+
+                async def stall(name, arguments):
+                    result = await send(name, arguments)
+                    await asyncio.sleep(0.4)
+                    return result
+
+                remote.session.call_tool = stall
+                yield remote
+
+        with (
+            patch("app.framework.tools.catalog.NacosRegistry", return_value=nullcontext(registry)),
+            patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(stall_after_send)),
+            with_model(self.model_response, data_id="general", MCP_CALL_TIMEOUT_SECONDS="0.1") as client,
+            self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
+        ):
+            self.assertIn("equipment/status 无法核实结果", self.ask(client, "status"))
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+            self.assertIn("tool=status status=unknown", str(audit.output))
+
     def test_failed_business_call_is_not_replayed_on_recovery(self):
         connect = self.connect
 

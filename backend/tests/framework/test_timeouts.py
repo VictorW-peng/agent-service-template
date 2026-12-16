@@ -1,14 +1,16 @@
 import asyncio
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx2
+from aiohttp import web
 
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
 class TimeoutSettingsTests(unittest.TestCase):
@@ -47,13 +49,40 @@ def stream(*frames):
     return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Frames(frames))
 
 
+@contextmanager
+def loopback(chat):
+    async def start_server():
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", chat)
+        runner = web.AppRunner(app, handler_cancellation=True)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        return runner, f"http://127.0.0.1:{runner.addresses[0][1]}/v1"
+
+    with with_model(None, loopback=True, business=replace(application, local_tools=(read_marker,)),
+                    NO_PROXY="127.0.0.1", MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.25",
+                    MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.25") as client:
+        runner, url = client.portal.call(start_server)
+        try:
+            with patch.dict("os.environ", OPENAI_BASE_URL=url):
+                yield client
+        finally:
+            client.portal.call(runner.cleanup)
+
+
 class TimeoutTests(unittest.TestCase):
     def assert_timeout(self, client, stage, answer="", sid=None):
         with self.assertLogs("app.framework", "WARNING") as log:
-            ids = client.post("/api/runs", json={"input": "timeout", "session_id": sid}).json()
+            body = {"input": "timeout"}
+            if sid is not None:
+                body["session_id"] = sid
+            response = client.post("/api/runs", json=body)
+            self.assertEqual(response.status_code, 202, response.text)
+            ids = response.json()
             run = wait_run(client, ids["run_id"])
         self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", answer))
         self.assertIn(f"run_id={ids['run_id']} stage={stage} elapsed_ms=", str(log.output))
+        self.assertNotIn("error_code", run)
         self.assertEqual(run["run_id"], ids["run_id"])
 
     def test_proxy_tunnel_does_not_end_connect_timeout(self):
@@ -159,3 +188,65 @@ class TimeoutTests(unittest.TestCase):
             run = wait_run(client, rid)
             self.assertEqual((run["status"], run["answer"]), ("completed", "done"))
             self.assertEqual(calls, ["lookup"])
+
+    def test_loopback_reuses_connection_and_times_out_waiting_for_headers_after_tool(self):
+        connections = []
+
+        async def chat(request):
+            await request.read()
+            connections.append(request.transport)
+            if len(connections) == 1:
+                call = {"id": "c", "index": 0, "type": "function",
+                        "function": {"name": "read_marker", "arguments": "{}"}}
+                frame = model_stream({"tool_calls": [call]}, "tool_calls")
+            else:
+                await asyncio.sleep(0.6)
+                frame = model_stream({"content": "late"}, "stop")
+            return web.Response(body=frame.content, content_type="text/event-stream")
+
+        with loopback(chat) as client:
+            self.assert_timeout(client, "model_first_response")
+            self.assertEqual(len(connections), 2)
+            self.assertIs(connections[0], connections[1])
+
+    def test_loopback_heartbeats_cannot_extend_first_or_idle_wait(self):
+        async def chat(request):
+            await request.read()
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            if answer:
+                await response.write(model_stream({"content": answer}, None).content)
+            for _ in range(12):
+                await response.write(b": heartbeat\n\n" + model_stream({}, None).content)
+                await asyncio.sleep(0.05)
+            return response
+
+        for answer, stage in (("", "model_first_response"), ("partial", "model_stream_idle")):
+            with self.subTest(stage=stage), loopback(chat) as client:
+                self.assert_timeout(client, stage, answer)
+
+    def test_run_limit_interrupts_continuous_progress_after_tool_without_replay(self):
+        calls = []
+
+        async def lookup() -> str:
+            """Look up a result."""
+            calls.append("sent")
+            await asyncio.sleep(0.35)
+            return "result"
+
+        def respond(request):
+            if not calls:
+                call = {"id": "c", "index": 0, "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"}}
+                return model_stream({"tool_calls": [call]}, "tool_calls")
+            return stream(*[(0.04, model_stream({"content": "x"}, None).content)] * 60)
+
+        with with_model(respond, business=replace(application, local_tools=(lookup,)),
+                        RUN_TIMEOUT_SECONDS="1.5", MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.4") as client:
+            with self.assertLogs("app.framework.runtime.runs") as log:
+                ids = client.post("/api/runs", json={"input": "hi"}).json()
+                run = wait_run(client, ids["run_id"])
+            self.assertEqual((run["status"], run["error"]), ("failed", "本次请求超时。"))
+            self.assertRegex(run["answer"], "^xx+$")
+            self.assertIn(f"run_id={ids['run_id']} stage=run elapsed_ms=", str(log.output))
+            self.assertEqual(calls, ["sent"])

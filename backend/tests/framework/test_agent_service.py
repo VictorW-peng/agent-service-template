@@ -17,16 +17,17 @@ from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, Mod
 from app.framework.agentscope.events import Attempt
 from app.framework.agentscope.service import open_agent_service
 from app.bootstrap import application
-from support.runs import model_client
 from app.framework.tools.audit import Invocation
 from app.framework.tools.runtime import RunTools
 from app.framework.tools.catalog import open_catalog
+from support.runs import model_client, model_stream
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
     @asynccontextmanager
     async def service(self, respond, local_tools=()):
         clients = []
+
         def client(**kwargs):
             transport = model_client(respond, **kwargs)
             clients.append(transport)
@@ -171,6 +172,24 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             await service.delete_session("removed")
             self.assertFalse(target.exists())
             self.assertTrue(other.is_dir())
+
+    async def test_waiting_for_output_capacity_does_not_consume_model_idle_time(self):
+        def respond(request):
+            frames = model_stream({"content": "first"}, None).text + model_stream({"content": "last"}, "stop").text
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=frames)
+
+        received = []
+
+        async def slow_sink(kind, data):
+            if kind == "answer.delta":
+                received.append(data["text"])
+                if len(received) == 1:
+                    await asyncio.sleep(0.3)
+
+        with patch.dict(os.environ, MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.1"):
+            async with self.service(respond) as service:
+                await service.execute("s", "r", "test", "i", None, slow_sink)
+        self.assertEqual(received, ["first", "last"])
 
     async def test_model_truncation_propagates_to_run(self):
         def respond(request):
