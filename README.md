@@ -107,12 +107,24 @@ if ($run.status -eq 'completed') {
 | --- | --- |
 | 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
 | 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。 |
-| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。每条 SSE 带事件名称和 ID。按 `invocation_id` 区分工具调用，缺失时用 `reply_id` 和 `tool_call_id` 配对。收到 `reset` 重新读取快照，收到 `run.ended` 读取终稿。 |
+| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点和原对象，重新鉴权后返回新运行 ID。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
 | 公开信息 | `GET /api/app` 提供页面展示内容和工具说明。`GET /api/health` 提供应用名、版本及模型配置状态。 |
 
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
+
+### 订阅与恢复
+
+**默认模式**（省略 `live` 或设为 `0`）适合只需已保存内容的客户端。按会话内连续递增的 SSE ID `{sid}:{seq}` 处理已提交事件，跳过重复 ID。每个 `answer.delta` 的 `text` 可以包含多段正文，追加一次即可。重连优先使用请求头 `Last-Event-ID`，其次使用 `after`，两者都没有时从头补读。
+
+**实时模式**（`live=1`）可在保存前显示正文。每次运行另有从 1 开始的正文序号 `n`。按以下顺序维护已保存的前缀和待确认的末段。
+
+1. 先按默认模式处理补读事件。收到 `stream.ready` 时核对 `cursor` 与已处理游标一致，用 `active_run_id` 和 `through` 确定活动运行和已保存的末序号。新运行的 `run.accepted` 包含输入及 `base_run_id`、`retry_of_run_id`、`original_run_id`，从此运行重新计数。
+2. 仅接收当前运行的下一段 `answer.preview`，按 `n` 去重，临时显示 `text`。就绪和预览帧均省略 SSE ID，浏览器的 `lastEventId` 可能沿用上一帧。先按事件名称识别这两种帧，保持恢复游标不变。
+3. 收到 `answer.delta` 时，将本批 `text` 追加到已保存前缀，同时移除 `first` 至 `through`（含两端）已覆盖的预览，保留后续预览。例如已预览“甲乙”，第一批保存“甲”后仍显示“甲乙”。没有预览也可直接接收已保存内容。老服务没有就绪帧，继续按默认模式处理。
+
+两种模式都按 `invocation_id` 区分工具调用，缺失时用 `reply_id` 和 `tool_call_id` 配对。收到 `run.ended` 后读取运行终稿和会话最新状态，只有成功结束才更新追问起点。断线、收到 `reset` 或发现序号缺口时，关闭旧连接，丢弃待确认末段，重取快照并重新订阅，无需重发提问。进程异常退出可能丢失尚未保存的末段。收到 `session.deleted` 后停止展示。不可见会话返回 404，其他 `live` 值返回 422。
 
 ## Compose 部署与检查
 

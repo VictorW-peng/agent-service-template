@@ -12,6 +12,47 @@ async function ask(page: Page, input: string) {
 }
 
 for (const entry of ["page", "panel", "drawer"]) {
+  test(entry + " ignores late events after leaving and reopening the same session", async ({ page, request }) => {
+    await page.addInitScript(() => {
+      window.sources = [];
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          window.sources.push(this);
+        }
+      };
+    });
+    const response = await request.post("/api/runs", { data: { input: "HOLD_STREAM" } });
+    const { session_id, run_id } = await response.json();
+    const answer = page.locator(".answer");
+    await page.goto(entry === "page" ? "/chat/" + session_id : host + "?" + entry + "&sid=" + session_id);
+    if (entry === "drawer") await button(page, "Open").click();
+    await expect(answer).toHaveText("first");
+    if (entry === "drawer") {
+      await button(page, "收起助手").click();
+      await button(page, "Open").click();
+    } else if (entry === "panel") {
+      await button(page, "B").click();
+      await expect(answer).toHaveCount(0);
+      await button(page, "A").click();
+    } else {
+      await button(page, "开启新对话").click();
+      await page.goBack();
+    }
+    await expect(answer).toHaveText("first");
+    await page.waitForFunction(() => window.sources.length >= 2);
+    await page.evaluate(({ session_id, run_id }) => {
+      const old = window.sources[0];
+      old.dispatchEvent(new MessageEvent("answer.preview", {
+        data: JSON.stringify({ session_id, run_id, n: 2, text: "迟到" }),
+      }));
+      old.dispatchEvent(new MessageEvent("session.deleted", { data: JSON.stringify({ session_id }) }));
+    }, { session_id, run_id });
+    await request.post("/model/release");
+    await expect(answer).toHaveText("first second");
+    await expect(page.locator("article")).toContainText("已完成");
+  });
+
   test(entry + " streams, stops and retries the intended turn", async ({ page, request }) => {
     const url = entry === "page" ? "/chat" : host + "?" + entry;
     await page.goto(url);

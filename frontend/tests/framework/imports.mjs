@@ -31,6 +31,8 @@ export function checkFixtures(check) {
     ["src/main.tsx", 'import App from "./business/App"'],
     ["src/business/App.tsx", 'export { ChatPage } from "../chat"'],
     ["src/chat/index.ts", 'export * from "../framework/chat"'],
+    ["src/framework/chat/hooks/useSession.ts", 'import { createStream } from "../stream"'],
+    ["src/framework/chat/stream.ts", 'import { toolKey } from "./types"'],
     ["src/business/App.tsx", 'import type { ChatOptions } from "../framework/chat/index"'],
   ]) assert.deepEqual(check(file, source), []);
 
@@ -42,6 +44,8 @@ export function checkFixtures(check) {
     ["src/framework/hooks/useCopy.ts", 'import("../chat")'],
     ["src/framework/components/Modal.tsx", 'type X = import("../chat/types").Run'],
     ["src/framework/chat/hooks/state.ts", 'import "../components/Outline"'],
+    ["src/framework/chat/stream.ts", 'import "./api"'],
+    ["src/framework/chat/stream.ts", 'import "../hooks/useCopy"'],
     ["src/business/App.tsx", 'export { Run as R } from "../framework/chat/types"'],
     ["tests/business/x.ts", 'import "../framework/host"'],
     ["tests/framework/x.ts", 'import "../../../examples/demo"'],

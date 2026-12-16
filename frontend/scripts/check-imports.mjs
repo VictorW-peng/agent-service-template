@@ -24,10 +24,11 @@ function allowed(file, target) {
   if (file === "src/main.tsx") return ["src/business/App", chat, "src/base.css"].includes(target);
   if (file === "src/chat/index.ts") return [api, chat].includes(target);
   if (!file.startsWith("src/framework/")) return false;
+  if (file === chat + "/stream.ts") return target === chat + "/types";
   if (target.startsWith(chat + "/")) {
     if (!file.startsWith(chat + "/")) return false;
     const part = target.split("/")[3];
-    if (file.startsWith(chat + "/hooks/")) return ["hooks", "api", "types", "context"].includes(part);
+    if (file.startsWith(chat + "/hooks/")) return ["hooks", "api", "types", "context", "stream"].includes(part);
     if (file.startsWith(chat + "/components/")) return ["components", "hooks", "types", "context"].includes(part);
     return true;
   }
