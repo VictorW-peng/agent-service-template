@@ -155,6 +155,16 @@ docker compose up -d --wait
 
 Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
+### 流式输出部署与回退
+
+同一应用只运行一个实例、一个 Uvicorn worker。运行中的预览和在线订阅保存在进程内，多个进程共用 PostgreSQL 也无法共享这部分状态。
+
+开发时 Vite 代理 `/api`，部署时网页和 API 由同一服务提供。若前置反向代理，保持网页和 `/api` 同源，关闭事件流缓存和响应缓冲，透传 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
+
+1. **升级**　先核对[运行与模型超时](#运行与模型超时)，再部署能读取新旧正文的后端，最后启用新版网页。旧网页继续消费已提交事件，新网页连到旧后端时也能只凭已提交事件更新。此次流式优化无需改表或回填历史。
+2. **检查**　在浏览器网络面板确认 `/api/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
+3. **回退**　暂停受理新请求，等活动运行结束，优先只回退网页。若还需回退后端，保留原库、工作区和应用身份。旧代码可按 `text` 还原历史，但旧编码器会透传批次字段。客户端严格校验字段时，先保留[默认 SSE 的公开字段过滤](backend/app/framework/api/events.py)，确认回放的 `answer.delta` 不含 `first`、`through` 后再切回旧执行逻辑。保留全部历史批次。
+
 ## 定制与验证
 
 参考 [Agent 服务模板架构与开发指南](docs/business-agent.md)了解目录分工和依赖关系，或[按任务查找修改位置](docs/business-agent.md#开发业务-agent)。只配置数据库和模型即可聊天。启动、构建、测试和升级都不需要示例目录。
@@ -164,8 +174,24 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
-- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。已发布片段随运行保存；只有确认成功的尝试更新后续对话的上下文。
+- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 
-详细数据归属、运行状态和重启窗口见[前后端设计](.scratch/web-app-framework/design.md)。
+### 复测流式输出
+
+在 `frontend/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和正式网页验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
+
+```powershell
+$env:STREAM_STAGE = 'candidate'
+$env:STREAM_CASES = 'pause'
+npx playwright test streaming.spec.ts --max-failures=1
+```
+
+`pause` 在首批正文提交前暂停写入。PostgreSQL 用第二条连接核实会话行已锁定，SQLite 仅在事务外等待。放行前，网页和实时订阅应看到两个标记，默认订阅和快照游标保持原状。放行后，刷新页面并追问末段。
+
+完整对照将 `STREAM_CASES` 设为 `pause,dense,matrix,long`。`dense` 检查密集输出，`matrix` 对照 1 或 5 个窗口、正常写入或每批额外等待 50 毫秒，每组预热一次后测三次。`long` 持续输出超过 90 秒。
+
+比较时固定 `STREAM_COUNT`（默认 100 段，适用于密集输出和矩阵）。在带相同采样脚本的旧版本上用 `STREAM_STAGE=baseline`，新版本用 `candidate`。每版分别将 `STREAM_OUTPUT` 指向新的 JSONL 文件，脚本按样本追加记录。复测后清除这些测试环境变量，避免常规回归重复执行速度对照。
+
+数据归属和运行状态见[前后端设计](.scratch/web-app-framework/design.md)，五个重启窗口见[进程恢复测试](backend/tests/check_restart.py)。
