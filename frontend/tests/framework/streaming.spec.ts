@@ -1,0 +1,180 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const stage = process.env.STREAM_STAGE ?? "baseline";
+const cases = process.env.STREAM_CASES?.split(",") ?? [];
+const count = Number(process.env.STREAM_COUNT ?? 100);
+const postgres = Boolean(process.env.BROWSER_TEST_POSTGRESQL_URL);
+const revision = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+const marker = (n: number) => "M" + String(n).padStart(4, "0") + ".";
+
+type Sample = {scenario: string; history: number; windows: number; delay: number;
+  count: number; interval: number; trial: number};
+type Capture = {
+  click: number; rid: string; ready: boolean; sse: number[]; visible: number[];
+  ended: number; terminal: number; committed: string; previews: string;
+};
+declare global {
+  interface Window { sample: Capture }
+}
+
+// Observe the page's own socket without adding an extra subscriber to the 1 vs 5 comparison.
+function observe() {
+  const s: Capture = window.sample = {
+    click: 0, rid: "", ready: false, sse: [], visible: [], ended: 0,
+    terminal: 0, committed: "", previews: "",
+  };
+  document.addEventListener("click", event => {
+    if ((event.target as HTMLElement).closest("button")?.textContent?.replace(/\s/g, "") === "发送")
+      s.click = performance.now();
+  }, true);
+  window.EventSource = class extends EventSource {
+    constructor(url: string | URL, init?: EventSourceInit) {
+      super(url, init);
+      s.ready = false;
+      this.addEventListener(new URL(this.url).searchParams.get("live") === "1" ? "stream.ready" : "open",
+        () => { s.ready = true; });
+      for (const type of ["answer.preview", "answer.delta", "run.ended"]) {
+        this.addEventListener(type, event => {
+          const data = JSON.parse((event as MessageEvent).data);
+          if (data.run_id !== s.rid) return;
+          const t = performance.now();
+          if (type === "run.ended") { s.ended = t; return; }
+          if (type === "answer.preview") s.previews += data.text;
+          else s.committed += data.text;
+          for (const [_, n] of data.text.matchAll(/M(\d{4})\./g)) s.sse[Number(n) - 1] ??= t;
+        });
+      }
+    }
+  };
+  function paint() {
+    const turn = document.getElementById(s.rid);
+    if (turn) {
+      const answer = turn.querySelector<HTMLElement>(".answer")?.innerText ?? "";
+      const t = performance.now();
+      for (const [_, n] of answer.matchAll(/M(\d{4})\./g)) s.visible[Number(n) - 1] ??= t;
+      if (turn.innerText.includes("已完成") || turn.querySelector('[role="alert"]')) {
+        s.terminal = t;
+        return;
+      }
+    }
+    requestAnimationFrame(paint);
+  }
+  requestAnimationFrame(paint);
+}
+
+async function calibrate(page: Page) {
+  return page.evaluate(async () => {
+    const samples = [];
+    for (let i = 0; i < 7; i++) {
+      const t = performance.now();
+      const server = await (await fetch("/model/clock", { cache: "no-store" })).json();
+      const error = (performance.now() - t) / 2;
+      samples.push({ offset: t + error - server, error });
+    }
+    return samples.sort((a, b) => a.error - b.error)[0];
+  });
+}
+
+function metrics(s: Capture, sent: number[]) {
+  const lag = s.visible.map((time, i) => time - sent[i]);
+  return {
+    modelWait: sent[0] - s.click,
+    first: lag[0], sseFirst: s.sse[0] - sent[0],
+    p95: [...lag].sort((a, b) => a - b)[Math.ceil(lag.length * 0.95) - 1],
+    maxGap: Math.max(0, ...s.visible.slice(1).map((time, i) => time - s.visible[i])),
+    tail: lag.at(-1), terminalGap: s.terminal - s.visible.at(-1)!,
+  };
+}
+
+function sample(options: Partial<Sample> & { scenario: string }) {
+  const cfg = { history: 0, windows: 1, delay: 0, count, interval: 20, trial: 1, ...options };
+  const { scenario, windows, history, interval, delay, trial } = cfg;
+  if (!cases.includes(scenario)) return;
+  test(`${scenario} history=${history} windows=${windows} delay=${delay} trial=${trial}`, async ({ browser, page, request }) => {
+    const get = async (url: string) => (await request.get(url, { failOnStatusCode: true })).json();
+    const post = async (url: string, data?: object) =>
+      (await request.post(url, { data, failOnStatusCode: true })).json();
+    const ask = async (question: string) => {
+      await page.getByRole("textbox", { name: "本轮问题" }).fill(question);
+      const response = page.waitForResponse("**/api/runs");
+      await page.getByRole("button", { name: "发送" }).click();
+      return (await response).json();
+    };
+    await page.addInitScript(observe);
+    await page.goto("/");
+    let sid;
+    if (history) {
+      sid = (await ask("LONG_ANSWER")).session_id;
+      await expect(page.locator(".answer")).toHaveText("x".repeat(history));
+      await expect(page.locator("article")).toContainText("已完成");
+    }
+    const input = await post(`/model/stream?count=${cfg.count}&interval=${interval}&delay=${delay}`);
+    const clock = [await calibrate(page)];
+    if (sid) await page.evaluate(() => { window.sample.click = performance.now(); });
+    const { session_id, run_id } = sid ? await post("/api/runs", { input, session_id: sid }) : await ask(input);
+    const url = "/api/sessions/" + session_id;
+    const extras: Page[] = [];
+    try {
+      await page.evaluate(rid => { window.sample.rid = rid; }, run_id);
+      await expect(page.locator("article").last()).toHaveAttribute("id", run_id);
+      await Promise.all(Array.from({ length: windows - 1 }, async () => {
+        const tab = await browser.newPage();
+        extras.push(tab);
+        await tab.addInitScript(observe);
+        await tab.goto(page.url());
+      }));
+      await page.bringToFront();
+      await Promise.all([page, ...extras].map(tab => tab.waitForFunction(() => window.sample.ready)));
+      await post("/model/stream/start?rid=" + run_id);
+      await page.waitForFunction(() => window.sample.terminal && window.sample.ended, null, { timeout: 0 });
+      clock.push(await calibrate(page));
+      const s = await page.evaluate(() => window.sample);
+      const { stats, sent, produced, start } = await get("/model/stream");
+      const offset = (clock[0].offset + clock[1].offset) / 2;
+      const times = sent.map((time: number) => time + offset);
+      const snapshot = await get(url);
+      const { status, answer, error } = snapshot.runs.at(-1);
+      const expected = Array.from({ length: cfg.count }, (_, i) => marker(i + 1)).join("");
+      const complete = status === "completed";
+      const result = {
+        ...cfg, stage, revision, db: postgres ? "postgres" : "sqlite", status, error,
+        metrics: complete ? metrics(s, times) : null, stats, clock,
+        raw: { ...s, sent: times, produced, start, serverSent: sent },
+      };
+      if (process.env.STREAM_OUTPUT)
+        appendFileSync(process.env.STREAM_OUTPUT, JSON.stringify(result) + "\n");
+      console.log(JSON.stringify({ status, metrics: result.metrics, stats }));
+      expect(s.click).toBeGreaterThan(0);
+      if (!complete) {
+        expect(stage).toBe("baseline");
+        expect(status).toBe("failed");
+        expect(error).toContain("超时");
+        return;
+      }
+      expect(times).toHaveLength(cfg.count);
+      for (const observations of [s.visible, s.sse]) {
+        expect(observations).toHaveLength(cfg.count);
+        expect([...observations].every(Number.isFinite)).toBe(true);
+      }
+      expect(s.committed).toBe(expected);
+      expect(answer).toBe(expected);
+      expect(stats.bodyWrites).toBeGreaterThan(0);
+      await Promise.all(extras.map(tab => expect(tab.locator(".answer").last()).toHaveText(expected)));
+      await page.reload();
+      await expect(page.locator(".answer").last()).toHaveText(expected);
+    } finally {
+      await Promise.all(extras.map(tab => tab.close()));
+    }
+  });
+}
+
+sample({ scenario: "probe", delay: 50 });
+sample({ scenario: "dense", interval: 1 });
+for (const history of [0, 16001])
+  for (const windows of [1, 5])
+    for (const delay of [0, 50])
+      for (const trial of [0, 1, 2, 3])
+        sample({ scenario: "matrix", history, windows, delay, trial });
+

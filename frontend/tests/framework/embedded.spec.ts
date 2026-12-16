@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-const host = "http://127.0.0.1:18742/tests/framework/host.html";
+const host = `http://127.0.0.1:${process.env.BROWSER_HOST_PORT ?? 18742}/tests/framework/host.html`;
 
 function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });
