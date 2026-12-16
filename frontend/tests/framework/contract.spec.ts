@@ -168,6 +168,9 @@ test("live preview survives inherited SSE IDs, committed batches and repeated te
     frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
     frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
     frame("answer.preview", { run_id: "R1", n: 6, text: "🌞" }),
+    // A finite route closes before the next animation frame. Flush while
+    // the subscription is still active, with the last preview unconfirmed.
+    frame("run.stopping", { run_id: "R1" }, 7),
   ].join("");
   let live;
   await page.route("**/events?*", r => {
@@ -176,6 +179,7 @@ test("live preview survives inherited SSE IDs, committed batches and repeated te
   });
   await page.goto("/chat/S1");
   await expect(page.locator(".answer")).toHaveText("已保存旧甲甲🌞");
+  await expect(page.getByRole("button", { name: "正在停止" })).toBeDisabled();
   expect(live).toBe("1");
 });
 

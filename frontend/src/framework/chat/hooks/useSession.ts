@@ -3,6 +3,7 @@ import { ApiError } from "../../api";
 import { getRun, getSession, subscribe } from "../api";
 import { createStream, events } from "../stream";
 import type { Session } from "../types";
+import { createPainter } from "./paint";
 
 export function useSession(sid: string | undefined, revision: number, changed: () => void) {
   const [session, setSession] = useState<Session>();
@@ -33,16 +34,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       // A new signal invalidates even a previous connection to the same session.
       const controller = new AbortController();
       const { signal } = controller;
-      let feed: EventSource | undefined;
-      function closeFeed() {
-        feed?.close();
-        feed = undefined;
-        accepted.current = undefined;
-      }
-      disconnect = () => {
-        controller.abort();
-        closeFeed();
-      };
+      disconnect = () => controller.abort();
       try {
         const snapshot = await getSession(sessionId, signal);
         if (signal.aborted) return;
@@ -52,18 +44,30 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         accepted.current = id => {
           if (!stream.follows(id)) reload();
         };
-        feed = subscribe(sessionId, snapshot.cursor);
+        const feed = subscribe(sessionId, snapshot.cursor);
+        const painter = createPainter(stream.view, setSession);
+        let closed = false;
+        function closeFeed() {
+          closed = true;
+          accepted.current = undefined;
+          painter.dispose();
+          feed.close();
+        }
+        disconnect = () => {
+          controller.abort();
+          closeFeed();
+        };
         feed.onerror = () => {
-          if (feed) reload(1000);
+          if (!closed) reload(1000);
         };
 
-        async function finish(latest: Session) {
+        async function finish(runId: string) {
           closeFeed();
           try {
-            const final = await getRun(latest.active_run_id!, signal);
+            const final = await getRun(runId, signal);
             if (signal.aborted) return;
-            setSession({
-              ...latest, runs: latest.runs.map((r) => (r.run_id === final.run_id ? final : r)),
+            setSession(s => s && {
+              ...s, runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
             });
           } catch {
             // Keep the visible answer until the authoritative snapshot arrives.
@@ -76,15 +80,15 @@ export function useSession(sid: string | undefined, revision: number, changed: (
 
         for (const type of events) {
           feed.addEventListener(type, (event: MessageEvent<string>) => {
-            if (!feed) return;
+            if (closed) return;
             const action = stream.accept(event);
-            if (action === "ignore") return;
-            if (action === "deleted") return missing();
-            if (action === "accepted" || action === "reset") changed();
-            if (action === "reset") return reload();
-            const latest = stream.view();
-            setSession(latest);
-            if (action === "ended") void finish(latest);
+            if (action.type === "ignore") return;
+            if (action.type === "deleted") return missing();
+            if (action.type === "accepted" || action.type === "reset") changed();
+            if (action.type === "reset") return reload();
+            if (action.type === "answer") return painter.answer(action.runId);
+            painter.flush();
+            if (action.type === "ended") void finish(action.runId);
           });
         }
       } catch (e) {

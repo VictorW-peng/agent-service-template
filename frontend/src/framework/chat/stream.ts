@@ -6,6 +6,10 @@ export const events = [
   "tool.started", "tool.output", "tool.finished",
 ];
 
+type Action =
+  | { type: "reset" | "deleted" | "ignore" | "accepted" | "update" }
+  | { type: "answer" | "ended"; runId: string };
+
 interface Change extends Partial<ToolCall> {
   session_id: string;
   run_id: string;
@@ -73,75 +77,75 @@ export function createStream(snapshot: Session) {
     return { ...snapshot, runs, active_run_id: run?.run_id ?? null, cursor: sid + ":" + seq };
   }
 
-  function accept(frame: { type: string; lastEventId: string; data: string }) {
+  function accept(frame: { type: string; lastEventId: string; data: string }): Action {
     const { type, lastEventId: id } = frame;
     let data: Change;
     try {
       data = JSON.parse(frame.data);
     } catch {
-      return "reset";
+      return { type: "reset" };
     }
-    if (!data || data.session_id !== sid) return "reset";
-    if (type === "reset") return "reset";
-    if (type === "session.deleted") return "deleted";
+    if (!data || data.session_id !== sid) return { type: "reset" };
+    if (type === "reset") return { type: "reset" };
+    if (type === "session.deleted") return { type: "deleted" };
     // Both kinds of ID-less frame can inherit lastEventId from a prior event.
     if (type === "stream.ready") {
       if (ready || data.cursor !== sid + ":" + seq || data.active_run_id !== (run?.run_id ?? null) ||
-          !(data.through === 0 || positive(data.through))) return "reset";
+          !(data.through === 0 || positive(data.through))) return { type: "reset" };
       through = data.through;
       ready = true;
-      return "ignore";
+      return { type: "ignore" };
     }
     if (type === "answer.preview") {
       const { n, text } = data;
       if (!ready || !run || run.run_id !== data.run_id || !positive(n) || typeof text !== "string" || !text)
-        return "reset";
-      if (n <= through) return "ignore";
+        return { type: "reset" };
+      if (n <= through) return { type: "ignore" };
       const offset = n - through - 1;
-      if (offset < pending.length) return pending[offset] === text ? "ignore" : "reset";
-      if (offset !== pending.length) return "reset";
+      if (offset < pending.length) return { type: pending[offset] === text ? "ignore" : "reset" };
+      if (offset !== pending.length) return { type: "reset" };
       pending.push(text);
-      return "answer";
+      return { type: "answer", runId: run.run_id };
     }
 
     const next = Number(id.slice(sid.length + 1));
-    if (!positive(next) || id !== sid + ":" + next) return "reset";
-    if (next <= seq) return "ignore";
-    if (next !== seq + 1) return "reset";
+    if (!positive(next) || id !== sid + ":" + next) return { type: "reset" };
+    if (next <= seq) return { type: "ignore" };
+    if (next !== seq + 1) return { type: "reset" };
     seq = next;
     if (type === "run.accepted") {
       const { run_id, input, base_run_id, retry_of_run_id, original_run_id } = data;
       // Older servers omit run relationships. Recover those from a snapshot.
       if (run || !identifier(run_id) || typeof input !== "string" || !identifier(original_run_id) ||
           (base_run_id !== null && !identifier(base_run_id)) ||
-          (retry_of_run_id !== null && !identifier(retry_of_run_id))) return "reset";
+          (retry_of_run_id !== null && !identifier(retry_of_run_id))) return { type: "reset" };
       index = snapshot.runs.length;
       run = {
         session_id: sid, run_id, input, base_run_id, retry_of_run_id, original_run_id,
         status: "accepted", answer: "", error: null, tools: [],
       };
       through = 0;
-      return "accepted";
+      return { type: "accepted" };
     }
-    if (!run || run.run_id !== data.run_id) return "reset";
-    if (type === "run.ended") return "ended";
+    if (!run || run.run_id !== data.run_id) return { type: "reset" };
+    if (type === "run.ended") return { type: "ended", runId: run.run_id };
     if (type === "answer.delta") {
       const { first, through: last, text } = data;
-      if (typeof text !== "string") return "reset";
+      if (typeof text !== "string") return { type: "reset" };
       // Backfill and older servers only require a contiguous session cursor.
       if (ready) {
-        if (first !== through + 1 || !positive(last) || last < first) return "reset";
+        if (first !== through + 1 || !positive(last) || last < first) return { type: "reset" };
         const count = last - through;
         const covered = pending.splice(0, count);
         const prefix = covered.join("");
-        if (covered.length === count ? text !== prefix : !text.startsWith(prefix)) return "reset";
+        if (covered.length === count ? text !== prefix : !text.startsWith(prefix)) return { type: "reset" };
         through = last;
       }
       run = { ...run, answer: run.answer + text };
-      return "answer";
+      return { type: "answer", runId: run.run_id };
     }
     run = applyChange(run, type, data);
-    return "update";
+    return { type: "update" };
   }
 
   function follows(id: string) {
