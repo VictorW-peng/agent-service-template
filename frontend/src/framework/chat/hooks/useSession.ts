@@ -55,7 +55,11 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         }
         disconnect = () => {
           controller.abort();
-          closeFeed();
+          // A closed feed may already have been replaced by the final run.
+          if (!closed) {
+            closeFeed();
+            setSession(stream.view(false));
+          }
         };
         feed.onerror = () => {
           if (!closed) reload(1000);
@@ -70,7 +74,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
               ...s, runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
             });
           } catch {
-            // Keep the visible answer until the authoritative snapshot arrives.
+            if (!signal.aborted) setSession(stream.view(false));
           }
           if (!signal.aborted) {
             changed();

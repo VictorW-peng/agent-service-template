@@ -131,6 +131,29 @@ test("a preview gap reconnects from a snapshot and ignores late events from the 
   await expect(page.locator(".answer")).toHaveCount(0);
 });
 
+for (const reason of ["reset", "disconnect", "ended"]) {
+  test(reason + " keeps only authoritative text while the next snapshot fails", async ({ page }) => {
+    const emit = await controlledStream(page);
+    let reads = 0;
+    await page.route("**/api/sessions/S1", r => ++reads === 1
+      ? r.fulfill({ json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "A" }] } })
+      : r.fulfill({ status: 503, json: {} }));
+    await page.route("**/api/runs/R1", r => r.fulfill({ json: { ...run, answer: "终稿" } }));
+    await page.goto("/chat/S1");
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 1 });
+    await emit("answer.delta", { run_id: "R1", first: 2, through: 2, text: "B" }, 4);
+    await emit("answer.preview", { run_id: "R1", n: 3, text: "C" });
+    await expect(page.locator(".answer")).toHaveText("ABC");
+    if (reason === "disconnect") {
+      await page.evaluate(() => (window.sources[0] as EventSource).onerror!(new Event("error")));
+    } else {
+      await emit(reason === "reset" ? "reset" : "run.ended", { run_id: "R1" }, 5);
+    }
+    await expect(page.getByText("读取会话失败，正在重新连接。")).toBeVisible();
+    await expect(page.locator(".answer")).toHaveText(reason === "ended" ? "终稿" : "AB");
+  });
+}
+
 test("a conflicting confirmation discards previews and recovers the saved answer", async ({ page }) => {
   const emit = await controlledStream(page);
   let reads = 0;
@@ -150,6 +173,18 @@ test("a conflicting confirmation discards previews and recovers the saved answer
 });
 
 test("live preview survives inherited SSE IDs, committed batches and repeated text", async ({ page }) => {
+  // Keep native SSE parsing, but isolate the preview from the fixture's synthetic EOF.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        this.addEventListener("error", event => {
+          event.stopImmediatePropagation();
+          this.close();
+        });
+      }
+    };
+  });
   await page.route("**/api/app", r => r.fulfill({ json: { name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/sessions", r => r.fulfill({ json: [summary] }));
   await page.route("**/api/sessions/S1", r => r.fulfill({
@@ -168,8 +203,7 @@ test("live preview survives inherited SSE IDs, committed batches and repeated te
     frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
     frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
     frame("answer.preview", { run_id: "R1", n: 6, text: "🌞" }),
-    // A finite route closes before the next animation frame. Flush while
-    // the subscription is still active, with the last preview unconfirmed.
+    // Flush while the last preview is still unconfirmed.
     frame("run.stopping", { run_id: "R1" }, 7),
   ].join("");
   let live;

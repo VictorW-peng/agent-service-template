@@ -71,9 +71,9 @@ export function createStream(snapshot: Session) {
 
   // Only the active run can change. Keep the committed answer separate from
   // the unconfirmed suffix, and copy the run list only when publishing a view.
-  function view(): Session {
+  function view(includePreviews = true): Session {
     const runs = snapshot.runs.slice();
-    if (run) runs[index] = pending.length ? { ...run, answer: run.answer + pending.join("") } : run;
+    if (run) runs[index] = includePreviews && pending.length ? { ...run, answer: run.answer + pending.join("") } : run;
     return { ...snapshot, runs, active_run_id: run?.run_id ?? null, cursor: sid + ":" + seq };
   }
 
