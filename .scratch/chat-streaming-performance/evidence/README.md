@@ -72,3 +72,19 @@ npx playwright test
 - 每 100 个标记，20 ms 间隔实际写入 18–19 次，1 ms 间隔写入 2–3 次。单窗口和五窗口正文期间的事件补读均为 0。建立订阅时仍需读取已提交记录。正常写入、五窗口、20 ms 间隔时，新会话与长历史 P95 分别从 216.6、299.7 降至 34.9、35.2 ms。
 - 正常写入、单窗口、20 ms 间隔存在退化。新会话 P95 从 24.2 增至 33.7 ms，长历史从 26.7 增至 34.3 ms。额外耗时与按帧发布的等待量级相符，未单独隔离归因。同样条件改为 1 ms 间隔时两组 P95 都下降。以上结论限本机应用层和固定模型节奏，没有测真实模型推理或生产网络。
 - 本次在单进程同源环境验证兼容顺序，未发布或变更生产环境。回退条件、配置和新增字段过滤见[部署说明](../../../README.md#流式输出部署与回退)。构建有 Vite 大于 500 kB 的分块警告，主文件 537.59 kB。临时 PostgreSQL 已停止，本机实例、数据目录和测试工作树已清理。
+
+## 合入后验证
+
+2026-12-16，本地 `main` 从 `e3527ac` 快进到 `6bbe02b`。与[正式评审通过](../review.md#评审摘要)的 `46001c1` 相比，仅新增 `review.md`。`git diff --check e3527ac...HEAD` 通过。以下命令复用本机锁定依赖，Python 设置 `PYTHONDONTWRITEBYTECODE=1` 和 `UV_OFFLINE=1`。
+
+| 目录 | 实际命令与条件 | 结果 |
+| --- | --- | --- |
+| `backend/` | `uv run --locked python -m unittest discover -s tests` | 236 项，231 项通过，5 项需要专用库，耗时 173.998 秒 |
+| `backend/` | `uv run --locked python tests/check_restart.py`，临时 SQLite | 受理、已保存部分正文、仅预览末段、SDK 已保存、终态已提交共 5 个窗口全部通过 |
+| `frontend/` | `npm run test:contract`、`npm run test:e2e`，端口 19271 和 19272，后者使用临时 SQLite 和可控模型 | 两次构建均通过，契约 21/21，端到端 33/33。主包仍有 537.59 kB 的体积提示 |
+| `backend/` | 设置 `PYTHONPATH=tests`，将 `STORE_TEST_POSTGRESQL_URL` 指向已迁移的专用库 `ai_agent_test`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_business_database` | 10/10 通过，含离线跳过的 5 项，耗时 32.960 秒 |
+| 仓库根目录 | `backend/.venv/Scripts/python.exe -B -X utf8 .scratch/chat-streaming-performance/evidence/compare.py` | 重算的 79 行与[分组对照](comparison.md)一致 |
+
+本次验证沿用首轮专用库的浏览器性能矩阵和进程恢复证据。合入与已复审版本的运行代码一致，未重跑整套 PostgreSQL 性能矩阵和 PostgreSQL 强制退出实验。速度数据仍对应 `d0822d4`。本特性验证固定分片下的应用行为，未调用真实模型或部署 Compose。
+
+文档同步时在 `frontend/` 通过 `node --input-type=module -` 调用项目 Playwright 和 Chromium，直接打开两份 HTML。6 组原型走查通过，覆盖超时后复制、刷新、详情与重试，停止保留部分正文，重启撤下未保存末段，内嵌超时，侧栏归档失败、焦点与设备切换，以及移动端返回最新回答和停止。重启走查按首个列表项出现触发，避免轮询错过短暂的单项状态。

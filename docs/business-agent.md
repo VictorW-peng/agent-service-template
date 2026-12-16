@@ -104,12 +104,13 @@ backend/
 │       │   ├── content.py            合并已保存的回复、工具调用和事件
 │       │   ├── runs.py               受理、派发、超时、停止、重试、终态与关闭
 │       │   ├── sessions.py           协调快照、标题、回复、删除与清理
-│       │   ├── events.py             订阅、增量回放、唤醒与调用配对
+│       │   ├── events.py             订阅、回放、实时分发与调用配对
+│       │   ├── output.py             正文预览、分批保存与收尾确认
 │       │   └── recovery.py           中断恢复、待清理会话与受理结果核对
 │       ├── agentscope/
 │       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
 │       │   ├── agent.py              组装原生子类、中间件与每轮绑定
-│       │   ├── model.py              模型客户端、流式分片和模型异常
+│       │   ├── model.py              模型客户端、分阶段超时、流式分片和模型异常
 │       │   ├── events.py             RunBus、Attempt 和 SDK 事件转换
 │       │   ├── tools.py              RunToolkit、ModelTool 与 FunctionTool 适配
 │       │   ├── storage.py            SDK 回复、标题、工作区读取及清理
@@ -183,16 +184,19 @@ frontend/
 │           ├── ChatPanel.tsx           按容器宽度布局的内嵌对话
 │           ├── ChatDrawer.tsx          侧栏开合、焦点恢复和面板挂载
 │           ├── api.ts                  会话、运行、停止、重试和 SSE
+│           ├── stream.ts               合并正文预览与已提交事件，校验连续性
 │           ├── types.ts                运行、会话、工具与公开组件类型
 │           ├── context.ts              绑定表和渲染器上下文
 │           ├── style.css               三种入口的局部样式
 │           ├── hooks/
+│           │   ├── paint.ts            首段展示、按帧更新与标签页恢复
 │           │   ├── useChatBinding.ts   关联键、会话选择与待受理请求
 │           │   ├── useSession.ts       快照、订阅、游标恢复和删除
 │           │   └── useConversation.ts  发送、追问、停止、重试与执行状态
 │           └── components/
 │               ├── Conversation.tsx    组合消息、输入、目录和详情
-│               ├── MessageList.tsx     Markdown、阅读位置、输出与复制
+│               ├── MessageList.tsx     历史消息复用、阅读位置与复制
+│               ├── Answer.tsx          流式正文和完整 Markdown 渲染
 │               ├── MessageInput.tsx    输入、发送和停止
 │               ├── Navigation.tsx      会话历史、搜索和删除
 │               ├── Outline.tsx         提问目录与定位
@@ -228,6 +232,7 @@ backend/tests/
 │   ├── http_fixture.py                 HTTP 测试库
 │   ├── store_fixture.py                会话与运行数据
 │   ├── runs.py                         with_model、model_stream、wait_run、replay
+│   ├── streaming.py                    可控模型分片、暂停正文写入与测量
 │   ├── mcp.py                          注册中心、端点、目录测试工厂
 │   └── migrations.py                   迁移链辅助函数
 ├── framework/
@@ -240,6 +245,9 @@ frontend/tests/
 │   ├── chat.spec.ts                    浏览器端到端
 │   ├── contract.spec.ts                请求、事件和交互契约
 │   ├── embedded.spec.ts                面板、侧栏与会话切换
+│   ├── reading.spec.ts                 流式阅读、滚动和迟到更新
+│   ├── streaming.spec.ts               网页和 SSE 对照、慢写与长回答
+│   ├── host-navigation.ts              宿主页面导航与加载等待
 │   ├── host.config.ts、host.html、host.tsx  嵌入测试用的宿主页面
 │   ├── imports.mjs                     导入规则回归
 │   └── teardown.ts                     测试收尾
@@ -262,17 +270,31 @@ sequenceDiagram
     API-->>UI: 202、session_id、run_id
     R->>S: 从本次起点执行，绑定本轮扩展
     UI->>API: 读取会话快照，按游标订阅 SSE
-    S-->>R: 回复片段和工具事件
-    R-->>API: 保存事件并通知订阅者
-    API-->>UI: 增量更新
-    S->>S: 保存回复和状态，执行可选的 after_saved
+    loop 运行中的输出
+        S-->>R: 正文片段或工具事件
+        opt 实时订阅且收到新正文
+            R-->>API: 分发正文预览
+            API-->>UI: answer.preview，不推进恢复游标
+        end
+        R->>R: 正文异步分批提交，工具事件按顺序提交
+        R-->>API: 发布已提交事件
+        API-->>UI: 按游标确认正文或更新工具记录
+    end
+    S->>S: SDK 保存回复和状态
+    opt 注册了 after_saved
+        S->>R: 等待本轮正文保存确认
+        R-->>S: 已确认
+        S->>S: 执行必要的保存后处理
+    end
     S-->>R: 返回结果
-    R->>R: 提交终态
+    R->>R: 确认剩余正文已保存，提交终态
     API-->>UI: run.ended
     UI->>API: 读取终稿
 ```
 
 一个 `session_id` 对应一段共享历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
+
+完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
 同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
 
@@ -392,7 +414,8 @@ def count_characters(text: str) -> str:
 
 ### 保存结果与重试
 
-- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 保存回复和状态后执行，耗时计入运行时限。最终正文为空时运行失败并跳过归档。
+- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。
+- **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。
 - **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
 - **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
 
