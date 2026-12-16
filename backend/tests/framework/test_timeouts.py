@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
@@ -85,6 +86,75 @@ class TimeoutTests(unittest.TestCase):
         self.assertIn(f"run_id={ids['run_id']} stage={stage} elapsed_ms=", str(log.output))
         self.assertNotIn("error_code", run)
         self.assertEqual(run["run_id"], ids["run_id"])
+        return ids
+
+    def test_expired_connect_cannot_switch_to_first_response_before_timer_runs(self):
+        async def blocked(request):
+            time.sleep(0.12)
+
+        with with_model(lambda _: model_stream({"content": "late"}, "stop"), connect=blocked,
+                        MODEL_CONNECT_TIMEOUT_SECONDS="0.05") as client:
+            self.assert_timeout(client, "model_connect")
+
+    def test_blocked_headers_cannot_hand_off_an_expired_first_response(self):
+        def respond(request):
+            time.sleep(0.12)
+            return model_stream({"content": "late"}, "stop")
+
+        with with_model(respond, MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.05") as client:
+            self.assert_timeout(client, "model_first_response")
+
+    def test_buffered_frames_cannot_renew_expired_budget_or_finish_late(self):
+        calls = []
+        requests = []
+
+        def lookup() -> str:
+            """Read a marker."""
+            calls.append("lookup")
+            return "marker"
+
+        class Buffered(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                if prefix:
+                    yield model_stream({"content": prefix}, None).content
+                yield model_stream({"role": "assistant"}, None).content
+                # Synchronous decoding can exhaust the budget without a loop turn.
+                time.sleep(0.12)
+                yield final
+
+        def respond(request):
+            requests.append(request.content.decode())
+            if len(requests) == 1:
+                return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Buffered())
+            return model_stream({"content": "next"}, "stop")
+
+        call = {"id": "c", "index": 0, "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        app = replace(application, local_tools=(lookup,))
+        with with_model(respond, business=app, MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.05",
+                        MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.05") as client:
+            for prefix, stage in (("", "model_first_response"), ("start", "model_stream_idle")):
+                for delta, finish in (({"content": "late"}, "stop"), ({"tool_calls": [call]}, "tool_calls"),
+                                      ({}, "stop")):
+                    with self.subTest(prefix=prefix, delta=delta):
+                        calls.clear()
+                        requests.clear()
+                        final = model_stream(delta, finish).content
+                        ids = self.assert_timeout(client, stage, prefix)
+                        self.assertEqual((len(requests), calls), (1, []))
+                        follow = client.post("/api/runs", json={"input": "again", "session_id": ids["session_id"]})
+                        run = wait_run(client, follow.json()["run_id"])
+                        self.assertEqual((run["status"], run["base_run_id"]), ("completed", None))
+                        self.assertNotIn('"timeout"', requests[-1])
+
+    def test_buffered_eof_after_finish_cannot_hide_idle_timeout(self):
+        class LateEnd(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield model_stream({"content": "kept"}, "stop").content.split(b"data: [DONE]")[0]
+                time.sleep(0.12)
+
+        with with_model(lambda _: httpx2.Response(200, headers={"content-type": "text/event-stream"},
+                                                 stream=LateEnd()), MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.05") as client:
+            self.assert_timeout(client, "model_stream_idle", "kept")
 
     def test_proxy_tunnel_does_not_end_connect_timeout(self):
         async def connect(request):
