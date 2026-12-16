@@ -15,7 +15,9 @@
 
 ## 本项目约定
 
-- 将讨论结论写回 `spec.md` 或工单正文的相关段落。
+- 将讨论结论写回 `spec.md` 或工单正文，已确认的设计调整同步到 `design.md` 对应章节。
+- 正式评审用 `.scratch/<feature>/review.md`。设计方登记待修复问题。实施方按编号补充修复版本与验证结果，标为“待复验”。设计方复验后标为“已通过”或“重新打开”。
+- 两个对话轮流更新同一份记录，不自动提交。工作区不同时先核对记录路径和实现版本，缺失时提示同步。
 - wayfinder 的研究分支和 `/prototype` 的原型分支仅在本地使用。
 - 实施工单在分类阶段使用[工单分类状态](triage-labels.md)，满足[开发工作流](../../AGENTS.md#开发工作流)的验收条件后，在工单顶部写 `Status: done`。wayfinder 探索工单沿用上文的 `claimed` 和 `resolved`。
 - `spec.md` 顶部的 `Status:` 记录整个特性的状态。完成验收和 `/doc-sync <feature>` 后设为 `Status: done`。
