@@ -48,6 +48,9 @@ class StreamProbe:
         app.get("/model/stream")(self.report)
         app.post("/model/stream")(self.configure)
         app.post("/model/stream/start")(self.start)
+        app.post("/model/stream/blocked")(self.wait_for_write)
+        app.post("/model/stream/next")(self.send_second)
+        app.post("/model/stream/release")(self.release)
 
     async def clock(self):
         return now()
@@ -78,7 +81,7 @@ class StreamProbe:
         self.question = None
         return dict(stats=self.stats, produced=self.produced, sent=self.sent, start=self.start_time)
 
-    async def configure(self, count: int, interval: int, delay: int = 0):
+    async def configure(self, count: int, interval: int, delay: int = 0, pause: bool = False):
         if not hasattr(self, "append"):
             store = self.app.state.runs.store
             self.append = store.append
@@ -90,12 +93,33 @@ class StreamProbe:
         self.question = "STREAM_" + uuid4().hex
         self.count, self.interval = count, interval
         self.ready = asyncio.Event()
+        self.pause = pause
+        self.blocked = asyncio.Event()
+        self.allow_second = asyncio.Event()
+        self.sent_second = asyncio.Event()
+        self.resume = asyncio.Event()
         self.produced, self.sent = [], []
         return self.question
 
+    async def wait_for_write(self):
+        await asyncio.wait_for(self.blocked.wait(), timeout=30)
+
+    async def send_second(self):
+        self.allow_second.set()
+        await asyncio.wait_for(self.sent_second.wait(), timeout=30)
+        return self.sent
+
+    async def release(self):
+        self.allow_second.set()
+        self.resume.set()
+
     async def write(self, rid, event_type, payload, **kwargs):
-        if rid == self.rid and event_type == "answer.delta" and self.delay:
-            await asyncio.sleep(self.delay / 1000)
+        if rid == self.rid and event_type == "answer.delta":
+            if self.pause and not self.blocked.is_set():
+                self.blocked.set()
+                await asyncio.wait_for(self.resume.wait(), timeout=45)
+            if self.delay:
+                await asyncio.sleep(self.delay / 1000)
         return await self.append(rid, event_type, payload, **kwargs)
 
     async def start(self, rid: str):
@@ -109,6 +133,8 @@ class StreamProbe:
         async def produce():
             self.start_time = now()
             for i in range(self.count):
+                if self.pause and i == 1:
+                    await self.allow_second.wait()
                 due = self.start_time + self.interval * i
                 await asyncio.sleep(max(0, (due - now()) / 1000))
                 self.produced.append(now())
@@ -122,5 +148,7 @@ class StreamProbe:
                     self.initial_reads = self.stats["eventReads"]
                 self.sent.append(now())
                 yield chunk
+                if len(self.sent) == 2:
+                    self.sent_second.set()
         yield frame({}, "stop")
         yield "data: [DONE]\n\n"

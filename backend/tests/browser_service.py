@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -116,6 +117,9 @@ async def completion(payload: dict):
             return
         elif question == "LONG_ANSWER":
             answer = "x" * 16001
+        elif question == "STREAM_RECALL":
+            markers = re.findall(r"M\d{4}\.", json.dumps(messages))
+            answer = markers[-1] if markers else "missing"
         elif question == "continue":
             answer = "continued" if "x" * 16001 in json.dumps(messages) else "missing"
         elif question == "HOLD_STREAM":

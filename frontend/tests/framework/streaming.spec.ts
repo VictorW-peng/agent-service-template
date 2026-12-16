@@ -16,7 +16,11 @@ type Capture = {
   ended: number; terminal: number; committed: string; previews: string;
 };
 declare global {
-  interface Window { sample: Capture }
+  interface Window {
+    sample: Capture;
+    nativeEvents: typeof EventSource;
+    clients: {live: Client; legacy: Client};
+  }
 }
 
 // Observe the page's own socket without adding an extra subscriber to the 1 vs 5 comparison.
@@ -29,6 +33,7 @@ function observe() {
     if ((event.target as HTMLElement).closest("button")?.textContent?.replace(/\s/g, "") === "发送")
       s.click = performance.now();
   }, true);
+  window.nativeEvents = EventSource;
   window.EventSource = class extends EventSource {
     constructor(url: string | URL, init?: EventSourceInit) {
       super(url, init);
@@ -88,11 +93,48 @@ function metrics(s: Capture, sent: number[]) {
   };
 }
 
+type Client = { preview: string; committed: string; times: number[]; ended: number };
+
+async function connectClients(page: Page, url: string) {
+  await page.evaluate(async ({ url, stage }) => {
+    function connect(live: boolean) {
+      const source = new window.nativeEvents(url + "/events" + (live ? "?live=1" : ""));
+      const result: Client = { preview: "", committed: "", times: [], ended: 0 };
+      return new Promise<Client>((resolve, reject) => {
+        source.onerror = () => reject(new Error("SSE disconnected"));
+        if (live && stage === "candidate")
+          source.addEventListener("stream.ready", () => resolve(result));
+        for (const type of ["run.started", "answer.preview", "answer.delta", "run.ended"]) {
+          source.addEventListener(type, event => {
+            const data = JSON.parse((event as MessageEvent).data);
+            if (data.run_id !== window.sample.rid) return;
+            const t = performance.now();
+            if (type === "run.started") {
+              if (!live || stage === "baseline") resolve(result);
+            } else if (type === "run.ended") {
+              result.ended = t;
+              source.close();
+            } else {
+              if (type === "answer.preview") result.preview += data.text;
+              else result.committed += data.text;
+              for (const [_, n] of data.text.matchAll(/M(\d{4})\./g)) result.times[Number(n) - 1] ??= t;
+            }
+          });
+        }
+      });
+    }
+    const [live, legacy] = await Promise.all([connect(true), connect(false)]);
+    window.clients = { live, legacy };
+  }, { url, stage });
+}
+
 function sample(options: Partial<Sample> & { scenario: string }) {
   const cfg = { history: 0, windows: 1, delay: 0, count, interval: 20, trial: 1, ...options };
   const { scenario, windows, history, interval, delay, trial } = cfg;
   if (!cases.includes(scenario)) return;
   test(`${scenario} history=${history} windows=${windows} delay=${delay} trial=${trial}`, async ({ browser, page, request }) => {
+    const pause = scenario === "pause";
+    if (scenario === "long") test.setTimeout(180_000);
     const get = async (url: string) => (await request.get(url, { failOnStatusCode: true })).json();
     const post = async (url: string, data?: object) =>
       (await request.post(url, { data, failOnStatusCode: true })).json();
@@ -110,7 +152,7 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       await expect(page.locator(".answer")).toHaveText("x".repeat(history));
       await expect(page.locator("article")).toContainText("已完成");
     }
-    const input = await post(`/model/stream?count=${cfg.count}&interval=${interval}&delay=${delay}`);
+    const input = await post(`/model/stream?count=${cfg.count}&interval=${interval}&delay=${delay}&pause=${pause}`);
     const clock = [await calibrate(page)];
     if (sid) await page.evaluate(() => { window.sample.click = performance.now(); });
     const { session_id, run_id } = sid ? await post("/api/runs", { input, session_id: sid }) : await ask(input);
@@ -127,7 +169,41 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       }));
       await page.bringToFront();
       await Promise.all([page, ...extras].map(tab => tab.waitForFunction(() => window.sample.ready)));
+      if (pause) await connectClients(page, url);
+      const before = pause ? await get(url) : null;
       await post("/model/stream/start?rid=" + run_id);
+      let blocked;
+      if (pause) {
+        try {
+          await post("/model/stream/blocked");
+          if (stage === "candidate") {
+            await page.waitForFunction(() => window.clients.live.preview === "M0001." && window.sample.visible.length === 1);
+          }
+          const sent = await post("/model/stream/next");
+          expect(sent).toHaveLength(2);
+          if (stage === "candidate")
+            await page.waitForFunction(() => window.clients.live.preview === "M0001.M0002." && window.sample.visible.length === 2);
+          const during = await get(url);
+          const paused = await page.evaluate(() => ({
+            page: document.getElementById(window.sample.rid)?.querySelector(".answer")?.textContent,
+            api: window.clients, terminal: window.sample.terminal, at: performance.now(),
+          }));
+          blocked = { ...paused, cursor: during.cursor, sent };
+          const expected = stage === "candidate" ? "M0001.M0002." : "";
+          expect(paused.page ?? "").toBe(expected);
+          expect(paused.api.live.preview).toBe(expected);
+          expect(paused.api.legacy.preview + paused.api.legacy.committed).toBe("");
+          expect(paused.api.live.committed).toBe("");
+          expect(paused.terminal || paused.api.live.ended || paused.api.legacy.ended).toBe(0);
+          expect(during.cursor).toBe(before.cursor);
+          expect(during.context_head_run_id).toBe(before.context_head_run_id);
+          expect(during.runs.at(-1).answer).toBe("");
+          expect(during.active_run_id).toBe(run_id);
+        } finally {
+          await post("/model/stream/release");
+        }
+        await page.waitForFunction(() => window.clients.live.ended && window.clients.legacy.ended);
+      }
       await page.waitForFunction(() => window.sample.terminal && window.sample.ended, null, { timeout: 0 });
       clock.push(await calibrate(page));
       const s = await page.evaluate(() => window.sample);
@@ -138,10 +214,11 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       const { status, answer, error } = snapshot.runs.at(-1);
       const expected = Array.from({ length: cfg.count }, (_, i) => marker(i + 1)).join("");
       const complete = status === "completed";
+      const clients = pause ? await page.evaluate(() => window.clients) : undefined;
       const result = {
         ...cfg, stage, revision, db: postgres ? "postgres" : "sqlite", status, error,
         metrics: complete ? metrics(s, times) : null, stats, clock,
-        raw: { ...s, sent: times, produced, start, serverSent: sent },
+        raw: { ...s, clients, blocked, sent: times, produced, start, serverSent: sent },
       };
       if (process.env.STREAM_OUTPUT)
         appendFileSync(process.env.STREAM_OUTPUT, JSON.stringify(result) + "\n");
@@ -158,6 +235,11 @@ function sample(options: Partial<Sample> & { scenario: string }) {
         expect(observations).toHaveLength(cfg.count);
         expect([...observations].every(Number.isFinite)).toBe(true);
       }
+      if (clients) {
+        expect(clients.live.committed).toBe(expected);
+        expect(clients.legacy.committed).toBe(expected);
+      }
+      expect(snapshot.context_head_run_id).toBe(run_id);
       expect(s.committed).toBe(expected);
       expect(answer).toBe(expected);
       expect(stats.bodyEventReads).toBeGreaterThanOrEqual(0);
@@ -165,12 +247,21 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       await Promise.all(extras.map(tab => expect(tab.locator(".answer").last()).toHaveText(expected)));
       await page.reload();
       await expect(page.locator(".answer").last()).toHaveText(expected);
+      if (scenario === "long")
+        expect(s.visible.at(-1)! - times[0]).toBeGreaterThan(90_000);
+      if (scenario === "long" || pause) {
+        await ask("STREAM_RECALL");
+        await expect(page.locator(".answer").last()).toHaveText(marker(cfg.count));
+      }
     } finally {
       await Promise.all(extras.map(tab => tab.close()));
     }
   });
 }
 
+for (const history of [0, 16001])
+  sample({ scenario: "pause", history, count: 2 });
+sample({ scenario: "long", interval: 1000, count: 101 });
 sample({ scenario: "probe", delay: 50 });
 sample({ scenario: "dense", interval: 1 });
 for (const history of [0, 16001])
