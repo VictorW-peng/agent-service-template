@@ -113,7 +113,7 @@ class Runs:
 
         try:
             async with deadline:
-                yield
+                yield expires
         except Exception:
             # A business hook may translate cancellation into its own error.
             check_outcome()
@@ -129,10 +129,10 @@ class Runs:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
             async with self.events.record(sid, rid) as emit:
-                async with self.execution_deadline(rid, stopping):
+                async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                        info["base_state"], emit, stopping.is_set,
-                                                       accepted=accepted)
+                                                       accepted=accepted, expires_at=expires)
         except UnconfirmedOutput as exc:
             logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)
         except AgentStopped:

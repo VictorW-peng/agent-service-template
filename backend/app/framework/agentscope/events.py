@@ -23,13 +23,15 @@ class RunBus(InMemoryMessageBus):
 
 
 class Attempt:
-    def __init__(self, run_id, input_id, emit, *, timeouts=None):
+    def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None):
         self.timeouts = timeouts
+        self.expires_at = expires_at
         self.run_id = run_id
         self.input_id = input_id
         self.queue_id = None
         self.sink = emit
-        self.started = asyncio.get_running_loop().create_future()
+        self.loop = asyncio.get_running_loop()
+        self.started = self.loop.create_future()
         self.task = None
         self.stopping = False
         self.reply_ids = []
@@ -50,7 +52,10 @@ class Attempt:
         return call
 
     def check_active(self):
-        if self.closed or self.stopping:
+        # Synchronous business code can reach another entry point before
+        # cancellation runs. Use the same clock as the owning run.
+        expired = self.expires_at is not None and self.loop.time() >= self.expires_at
+        if self.closed or self.stopping or expired:
             raise RuntimeError("Run is no longer active")
 
     async def event(self, event):

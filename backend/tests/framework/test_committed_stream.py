@@ -155,7 +155,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                         await release.wait()
                     return await append(rid, kind, data, **source)
 
-                async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted):
+                async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted, expires_at):
                     await emit("run.started", {"_entry_id": "start"})
                     await emit("answer.delta", dict(_entry_id="1", text="末"))
                     await emit("answer.delta", dict(_entry_id="2", text="段"))
@@ -206,7 +206,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             return await append(target, kind, data, **source)
 
-        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted):
+        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "start"})
             try:
                 await emit("answer.delta", dict(_entry_id="large", text="x" * 4096 + "y"))
@@ -247,7 +247,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 raise StorageError("bad write")
             return await append(target, kind, data, **source)
 
-        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted):
+        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "start"})
             await emit("answer.delta", dict(_entry_id=1, text="x" * 4096))
             try:
@@ -305,7 +305,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 raise DatabaseUnavailable()
             return await append(target, kind, data, **source)
 
-        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted):
+        async def execute(sid, rid, question, msg, base, emit, stopping, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "start"})
             await emit("answer.delta", dict(_entry_id=1, text="x" * 4096))
             try:

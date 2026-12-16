@@ -48,10 +48,10 @@ class AgentService(SessionStorage):
         await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
-                      *, accepted=None):
+                      *, accepted=None, expires_at=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
-        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts)
+        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
@@ -142,6 +142,7 @@ class AgentService(SessionStorage):
                 async def after_saved():
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()
+                    attempt.check_active()
                     await attempt.hooks.after_saved(answer)
 
                 # Reuse the stop target after the SDK worker has exited.

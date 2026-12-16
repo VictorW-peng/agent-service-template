@@ -54,7 +54,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
         self.addAsyncCleanup(runs.close)
 
-        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted):
+        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "started"})
             child = asyncio.create_task(asyncio.sleep(0))
             child.cancel()
@@ -80,7 +80,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runs.close)
         started = asyncio.Event()
 
-        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted):
+        async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "started"})
             child = asyncio.create_task(asyncio.Event().wait())
             executor.stop.side_effect = lambda target: child.cancel()

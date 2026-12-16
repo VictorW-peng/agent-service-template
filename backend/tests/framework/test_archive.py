@@ -1,9 +1,12 @@
 import asyncio
 import json
+import time
 from dataclasses import replace
 from threading import Event
 from unittest import TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import event, text
 
 from app.bootstrap import application
 from app.extensions import RunHooks
@@ -201,8 +204,6 @@ class ArchiveTests(TestCase):
                     self.assertEqual(wait_run(client, other)["status"], "completed")
 
     def test_archive_uses_run_deadline_and_requires_confirmed_sdk_state(self):
-        from unittest.mock import patch
-
         entered = Event()
 
         async def archive(answer):
@@ -258,6 +259,46 @@ class ArchiveTests(TestCase):
                     self.assertEqual(run["status"], "stopped" if reason == "stop" else "failed")
                     if reason == "timeout":
                         self.assertIn("超时", run["error"])
+
+    def test_blocking_archive_cannot_start_work_past_deadline_before_cancellation(self):
+        entries = []
+        rejected = []
+
+        def bind(run):
+            async def archive(answer):
+                time.sleep(1.25)
+                try:
+                    await run.call_mcp("unused", "lookup", {})
+                except RuntimeError:
+                    rejected.append("tool")
+                try:
+                    async with run.transaction() as conn:
+                        entries.append("transaction")
+                        await conn.execute(text("SELECT observe_business_entry()"))
+                except RuntimeError:
+                    rejected.append("sql")
+
+            return RunHooks(after_saved=archive)
+
+        app = replace(application, bind=bind)
+        with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="1") as client, \
+             patch("app.framework.tools.runtime.RunTools.call") as tool:
+            engine = client.app.state.runs.service.engine
+
+            @event.listens_for(engine.sync_engine, "connect")
+            def observe(connection, _):
+                connection.create_function("observe_business_entry", 0, lambda: entries.append("sql"))
+
+            client.portal.call(engine.dispose)
+            with self.assertLogs("app.framework.runtime.runs", "WARNING") as log:
+                ids = client.post("/api/runs", json={"input": "report"}).json()
+                run = wait_run(client, ids["run_id"])
+            self.assertIn("stage=run", str(log.output))
+            self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", "visible"))
+            self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
+            self.assertEqual(entries, [])
+            tool.assert_not_awaited()
+            self.assertEqual(rejected, ["tool", "sql"])
 
     def test_archive_returning_after_run_deadline_cannot_advance_context(self):
         messages = []
