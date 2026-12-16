@@ -45,7 +45,12 @@ class Subscription:
 
     async def initialize(self, store):
         head = await store.stream_head(self.sid)
-        if 0 < self.seq <= head.seq:
+        if not 0 <= self.seq <= head.seq:
+            # A client-supplied cursor is not delivery progress until validated.
+            self.seq = head.seq
+            if not self.ending:
+                self.end("reset")
+        elif self.seq:
             for start in await store.tool_starts_at_cursor(self.sid, self.seq):
                 self.starts[tool_key(start)] = tool_identity(start)
         return head
@@ -185,9 +190,8 @@ class Events:
             head = await sub.initialize(self.store)
             initial = True
             while True:
-                if 0 <= sub.seq <= head.seq:
-                    async for row in sub.replay(self.store, head.seq):
-                        yield row
+                async for row in sub.replay(self.store, head.seq):
+                    yield row
                 if sub.ending:
                     break
                 if sub.seq != head.seq:
@@ -204,7 +208,8 @@ class Events:
             if sub.ending == "session.deleted":
                 raise Missing(sid)
             if sub.ending == "reset":
-                yield {"type": "reset", "session_id": sid, "seq": head.seq}
+                # Direct receipts can advance the cursor beyond the last read.
+                yield {"type": "reset", "session_id": sid, "seq": max(head.seq, sub.seq)}
         except Missing:
             yield {"type": "session.deleted", "session_id": sid, "seq": sub.seq + 1}
         finally:

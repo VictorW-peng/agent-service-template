@@ -367,6 +367,30 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row.get("text", row["type"]) for row in rows], ["甲", "乙", "tool.started", "丙", "丁"])
         self.assertEqual([row["through"] for row in rows if "text" in row], [1, 2, 3, 4])
 
+    async def test_overflow_reset_never_rewinds_directly_delivered_commits(self):
+        sid, rid = self.sid, self.rid
+        async with aclosing(self.events.subscribe(sid, 0)) as default, \
+                   aclosing(self.events.subscribe(sid, 0, live=True)) as live:
+            for stream in (default, live):
+                self.assertEqual((await anext(stream))["seq"], 1)
+            self.assertEqual((await anext(live))["type"], "stream.ready")
+            self.events.publish(await self.store.append(rid, "run.started", {}))
+            with patch("app.framework.runtime.events.MAX_FRAMES", 2):
+                for n in range(1, 5):
+                    row = await self.store.append(rid, "answer.delta", dict(text=str(n), first=n, through=n))
+                    self.events.publish(row)
+                    if n == 1:
+                        for stream in (default, live):
+                            self.assertEqual((await anext(stream))["seq"], 2)
+                            self.assertEqual((await anext(stream))["seq"], 3)
+            for stream in (default, live):
+                with self.subTest(live=stream is live):
+                    reset = await anext(stream)
+                    self.assertEqual(reset["type"], "reset")
+                    self.assertGreaterEqual(reset["seq"], 3)
+                    self.assertLessEqual(reset["seq"], 6)
+                    self.assertIsNone(await anext(stream, None))
+
     async def test_slow_subscriber_resets_alone_and_large_tool_is_replayed(self):
         sid, rid = self.sid, self.rid
         async with aclosing(self.events.subscribe(sid, 0)) as slow, aclosing(self.events.subscribe(sid, 0)) as fast:
