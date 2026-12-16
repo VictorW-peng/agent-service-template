@@ -16,6 +16,39 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.store = Store(self.engine, "test")
         self.history = Sessions(self.store)
 
+    async def test_batch_receipt_identifies_the_original_commit_after_a_lost_ack(self):
+        from app.framework.runtime.errors import StorageError
+
+        ids = await self.store.accept("first")
+        sid, rid = ids["session_id"], ids["run_id"]
+        source = dict(boot_id="boot", source_entry_id=f"text/{rid}/1")
+        batch = dict(text="甲乙", first=1, through=2)
+        receipt = await self.store.append(rid, "answer.delta", batch, **source)
+        await self.store.stop(rid)
+        repeated = await self.store.append(rid, "answer.delta", batch, **source)
+        self.assertEqual(receipt, dict(**ids, **batch, seq=2, type="answer.delta"))
+        self.assertEqual(repeated, receipt)
+        with self.assertRaises(StorageError):
+            await self.store.append(rid, "answer.delta", dict(batch, text="乙"), **source)
+        self.assertEqual(await self.store.revision(sid), 3)
+
+    async def test_stream_head_and_pages_are_scoped_to_committed_prefix(self):
+        ids = await self.store.accept("first")
+        sid, rid = ids["session_id"], ids["run_id"]
+        old = await self.store.append(rid, "answer.delta", {"text": "old"})
+        self.assertEqual((await self.store.stream_head(sid)).through, 0)
+        new = await self.store.append(rid, "answer.delta", dict(text="甲乙", first=1, through=2))
+        head = await self.store.stream_head(sid)
+        self.assertEqual((head.seq, head.active_run_id, head.through), (3, rid, 2))
+        await self.store.finish(rid, "failed")
+        self.assertEqual(await self.store.event_page(sid, 1, head.seq, 1), [old])
+        self.assertEqual(await self.store.event_page(sid, 2, head.seq, 128), [new])
+        self.assertEqual((await self.store.stream_head(sid)).through, 0)
+        await self.store.accept("second", sid)
+        self.assertEqual((await self.store.stream_head(sid)).through, 0)
+        view = await self.history.session(sid)
+        self.assertEqual((view["cursor"], view["runs"][0]["answer"]), (5, "old甲乙"))
+
     async def test_cancelled_executor_releases_session_without_restart(self):
         executor = AsyncMock(spec=Executor)
         runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))

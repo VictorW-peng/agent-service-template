@@ -1,9 +1,23 @@
 import asyncio
 import logging
 
-from .errors import AdmissionUnconfirmed, Missing
+from .errors import AdmissionUnconfirmed, DatabaseUnavailable, Missing
 
 logger = logging.getLogger(__name__)
+
+
+async def commit_with_retry(command, rid, *args, **kwargs):
+    """Only retry commands whose original commit can be identified."""
+    delay = 0.1
+    while True:
+        try:
+            return await command(rid, *args, **kwargs)
+        except DatabaseUnavailable:
+            pass
+        if delay == 0.1:
+            logger.warning("Connection unavailable while saving run %s, retrying", rid)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 5)
 
 
 class Recovery:

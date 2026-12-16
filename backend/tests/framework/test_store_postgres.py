@@ -20,6 +20,31 @@ from app.framework.db.store import Store
     os.environ.get("STORE_TEST_POSTGRESQL_URL"), "requires migrated PostgreSQL test database"
 )
 class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_snapshot_and_replay_can_read_while_writer_holds_session_lock(self):
+        from app.framework.db.schema import sessions
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        store = Store(engine, f"test-{uuid4().hex}")
+        ids = await store.accept("initial")
+        sid, rid = ids["session_id"], ids["run_id"]
+        try:
+            await store.append(rid, "answer.delta", dict(text="甲乙", first=1, through=2))
+            async with engine.connect() as writer:
+                # Hold an uncommitted revision on a separate physical connection.
+                await writer.execute(sessions.update().where(sessions.c.session_no == sid).values(revision=3))
+                async with asyncio.timeout(3):
+                    view = await Sessions(store).session(sid)
+                    head = await store.stream_head(sid)
+                    page = await store.event_page(sid, 1, 3, 128)
+                self.assertEqual((view["cursor"], view["runs"][0]["answer"]), (2, "甲乙"))
+                self.assertEqual((head.seq, head.active_run_id, head.through), (2, rid, 2))
+                self.assertEqual([(item["seq"], item["text"]) for item in page], [(2, "甲乙")])
+        finally:
+            await store.recover()
+            await store.delete(sid)
+            await store.purge(sid)
+
     async def test_long_business_code_releases_session_for_retry(self):
         class LongCode(BusinessFailure):
             code = "x" * 65
