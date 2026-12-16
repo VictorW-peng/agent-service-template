@@ -58,8 +58,8 @@ def worker(directory, window, phase, postgres):
     from dataclasses import replace
     from unittest.mock import patch
     from fastapi.testclient import TestClient
-    from openai import AsyncOpenAI
-    import httpx
+    from support.runs import model_client
+    import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
     from app.framework.db.store import Store
@@ -129,7 +129,7 @@ def worker(directory, window, phase, postgres):
         return result
 
     def open_client(**kwargs):
-        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(model)))
+        return model_client(model, **kwargs)
 
     kwargs = {} if postgres else {"database": sqlite_database(directory / "records.db")}
     def bind(run):
@@ -138,7 +138,7 @@ def worker(directory, window, phase, postgres):
         return RunHooks(after_saved=archive)
 
     application = create_app(business=replace(default_app, local_tools=(lookup,), bind=bind), **kwargs)
-    with patch("openai.AsyncClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
+    with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:
         if phase == "create":

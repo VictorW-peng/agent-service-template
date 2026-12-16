@@ -23,7 +23,8 @@ class RunBus(InMemoryMessageBus):
 
 
 class Attempt:
-    def __init__(self, run_id, input_id, emit):
+    def __init__(self, run_id, input_id, emit, *, timeouts=None):
+        self.timeouts = timeouts
         self.run_id = run_id
         self.input_id = input_id
         self.queue_id = None

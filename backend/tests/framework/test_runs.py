@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2 as httpx
 
 from app.bootstrap import application
 from app.extensions import RunHooks
@@ -559,18 +559,19 @@ class RunTests(unittest.TestCase):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
         async def stalled(run_id):
-            await asyncio.Event().wait()
+            await asyncio.sleep(1)
 
         @asynccontextmanager
         async def catalog():
             yield SimpleNamespace(for_run=stalled)
 
-        with patch("app.framework.runtime.runs.RUN_TIMEOUT_SECONDS", 0.15):
-            with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog) as client:
-                ids = client.post("/api/runs", json={"input": "hi"}).json()
-                run = wait_run(client, ids["run_id"])
-                self.assertEqual(run["status"], "failed")
-                self.assertIn("超时", run["error"])
+        with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog,
+                        RUN_TIMEOUT_SECONDS="0.3") as client, self.assertLogs("app.framework.runtime.runs") as log:
+            ids = client.post("/api/runs", json={"input": "hi"}).json()
+            run = wait_run(client, ids["run_id"])
+            self.assertEqual(run["status"], "failed")
+            self.assertIn("超时", run["error"])
+            self.assertIn(f"run_id={ids['run_id']} stage=run elapsed_ms=", str(log.output))
 
     def test_direct_page_read_and_unknown_api_do_not_dispatch(self):
         requests = []

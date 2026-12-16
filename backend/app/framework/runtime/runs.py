@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from .contracts import AcceptedRun, Executor, ReplyReader, RunStore
 from .errors import AgentStopped, failure
@@ -9,12 +10,11 @@ from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
 
 logger = logging.getLogger(__name__)
-RUN_TIMEOUT_SECONDS = 90
 
 
 class Runs:
     def __init__(self, store: RunStore, service: Executor, reader: ReplyReader, *,
-                 dump_context=None, timeout=None):
+                 dump_context=None, timeout=600):
         self.timeout = timeout
         self.store = store
         self.service = service
@@ -93,6 +93,19 @@ class Runs:
     async def finish(self, rid, status, **details):
         return await commit_with_retry(self.store.finish, rid, status, **details)
 
+    @asynccontextmanager
+    async def execution_deadline(self, rid):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = asyncio.timeout(self.timeout)
+        try:
+            async with deadline:
+                yield
+        except TimeoutError:
+            if deadline.expired():
+                logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (loop.time() - started) * 1000)
+            raise
+
     async def execute(self, sid, rid, stopping, context):
         try:
             info = await self.store.execution(rid)
@@ -102,7 +115,7 @@ class Runs:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
             async with self.events.record(sid, rid) as emit:
-                async with asyncio.timeout(RUN_TIMEOUT_SECONDS if self.timeout is None else self.timeout):
+                async with self.execution_deadline(rid):
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                        info["base_state"], emit, stopping.is_set,
                                                        accepted=accepted)
