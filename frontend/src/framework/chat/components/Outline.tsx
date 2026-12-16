@@ -1,15 +1,19 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { Run } from "../types";
 
-export function Outline({
-  runs,
-  current,
-  jump,
-}: {
+interface Props {
   runs: Run[];
   current: string | undefined;
   jump: (id: string) => void;
-}) {
+}
+
+function sameQuestions(previous: Props, next: Props) {
+  return previous.current === next.current && previous.jump === next.jump &&
+    previous.runs.length === next.runs.length && previous.runs.every((run, i) =>
+      run === next.runs[i] || (run.run_id === next.runs[i].run_id && run.input === next.runs[i].input));
+}
+
+export const Outline = memo(function Outline({ runs, current, jump }: Props) {
   const [open, setOpen] = useState(false);
   const cardId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
@@ -77,4 +81,4 @@ export function Outline({
       )}
     </nav>
   );
-}
+}, sameQuestions);
