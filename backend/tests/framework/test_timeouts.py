@@ -156,6 +156,24 @@ class TimeoutTests(unittest.TestCase):
                                                  stream=LateEnd()), MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.05") as client:
             self.assert_timeout(client, "model_stream_idle", "kept")
 
+    def test_buffered_read_honors_run_limit_and_classifies_late_parse_errors(self):
+        class Buffered(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield model_stream({"content": "kept"}, None).content
+                time.sleep(delay)
+                yield final
+
+        def respond(request):
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Buffered())
+
+        for stage, run_limit, idle, delay, final in (
+            ("run", "1", "5", 1.25, model_stream({"content": "late"}, "stop").content),
+            ("model_stream_idle", "5", "0.05", 0.12, b"data: {bad-json}\n\n"),
+        ):
+            with self.subTest(stage=stage), with_model(respond, RUN_TIMEOUT_SECONDS=run_limit,
+                                                       MODEL_STREAM_IDLE_TIMEOUT_SECONDS=idle) as client:
+                self.assert_timeout(client, stage, "kept")
+
     def test_proxy_tunnel_does_not_end_connect_timeout(self):
         async def connect(request):
             await request.extensions["trace"]("http11.send_request_headers.started",

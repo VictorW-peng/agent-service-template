@@ -27,22 +27,51 @@ class ModelBudget:
     def __init__(self, attempt):
         self.run_id = attempt.run_id
         self.timeouts = attempt.timeouts
+        self.run_expires = attempt.expires_at
+        self.clock = asyncio.get_running_loop().time
         self.deadline = asyncio.timeout(None)
 
     def start(self, stage, seconds):
-        now = asyncio.get_running_loop().time()
+        now = self.clock()
         # A buffered transport may not yield to the timeout callback before
         # switching stages. Never reschedule an already exhausted deadline.
-        if self.overdue(now):
+        expires = self.deadline.when()
+        if self.run_overdue(now) or (expires is not None and now >= expires):
             raise TimeoutError
         self.stage = stage
         self.limit = seconds
-        self.started = now
         self.deadline.reschedule(now + seconds)
 
-    def overdue(self, now):
-        expires = self.deadline.when()
-        return expires is not None and now >= expires
+    def run_overdue(self, now):
+        return self.run_expires is not None and now >= self.run_expires
+
+    @asynccontextmanager
+    async def wait_for_model(self, deadline):
+        # Check both successful reads and errors before handing control back
+        # to the SDK. Let external cancellation (stop/shutdown) pass through.
+        try:
+            async with deadline:
+                yield
+        except Exception as exc:
+            self.check_result(deadline, exc)
+            raise
+        self.check_result(deadline)
+
+    def check_result(self, deadline, error=None):
+        now = self.clock()
+        expires = deadline.when()
+        if self.run_overdue(now) and (expires is None or self.run_expires <= expires):
+            raise TimeoutError from error  # The run owner logs the overall timeout.
+        if expires is None:
+            return  # Failed before the request hook started the connection timer.
+        self.remaining = expires - now
+        upstream_timeout = isinstance(error, (TimeoutError, APITimeoutError))
+        if deadline.expired() or self.remaining <= 0 or upstream_timeout:
+            self.log_timeout(self.limit - self.remaining)
+            # Preserve SDK timeouts for raise_model_error. The OpenAI client
+            # may also wrap a late transport trace as a connection failure.
+            if not upstream_timeout:
+                raise TimeoutError from error
 
     async def trace(self, event, info):
         # httpcore2 signals both fresh and pooled connections here. A proxy
@@ -59,24 +88,15 @@ class ModelBudget:
         logger.warning("run_id=%s stage=%s elapsed_ms=%.0f", self.run_id, self.stage, elapsed * 1000)
 
     async def chunks(self, stream):
-        loop = asyncio.get_running_loop()
         iterator = aiter(stream)
         while True:
-            started = loop.time()
-            try:
-                # Leave the deadline before yielding. SDK handling, persistence
-                # and tools are downstream, not time waiting on the model.
-                async with asyncio.timeout(self.remaining):
-                    chunk = await anext(iterator, None)
-                    elapsed = loop.time() - started
-                    if elapsed >= self.remaining:
-                        raise TimeoutError
-            except TimeoutError:
-                self.log_timeout(self.limit - self.remaining + loop.time() - started)
-                raise
+            # SDK handling, persistence and tools do not consume model time.
+            if self.run_overdue(self.clock()):
+                raise TimeoutError
+            async with self.wait_for_model(asyncio.timeout(self.remaining)):
+                chunk = await anext(iterator, None)
             if chunk is None:
                 return
-            self.remaining -= elapsed
             yield chunk
 
 
@@ -149,19 +169,9 @@ class EnvironmentModel(OpenAIChatModel):
         budget = ModelBudget(self.attempt)
         token = active_request.set(budget)
         try:
-            async with budget.deadline:
-                response = await super()._call_api(*args, **kwargs)
-                budget.remaining = budget.deadline.when() - asyncio.get_running_loop().time()
-                if budget.remaining <= 0:
-                    raise TimeoutError
-                return response
+            async with budget.wait_for_model(budget.deadline):
+                return await super()._call_api(*args, **kwargs)
         except Exception as exc:
-            now = asyncio.get_running_loop().time()
-            # The OpenAI client wraps transport trace failures as connection errors.
-            if budget.deadline.expired() or budget.overdue(now) or isinstance(exc, APITimeoutError):
-                budget.log_timeout(now - budget.started)
-                self.attempt.failure = TimeoutError()
-                raise self.attempt.failure from exc
             self.attempt.failure = exc
             raise
         finally:
