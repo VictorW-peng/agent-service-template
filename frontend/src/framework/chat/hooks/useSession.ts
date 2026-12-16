@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "../../api";
 import { getRun, getSession, subscribe } from "../api";
+import { createPainter } from "./paint";
 import { toolKey, type Session, type Run, type ToolCall } from "../types";
 
 interface Change extends Partial<ToolCall> {
@@ -48,10 +49,10 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     const sessionId = sid;
     const controller = new AbortController();
     const { signal } = controller;
-    let feed: EventSource | undefined;
+    let disconnect: (() => void) | undefined;
     let timer: number | undefined;
     function reload(delay = 0) {
-      feed?.close();
+      disconnect?.();
       window.clearTimeout(timer);
       timer = window.setTimeout(() => void connect(), delay);
     }
@@ -61,11 +62,22 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         if (signal.aborted) return;
         setSession(snapshot);
         setError("");
-        let seq = Number(snapshot.cursor.split(":").at(-1));
-        feed = subscribe(sessionId, snapshot.cursor);
-        feed.onerror = () => reload(1000);
-        feed.addEventListener("reset", () => reload());
+        const runs = snapshot.runs.slice();
+        const index = new Map(runs.map((run, i) => [run.run_id, i]));
+        let cursor = snapshot.cursor;
+        let seq = Number(cursor.split(":").at(-1));
+        const feed = subscribe(sessionId, cursor);
+        const painter = createPainter(() => ({ ...snapshot, cursor, runs: runs.slice() }), setSession);
+        let closed = false;
+        disconnect = () => {
+          closed = true;
+          painter.dispose();
+          feed.close();
+        };
+        feed.onerror = () => { if (!closed) reload(1000); };
+        feed.addEventListener("reset", () => { if (!closed) reload(); });
         feed.addEventListener("session.deleted", () => {
+          if (closed) return;
           changed();
           reload();
         });
@@ -80,6 +92,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           "run.ended",
         ]) {
           feed.addEventListener(type, (event: MessageEvent<string>) => {
+            if (closed) return;
             let data: Change;
             try {
               data = JSON.parse(event.data);
@@ -97,7 +110,8 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             }
             seq = next;
             if (type === "run.ended") {
-              feed?.close();
+              painter.flush();
+              disconnect?.();
               void getRun(data.run_id, signal)
                 .then((final) => {
                   if (signal.aborted) return;
@@ -114,15 +128,12 @@ export function useSession(sid: string | undefined, revision: number, changed: (
                 });
               return;
             }
-            setSession((s) =>
-              s?.session_id === sid && s
-                ? {
-                    ...s,
-                    cursor: event.lastEventId,
-                    runs: s.runs.map((r) => (r.run_id === data.run_id ? applyChange(r, type, data) : r)),
-                  }
-                : s,
-            );
+            const position = index.get(data.run_id);
+            if (position === undefined) return reload();
+            cursor = event.lastEventId;
+            runs[position] = applyChange(runs[position], type, data);
+            if (type === "answer.delta" && data.text) painter.answer(data.run_id);
+            else painter.flush();
           });
         }
       } catch (e) {
@@ -140,7 +151,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     void connect();
     return () => {
       controller.abort();
-      feed?.close();
+      disconnect?.();
       window.clearTimeout(timer);
     };
   }, [sid, revision, changed]);
