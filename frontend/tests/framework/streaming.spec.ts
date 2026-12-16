@@ -175,7 +175,8 @@ function sample(options: Partial<Sample> & { scenario: string }) {
       let blocked;
       if (pause) {
         try {
-          await post("/model/stream/blocked");
+          const { sessionLocked } = await post("/model/stream/blocked");
+          expect(sessionLocked).toBe(postgres);
           if (stage === "candidate") {
             await page.waitForFunction(() => window.clients.live.preview === "M0001." && window.sample.visible.length === 1);
           }
@@ -188,7 +189,7 @@ function sample(options: Partial<Sample> & { scenario: string }) {
             page: document.getElementById(window.sample.rid)?.querySelector(".answer")?.textContent,
             api: window.clients, terminal: window.sample.terminal, at: performance.now(),
           }));
-          blocked = { ...paused, cursor: during.cursor, sent };
+          blocked = { ...paused, cursor: during.cursor, sent, sessionLocked };
           const expected = stage === "candidate" ? "M0001.M0002." : "";
           expect(paused.page ?? "").toBe(expected);
           expect(paused.api.live.preview).toBe(expected);

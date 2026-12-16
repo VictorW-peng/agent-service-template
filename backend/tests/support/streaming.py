@@ -4,7 +4,9 @@ from contextvars import ContextVar
 from time import perf_counter
 from uuid import uuid4
 
-from sqlalchemy import event
+from sqlalchemy import event, select
+
+from app.framework.db.schema import runs, sessions
 
 subscription = ContextVar("subscription", default=False)
 
@@ -56,13 +58,20 @@ class StreamProbe:
         return now()
 
     def listen(self, engine):
+        self.engine = engine
+
         @event.listens_for(engine.sync_engine, "after_cursor_execute")
         def executed(conn, cursor, sql, params, context, many):
             if not self.question or "log_session_event" not in sql:
                 return
             if context.isinsert:
-                kind = context.compiled_parameters[0]["event_type"]
+                values = context.compiled_parameters[0]
+                kind = values["event_type"]
                 conn.info["stream_tx"] = "bodyWrites" if kind == "answer.delta" else "controlWrites"
+                if kind == "answer.delta" and self.lock_run == values["run_id"] and not self.blocked.is_set():
+                    # The INSERT has completed under the session row lock. Yield to
+                    # the loop so other connections can read until we allow COMMIT.
+                    conn.connection.dbapi_connection.run_async(lambda _: self.hold())
             elif subscription.get() and ".seq >" in sql:
                 self.stats["eventReads"] += 1
 
@@ -88,6 +97,7 @@ class StreamProbe:
             store.append = self.write
         self.initial_reads = 0
         self.rid = None
+        self.lock_run = None
         self.delay = delay
         self.stats = dict(bodyWrites=0, controlWrites=0, eventReads=0, snapshots=0, heartbeats=0)
         self.question = "STREAM_" + uuid4().hex
@@ -103,6 +113,18 @@ class StreamProbe:
 
     async def wait_for_write(self):
         await asyncio.wait_for(self.blocked.wait(), timeout=30)
+        if self.lock_run is None:
+            return {"sessionLocked": False}
+        # A second connection must skip the known session while the writer is paused.
+        async with self.engine.connect() as conn:
+            row = await conn.scalar(
+                select(sessions.c.id).where(sessions.c.id == self.session_id).with_for_update(skip_locked=True)
+            )
+        return {"sessionLocked": row is None}
+
+    async def hold(self):
+        self.blocked.set()
+        await asyncio.wait_for(self.resume.wait(), timeout=45)
 
     async def send_second(self):
         self.allow_second.set()
@@ -115,14 +137,17 @@ class StreamProbe:
 
     async def write(self, rid, event_type, payload, **kwargs):
         if rid == self.rid and event_type == "answer.delta":
-            if self.pause and not self.blocked.is_set():
-                self.blocked.set()
-                await asyncio.wait_for(self.resume.wait(), timeout=45)
+            if self.pause and self.lock_run is None and not self.blocked.is_set():
+                await self.hold()
             if self.delay:
                 await asyncio.sleep(self.delay / 1000)
         return await self.append(rid, event_type, payload, **kwargs)
 
     async def start(self, rid: str):
+        if self.pause and self.engine.dialect.name == "postgresql":
+            async with self.engine.connect() as conn:
+                target = select(runs.c.id, runs.c.session_id).where(runs.c.run_no == rid)
+                self.lock_run, self.session_id = (await conn.execute(target)).one()
         self.rid = rid
         self.ready.set()
 
