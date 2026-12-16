@@ -1,4 +1,4 @@
-"""Exercise the four documented hard-stop windows. Run from backend with
+"""Exercise the five documented hard-stop windows. Run from backend with
 uv run --locked python tests/check_restart.py [--postgres].
 """
 import argparse
@@ -14,7 +14,7 @@ import time
 from uuid import uuid4
 
 
-WINDOWS = ("accepted", "partial", "sdk-saved", "committed")
+WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed")
 
 
 def wait_until(check, timeout=45):
@@ -55,10 +55,11 @@ def exercise(directory, window, postgres):
 
 def worker(directory, window, phase, postgres):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from contextlib import aclosing
     from dataclasses import replace
     from unittest.mock import patch
     from fastapi.testclient import TestClient
-    from support.runs import model_client
+    from support.runs import model_client, model_stream
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
@@ -69,6 +70,7 @@ def worker(directory, window, phase, postgres):
 
     reached = threading.Event()
     armed = threading.Event()
+    prefix_saved = asyncio.Event()
 
     async def barrier():
         reached.set()
@@ -83,11 +85,21 @@ def worker(directory, window, phase, postgres):
         log_call("tool:" + key)
         return key.upper()
 
+    class PreviewStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield model_stream({"content": "prefix"}, None).content
+            await prefix_saved.wait()
+            yield model_stream({"content": "unconfirmed"}, None).content
+            # Keep the SDK from finishing its reply or invoking the archive.
+            await asyncio.Event().wait()
+
     def model(request):
         body = json.loads(request.content)
         messages = body["messages"]
         prompt = next(msg for msg in reversed(messages) if msg["role"] == "user")
         log_call("model")
+        if armed.is_set() and window == "preview":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PreviewStream())
         choices = []
         if armed.is_set() and window == "partial" and "crash-window" in str(prompt) and messages[-1]["role"] != "tool":
             calls = [{"index": i, "id": key, "type": "function",
@@ -115,7 +127,12 @@ def worker(directory, window, phase, postgres):
         return await execute(service, *args, **kwargs)
 
     async def append_at_boundary(store, rid, event_type, payload, **kwargs):
+        preview = armed.is_set() and window == "preview" and event_type == "answer.delta"
+        if preview and prefix_saved.is_set():
+            await barrier()
         result = await append(store, rid, event_type, payload, **kwargs)
+        if preview:
+            prefix_saved.set()
         if armed.is_set() and window == "partial" and event_type == "tool.started" and payload["tool_call_id"] == "pending":
             await barrier()
         return result
@@ -160,6 +177,20 @@ def worker(directory, window, phase, postgres):
             rid = attempt.json()["run_id"]
             assert reached.wait(40), "Crash barrier was not reached"
             visible = client.get("/api/runs/" + rid).json()
+            if window == "preview":
+                assert visible["status"] == "running" and visible["answer"] == "prefix", visible
+
+                async def preview():
+                    runs = application.state.runs
+                    cursor = await runs.revision(sid)
+                    async with asyncio.timeout(10), aclosing(runs.subscribe(sid, cursor, live=True)) as stream:
+                        ready = await anext(stream)
+                        assert ready["active_run_id"] == rid and ready["through"] == 1, ready
+                        row = await anext(stream)
+                        assert row == dict(type="answer.preview", session_id=sid, run_id=rid,
+                                           n=2, text="unconfirmed"), row
+
+                client.portal.call(preview)
             archived = (directory / "calls").read_text(encoding="utf-8").splitlines().count("archive:" + rid)
             assert archived == int(window in ("sdk-saved", "committed")), archived
             if window == "partial":
@@ -181,7 +212,7 @@ def worker(directory, window, phase, postgres):
             assert snapshot["active_run_id"] is None, snapshot
             assert snapshot["context_head_run_id"] == (rid if window == "committed" else head), snapshot
             assert restored["status"] == ("completed" if window == "committed" else "interrupted"), restored
-            expected = {"accepted": "", "partial": "partial"}.get(window, "persisted answer")
+            expected = {"accepted": "", "partial": "partial", "preview": "prefix"}.get(window, "persisted answer")
             assert restored["answer"] == expected == visible["answer"], restored
             if window == "partial":
                 by_id = {t["tool_call_id"]: t for t in restored["tools"]}
