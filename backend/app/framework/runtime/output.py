@@ -71,6 +71,14 @@ class RunOutput:
         self.closed = True
         self.progress.set()
 
+    def abort(self):
+        self.stop()
+        self.writer.cancel()
+
+    def replay_pending(self, enqueue):
+        for fragment in self.pending:
+            enqueue(fragment, fragment.size)
+
     async def wait_for_progress(self):
         self.progress.clear()
         await self.progress.wait()

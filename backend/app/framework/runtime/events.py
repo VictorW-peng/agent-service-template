@@ -43,6 +43,18 @@ class Subscription:
         self.size += size
         self.signal.set()
 
+    async def initialize(self, store):
+        head = await store.stream_head(self.sid)
+        if 0 < self.seq <= head.seq:
+            for start in await store.tool_starts_at_cursor(self.sid, self.seq):
+                self.starts[tool_key(start)] = tool_identity(start)
+        return head
+
+    def ready(self, head):
+        self.active, self.seen = head.active_run_id, head.through
+        return dict(type="stream.ready", session_id=self.sid, cursor=f"{self.sid}:{head.seq}",
+                    active_run_id=self.active, through=self.seen)
+
     async def online(self):
         while not self.ending:
             if not self.pending:
@@ -143,8 +155,7 @@ class Events:
 
     def close(self):
         for output in self.outputs.values():
-            output.stop()
-            output.writer.cancel()
+            output.abort()
         for listeners in self.waiters.values():
             for sub in listeners:
                 sub.end("close")
@@ -170,13 +181,9 @@ class Events:
             if live:
                 for (owner, _), output in self.outputs.items():
                     if owner == sid:
-                        for fragment in output.pending:
-                            sub.enqueue(fragment, fragment.size)
-            head = await self.store.stream_head(sid)
+                        output.replay_pending(sub.enqueue)
+            head = await sub.initialize(self.store)
             initial = True
-            if 0 < seq <= head.seq:
-                for start in await self.store.tool_starts_at_cursor(sid, seq):
-                    sub.starts[tool_key(start)] = tool_identity(start)
             while True:
                 if 0 <= sub.seq <= head.seq:
                     async for row in sub.replay(self.store, head.seq):
@@ -188,9 +195,7 @@ class Events:
                     break
                 if live and initial:
                     initial = False
-                    sub.active, sub.seen = head.active_run_id, head.through
-                    yield dict(type="stream.ready", session_id=sid, cursor=f"{sid}:{head.seq}",
-                               active_run_id=head.active_run_id, through=head.through)
+                    yield sub.ready(head)
                 async for row in sub.online():
                     yield row
                 if sub.ending:

@@ -3,6 +3,7 @@
 import asyncio
 import os
 import unittest
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from app.framework.db.migrations import verify
 from app.extensions import BusinessFailure
 from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
-from app.framework.runtime.errors import Busy
+from app.framework.runtime.errors import Busy, DatabaseUnavailable, Missing
 from app.framework.db.store import Store
 
 
@@ -20,6 +21,49 @@ from app.framework.db.store import Store
     os.environ.get("STORE_TEST_POSTGRESQL_URL"), "requires migrated PostgreSQL test database"
 )
 class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lost_commit_receipt_and_deletion_between_replay_pages(self):
+        url = os.environ["STORE_TEST_POSTGRESQL_URL"]
+        writer, reader = create_engine(url), create_engine(url)
+        self.addAsyncCleanup(writer.dispose)
+        self.addAsyncCleanup(reader.dispose)
+        actor = f"test-{uuid4().hex}"
+        store, peer = Store(writer, actor), Store(reader, actor)
+        ids = await store.accept("initial")
+        sid, rid = ids["session_id"], ids["run_id"]
+
+        async def cleanup():
+            await store.recover()
+            if sid in await store.visible_sessions():
+                await store.delete(sid)
+            await store.purge(sid)
+
+        self.addAsyncCleanup(cleanup)
+
+        class LostReceipt:
+            @asynccontextmanager
+            async def begin(self):
+                async with writer.begin() as conn:
+                    yield conn
+                # The database committed, but the caller never receives confirmation.
+                await writer.dispose()
+                raise ConnectionResetError
+
+        batch = dict(text="甲乙", first=1, through=2)
+        source = dict(boot_id=uuid4().hex, source_entry_id=f"text/{rid}/1")
+        with self.assertRaises(DatabaseUnavailable):
+            await Store(LostReceipt(), actor).append(rid, "answer.delta", batch, **source)
+        await peer.stop(rid)
+        receipt = await store.append(rid, "answer.delta", batch, **source)
+        self.assertEqual(receipt, dict(**ids, **batch, seq=2, type="answer.delta"))
+        await store.finish(rid, "stopped")
+        view = await Sessions(peer).session(sid)
+        self.assertEqual((view["cursor"], view["runs"][0]["answer"]), (4, "甲乙"))
+        page = await peer.event_page(sid, 1, 4, 1, live=True)
+        self.assertEqual(page, [receipt])
+        await store.delete(sid)
+        with self.assertRaises(Missing):
+            await peer.event_page(sid, page[-1]["seq"], 4, 1, live=True)
+
     async def test_snapshot_and_replay_can_read_while_writer_holds_session_lock(self):
         from app.framework.db.schema import sessions
 

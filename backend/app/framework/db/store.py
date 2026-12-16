@@ -205,12 +205,8 @@ class Store:
             rows = (await conn.execute(query.limit(limit))).mappings().all()
             refs = {}
             if live:
-                links = {row[key] for row in rows if row.event_type == "run.accepted"
-                         for key in ("base_run_id", "retry_of_run_id", "original_run_id") if row[key] is not None}
-                if links:
-                    refs = dict((await conn.execute(
-                        sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], r.c.id.in_(links))
-                    )).all())
+                accepted = (row for row in rows if row.event_type == "run.accepted")
+                refs = await self._references(conn, session["id"], accepted)
             events = []
             for row in rows:
                 event = dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
@@ -311,12 +307,13 @@ class Store:
     async def retry(self, rid, context=None):
         return await self._admit(retry_of=rid, context=context)
 
-    async def _references(self, conn, row):
+    async def _references(self, conn, session_id, rows):
+        links = {row[key] for row in rows for key in ("base_run_id", "retry_of_run_id", "original_run_id")
+                 if row[key] is not None}
+        if not links:
+            return {}
         return dict((await conn.execute(
-            sa.select(r.c.id, r.c.run_no).where(
-                r.c.session_id == row["session_id"],
-                r.c.id.in_([row["base_run_id"], row["retry_of_run_id"], row["original_run_id"]]),
-            )
+            sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session_id, r.c.id.in_(links))
         )).all())
 
     @storage_operation
@@ -324,7 +321,7 @@ class Store:
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
             state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
-            refs = await self._references(conn, row)
+            refs = await self._references(conn, session["id"], (row,))
             return dict(
                 **self._run_ids(row, refs),
                 session_id=session["session_no"],
@@ -378,7 +375,7 @@ class Store:
         async with self.engine.begin() as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
-            refs = await self._references(conn, row)
+            refs = await self._references(conn, session["id"], (row,))
             view = self._run_view(sid, row, refs)
             events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
         return view, events
