@@ -41,8 +41,8 @@ class Runs:
     async def revision(self, sid):
         return await self.store.revision(sid)
 
-    def subscribe(self, sid, seq):
-        return self.events.subscribe(sid, seq)
+    def subscribe(self, sid, seq, *, live=False):
+        return self.events.subscribe(sid, seq, live=live)
 
     async def accept(self, question, sid=None, saved=None, context=None):
         ids = await self.recovery.admit(self.store.accept(question, sid, saved))

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from .content import tool_identity, tool_key
 from .errors import Missing
-from .output import RunOutput, UnconfirmedOutput
+from .output import Fragment, RunOutput, UnconfirmedOutput
 
 PAGE_SIZE = 128
 HEARTBEAT = 15
@@ -15,9 +15,12 @@ MAX_BYTES = 512 * 1024
 
 
 class Subscription:
-    def __init__(self, sid, seq):
+    def __init__(self, sid, seq, live):
         self.sid = sid
         self.seq = seq
+        self.live = live
+        self.active = None
+        self.seen = 0
         self.starts = {}
         self.signal = asyncio.Event()
         self.ending = None
@@ -52,6 +55,17 @@ class Subscription:
                 continue
             row, size = self.pending.popleft()
             self.size -= size
+            if isinstance(row, Fragment):
+                # run.started always precedes a preview. A newer read may
+                # already include its commit, or even a later run.
+                if row.run_id != self.active or row.n <= self.seen:
+                    continue
+                if row.n != self.seen + 1:
+                    self.end("reset")
+                    return
+                self.seen = row.n
+                yield dict(type="answer.preview", session_id=self.sid, run_id=row.run_id, n=row.n, text=row.text)
+                continue
             if row is None or row["seq"] > self.seq + 1:
                 return  # A control notification or gap requires a fresh read.
             if row["seq"] > self.seq:
@@ -59,19 +73,24 @@ class Subscription:
 
     def deliver(self, row):
         self.seq = row["seq"]
-        if row["type"].startswith("tool."):
+        if row["type"] == "run.accepted":
+            self.active, self.seen = row["run_id"], 0
+        elif row["type"] == "answer.delta":
+            self.seen = max(self.seen, row.get("through", 0))
+        elif row["type"].startswith("tool."):
             key = tool_key(row)
             if row["type"] == "tool.started":
                 self.starts[key] = tool_identity(row)
             else:
                 return {**row, **self.starts.get(key, {})}
         elif row["type"] == "run.ended":
+            self.active = None
             self.starts.clear()
         return row
 
     async def replay(self, store, through):
         while self.seq < through:
-            rows = await store.event_page(self.sid, self.seq, through, PAGE_SIZE)
+            rows = await store.event_page(self.sid, self.seq, through, PAGE_SIZE, live=self.live)
             if not rows:
                 return
             for row in rows:
@@ -99,12 +118,17 @@ class Events:
             for sub in listeners:
                 sub.enqueue(row, size)
 
+    def preview(self, sid, fragment):
+        for sub in self.waiters.get(sid, ()):
+            if sub.live:
+                sub.enqueue(fragment, fragment.size)
+
     @asynccontextmanager
     async def record(self, sid, rid):
         key = sid, rid
         if key in self.outputs:
             raise RuntimeError("Run already recording")
-        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish)
+        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview)
         try:
             yield output.emit
         finally:
@@ -137,11 +161,19 @@ class Events:
         for sub in self.waiters.get(sid, ()):
             sub.end("session.deleted")
 
-    async def subscribe(self, sid, seq):
-        sub = Subscription(sid, seq)
+    async def subscribe(self, sid, seq, *, live=False):
+        sub = Subscription(sid, seq, live)
         self.waiters[sid].add(sub)
         try:
+            # No await between registration and capturing the unconfirmed
+            # tail. A subsequent database read can overtake its receipt.
+            if live:
+                for (owner, _), output in self.outputs.items():
+                    if owner == sid:
+                        for fragment in output.pending:
+                            sub.enqueue(fragment, fragment.size)
             head = await self.store.stream_head(sid)
+            initial = True
             if 0 < seq <= head.seq:
                 for start in await self.store.tool_starts_at_cursor(sid, seq):
                     sub.starts[tool_key(start)] = tool_identity(start)
@@ -154,6 +186,11 @@ class Events:
                 if sub.seq != head.seq:
                     sub.end("reset")
                     break
+                if live and initial:
+                    initial = False
+                    sub.active, sub.seen = head.active_run_id, head.through
+                    yield dict(type="stream.ready", session_id=sid, cursor=f"{sid}:{head.seq}",
+                               active_run_id=head.active_run_id, through=head.through)
                 async for row in sub.online():
                     yield row
                 if sub.ending:

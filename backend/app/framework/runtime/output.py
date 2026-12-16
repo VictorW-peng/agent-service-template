@@ -17,6 +17,7 @@ class Fragment(NamedTuple):
     n: int
     text: str
     size: int
+    run_id: str
 
 
 def split_text(text):
@@ -37,12 +38,13 @@ class UnconfirmedOutput(Exception):
 
 
 class RunOutput:
-    def __init__(self, store, sid, rid, boot_id, publish):
+    def __init__(self, store, sid, rid, boot_id, publish, preview):
         self.store = store
         self.sid = sid
         self.rid = rid
         self.boot_id = boot_id
         self.publish = publish
+        self.preview = preview
         self.lock = asyncio.Lock()
         self.started = False
         self.queue_item_id = None
@@ -118,7 +120,9 @@ class RunOutput:
                 self.block = data
             self.number += 1
             self.pending_bytes += size
-            self.pending.append(Fragment(self.number, part, size))
+            fragment = Fragment(self.number, part, size, self.rid)
+            self.pending.append(fragment)
+            self.preview(self.sid, fragment)
             self.batch.append(part)
             self.batch_bytes += size
             if len(self.batch) == BATCH_PARTS or self.batch_bytes == BATCH_BYTES:

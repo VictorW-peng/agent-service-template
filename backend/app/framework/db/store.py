@@ -194,17 +194,30 @@ class Store:
         return await self.event_page(sid, after, None, None)
 
     @storage_operation
-    async def event_page(self, sid, after, through, limit):
+    async def event_page(self, sid, after, through, limit, *, live=False):
         async with self._read_view() as conn:
             session = await self._session(conn, sid)
             query = self._event_query(session, after)
             if through is not None:
                 query = query.where(e.c.seq <= through)
-            rows = await conn.execute(query.limit(limit))
-            return [
-                dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
-                for row in rows
-            ]
+            if live:
+                query = query.add_columns(r.c.base_run_id, r.c.retry_of_run_id, r.c.original_run_id)
+            rows = (await conn.execute(query.limit(limit))).mappings().all()
+            refs = {}
+            if live:
+                links = {row[key] for row in rows if row.event_type == "run.accepted"
+                         for key in ("base_run_id", "retry_of_run_id", "original_run_id") if row[key] is not None}
+                if links:
+                    refs = dict((await conn.execute(
+                        sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], r.c.id.in_(links))
+                    )).all())
+            events = []
+            for row in rows:
+                event = dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
+                if live and row.event_type == "run.accepted":
+                    event.update(self._run_ids(row, refs))
+                events.append(event)
+            return events
 
     @storage_operation
     async def snapshot(self, sid):
