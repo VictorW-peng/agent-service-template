@@ -268,5 +268,7 @@ sample({ scenario: "dense", interval: 1 });
 for (const history of [0, 16001])
   for (const windows of [1, 5])
     for (const delay of [0, 50])
-      for (const trial of [0, 1, 2, 3])
+      for (const trial of [0, 1, 2, 3]) {
         sample({ scenario: "matrix", history, windows, delay, trial });
+        sample({ scenario: "dense-matrix", history, windows, delay, trial, interval: 1 });
+      }

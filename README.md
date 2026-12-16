@@ -190,7 +190,7 @@ npx playwright test streaming.spec.ts --max-failures=1
 
 `pause` 在首批正文提交前暂停写入。PostgreSQL 用第二条连接核实会话行已锁定，SQLite 仅在事务外等待。放行前，网页和实时订阅应看到两个标记，默认订阅和快照游标保持原状。放行后，刷新页面并追问末段。
 
-完整对照将 `STREAM_CASES` 设为 `pause,dense,matrix,long`。`dense` 检查密集输出，`matrix` 对照 1 或 5 个窗口、正常写入或每批额外等待 50 毫秒，每组预热一次后测三次。`long` 持续输出超过 90 秒。
+完整对照将 `STREAM_CASES` 设为 `pause,dense,matrix,dense-matrix,long`。`dense` 单独检查密集输出。`matrix` 和 `dense-matrix` 分别按 20 毫秒和 1 毫秒的间隔发送片段，均对照新会话或长历史、1 或 5 个窗口、正常写入或每批额外等待 50 毫秒。每种间隔共 8 组，每组预热一次后测三次。`long` 持续输出超过 90 秒。
 
 比较时固定 `STREAM_COUNT`（默认 100 段，适用于密集输出和矩阵）。在带相同采样脚本的旧版本上用 `STREAM_STAGE=baseline`，新版本用 `candidate`。每版分别将 `STREAM_OUTPUT` 指向新的 JSONL 文件，脚本按样本追加记录。复测后清除这些测试环境变量，避免常规回归重复执行速度对照。
 

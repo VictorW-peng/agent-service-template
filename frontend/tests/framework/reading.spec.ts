@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { positionHost } from "./host-navigation";
 
 const host = `http://127.0.0.1:${process.env.BROWSER_HOST_PORT ?? 18742}/tests/framework/host.html`;
 const active = {
@@ -37,7 +38,7 @@ async function open(page: Page, entry = "page") {
     Object.defineProperty(window, "EventSource", { value: Feed });
   });
   await page.goto(entry === "page" ? "/chat/S" : host + "?" + entry + "&sid=S");
-  if (entry !== "page") await page.evaluate(() => window.scrollTo(0, 530));
+  if (entry !== "page") await positionHost(page);
   if (entry === "drawer") await page.getByRole("button", { name: "Open" }).click();
   await expect(page.getByText("最新问题", { exact: true })).toBeVisible();
   return page.locator(".answer").last();

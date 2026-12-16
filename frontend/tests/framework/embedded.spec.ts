@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { positionHost } from "./host-navigation";
 
 const host = `http://127.0.0.1:${process.env.BROWSER_HOST_PORT ?? 18742}/tests/framework/host.html`;
 
@@ -56,7 +57,7 @@ for (const entry of ["page", "panel", "drawer"]) {
   test(entry + " streams, stops and retries the intended turn", async ({ page, request }) => {
     const url = entry === "page" ? "/chat" : host + "?" + entry;
     await page.goto(url);
-    if (entry !== "page") await page.evaluate(() => window.scrollTo(0, 530));
+    if (entry !== "page") await positionHost(page);
     if (entry === "drawer") await button(page, "Open").click();
     await ask(page, entry);
     const last = page.locator("article").last();
