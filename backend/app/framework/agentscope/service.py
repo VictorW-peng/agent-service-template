@@ -147,9 +147,13 @@ class AgentService(SessionStorage):
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())
                 try:
-                    await attempt.task
+                    await asyncio.shield(attempt.task)
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
+                        # Revoke access before the hook's cancellation handlers can run.
+                        attempt.stopping = True
+                        await self._interrupt_attempt(session_id, attempt)
+                        await asyncio.gather(attempt.task, return_exceptions=True)
                         raise
                     if attempt.stopping:
                         raise AgentStopped()

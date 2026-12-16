@@ -223,6 +223,42 @@ class ArchiveTests(TestCase):
             self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
             self.assertIn("超时", run["error"])
 
+    def test_cancelled_archive_cannot_start_business_work(self):
+        for reason in ("timeout", "stop"):
+            with self.subTest(reason=reason):
+                entered = Event()
+                rejected = []
+
+                def bind(run):
+                    async def archive(answer):
+                        entered.set()
+                        try:
+                            await asyncio.Event().wait()
+                        except asyncio.CancelledError:
+                            try:
+                                async with run.transaction():
+                                    pass
+                            except RuntimeError as exc:
+                                rejected.append(str(exc))
+                            try:
+                                await run.call_mcp("unused", "lookup", {})
+                            except RuntimeError as exc:
+                                rejected.append(str(exc))
+
+                    return RunHooks(after_saved=archive)
+
+                app = replace(application, bind=bind)
+                with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="2") as client:
+                    rid = client.post("/api/runs", json={"input": "report"}).json()["run_id"]
+                    self.assertTrue(entered.wait(5))
+                    if reason == "stop":
+                        self.assertEqual(client.post(f"/api/runs/{rid}/stop").status_code, 202)
+                    run = wait_run(client, rid)
+                    self.assertEqual(rejected, ["Run is no longer active"] * 2)
+                    self.assertEqual(run["status"], "stopped" if reason == "stop" else "failed")
+                    if reason == "timeout":
+                        self.assertIn("超时", run["error"])
+
     def test_archive_returning_after_run_deadline_cannot_advance_context(self):
         messages = []
         cancelled = Event()

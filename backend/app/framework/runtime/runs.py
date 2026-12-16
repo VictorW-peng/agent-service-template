@@ -94,21 +94,31 @@ class Runs:
         return await commit_with_retry(self.store.finish, rid, status, **details)
 
     @asynccontextmanager
-    async def execution_deadline(self, rid):
+    async def execution_deadline(self, rid, stopping):
         loop = asyncio.get_running_loop()
         started = loop.time()
-        deadline = asyncio.timeout(self.timeout)
+        expires = started + self.timeout
+        deadline = asyncio.timeout_at(expires)
+
+        def check_outcome():
+            if self.closing:
+                raise asyncio.CancelledError
+            if stopping.is_set():
+                raise AgentStopped()
+            # Synchronous work can outlast the deadline before the timer fires.
+            now = loop.time()
+            if deadline.expired() or now >= expires:
+                logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (now - started) * 1000)
+                raise TimeoutError
+
         try:
             async with deadline:
                 yield
-            # A business hook may handle cancellation and return normally.
-            # Its late return cannot turn an expired run into a success.
-            if deadline.expired():
-                raise TimeoutError
-        except TimeoutError:
-            if deadline.expired():
-                logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (loop.time() - started) * 1000)
+        except Exception:
+            # A business hook may translate cancellation into its own error.
+            check_outcome()
             raise
+        check_outcome()
 
     async def execute(self, sid, rid, stopping, context):
         try:
@@ -119,7 +129,7 @@ class Runs:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
             async with self.events.record(sid, rid) as emit:
-                async with self.execution_deadline(rid):
+                async with self.execution_deadline(rid, stopping):
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                        info["base_state"], emit, stopping.is_set,
                                                        accepted=accepted)
