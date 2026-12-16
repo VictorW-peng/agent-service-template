@@ -38,6 +38,17 @@ def timeout_seconds(name: str, default: float) -> float:
     raise ValueError(f"{name} must be a positive finite number of seconds")
 
 
+class TimeoutSettings:
+    """Read once at startup. Each model call owns its own countdowns."""
+
+    def __init__(self):
+        self.connect = timeout_seconds("MODEL_CONNECT_TIMEOUT_SECONDS", 10)
+        self.first_response = timeout_seconds("MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS", 60)
+        self.stream_idle = timeout_seconds("MODEL_STREAM_IDLE_TIMEOUT_SECONDS", 60)
+        self.mcp_call = timeout_seconds("MCP_CALL_TIMEOUT_SECONDS", 20)
+        self.run = timeout_seconds("RUN_TIMEOUT_SECONDS", 600)
+
+
 class NacosSettings:
     """Connection settings are read once per application lifespan."""
 

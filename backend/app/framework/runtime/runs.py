@@ -9,12 +9,11 @@ from .recovery import Recovery
 from .sessions import Sessions
 
 logger = logging.getLogger(__name__)
-RUN_TIMEOUT_SECONDS = 90
 
 
 class Runs:
     def __init__(self, store: RunStore, service: Executor, reader: ReplyReader, *,
-                 dump_context=None, timeout=None):
+                 dump_context=None, timeout=600):
         self.timeout = timeout
         self.store = store
         self.service = service
@@ -120,10 +119,18 @@ class Runs:
             if info["context"] != (self.dump_context(context) if context is not None else None):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
-            async with asyncio.timeout(RUN_TIMEOUT_SECONDS if self.timeout is None else self.timeout):
-                state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
-                                                   info["base_state"], emit, stopping.is_set,
-                                                   accepted=accepted)
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            deadline = asyncio.timeout(self.timeout)
+            try:
+                async with deadline:
+                    state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
+                                                       info["base_state"], emit, stopping.is_set,
+                                                       accepted=accepted)
+            except TimeoutError:
+                if deadline.expired():
+                    logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (loop.time() - started) * 1000)
+                raise
         except AgentStopped:
             await self.finish(rid, "stopped")
         except asyncio.CancelledError:

@@ -200,19 +200,18 @@ class ArchiveTests(TestCase):
             await asyncio.Event().wait()
 
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
-        with with_model(respond, business=app) as client:
+        with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="3") as client:
             storage = client.app.state.runs.service.storage
             with patch.object(storage, "update_session_state", side_effect=OSError("private")):
                 rid = client.post("/api/runs", json={"input": "save"}).json()["run_id"]
                 run = wait_run(client, rid)
                 self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
                 self.assertFalse(entered.is_set())
-            with patch("app.framework.runtime.runs.RUN_TIMEOUT_SECONDS", 3):
-                rid = client.post("/api/runs", json={"input": "timeout"}).json()["run_id"]
-                run = wait_run(client, rid)
-                self.assertTrue(entered.is_set())
-                self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
-                self.assertIn("超时", run["error"])
+            rid = client.post("/api/runs", json={"input": "timeout"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertTrue(entered.is_set())
+            self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
+            self.assertIn("超时", run["error"])
 
     def test_retry_restores_a_and_only_confirmed_archive_replaces_c(self):
         messages = []

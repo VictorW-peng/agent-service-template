@@ -11,7 +11,7 @@ from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks
-from ..config.settings import service_identity
+from ..config.settings import TimeoutSettings, service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import AgentStopped, IncompleteModelReply
 from .agent import RunToolBinding, template_agent
@@ -21,7 +21,8 @@ from .storage import SessionStorage
 
 
 class AgentService(SessionStorage):
-    def __init__(self, storage, bus, catalog, workspace, engine, transaction):
+    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts):
+        self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
@@ -50,7 +51,7 @@ class AgentService(SessionStorage):
                       *, accepted=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
-        attempt = Attempt(run_id, input_message_id, emit)
+        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
@@ -183,11 +184,11 @@ class AgentService(SessionStorage):
 
 
 @asynccontextmanager
-async def open_agent_service(engine, database_url, catalog, business, *, transaction):
+async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
-    service = AgentService(storage, bus, catalog, workspace, engine, transaction)
+    service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings())
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

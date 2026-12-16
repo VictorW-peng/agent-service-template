@@ -17,6 +17,22 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。后端启动时自动执行数据库迁移。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
+### 运行与模型超时
+
+在根目录 `.env` 中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
+
+| 环境变量 | 默认秒数 | 计时范围 |
+| --- | ---: | --- |
+| `MODEL_CONNECT_TIMEOUT_SECONDS` | 10 | 每次请求等待连接可用，直到可以发送目标请求头。包含代理隧道建立 |
+| `MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS` | 60 | 从连接可用到首个有效增量，包含等待响应头的时间。每次调用模型独立计时 |
+| `MODEL_STREAM_IDLE_TIMEOUT_SECONDS` | 60 | 每次有效增量后等待下一个有效增量或正常结束。只累计等待模型的时间 |
+| `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用单独计时。工具超时沿用工具错误处理，已发出的请求不会自动重放 |
+| `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
+
+非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
+
+模型或整次运行超时后，网页和 API 显示“本次请求超时。”，已收到的正文经保存后仍可查看。按运行标识 `run_id` 查后端日志，`stage` 会标明连接（`model_connect`）、首次响应（`model_first_response`）、流空闲（`model_stream_idle`）或整体执行（`run`），`elapsed_ms` 为该阶段耗时。
+
 ### 为业务 Agent 准备 Nacos MCP 配置
 
 每个 Agent 在每个环境维护一份 Nacos 配置。后端用 `nacos-sdk-python==3.2.0` 监听配置，订阅指定版本，并通过 MCP 客户端核对实际工具。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)

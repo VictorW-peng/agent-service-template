@@ -2,7 +2,7 @@ import json
 import unittest
 from dataclasses import replace
 
-import httpx
+import httpx2 as httpx
 
 from app.bootstrap import application
 from support.runs import model_stream, replay, wait_run, with_model
