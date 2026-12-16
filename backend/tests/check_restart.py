@@ -40,7 +40,9 @@ def exercise(directory, window, postgres):
                 if child.poll() is not None:
                     raise RuntimeError(f"Scenario process exited with status {child.returncode}")
                 return (directory / "visible.json").exists()
-            wait_until(stopped_at_boundary, timeout=90)
+            # Preparing the history for a crash window can exceed 90 seconds
+            # over a remote PostgreSQL connection. Keep each run's own deadline.
+            wait_until(stopped_at_boundary, timeout=240 if postgres else 90)
         finally:
             child.kill()
             child.wait()
