@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-import httpx
-from openai import AsyncOpenAI, APITimeoutError, PermissionDeniedError
+import httpx2 as httpx
+from openai import APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
@@ -20,16 +20,18 @@ from app.bootstrap import application
 from app.framework.tools.audit import Invocation
 from app.framework.tools.runtime import RunTools
 from app.framework.tools.catalog import open_catalog
+from support.runs import model_client, model_stream
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
     @asynccontextmanager
     async def service(self, respond, local_tools=()):
         clients = []
+
         def client(**kwargs):
-            transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            transport = model_client(respond, **kwargs)
             clients.append(transport)
-            return AsyncOpenAI(**kwargs, http_client=transport)
+            return transport
 
         url = "sqlite+aiosqlite://"
         engine = create_async_engine(url)
@@ -39,7 +41,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as workspace, patch.dict(os.environ, {
             "AGENT_WORKSPACE_DIR": workspace, "OPENAI_MODEL": "test", "OPENAI_API_KEY": "test",
             "OPENAI_BASE_URL": "http://test.invalid/v1",
-        }), patch("openai.AsyncClient", client):
+        }), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", client):
             async with open_catalog(local_tools=local_tools, registry=nullcontext(SimpleNamespace(configured=False))) as catalog:
                 async with open_agent_service(engine, url, catalog, application, transaction=engine.begin) as service:
                     yield service
@@ -170,6 +172,24 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             await service.delete_session("removed")
             self.assertFalse(target.exists())
             self.assertTrue(other.is_dir())
+
+    async def test_waiting_for_output_capacity_does_not_consume_model_idle_time(self):
+        def respond(request):
+            frames = model_stream({"content": "first"}, None).text + model_stream({"content": "last"}, "stop").text
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=frames)
+
+        received = []
+
+        async def slow_sink(kind, data):
+            if kind == "answer.delta":
+                received.append(data["text"])
+                if len(received) == 1:
+                    await asyncio.sleep(0.3)
+
+        with patch.dict(os.environ, MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.1"):
+            async with self.service(respond) as service:
+                await service.execute("s", "r", "test", "i", None, slow_sink)
+        self.assertEqual(received, ["first", "last"])
 
     async def test_model_truncation_propagates_to_run(self):
         def respond(request):

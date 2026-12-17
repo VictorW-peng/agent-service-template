@@ -17,6 +17,22 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。后端启动时自动执行数据库迁移。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
+### 运行与模型超时
+
+在根目录 `.env` 中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
+
+| 环境变量 | 默认秒数 | 计时范围 |
+| --- | ---: | --- |
+| `MODEL_CONNECT_TIMEOUT_SECONDS` | 10 | 每次请求等待连接可用，直到可以发送目标请求头。包含代理隧道建立 |
+| `MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS` | 60 | 从连接可用到首个有效增量，包含等待响应头的时间。每次调用模型独立计时 |
+| `MODEL_STREAM_IDLE_TIMEOUT_SECONDS` | 60 | 每次有效增量后等待下一个有效增量或正常结束。只累计等待模型的时间 |
+| `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用单独计时。工具超时沿用工具错误处理，已发出的请求不会自动重放 |
+| `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
+
+非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
+
+模型或整次运行超时后，网页和 API 显示“本次请求超时。”，已收到的正文经保存后仍可查看。按运行标识 `run_id` 查后端日志，`stage` 会标明连接（`model_connect`）、首次响应（`model_first_response`）、流空闲（`model_stream_idle`）或整体执行（`run`），`elapsed_ms` 为该阶段耗时。
+
 ### 为业务 Agent 准备 Nacos MCP 配置
 
 每个 Agent 在每个环境维护一份 Nacos 配置。后端用 `nacos-sdk-python==3.2.0` 监听配置，订阅指定版本，并通过 MCP 客户端核对实际工具。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)
@@ -107,12 +123,24 @@ if ($run.status -eq 'completed') {
 | --- | --- |
 | 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
 | 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。 |
-| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。每条 SSE 带事件名称和 ID。按 `invocation_id` 区分工具调用，缺失时用 `reply_id` 和 `tool_call_id` 配对。收到 `reset` 重新读取快照，收到 `run.ended` 读取终稿。 |
+| 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点和原对象，重新鉴权后返回新运行 ID。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
 | 公开信息 | `GET /api/app` 提供页面展示内容和工具说明。`GET /api/health` 提供应用名、版本及模型配置状态。 |
 
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
+
+### 订阅与恢复
+
+**默认模式**（省略 `live` 或设为 `0`）适合只需已保存内容的客户端。按会话内连续递增的 SSE ID `{sid}:{seq}` 处理已提交事件，跳过重复 ID。每个 `answer.delta` 的 `text` 可以包含多段正文，追加一次即可。重连优先使用请求头 `Last-Event-ID`，其次使用 `after`，两者都没有时从头补读。
+
+**实时模式**（`live=1`）可在保存前显示正文。每次运行另有从 1 开始的正文序号 `n`。按以下顺序维护已保存的前缀和待确认的末段。
+
+1. 先按默认模式处理补读事件。收到 `stream.ready` 时核对 `cursor` 与已处理游标一致，用 `active_run_id` 和 `through` 确定活动运行和已保存的末序号。新运行的 `run.accepted` 包含输入及 `base_run_id`、`retry_of_run_id`、`original_run_id`，从此运行重新计数。
+2. 仅接收当前运行的下一段 `answer.preview`，按 `n` 去重，临时显示 `text`。就绪和预览帧均省略 SSE ID，浏览器的 `lastEventId` 可能沿用上一帧。先按事件名称识别这两种帧，保持恢复游标不变。
+3. 收到 `answer.delta` 时，将本批 `text` 追加到已保存前缀，同时移除 `first` 至 `through`（含两端）已覆盖的预览，保留后续预览。例如已预览“甲乙”，第一批保存“甲”后仍显示“甲乙”。没有预览也可直接接收已保存内容。老服务没有就绪帧，继续按默认模式处理。
+
+两种模式都按 `invocation_id` 区分工具调用，缺失时用 `reply_id` 和 `tool_call_id` 配对。收到 `run.ended` 后读取运行终稿和会话最新状态，只有成功结束才更新追问起点。断线、收到 `reset` 或发现序号缺口时，关闭旧连接，丢弃待确认末段，重取快照并重新订阅，无需重发提问。进程异常退出可能丢失尚未保存的末段。收到 `session.deleted` 后停止展示。不可见会话返回 404，其他 `live` 值返回 422。
 
 ## Compose 部署与检查
 
@@ -127,6 +155,16 @@ docker compose up -d --wait
 
 Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
+### 流式输出部署与回退
+
+同一应用只运行一个实例、一个 Uvicorn worker。运行中的预览和在线订阅保存在进程内，多个进程共用 PostgreSQL 也无法共享这部分状态。
+
+开发时 Vite 代理 `/api`，部署时网页和 API 由同一服务提供。若前置反向代理，保持网页和 `/api` 同源，关闭事件流缓存和响应缓冲，透传 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
+
+1. **升级**　先核对[运行与模型超时](#运行与模型超时)，再部署能读取新旧正文的后端，最后启用新版网页。旧网页继续消费已提交事件，新网页连到旧后端时也能只凭已提交事件更新。此次流式优化无需改表或回填历史。
+2. **检查**　在浏览器网络面板确认 `/api/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
+3. **回退**　暂停受理新请求，等活动运行结束，优先只回退网页。若还需回退后端，保留原库、工作区和应用身份。旧代码可按 `text` 还原历史，但旧编码器会透传批次字段。客户端严格校验字段时，先保留[默认 SSE 的公开字段过滤](backend/app/framework/api/events.py)，确认回放的 `answer.delta` 不含 `first`、`through` 后再切回旧执行逻辑。保留全部历史批次。
+
 ## 定制与验证
 
 参考 [Agent 服务模板架构与开发指南](docs/business-agent.md)了解目录分工和依赖关系，或[按任务查找修改位置](docs/business-agent.md#开发业务-agent)。只配置数据库和模型即可聊天。启动、构建、测试和升级都不需要示例目录。
@@ -136,8 +174,24 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证四个强制退出窗口。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。已迁移的专用 PG 测试库可通过 `STORE_TEST_POSTGRESQL_URL` 启用数据库并发测试，并通过 `POSTGRESQL_DATABASE_URL` 与 `tests/check_restart.py --postgres` 复测进程恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
-- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。已发布片段随运行保存；只有确认成功的尝试更新后续对话的上下文。
+- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 
-详细数据归属、运行状态和重启窗口见[前后端设计](.scratch/web-app-framework/design.md)。
+### 复测流式输出
+
+在 `frontend/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和正式网页验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
+
+```powershell
+$env:STREAM_STAGE = 'candidate'
+$env:STREAM_CASES = 'pause'
+npx playwright test streaming.spec.ts --max-failures=1
+```
+
+`pause` 在首批正文提交前暂停写入。PostgreSQL 用第二条连接核实会话行已锁定，SQLite 仅在事务外等待。放行前，网页和实时订阅应看到两个标记，默认订阅和快照游标保持原状。放行后，刷新页面并追问末段。
+
+完整对照将 `STREAM_CASES` 设为 `pause,dense,matrix,dense-matrix,long`。`dense` 单独检查密集输出。`matrix` 和 `dense-matrix` 分别按 20 毫秒和 1 毫秒的间隔发送片段，均对照新会话或长历史、1 或 5 个窗口、正常写入或每批额外等待 50 毫秒。每种间隔共 8 组，每组预热一次后测三次。`long` 持续输出超过 90 秒。
+
+比较时固定 `STREAM_COUNT`（默认 100 段，适用于密集输出和矩阵）。在带相同采样脚本的旧版本上用 `STREAM_STAGE=baseline`，新版本用 `candidate`。每版分别将 `STREAM_OUTPUT` 指向新的 JSONL 文件，脚本按样本追加记录。复测后清除这些测试环境变量，避免常规回归重复执行速度对照。
+
+数据归属和运行状态见[前后端设计](.scratch/web-app-framework/design.md)，五个重启窗口见[进程恢复测试](backend/tests/check_restart.py)。

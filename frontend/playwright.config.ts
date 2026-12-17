@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
-const baseURL = "http://127.0.0.1:18741";
+const port = Number(process.env.BROWSER_PORT ?? 18741);
+const hostPort = Number(process.env.BROWSER_HOST_PORT ?? 18742);
+const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./tests",
@@ -14,7 +16,7 @@ export default defineConfig({
   use: { baseURL },
   webServer: [
     {
-      command: "uv run --locked --directory ../backend python -m uvicorn browser_service:app --app-dir tests --host 127.0.0.1 --port 18741",
+      command: `uv run --locked --directory ../backend python -m uvicorn browser_service:app --app-dir tests --host 127.0.0.1 --port ${port}`,
       url: baseURL + "/api/health",
       reuseExistingServer: false,
       env: {
@@ -28,8 +30,8 @@ export default defineConfig({
       },
     },
     {
-      command: "npm run dev -- --config tests/framework/host.config.ts --host 127.0.0.1 --port 18742 --strictPort",
-      url: "http://127.0.0.1:18742/tests/framework/host.html",
+      command: `npm run dev -- --config tests/framework/host.config.ts --host 127.0.0.1 --port ${hostPort} --strictPort`,
+      url: `http://127.0.0.1:${hostPort}/tests/framework/host.html`,
     },
   ],
 });

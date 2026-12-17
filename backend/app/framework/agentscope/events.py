@@ -23,16 +23,20 @@ class RunBus(InMemoryMessageBus):
 
 
 class Attempt:
-    def __init__(self, run_id, input_id, emit):
+    def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None):
+        self.timeouts = timeouts
+        self.expires_at = expires_at
         self.run_id = run_id
         self.input_id = input_id
         self.queue_id = None
         self.sink = emit
-        self.started = asyncio.get_running_loop().create_future()
+        self.loop = asyncio.get_running_loop()
+        self.started = self.loop.create_future()
         self.task = None
         self.stopping = False
         self.reply_ids = []
         self.seen = set()
+        self.processing = {}
         self.clients = []
         self.text_indices = {}
         self.tools = None
@@ -48,13 +52,36 @@ class Attempt:
         return call
 
     def check_active(self):
-        if self.closed or self.stopping:
+        # Synchronous business code can reach another entry point before
+        # cancellation runs. Use the same clock as the owning run.
+        expired = self.expires_at is not None and self.loop.time() >= self.expires_at
+        if self.closed or self.stopping or expired:
             raise RuntimeError("Run is no longer active")
 
     async def event(self, event):
         entry = event["_entry_id"]
         if entry in self.seen:
             return
+        if entry in self.processing:
+            await asyncio.shield(self.processing[entry])
+            return
+        result = self.processing[entry] = asyncio.get_running_loop().create_future()
+        try:
+            await self._receive(event, entry)
+        except asyncio.CancelledError:
+            # A large delta may already have been partially accepted. Never restart it.
+            result.cancel()
+            raise
+        except Exception as exc:
+            result.set_exception(exc)
+            result.exception()  # also observed here when there are no other publishers
+            raise
+        else:
+            self.seen.add(entry)
+            del self.processing[entry]
+            result.set_result(None)
+
+    async def _receive(self, event, entry):
         async def emit(kind, payload):
             # A start also binds the queue item. Identify both durable operations.
             await self.sink(kind, {**payload, "_entry_id": f"{entry}/{kind}"})
@@ -104,4 +131,3 @@ class Attempt:
                 if "structured_content" in event["metadata"]:
                     payload["output"] = event["metadata"]["structured_content"]
                 await emit("tool.finished", {**payload, "status": event["state"]})
-        self.seen.add(entry)

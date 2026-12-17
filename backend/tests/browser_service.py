@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -14,6 +15,7 @@ from app.extensions import BusinessFailure, RunHooks
 from app.main import create_app
 from app.framework.api.site import AgentSite
 from support.http_fixture import sqlite_database
+from support.streaming import StreamProbe
 
 
 @asynccontextmanager
@@ -28,6 +30,7 @@ async def browser_database():
             os.environ["POSTGRESQL_DATABASE_URL"] = url
             database = postgres_database
         async with database() as db:
+            probe.listen(db[0])
             yield db
 
 
@@ -65,6 +68,7 @@ def bind(run):
 
 app = create_app(database=browser_database, business=replace(application, local_tools=(lookup,), bind=bind))
 release = asyncio.Event()
+probe = StreamProbe(app)
 
 
 def frame(delta, reason=None):
@@ -94,6 +98,9 @@ async def completion(payload: dict):
     questions = [q for q in questions if not q.startswith("<system-reminder>")]
     question = questions[-1]
 
+    if question == probe.question:
+        return StreamingResponse(probe.chunks(frame), media_type="text/event-stream")
+
     async def chunks():
         if question == "LOOKUP_PAIR" and any(m["role"] == "tool" for m in messages):
             answer = "tools finished"
@@ -110,6 +117,9 @@ async def completion(payload: dict):
             return
         elif question == "LONG_ANSWER":
             answer = "x" * 16001
+        elif question == "STREAM_RECALL":
+            markers = re.findall(r"M\d{4}\.", json.dumps(messages))
+            answer = markers[-1] if markers else "missing"
         elif question == "continue":
             answer = "continued" if "x" * 16001 in json.dumps(messages) else "missing"
         elif question == "HOLD_STREAM":

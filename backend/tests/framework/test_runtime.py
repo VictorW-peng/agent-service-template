@@ -77,6 +77,29 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.finished.wait(), 1)
         self.store.finish.assert_awaited_once_with("r", "stopped")
 
+    async def test_deadline_covers_synchronous_work_and_translated_cancellation(self):
+        import time
+
+        async def block(*args, **kwargs):
+            time.sleep(0.03)
+            return {"history": ["late"]}
+
+        async def translate(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise ValueError("business failure")
+
+        self.runs.timeout = 0.01
+        for execute in (block, translate):
+            with self.subTest(execute=execute.__name__):
+                self.executor.execute.side_effect = execute
+                with self.assertLogs("app.framework.runtime.runs") as log:
+                    await self.runs.execute("s", "r", asyncio.Event(), None)
+                self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
+                self.assertEqual(self.store.finish.await_args.kwargs["error_code"], "timeout")
+                self.assertIn("run_id=r stage=run elapsed_ms=", str(log.output))
+
     async def test_deadline_fails_blocked_execution(self):
         runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
         self.addAsyncCleanup(runs.close)

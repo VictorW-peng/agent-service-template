@@ -1,4 +1,4 @@
-import { test, expect, type Route } from "@playwright/test";
+import { test, expect, type Page, type Route } from "@playwright/test";
 
 test("welcome uses application configuration and only creates history on submit", async ({ page }) => {
   let posted: unknown;
@@ -39,6 +39,183 @@ const run = {
   tools: [],
 };
 const snapshot = { ...summary, runs: [run], cursor: "S1:3", context_head_run_id: "R1" };
+
+declare global {
+  interface Window {
+    sources: EventTarget[];
+  }
+}
+
+// Simulate queued browser callbacks, including deliveries after close().
+async function controlledStream(page: Page) {
+  await page.addInitScript(() => {
+    const sources: EventTarget[] = [];
+    Object.assign(window, {
+      sources,
+      EventSource: class extends EventTarget {
+        constructor() { super(); sources.push(this); }
+        close() {}
+      },
+    });
+  });
+  await page.route("**/api/app", r => r.fulfill({ json: { name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/sessions", r => r.fulfill({ json: [summary] }));
+  return async (type: string, fields: object, seq?: number, index = 0) => {
+    await page.waitForFunction(i => !!window.sources[i], index);
+    await page.evaluate(({ type, fields, seq, index }) => {
+      window.sources[index].dispatchEvent(new MessageEvent(type, {
+        data: JSON.stringify({ type, session_id: "S1", ...fields }),
+        lastEventId: seq ? "S1:" + seq : "",
+      }));
+    }, { type, fields, seq, index });
+  };
+}
+
+for (const first of ["event", "response"]) {
+  test("a live follow-up stays connected when the " + first + " arrives first", async ({ page }) => {
+    const emit = await controlledStream(page);
+    let reads = 0;
+    await page.route("**/api/sessions/S1", r => {
+      reads++;
+      return r.fulfill({ json: snapshot });
+    });
+    let post: Route;
+    await page.route("**/api/runs", r => { post = r; });
+    await page.goto("/chat/S1");
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
+    const input = page.getByRole("textbox", { name: "本轮问题" });
+    await input.fill("下一步");
+    await page.getByRole("button", { name: "发送" }).click();
+    await expect.poll(() => !!post).toBeTruthy();
+    async function respond() {
+      await post.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } });
+      await expect(input).toHaveValue("");
+    }
+    if (first === "response") await respond();
+    await emit("run.accepted", {
+      input: "下一步", run_id: "R2", base_run_id: "R1", retry_of_run_id: null, original_run_id: "R2",
+    }, 4);
+    await emit("run.started", { run_id: "R2" }, 5);
+    await emit("answer.preview", { run_id: "R2", n: 1, text: "继续" });
+    await expect(page.locator(".answer")).toHaveText(["分步操作", "继续"]);
+    if (first === "event") await respond();
+    await expect(page.getByRole("button", { name: "停止本轮" })).toBeEnabled();
+    expect(reads).toBe(1);
+  });
+}
+
+test("a preview gap reconnects from a snapshot and ignores late events from the same session", async ({ page }) => {
+  const emit = await controlledStream(page);
+  let reads = 0;
+  await page.route("**/api/sessions/S1", r => r.fulfill({
+    json: {
+      ...snapshot, active_run_id: "R1", cursor: ++reads === 1 ? "S1:3" : "S1:4",
+      runs: [{ ...run, status: "running", answer: reads === 1 ? "A" : "AB" }],
+    },
+  }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 1 });
+  await emit("answer.preview", { run_id: "R1", n: 2, text: "B" });
+  await expect(page.locator(".answer")).toHaveText("AB");
+  await emit("answer.preview", { run_id: "R1", n: 4, text: "D" });
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R1", through: 2 }, undefined, 1);
+  await emit("answer.preview", { run_id: "R1", n: 3, text: "C" }, undefined, 1);
+  await expect(page.locator(".answer")).toHaveText("ABC");
+  await emit("answer.preview", { run_id: "R1", n: 3, text: "迟到" });
+  await emit("session.deleted", {}, 5);
+  await emit("answer.preview", { run_id: "R1", n: 4, text: "D" }, undefined, 1);
+  await expect(page.locator(".answer")).toHaveText("ABCD");
+  expect(reads).toBe(2);
+  await emit("session.deleted", {}, 5, 1);
+  await expect(page.getByRole("alert")).toContainText("会话不存在或已删除");
+  await expect(page.locator(".answer")).toHaveCount(0);
+});
+
+for (const reason of ["reset", "disconnect", "ended"]) {
+  test(reason + " keeps only authoritative text while the next snapshot fails", async ({ page }) => {
+    const emit = await controlledStream(page);
+    let reads = 0;
+    await page.route("**/api/sessions/S1", r => ++reads === 1
+      ? r.fulfill({ json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "A" }] } })
+      : r.fulfill({ status: 503, json: {} }));
+    await page.route("**/api/runs/R1", r => r.fulfill({ json: { ...run, answer: "终稿" } }));
+    await page.goto("/chat/S1");
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 1 });
+    await emit("answer.delta", { run_id: "R1", first: 2, through: 2, text: "B" }, 4);
+    await emit("answer.preview", { run_id: "R1", n: 3, text: "C" });
+    await expect(page.locator(".answer")).toHaveText("ABC");
+    if (reason === "disconnect") {
+      await page.evaluate(() => (window.sources[0] as EventSource).onerror!(new Event("error")));
+    } else {
+      await emit(reason === "reset" ? "reset" : "run.ended", { run_id: "R1" }, 5);
+    }
+    await expect(page.getByText("读取会话失败，正在重新连接。")).toBeVisible();
+    await expect(page.locator(".answer")).toHaveText(reason === "ended" ? "终稿" : "AB");
+  });
+}
+
+test("a conflicting confirmation discards previews and recovers the saved answer", async ({ page }) => {
+  const emit = await controlledStream(page);
+  let reads = 0;
+  await page.route("**/api/sessions/S1", r => r.fulfill({
+    json: ++reads === 1
+      ? { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "" }] }
+      : { ...snapshot, cursor: "S1:7", runs: [{ ...run, answer: "已恢复" }] },
+  }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+  await emit("answer.preview", { run_id: "R1", n: 1, text: "预览" });
+  await emit("answer.preview", { run_id: "R1", n: 2, text: "旧末段" });
+  await expect(page.locator(".answer")).toHaveText("预览旧末段");
+  await emit("answer.delta", { run_id: "R1", first: 1, through: 1, text: "冲突" }, 4);
+  await expect(page.locator(".answer")).toHaveText("已恢复");
+  expect(reads).toBe(2);
+});
+
+test("live preview survives inherited SSE IDs, committed batches and repeated text", async ({ page }) => {
+  // Keep native SSE parsing, but isolate the preview from the fixture's synthetic EOF.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        this.addEventListener("error", event => {
+          event.stopImmediatePropagation();
+          this.close();
+        });
+      }
+    };
+  });
+  await page.route("**/api/app", r => r.fulfill({ json: { name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/sessions", r => r.fulfill({ json: [summary] }));
+  await page.route("**/api/sessions/S1", r => r.fulfill({
+    json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "已保存" }] },
+  }));
+  const frame = (type: string, fields: object, seq?: number) =>
+    (seq ? "id: S1:" + seq + "\n" : "") + "event: " + type + "\ndata: " +
+    JSON.stringify({ type, session_id: "S1", ...fields }) + "\n\n";
+  const body = [
+    frame("answer.delta", { run_id: "R1", text: "旧" }, 4),
+    frame("stream.ready", { cursor: "S1:4", active_run_id: "R1", through: 3 }),
+    frame("answer.delta", { run_id: "R1", first: 4, through: 4, text: "甲" }, 5),
+    frame("answer.preview", { run_id: "R1", n: 4, text: "甲" }),
+    frame("answer.preview", { run_id: "R1", n: 5, text: "甲" }),
+    frame("answer.preview", { run_id: "R1", n: 6, text: "🌞" }),
+    frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
+    frame("answer.delta", { run_id: "R1", first: 5, through: 5, text: "甲" }, 6),
+    frame("answer.preview", { run_id: "R1", n: 6, text: "🌞" }),
+    // Flush while the last preview is still unconfirmed.
+    frame("run.stopping", { run_id: "R1" }, 7),
+  ].join("");
+  let live;
+  await page.route("**/events?*", r => {
+    live = new URL(r.request().url()).searchParams.get("live");
+    return r.fulfill({ contentType: "text/event-stream", body });
+  });
+  await page.goto("/chat/S1");
+  await expect(page.locator(".answer")).toHaveText("已保存旧甲甲🌞");
+  await expect(page.getByRole("button", { name: "正在停止" })).toBeDisabled();
+  expect(live).toBe("1");
+});
 
 test("consecutive 11-second session list reads publish each result and coalesce refreshes", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });

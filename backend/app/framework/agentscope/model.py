@@ -1,13 +1,103 @@
+import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Literal
 
+import httpx2
 from agentscope.credential import CredentialBase, OpenAICredential
 from agentscope.model import OpenAIChatModel
-from openai import APITimeoutError, AuthenticationError, PermissionDeniedError
+from openai import APITimeoutError, AuthenticationError, DefaultAsyncHttpxClient, PermissionDeniedError
 
 from ..runtime.errors import IncompleteModelReply, ModelAccessDenied
 from .events import active_attempt
+
+logger = logging.getLogger(__name__)
+active_request = ContextVar("model_request")
+
+
+async def start_request(request):
+    budget = active_request.get()
+    request.extensions["trace"] = budget.trace
+    budget.start("model_connect", budget.timeouts.connect)
+
+
+class ModelBudget:
+    def __init__(self, attempt):
+        self.run_id = attempt.run_id
+        self.timeouts = attempt.timeouts
+        self.run_expires = attempt.expires_at
+        self.clock = asyncio.get_running_loop().time
+        self.deadline = asyncio.timeout(None)
+
+    def start(self, stage, seconds):
+        now = self.clock()
+        # A buffered transport may not yield to the timeout callback before
+        # switching stages. Never reschedule an already exhausted deadline.
+        expires = self.deadline.when()
+        if self.run_overdue(now) or (expires is not None and now >= expires):
+            raise TimeoutError
+        self.stage = stage
+        self.limit = seconds
+        self.deadline.reschedule(now + seconds)
+
+    def run_overdue(self, now):
+        return self.run_expires is not None and now >= self.run_expires
+
+    @asynccontextmanager
+    async def wait_for_model(self, deadline):
+        # Check both successful reads and errors before handing control back
+        # to the SDK. Let external cancellation (stop/shutdown) pass through.
+        try:
+            async with deadline:
+                yield
+        except Exception as exc:
+            self.check_result(deadline, exc)
+            raise
+        self.check_result(deadline)
+
+    def check_result(self, deadline, error=None):
+        now = self.clock()
+        expires = deadline.when()
+        if self.run_overdue(now) and (expires is None or self.run_expires <= expires):
+            raise TimeoutError from error  # The run owner logs the overall timeout.
+        if expires is None:
+            return  # Failed before the request hook started the connection timer.
+        self.remaining = expires - now
+        upstream_timeout = isinstance(error, (TimeoutError, APITimeoutError))
+        if deadline.expired() or self.remaining <= 0 or upstream_timeout:
+            self.log_timeout(self.limit - self.remaining)
+            # Preserve SDK timeouts for raise_model_error. The OpenAI client
+            # may also wrap a late transport trace as a connection failure.
+            if not upstream_timeout:
+                raise TimeoutError from error
+
+    async def trace(self, event, info):
+        # httpcore2 signals both fresh and pooled connections here. A proxy
+        # CONNECT is still part of opening the connection to the actual model.
+        if event in ("http11.send_request_headers.started", "http2.send_request_headers.started"):
+            if info["request"].method != b"CONNECT":
+                self.start("model_first_response", self.timeouts.first_response)
+
+    def progress(self):
+        self.stage = "model_stream_idle"
+        self.limit = self.remaining = self.timeouts.stream_idle
+
+    def log_timeout(self, elapsed):
+        logger.warning("run_id=%s stage=%s elapsed_ms=%.0f", self.run_id, self.stage, elapsed * 1000)
+
+    async def chunks(self, stream):
+        iterator = aiter(stream)
+        while True:
+            # SDK handling, persistence and tools do not consume model time.
+            if self.run_overdue(self.clock()):
+                raise TimeoutError
+            async with self.wait_for_model(asyncio.timeout(self.remaining)):
+                chunk = await anext(iterator, None)
+            if chunk is None:
+                return
+            yield chunk
 
 
 def raise_model_error(error):
@@ -18,12 +108,24 @@ def raise_model_error(error):
     raise error
 
 
-async def completed_chunks(stream, attempt):
+def has_text_delta(delta):
+    # Match OpenAIChatModel's fallback between the two thinking fields.
+    reasoning = getattr(delta, "reasoning_content", None)
+    if not isinstance(reasoning, str):
+        reasoning = getattr(delta, "reasoning", None)
+    return any(isinstance(value, str) and value for value in (
+        getattr(delta, "content", None), getattr(delta, "refusal", None), reasoning,
+    ))
+
+
+async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
-    async for chunk in stream:
+    async for chunk in budget.chunks(stream):
         if chunk.choices:
             choice = chunk.choices[0]
+            if has_text_delta(choice.delta):
+                budget.progress()
             if choice.finish_reason is not None:
                 finish_reason = choice.finish_reason
             # AgentScope merges deltas by ID even within a single chunk.
@@ -42,6 +144,8 @@ async def completed_chunks(stream, attempt):
                 if (call.id and call.id != original) or (name and name != tool_name):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
+                if name or getattr(call.function, "arguments", None):
+                    budget.progress()
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
@@ -49,34 +153,44 @@ async def completed_chunks(stream, attempt):
 
 class EnvironmentModel(OpenAIChatModel):
     def __init__(self, *, credential, model, parameters):
+        attempt = active_attempt.get()
+        timeout = httpx2.Timeout(None, connect=attempt.timeouts.connect)
+        client = DefaultAsyncHttpxClient(timeout=timeout, event_hooks={"request": [start_request]})
         super().__init__(
             credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
                                         base_url=os.environ["OPENAI_BASE_URL"]),
             model=model, parameters=parameters, stream=True, max_retries=0,
-            client_kwargs={"timeout": 60.0, "max_retries": 0},
+            client_kwargs={"http_client": client, "timeout": timeout, "max_retries": 0},
         )
-        self.attempt = active_attempt.get()
+        self.attempt = attempt
         self.attempt.clients.append(self.client)
 
     async def _call_api(self, *args, **kwargs):
+        budget = ModelBudget(self.attempt)
+        token = active_request.set(budget)
         try:
-            return await super()._call_api(*args, **kwargs)
+            async with budget.wait_for_model(budget.deadline):
+                return await super()._call_api(*args, **kwargs)
         except Exception as exc:
             self.attempt.failure = exc
             raise
+        finally:
+            active_request.reset(token)
 
-    async def _parse_stream_response(self, start_datetime, response):
+    def _parse_stream_response(self, start_datetime, response):
+        # AgentScope constructs the parser in _call_api but iterates it later.
+        budget = active_request.get()
+
         @asynccontextmanager
         async def checked_response():
-            async with response as stream:
-                yield completed_chunks(stream, self.attempt)
+            try:
+                async with response as stream:
+                    yield completed_chunks(stream, self.attempt, budget)
+            except Exception as exc:
+                self.attempt.failure = exc
+                raise
 
-        try:
-            async for delta in super()._parse_stream_response(start_datetime, checked_response()):
-                yield delta
-        except Exception as exc:
-            self.attempt.failure = exc
-            raise
+        return super()._parse_stream_response(start_datetime, checked_response())
 
 
 class EnvironmentCredential(CredentialBase):

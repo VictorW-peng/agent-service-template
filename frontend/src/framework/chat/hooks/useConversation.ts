@@ -10,10 +10,13 @@ export interface ConversationActions {
   session?: Session;
   navigate: (id?: string, replace?: boolean) => void;
   refresh: () => void;
+  onAccepted: (id: string) => void;
   changed: () => void;
 }
 
-export function useConversation({ sid, start, retry, sending, session, navigate, refresh, changed }: ConversationActions) {
+export function useConversation({
+  sid, start, retry, sending, session, navigate, refresh, changed, onAccepted,
+}: ConversationActions) {
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -41,18 +44,22 @@ export function useConversation({ sid, start, retry, sending, session, navigate,
       if (alive.current) {
         if (action === "retry") {
           setAccepted(result.run_id);
+          onAccepted(result.run_id);
           sticky.current = true;
-        } else setStopping(id);
+        } else {
+          setStopping(id);
+          refresh();
+        }
       }
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) {
+        setError((e as Error).message);
+        refresh();
+      }
     } finally {
       posting.current = false;
       changed();
-      if (alive.current) {
-        setPending(false);
-        refresh();
-      }
+      if (alive.current) setPending(false);
     }
   }
   async function send(value: string) {
@@ -71,7 +78,7 @@ export function useConversation({ sid, start, retry, sending, session, navigate,
         if (!start) navigate(result.session_id, true);
       } else {
         setAccepted(result.run_id);
-        refresh();
+        onAccepted(result.run_id);
       }
     } catch (e) {
       if (alive.current) {

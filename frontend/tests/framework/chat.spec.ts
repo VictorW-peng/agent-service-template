@@ -12,9 +12,10 @@ async function start(request: APIRequestContext, input: string, session_id?: str
 }
 
 async function completed(page: Page, answer: string) {
-  const turn = page.locator("article").last();
-  await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
+  // The previous turn can still be last when a follow-up is submitted.
+  const turn = page.locator("article").last().filter({ has: page.getByText("已完成", { exact: true }) });
   await expect(turn.locator(".answer")).toHaveText(answer);
+  await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
 }
 
 test("direct links serve the application and missing resources remain 404", async ({ page, request }) => {

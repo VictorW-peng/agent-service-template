@@ -8,7 +8,7 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
-from .framework.config.settings import PROJECT, TEMPLATE_VERSION, missing_settings
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings
 from .framework.config.paths import site_directory
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database
@@ -88,6 +88,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     @asynccontextmanager
     async def lifespan(app):
+        timeouts = TimeoutSettings()
         app.state.missing = missing_settings()
         branding = business.branding
         suggestions = os.getenv("AGENT_SUGGESTIONS")
@@ -97,15 +98,18 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
                             if suggestions is not None else branding.suggestions),
         }
-        tools = catalog_factory() if catalog_factory else open_catalog(local_tools=business.local_tools)
+        tools = catalog_factory() if catalog_factory else open_catalog(
+            local_tools=business.local_tools, call_timeout=timeouts.mcp_call)
         db = database() if database else postgres_database(business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog)
-            async with open_agent_service(engine, url, catalog, business, transaction=engine.begin) as service:
+            async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
+                                          timeouts=timeouts) as service:
                 store = Store(engine, service.agent_id)
-                runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump)
+                runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
+                                            timeout=timeouts.run)
                 await runs.restore()
                 try:
                     yield

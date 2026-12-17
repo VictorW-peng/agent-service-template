@@ -3,13 +3,14 @@ import json
 import os
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from inspect import isawaitable
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
+import httpx2 as httpx
 from fastapi.testclient import TestClient
-from openai import AsyncOpenAI
+from openai import DefaultAsyncHttpxClient
 
 from app.main import create_app
 from .http_fixture import sqlite_database
@@ -24,10 +25,21 @@ def model_stream(delta, finish):
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
 
 
+def model_client(respond, *, connect=None, **kwargs):
+    async def send(request):
+        if connect is not None:
+            await connect(request)
+        await request.extensions["trace"]("http11.send_request_headers.started", {"request": request})
+        response = respond(request)
+        return await response if isawaitable(response) else response
+
+    return DefaultAsyncHttpxClient(**kwargs, transport=httpx.MockTransport(send))
+
+
 @contextmanager
-def with_model(respond, *, data_id="", catalog_factory=None, business=None, **environment):
+def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None, **environment):
     def test_client(**kwargs):
-        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+        return model_client(respond, connect=connect, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
         env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
@@ -36,7 +48,9 @@ def with_model(respond, *, data_id="", catalog_factory=None, business=None, **en
         options = {"catalog_factory": catalog_factory} if catalog_factory else {}
         if business is not None:
             options["business"] = business
-        with patch.dict(os.environ, env), patch("openai.AsyncClient", test_client):
+        transport = nullcontext() if loopback else patch(
+            "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
+        with patch.dict(os.environ, env), transport:
             app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
             with TestClient(app) as client:
                 yield client

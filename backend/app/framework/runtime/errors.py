@@ -44,8 +44,8 @@ class IncompleteModelReply(RuntimeError):
     pass
 
 
-def valid_public_text(value):
-    return (isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+def valid_public_text(value, *, allow_blank=False):
+    return (isinstance(value, str) and (allow_blank or bool(value.strip())) and "\x00" not in value
             and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
 
 

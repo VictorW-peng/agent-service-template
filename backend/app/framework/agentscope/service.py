@@ -11,7 +11,7 @@ from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks
-from ..config.settings import service_identity
+from ..config.settings import TimeoutSettings, service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import AgentStopped, IncompleteModelReply
 from .agent import RunToolBinding, template_agent
@@ -21,7 +21,8 @@ from .storage import SessionStorage
 
 
 class AgentService(SessionStorage):
-    def __init__(self, storage, bus, catalog, workspace, engine, transaction):
+    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts):
+        self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
@@ -47,10 +48,10 @@ class AgentService(SessionStorage):
         await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
-                      *, accepted=None):
+                      *, accepted=None, expires_at=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
-        attempt = Attempt(run_id, input_message_id, emit)
+        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
@@ -135,17 +136,25 @@ class AgentService(SessionStorage):
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
             state = record.state.model_dump(mode="json")
             if attempt.hooks.after_saved is not None:
+                # The hook can outlive the reply. Its caller must be able to read the saved answer.
+                await emit("reply.saved", {})
+
                 async def after_saved():
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()
+                    attempt.check_active()
                     await attempt.hooks.after_saved(answer)
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())
                 try:
-                    await attempt.task
+                    await asyncio.shield(attempt.task)
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
+                        # Revoke access before the hook's cancellation handlers can run.
+                        attempt.stopping = True
+                        await self._interrupt_attempt(session_id, attempt)
+                        await asyncio.gather(attempt.task, return_exceptions=True)
                         raise
                     if attempt.stopping:
                         raise AgentStopped()
@@ -183,11 +192,11 @@ class AgentService(SessionStorage):
 
 
 @asynccontextmanager
-async def open_agent_service(engine, database_url, catalog, business, *, transaction):
+async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
-    service = AgentService(storage, bus, catalog, workspace, engine, transaction)
+    service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings())
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

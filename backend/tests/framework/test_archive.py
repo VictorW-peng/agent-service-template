@@ -1,8 +1,12 @@
 import asyncio
 import json
+import time
 from dataclasses import replace
 from threading import Event
 from unittest import TestCase
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import event, text
 
 from app.bootstrap import application
 from app.extensions import RunHooks
@@ -107,17 +111,25 @@ class ArchiveTests(TestCase):
             self.assertEqual(retry.status_code, 202)
             self.assertEqual(wait_run(client, retry.json()["run_id"])["status"], "failed")
 
-    def test_saved_answer_stays_live_until_archive_succeeds(self):
+    def test_saved_answer_waits_for_archive_but_survives_optional_notification_failure(self):
         entered, release = Event(), asyncio.Event()
-        answers = []
+        notify = AsyncMock(side_effect=OSError("optional notification failed"))
+        requests = []
+
+        def model(request):
+            requests.append(json.loads(request.content)["messages"])
+            return respond(request)
 
         async def archive(answer):
-            answers.append(answer)
             entered.set()
             await release.wait()
+            try:
+                await notify(answer)
+            except OSError:
+                pass
 
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
-        with with_model(respond, business=app) as client:
+        with with_model(model, business=app) as client:
             ids = client.post("/api/runs", json={"input": "report"}).json()
             rid, sid = ids["run_id"], ids["session_id"]
             self.assertTrue(entered.wait(5))
@@ -126,11 +138,12 @@ class ArchiveTests(TestCase):
             self.assertIsNone(client.get(f"/api/sessions/{sid}").json()["context_head_run_id"])
             client.portal.call(release.set)
             self.assertEqual(wait_run(client, rid)["status"], "completed")
-            self.assertEqual(answers, ["visible"])
+            notify.assert_awaited_once_with("visible")
             self.assertEqual(replay(client, sid)[-1]["status"], "completed")
             self.assertEqual(client.post(f"/api/runs/{rid}/stop").json()["status"], "completed")
             follow = client.post("/api/runs", json={"input": "again", "session_id": sid}).json()
             self.assertEqual(wait_run(client, follow["run_id"])["base_run_id"], rid)
+            self.assertIn("visible", str(requests[-1]))
 
     def test_business_error_uses_only_class_constants(self):
         from app.extensions import BusinessFailure
@@ -191,8 +204,6 @@ class ArchiveTests(TestCase):
                     self.assertEqual(wait_run(client, other)["status"], "completed")
 
     def test_archive_uses_run_deadline_and_requires_confirmed_sdk_state(self):
-        from unittest.mock import patch
-
         entered = Event()
 
         async def archive(answer):
@@ -200,19 +211,124 @@ class ArchiveTests(TestCase):
             await asyncio.Event().wait()
 
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
-        with with_model(respond, business=app) as client:
+        with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="3") as client:
             storage = client.app.state.runs.service.storage
             with patch.object(storage, "update_session_state", side_effect=OSError("private")):
                 rid = client.post("/api/runs", json={"input": "save"}).json()["run_id"]
                 run = wait_run(client, rid)
                 self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
                 self.assertFalse(entered.is_set())
-            with patch("app.framework.runtime.runs.RUN_TIMEOUT_SECONDS", 3):
-                rid = client.post("/api/runs", json={"input": "timeout"}).json()["run_id"]
-                run = wait_run(client, rid)
-                self.assertTrue(entered.is_set())
-                self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
-                self.assertIn("超时", run["error"])
+            rid = client.post("/api/runs", json={"input": "timeout"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertTrue(entered.is_set())
+            self.assertEqual((run["status"], run["answer"]), ("failed", "visible"))
+            self.assertIn("超时", run["error"])
+
+    def test_cancelled_archive_cannot_start_business_work(self):
+        for reason in ("timeout", "stop"):
+            with self.subTest(reason=reason):
+                entered = Event()
+                rejected = []
+
+                def bind(run):
+                    async def archive(answer):
+                        entered.set()
+                        try:
+                            await asyncio.Event().wait()
+                        except asyncio.CancelledError:
+                            try:
+                                async with run.transaction():
+                                    pass
+                            except RuntimeError as exc:
+                                rejected.append(str(exc))
+                            try:
+                                await run.call_mcp("unused", "lookup", {})
+                            except RuntimeError as exc:
+                                rejected.append(str(exc))
+
+                    return RunHooks(after_saved=archive)
+
+                app = replace(application, bind=bind)
+                with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="2") as client:
+                    rid = client.post("/api/runs", json={"input": "report"}).json()["run_id"]
+                    self.assertTrue(entered.wait(5))
+                    if reason == "stop":
+                        self.assertEqual(client.post(f"/api/runs/{rid}/stop").status_code, 202)
+                    run = wait_run(client, rid)
+                    self.assertEqual(rejected, ["Run is no longer active"] * 2)
+                    self.assertEqual(run["status"], "stopped" if reason == "stop" else "failed")
+                    if reason == "timeout":
+                        self.assertIn("超时", run["error"])
+
+    def test_blocking_archive_cannot_start_work_past_deadline_before_cancellation(self):
+        entries = []
+        rejected = []
+
+        def bind(run):
+            async def archive(answer):
+                time.sleep(1.25)
+                try:
+                    await run.call_mcp("unused", "lookup", {})
+                except RuntimeError:
+                    rejected.append("tool")
+                try:
+                    async with run.transaction() as conn:
+                        entries.append("transaction")
+                        await conn.execute(text("SELECT observe_business_entry()"))
+                except RuntimeError:
+                    rejected.append("sql")
+
+            return RunHooks(after_saved=archive)
+
+        app = replace(application, bind=bind)
+        with with_model(respond, business=app, RUN_TIMEOUT_SECONDS="1") as client, \
+             patch("app.framework.tools.runtime.RunTools.call") as tool:
+            engine = client.app.state.runs.service.engine
+
+            @event.listens_for(engine.sync_engine, "connect")
+            def observe(connection, _):
+                connection.create_function("observe_business_entry", 0, lambda: entries.append("sql"))
+
+            client.portal.call(engine.dispose)
+            with self.assertLogs("app.framework.runtime.runs", "WARNING") as log:
+                ids = client.post("/api/runs", json={"input": "report"}).json()
+                run = wait_run(client, ids["run_id"])
+            self.assertIn("stage=run", str(log.output))
+            self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", "visible"))
+            self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
+            self.assertEqual(entries, [])
+            tool.assert_not_awaited()
+            self.assertEqual(rejected, ["tool", "sql"])
+
+    def test_archive_returning_after_run_deadline_cannot_advance_context(self):
+        messages = []
+        cancelled = Event()
+
+        def model(request):
+            messages.append(json.loads(request.content)["messages"])
+            return model_stream({"content": f"answer-{len(messages)}"}, "stop")
+
+        async def archive(answer):
+            if answer == "answer-2":
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(model, business=app, RUN_TIMEOUT_SECONDS="1.5") as client:
+            first = client.post("/api/runs", json={"input": "first"}).json()
+            sid = first["session_id"]
+            self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+            run = client.post("/api/runs", json={"input": "report", "session_id": sid}).json()
+            result = wait_run(client, run["run_id"])
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual((result["status"], result["error"], result["answer"]),
+                             ("failed", "本次请求超时。", "answer-2"))
+            follow = client.post("/api/runs", json={"input": "next", "session_id": sid}).json()
+            self.assertEqual(wait_run(client, follow["run_id"])["base_run_id"], first["run_id"])
+            self.assertIn("answer-1", str(messages[-1]))
+            self.assertNotIn("answer-2", str(messages[-1]))
 
     def test_retry_restores_a_and_only_confirmed_archive_replaces_c(self):
         messages = []

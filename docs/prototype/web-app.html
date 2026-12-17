@@ -969,9 +969,12 @@
       <div class="lab-section">
         <h3>演示场景</h3>
         <div class="ops">
-          <button id="sampletools">查看工具调用样例</button><button id="crash">模拟服务重启</button
-          ><button id="fail">模拟本轮失败</button>
+          <button id="sampletools">查看工具调用样例</button>
+          <button id="sampletimeout">演示流式超时</button>
+          <button id="crash">模拟服务重启</button>
+          <button id="fail">模拟本轮失败</button>
         </div>
+        <p class="muted">超时演示会新建样例会话，保留已收到的回答。模拟重启会中断所有未结束的运行，只保留已保存的正文。</p>
       </div>
     </dialog>
     <dialog id="confirm">
@@ -1240,13 +1243,14 @@
           "」，可以先明确目标和约束，再列出待确认的问题。下一轮可以继续补充条件。"
         );
       }
-      function startRun(s, q, retry = null) {
+      function startRun(s, q, retry = null, simulateTimeout = false) {
         if (!s) {
           s = session(q.slice(0, 32));
           sessions.unshift(s);
         }
         const r = run(q, retry ? retry.base : s.head, retry?.id ?? null);
-        r.full = reply(s, r);
+        r.full = simulateTimeout ? "先核对以下两项。\n\n1. 确认上线版本和负责人。\n2. 在测试环境验证提问和追问。" : reply(s, r);
+        r.simulateTimeout = simulateTimeout;
         s.runs.push(r);
         s.updated = Date.now();
         saveRecord(s);
@@ -1257,9 +1261,25 @@
         if (status === "completed") {
           s.head = r.id;
           r.answer = r.full;
+        } else if (status === "interrupted") {
+          r.answer = r.saved ?? r.answer;
+        } else if (status === "failed" && r.simulateTimeout) {
+          r.error = "本次请求超时。";
         }
         delete r.full;
+        delete r.saved;
+        delete r.simulateTimeout;
         s.updated = endedAt;
+      }
+      // Use the same simulated arrival times across tabs. Only a restart loses the unconfirmed suffix.
+      function receiveAnswer(s, r, elapsed) {
+        const parts = r.full.split(/(?<=[，。！？；])/u);
+        const received = 1 + Math.floor((elapsed - 450) / 420);
+        r.answer = parts.slice(0, received).join("");
+        r.saved = parts.slice(0, received - 1).join("");
+        const lastArrival = 450 + (parts.length - 1) * 420;
+        const end = lastArrival + (r.simulateTimeout ? 2300 : 1050);
+        if (elapsed >= end) finish(s, r, r.simulateTimeout ? "failed" : "completed", r.started + end);
       }
       function tick() {
         let change = false,
@@ -1274,11 +1294,9 @@
             elapsed = now - r.started;
           if (r.status === "stopping") {
             if (now >= r.stopAt) finish(s, r, "stopped", r.stopAt);
-          } else if (elapsed >= 450) {
-            const length = Math.floor((elapsed - 450) / 38);
+          } else if (elapsed >= 250) {
             r.status = "running";
-            r.answer = r.full.slice(0, length);
-            if (length >= r.full.length) finish(s, r, "completed", r.started + 450 + r.full.length * 38);
+            if (elapsed >= 450) receiveAnswer(s, r, elapsed);
           }
           if (prev !== r.status && terminal(r)) saveRecord(s);
           if (prev !== r.status || r.answer !== prevAnswer) {
@@ -1343,13 +1361,12 @@
       function updateArticle(a, s, r) {
         const last = a.dataset.state;
         if (a.dataset.answer !== r.answer || last !== r.status) {
-          drawAnswer(a.querySelector(".answer"), r.answer || (active(r) ? "正在准备回答…" : ""));
+          drawAnswer(a.querySelector(".answer"), r.answer);
           a.dataset.answer = r.answer;
         }
         if (last !== r.status || a.querySelector(".actions small").textContent !== statusLabel(r)) {
-          a.querySelector(".state-note").textContent = errors[r.status]
-            ? errors[r.status] + " · " + r.id
-            : "";
+          const error = r.error || errors[r.status];
+          a.querySelector(".state-note").textContent = error ? error + " · " + r.id : "";
           a.querySelector(".actions").replaceWith(runActions(s, r));
           a.dataset.state = r.status;
         }
@@ -1563,7 +1580,7 @@
           );
           box.append(block);
         }
-        if (errors[r.status]) box.append(el("p", errors[r.status]));
+        if (r.error || errors[r.status]) box.append(el("p", r.error || errors[r.status]));
       }
 
       function layout() {
@@ -1887,6 +1904,13 @@
         choose(s, r);
         openDetail(r, $("feed").querySelector(".actions button"));
       };
+      $("sampletimeout").onclick = () => {
+        const s = fixture("发布前先验证什么？", "先验证关键流程，并确认可以回退。");
+        sessions.unshift(s);
+        const { r } = startRun(s, "展开成一份发布检查清单。", null, true);
+        $("lab").close();
+        choose(s, r);
+      };
       $("crash").onclick = () => {
         let count = 0;
         for (const s of sessions) {
@@ -1915,7 +1939,8 @@
       $("input").value = drafts[sid || "new"] || "";
       tick();
       paint(true);
-      setInterval(tick, 130);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+      setInterval(tick, 100);
     </script>
   </body>
 </html>

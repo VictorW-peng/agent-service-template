@@ -58,7 +58,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
     } while (listRefreshQueued.current);
     listInFlight.current = false;
   }, []);
-  const { session, error, deleted } = useSession(sid, revision, loadList);
+  const { session, error, deleted, onAccepted } = useSession(sid, revision, loadList);
   useEffect(() => {
     void getAppInfo()
       .then((info) => {
@@ -160,6 +160,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
           app={app}
           sid={sid}
           session={session}
+          onAccepted={onAccepted}
           readError={error}
           deleted={deleted}
           navigate={navigate}

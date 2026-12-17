@@ -24,6 +24,7 @@ export interface Run {
   error: string | null;
   base_run_id: string | null;
   retry_of_run_id: string | null;
+  original_run_id: string;
   tools: ToolCall[];
 }
 export interface SessionSummary {

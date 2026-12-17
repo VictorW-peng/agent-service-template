@@ -16,7 +16,7 @@ function Panel({ binding }: { binding: ChatBinding }) {
   const [appError, setAppError] = useState("");
   const [revision, setRevision] = useState(0);
   const { notice, copy } = useCopy();
-  const { session, error, deleted } = useSession(binding.sid, revision, unchanged);
+  const { session, error, deleted, onAccepted } = useSession(binding.sid, revision, unchanged);
   useEffect(() => {
     if (deleted) binding.invalidate();
   }, [deleted]);
@@ -38,6 +38,7 @@ function Panel({ binding }: { binding: ChatBinding }) {
         retry={binding.retry}
         sending={binding.pending}
         session={session}
+        onAccepted={onAccepted}
         readError={error}
         deleted={deleted}
         navigate={binding.select}
