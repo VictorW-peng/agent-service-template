@@ -1,7 +1,7 @@
 import asyncio
 import json
 from functools import partial
-from inspect import iscoroutinefunction, signature
+from inspect import Parameter, iscoroutinefunction, signature
 
 import httpx
 
@@ -36,9 +36,22 @@ class DirectClients:
         return self.clients[factory]
 
 
-def business_signature(fn):
+def business_callable(fn):
     rule = getattr(fn, "__direct_tool__", None)
-    return partial(fn, None) if rule is not None and rule.http is not None else fn
+    if rule is None:
+        return fn
+    parameters = list(signature(fn).parameters.values())
+    if rule.http is not None:
+        if iscoroutinefunction(rule.http) or iscoroutinefunction(rule.http.__call__):
+            raise ValueError("HTTP factory must be synchronous")
+        signature(rule.http).bind()
+        if not iscoroutinefunction(fn) or not parameters or parameters.pop(0).kind != Parameter.POSITIONAL_ONLY:
+            raise ValueError("HTTP tools require an async function with a positional-only client")
+        fn = partial(fn, None)
+    for param in parameters:
+        if param.name == "summarize" or param.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY):
+            raise ValueError(f"Invalid direct tool parameter: {param.name}")
+    return fn
 
 
 async def call_direct(attempt, fn, arguments, summarize):
@@ -59,10 +72,14 @@ async def execute(attempt, fn, arguments, invocation):
         )):
             raise DirectCallError(status)
 
+        try:
+            business = business_callable(fn)
+            schema = FunctionTool(business).input_schema
+        except Exception:
+            raise DirectCallError(status) from None
+
         status = "invalid_arguments"
         try:
-            business = business_signature(fn)
-            schema = FunctionTool(business).input_schema
             json.dumps(arguments, allow_nan=False)
             signature(business).bind(**arguments)
             if arguments.keys() - schema.get("properties", {}).keys():
@@ -106,7 +123,7 @@ async def execute(attempt, fn, arguments, invocation):
 
 
 def model_tool(fn, attempt, permission):
-    definition = FunctionTool(business_signature(fn))
+    definition = FunctionTool(business_callable(fn))
 
     async def invoke(arguments, invocation):
         try:

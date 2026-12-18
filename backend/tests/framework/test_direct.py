@@ -348,3 +348,54 @@ class DirectTests(TestCase):
             run = execute(client)
         self.assertEqual(outcomes, ["timeout"])
         self.assertNotIn("late-value", str(run))
+
+    def test_invalid_declarations_rejected_for_both_callers(self):
+        factories = []
+
+        def factory():
+            factories.append("created")
+
+        async def async_factory():
+            pass
+
+        def sync_http(client, /):
+            pass
+
+        async def named_client(client):
+            pass
+
+        def reserved(summarize=None):
+            pass
+
+        def positional(value=1, /):
+            pass
+
+        invalid = [
+            direct_tool(http=source, public_result=str)(fn)
+            for fn, source in ((sync_http, factory), (named_client, factory),
+                               (reserved, None), (positional, None))
+        ]
+        for source in (async_factory, lambda required: None):
+            async def invalid_factory(client, /):
+                pass
+            invalid.append(direct_tool(http=source, public_result=str)(invalid_factory))
+
+        errors = []
+        for fn in invalid:
+            with self.subTest(fn=fn), self.assertRaisesRegex(ValueError, fn.__name__):
+                with with_model(finish, business=replace(application, local_tools=(fn,))):
+                    self.fail("accepted invalid declaration")
+
+        def bind(run):
+            async def saved(answer):
+                for fn in invalid:
+                    try:
+                        await run.call_direct(fn)
+                    except DirectCallError as error:
+                        errors.append(error.kind)
+            return RunHooks(after_saved=saved)
+
+        with with_model(finish, business=replace(application, bind=bind)) as client:
+            execute(client)
+        self.assertEqual(errors, ["denied"] * len(invalid))
+        self.assertFalse(factories)

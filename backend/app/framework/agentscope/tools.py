@@ -58,7 +58,7 @@ def validate_local_tools(functions):
             schema = local_tool(function).input_schema
             # FunctionTool invokes the callable with **kwargs. Check both the
             # minimal payload and every advertised optional keyword, without calling it.
-            parameters = signature(direct.business_signature(function))
+            parameters = signature(direct.business_callable(function))
             parameters.bind(**dict.fromkeys(schema.get("required", ())))
             parameters.bind(**dict.fromkeys(schema.get("properties", {})))
         except Exception as error:
