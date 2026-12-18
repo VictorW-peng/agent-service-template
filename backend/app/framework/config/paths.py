@@ -12,3 +12,7 @@ APPLICATION_FILE = ROOT / "application.json"
 
 def site_directory():
     return os.getenv("AGENT_SITE")
+
+
+def workspace_directory() -> Path:
+    return Path(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace")).absolute()
