@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Literal
@@ -23,6 +24,9 @@ active_request = ContextVar("model_request")
 REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
 
 
+JSON_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
+
+
 def redact(value, secrets):
     if isinstance(value, dict):
         return {redact(key, secrets): redact(item, secrets) for key, item in value.items()}
@@ -31,6 +35,15 @@ def redact(value, secrets):
     if isinstance(value, str):
         for secret in secrets:
             value = value.replace(secret, "***")
+        # Mixed Unicode escapes or quoted JSON can span multiple encoding layers.
+        # Inspect a copy and hide the field if its original spelling is ambiguous.
+        decoded = value
+        while "\\" in decoded:
+            decoded, count = JSON_ESCAPE.subn(lambda match: json.loads('"' + match[0] + '"'), decoded)
+            if not count:
+                break
+            if any(secret in decoded for secret in secrets):
+                return "***"
     return value
 
 
@@ -44,12 +57,7 @@ def show_request(request, attempt):
     known = attempt.debug_secrets
     known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name))
     known.update(attempt.tools.credential_values())
-    # Tool results and quoted replies can contain several layers of JSON escaping.
-    secrets = set()
-    for secret in known:
-        while secret and len(secret) <= len(request.content) and secret not in secrets:
-            secrets.add(secret)
-            secret = json.dumps(secret, ensure_ascii=False)[1:-1]
+    secrets = known | {json.dumps(secret, ensure_ascii=False)[1:-1] for secret in known}
     record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,
               "request": redact(selected, sorted(secrets, key=len, reverse=True))}
     print(json.dumps(record, ensure_ascii=False), flush=True)

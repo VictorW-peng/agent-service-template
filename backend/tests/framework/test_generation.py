@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import httpx2 as httpx
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import AliasPath, BaseModel, Field
 
 from app.bootstrap import application, create_app
 from support.runs import model_environment, model_stream, read_marker, wait_run, with_model
@@ -211,7 +211,11 @@ class GenerationTests(unittest.TestCase):
         class OpenSettings(BaseModel):
             metadata: dict
 
+        class PathSettings(BaseModel):
+            enabled: bool = Field(validation_alias=AliasPath("options", "enabled"))
+
         for annotation, value in ((dict, {"unexpected": 3}), (list[dict], [{"more": 2}]),
+                                  (PathSettings, {"options": {"enabled": True, "unknown": 3}}),
                                   (list, [{"more": 2}]), (OpenSettings, {"metadata": {"more": 2}}),
                                   (dict[str, int], {"more": 2}), (list[Thinking], [{"enabled": True, "more": 2}])):
             business = replace(application, generation_extensions={"thinking": annotation})

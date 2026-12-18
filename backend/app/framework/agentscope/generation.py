@@ -28,6 +28,12 @@ def check_object_fields(schema):
         kind = schema.get("type")
         if kind in ("dict", "any") or (kind == "list" and "items_schema" not in schema):
             raise ValueError
+        # Alias paths consume a whole input object while validating only one leaf.
+        alias = schema.get("validation_alias")
+        if isinstance(alias, list):
+            paths = alias if alias and isinstance(alias[0], list) else [alias]
+            if any(len(path) > 1 for path in paths):
+                raise ValueError
         for key, child in schema.items():
             # Field names (including "metadata" or "default") are business-defined.
             if isinstance(kind, str) and key in ("metadata", "serialization", "default"):

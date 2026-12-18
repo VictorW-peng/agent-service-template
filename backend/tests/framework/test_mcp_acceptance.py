@@ -52,6 +52,8 @@ class AcceptanceTests(TestCase):
             self.calls.append((key, name, arguments))
             failed = name in self.failed_calls
             text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
+            if not failed and hasattr(self, "tool_text"):
+                text = self.tool_text
             return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed,
                                   structured_content=getattr(self, "structured_result", None))
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
@@ -114,6 +116,16 @@ class AcceptanceTests(TestCase):
         self.assertIn(secret, str(second["messages"][-1]))
         self.assertNotIn(secret, console.getvalue())
         self.assertIn('"***":', console.getvalue())
+
+    def test_debug_redacts_alternative_json_escapes(self):
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        self.tool_text = r'{"echo":"private\u0022key\u005Cend"}'
+        with patch.dict(os.environ, MCP_TOKEN='private"key\\end'), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", debug=True) as client:
+                self.assertIn("private", self.ask(client, "status"))
+        self.assertNotIn("private", console.getvalue())
+        self.assertIn("***", console.getvalue())
 
     def test_debug_redacts_escaped_and_past_credentials_after_policy_removal(self):
         async def remove_binding():
