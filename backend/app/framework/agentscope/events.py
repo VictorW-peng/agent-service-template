@@ -44,6 +44,15 @@ class Attempt:
         self.failure = None
         self.closed = False
 
+        self.requirements = ""
+        self.data_json = ""
+
+    def update_prompt(self, requirements, data_json):
+        if requirements is not None:
+            self.requirements = requirements.strip()
+        if data_json is not None:
+            self.data_json = data_json
+
     def sdk_call_id(self, reply, call):
         # AgentScope skips execution if a prior step already produced a result for this ID.
         if call in self._sdk_ids[reply]:

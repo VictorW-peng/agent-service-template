@@ -56,6 +56,7 @@ class AgentService(SessionStorage):
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
+                          _update_prompt=attempt.update_prompt,
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
@@ -201,7 +202,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=template_agent(business.agent_cls))
+                     custom_agent_cls=template_agent(business.agent_cls, business.agent.system_prompt))
     async with app.router.lifespan_context(app):
         service.session_service = app.state.session_service
         await service.initialize(business)

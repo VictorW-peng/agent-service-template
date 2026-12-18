@@ -37,6 +37,22 @@ class Run[C]:
     _check_active: Callable[[], None] = field(repr=False, compare=False)
     _transaction: Callable[[], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
+    _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
+
+    def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
+        """Replace supplied fields for subsequent inference. Empty values clear them."""
+        self._check_active()
+        if requirements is not None and not isinstance(requirements, str):
+            raise TypeError("requirements must be text")
+        encoded = None
+        if data is not None:
+            if not isinstance(data, dict):
+                raise TypeError("data must be a dictionary")
+            try:
+                encoded = json.dumps(data, ensure_ascii=False, allow_nan=False) if data else ""
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError("Invalid JSON business data") from None
+        self._update_prompt(requirements, encoded)
 
     async def call_mcp(self, service: str, name: str, arguments: dict, *,
                        summarize: Summarizer | None = None) -> CallToolResult:

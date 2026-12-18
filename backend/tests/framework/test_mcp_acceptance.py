@@ -392,6 +392,11 @@ class AcceptanceTests(TestCase):
         recovered = Event()
         self.policies["general"]["orders"] = ORDERS
         self.offline.add("equipment/1.2")
+        self.policies["general"].update({
+            "internal": Binding("internal", "1", None, None, "internal"),
+            "private": Binding("private", "1", None, frozenset(), "业务专用"),
+            "denied": Binding("denied", "1", frozenset(), None, "未授权操作"),
+        })
         connect = self.connect
 
         @asynccontextmanager
@@ -404,7 +409,12 @@ class AcceptanceTests(TestCase):
         def respond(request):
             messages = json.loads(request.content)["messages"]
             if self.offline and "设备与工单" in json.dumps(messages, ensure_ascii=False):
-                self.assertIn("设备状态", json.dumps(messages[0]["content"], ensure_ascii=False))
+                prompt = str(messages[0]["content"])
+                for label in ("设备状态", "暂不可用", "order"):
+                    self.assertIn(label, prompt)
+                for private in ("equipment", "internal", "业务专用", "未授权操作", "status", "alarms",
+                                "private-test-key", "http://", "ConnectionError"):
+                    self.assertNotIn(private, prompt)
                 if messages[-1]["role"] == "tool":
                     self.assertIn("orders/2/order 7", str(messages[-1]["content"]))
                     return model_stream({"role": "assistant", "content": "工单 7 已查到，设备状态无法核实。"}, "stop")

@@ -4,6 +4,7 @@ from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
+from .prompt import BasePrompt, model_messages
 from .tools import RunToolkit
 
 
@@ -16,25 +17,22 @@ class RunToolBinding(MiddlewareBase):
         return []
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
-        # Business middleware may narrow the list but cannot add new names.
-        toolkit = self.toolkit
-        for schema in input_kwargs["tools"] or ():
-            if schema["type"] != "function" or toolkit.approved_tool(schema["function"]["name"]) is None:
-                raise RuntimeError("Unapproved model tool")
-        return await next_handler(**input_kwargs)
+        tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
+        messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
+        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
 
-def template_agent(agent_cls: type[Agent]) -> type[Agent]:
+def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
+    base = BasePrompt(role)
+
     class TemplateAgent(agent_cls):
         def __init__(self, **kwargs):
             middlewares = kwargs["middlewares"]
             binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
             middlewares.remove(binding)
             attempt = binding.attempt
-            tools = attempt.tools
             kwargs["toolkit"] = binding.toolkit
-            if tools.unavailable:
-                kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
+            middlewares.insert(0, base)
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
             middlewares.append(binding)

@@ -4,7 +4,7 @@ from inspect import signature
 from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
-from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChunk, Toolkit, ToolResponse
+from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
 from ..tools.mcp_transport import ToolCallError
 
@@ -77,6 +77,32 @@ class RunToolkit(Toolkit):
     def approved_tool(self, name):
         tool = self._approved.get(name)
         return tool if tool is not None and tool.name == name else None
+
+    def model_input(self, schemas, choice):
+        # Validate before narrowing so an injected tool cannot bypass the check.
+        for schema in schemas or ():
+            if schema["type"] != "function" or self.approved_tool(schema["function"]["name"]) is None:
+                raise RuntimeError("Unapproved model tool")
+        mode = choice.mode if choice else "auto"
+        if mode == "none":
+            return [], None, []
+        selected = set(choice.tools) if choice and choice.tools else None
+        if mode not in ("auto", "required"):
+            selected = {mode} if selected is None or mode in selected else set()
+        unavailable = []
+        tools = []
+        for schema in schemas or ():
+            name = schema["function"]["name"]
+            if selected is not None and name not in selected:
+                continue
+            if self.run.model_available(name):
+                tools.append(schema)
+            else:
+                unavailable.append(name)
+        if not tools and mode != "auto":
+            raise RuntimeError("Required tool unavailable")
+        missing = self.run.unavailable_capabilities(unavailable, selected)
+        return tools, ToolChoice(mode=mode) if choice and tools else None, missing
 
     async def _get_available_tools(self, groups):
         # AgentScope 2.0.12 uses this lookup for schemas, permission checks and

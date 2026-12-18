@@ -38,6 +38,40 @@ class RunTools:
         self.model_targets = model_targets(models, self.local_tools, self.unavailable)
         self.remote_model_names = frozenset(self.model_targets)
 
+        self.missing = {}
+        for service, state in catalog.services.items():
+            binding = state.binding
+            allowed = binding.model_tools if binding.model_tools is not None else binding.tools
+            if allowed is None and state.endpoint is not None:
+                allowed = state.endpoint.schemas.keys()
+            if allowed is None:
+                self.missing[service] = (binding, frozenset())
+            else:
+                missing = {name for name in allowed if (service, name) not in self.targets
+                           or self.targets[service, name] is not self.model_targets.get(name)}
+                if missing:
+                    self.missing[service] = (binding, missing)
+
+    def model_available(self, name):
+        return name in self.local_tools or authorized(self.catalog, self.model_targets[name], "model")
+
+    def unavailable_capabilities(self, unavailable, selected):
+        # Report only public descriptions still approved under the current binding.
+        missing = dict(self.missing)
+        for name in unavailable:
+            binding = self.model_targets[name].binding
+            missing[binding.name] = (binding, {name})
+        descriptions = set()
+        for service, (binding, names) in missing.items():
+            state = self.catalog.services.get(service)
+            if state is None or state.binding != binding:
+                continue
+            if selected is not None and (not names or names.isdisjoint(selected)):
+                continue
+            label = binding.description.strip()
+            descriptions.add(label if label and label != service else "部分业务功能")
+        return sorted(descriptions)
+
     def active_model_call(self, reply, call):
         return self._active_calls.get((reply, call))
 

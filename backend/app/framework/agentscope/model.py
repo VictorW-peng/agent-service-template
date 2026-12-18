@@ -12,6 +12,7 @@ from openai import APITimeoutError, AuthenticationError, DefaultAsyncHttpxClient
 
 from ..runtime.errors import IncompleteModelReply, ModelAccessDenied
 from .events import active_attempt
+from .prompt import model_messages
 
 logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
@@ -164,6 +165,12 @@ class EnvironmentModel(OpenAIChatModel):
         )
         self.attempt = attempt
         self.attempt.clients.append(self.client)
+
+    async def count_tokens(self, messages, tools):
+        if messages and messages[0].role == "system":
+            missing = self.attempt.tools.unavailable_capabilities((), None)
+            messages = model_messages(self.attempt, messages, tools, missing)
+        return await super().count_tokens(messages, tools)
 
     async def _call_api(self, *args, **kwargs):
         budget = ModelBudget(self.attempt)

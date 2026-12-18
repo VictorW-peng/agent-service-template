@@ -252,6 +252,23 @@ class RunTests(unittest.TestCase):
                      if e["type"] in ("tool.output", "tool.finished") and e["reply_id"] == "A"]
                 self.assertEqual([(e["name"], e["source"]) for e in a], [("lookup", "local")] * 2)
 
+    def test_default_prompt_describes_actual_scope(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"content": "hello"}, "stop")
+
+        with with_model(respond) as client:
+            run = client.post("/api/runs", json={"input": "hello"}).json()
+            self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
+        prompt, = [m["content"][0]["text"] for m in requests[0]["messages"] if m["role"] == "system"]
+        self.assertIn("事实", prompt)
+        self.assertIn(application.agent.system_prompt.strip(), prompt)
+        self.assertIn("无可用工具", prompt)
+        for unwanted in ("本次业务要求", "README", "workspace"):
+            self.assertNotIn(unwanted, prompt)
+
     def test_create_and_read(self):
         with with_model(lambda req: model_stream({"content": "hello"}, "stop")) as client:
             response = client.post("/api/runs", json={"input": " hi "})
