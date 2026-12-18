@@ -93,7 +93,7 @@ Status: ready-for-agent
 
 ### 验收清单
 
-2026-12-18 集成验收。逐项命令及证据见 [01 文件与异常](issues/01-sqlite-file.md)、[02 并发](issues/02-concurrent-writes.md)、[03 启动与交付](issues/03-environment-selection.md)、[04 恢复](issues/04-session-recovery.md)、[05 PostgreSQL 与业务](issues/05-postgres-business.md)。用户已将 PostgreSQL 验收调整为单账号迁移与读写，第 10 项按新范围通过。
+2026-12-18 集成验收。逐项命令及证据见 [01 文件与异常](issues/01-sqlite-file.md)、[02 并发](issues/02-concurrent-writes.md)、[03 启动与交付](issues/03-environment-selection.md)、[04 恢复](issues/04-session-recovery.md)、[05 PostgreSQL 与业务](issues/05-postgres-business.md)。第 2 项已在 WSL 2 使用原 Dockerfile 和 Compose 验证通过，见工单 03 的容器记录（f2758f0）。用户已将 PostgreSQL 验收调整为单账号迁移与读写，第 10 项按新范围通过。
 
 在 backend 运行 `uv run --locked python -m unittest discover -s tests`。547733b 离线 255 项，248 项通过，7 项跳过。e0f3904 补查自增主键与 CHECK 约束，`python -B -m unittest discover -s tests -p test_sqlite*.py` 通过 12 项。同一版本通过 STORE_TEST_POSTGRESQL_URL 指向获准的专用库，复跑上述全量命令，256 项全部通过，无跳过。
 
@@ -102,7 +102,7 @@ Status: ready-for-agent
 2026-12-18 单账号回归。基于 `f2758f0` 的工作区，连接专用 PostgreSQL 测试库复跑后端全量回归，257 项全部通过，无跳过。SQLite 和 PostgreSQL 各通过 5 个强退时点。已验证常规启动和独立迁移共用同一配置、迁移锁、修订与权限校验，见[工单 05](issues/05-postgres-business.md#单账号回归)。本轮未重建容器。
 
 - [x] **首次启动。** 分两次从空工作区启动默认助手，一次不设置 `POSTGRESQL_DATABASE_URL`，一次按配置示例将其留空。确认能根据启动信息找到 SQLite 文件。只配置模型即可发起运行，受理返回 202，最终为 `completed`，能按原标识读取会话、运行和事件。无需预建库或注入测试数据库。
-- [ ] **常规交付。** 核对本机启动说明和配置示例。按镜像的非开发依赖安装方式验证同一入口能加载 SQLite 驱动，配置 PostgreSQL 时仍能按原方式启动。部署说明明确正式环境须传入 PostgreSQL 配置。
+- [x] **常规交付。** 核对本机启动说明和配置示例。按镜像的非开发依赖安装方式验证同一入口能加载 SQLite 驱动，配置 PostgreSQL 时仍能按原方式启动。部署说明明确正式环境须传入 PostgreSQL 配置。
 - [x] **正常重启和补读。** 使用模板自动生成、未改动表结构的 SQLite 文件。让模型记住唯一标记，保存会话标识、运行标识和中途的恢复游标。同版本重启后核对历史与终稿，按游标补读后续已提交事件，确认无遗漏、无重复。仅提交追问，核对模型实际收到原标记。
 - [x] **异常重启。** 复测受理后、部分结果已保存、仅末段为预览、SDK 已保存、终态已提交五个退出时点。核对已提交内容、工具记录和终态，连续重启不重复执行，下一次追问仍选中正确的成功状态。
 - [x] **停止、失败和重试。** 完成多轮对话，重试较早的问题，检查原始运行、直接来源和实际模型输入。成功后追问接续新结果，失败或停止后仍接续此前的成功结果。删除已结束会话，重启后仍不可读。
