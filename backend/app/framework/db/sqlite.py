@@ -1,5 +1,6 @@
 """SQLite file storage for a single application workspace."""
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 from sqlalchemy import CheckConstraint, MetaData, URL, UniqueConstraint, event, inspect
@@ -47,6 +48,16 @@ def _verify(conn, schemas):
             _verify_table(inspector, table, dialect, ddl)
 
 
+def _has_non_null_default(expression):
+    if expression is None:
+        return False
+    # Let SQLite apply the reflected default without running it against the user's file.
+    with closing(sqlite3.connect(":memory:")) as probe:
+        probe.execute(f"CREATE TABLE probe (value DEFAULT ({expression}))")
+        probe.execute("INSERT INTO probe DEFAULT VALUES")
+        return probe.execute("SELECT value IS NOT NULL FROM probe").fetchone()[0]
+
+
 def _verify_table(inspector, table, dialect, ddl):
     name = table.name
     columns = {c["name"]: c for c in inspector.get_columns(name)}
@@ -58,8 +69,7 @@ def _verify_table(inspector, table, dialect, ddl):
                 or column.nullable != actual["nullable"]
                 or ddl.get_column_default_string(column) != actual["default"]):
             raise _Incompatible(f"{name}.{column.name}")
-    if any(not c["nullable"] and (c["default"] or "").strip().upper() in ("", "NULL")
-           for c in columns.values()):
+    if any(not c["nullable"] and not _has_non_null_default(c["default"]) for c in columns.values()):
         raise _Incompatible(f"{name} extra required column")
     if inspector.get_pk_constraint(name)["constrained_columns"] != table.primary_key.columns.keys():
         raise _Incompatible(f"{name} primary key")

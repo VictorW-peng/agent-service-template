@@ -69,6 +69,9 @@ class StorageStartupTests(unittest.TestCase):
         for scenario, ddl in (
             ("history", "CREATE UNIQUE INDEX extra ON t_run(session_id)"),
             ("empty", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT NULL"),
+            ("nested", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT ((NULL))"),
+            ("cast", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT (CAST(NULL AS TEXT))"),
+            ("function", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT (NULLIF(1, 1))"),
         ):
             workspace = self.workspace / scenario
             path = workspace / ".storage" / "agent.sqlite3"
@@ -85,6 +88,20 @@ class StorageStartupTests(unittest.TestCase):
                     self.fail("Incompatible SQLite file accepted")
                 self.assertEqual(path.read_bytes(), original)
                 self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_restart_accepts_text_default_and_non_unique_index(self):
+        self.stub_model()
+        with TestClient(app):
+            pass
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT 'NULL'")
+            db.execute("CREATE INDEX extra ON t_run(session_id)")
+        with TestClient(app) as client:
+            response = client.post("/api/runs", json={"input": "hello"})
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(wait_run(client, response.json()["run_id"])["status"], "completed")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT required FROM t_run").fetchall(), [("NULL",)])
 
     def test_restart_replays_committed_suffix_and_continues_history(self):
         marker = self.workspace.name
