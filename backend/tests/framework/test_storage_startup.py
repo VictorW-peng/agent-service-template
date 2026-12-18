@@ -9,7 +9,6 @@ import traceback
 import unittest
 from contextlib import closing
 from dataclasses import replace
-from itertools import product
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -40,7 +39,6 @@ class StorageStartupTests(unittest.TestCase):
                                     AGENT_PRINCIPAL_ID="test", AGENT_ID="startup", NACOS_MCP_POLICY_DATA_ID="",
                                     OPENAI_MODEL="test", OPENAI_API_KEY="fixture", OPENAI_BASE_URL="http://test.invalid"))
         os.environ.pop("POSTGRESQL_DATABASE_URL", None)
-        os.environ.pop("POSTGRESQL_MIGRATION_URL", None)
 
     def stub_model(self):
         def transport(**kwargs):
@@ -52,7 +50,7 @@ class StorageStartupTests(unittest.TestCase):
         self.stub_model()
         for empty in (False, True):
             if empty:
-                os.environ.update(POSTGRESQL_DATABASE_URL="", POSTGRESQL_MIGRATION_URL="")
+                os.environ["POSTGRESQL_DATABASE_URL"] = ""
             with self.subTest(empty=empty), self.assertLogs("uvicorn.error", "INFO") as logs, TestClient(app) as client:
                 self.assertIn(repr(str(self.path)), "".join(logs.output))
                 response = client.post("/api/runs", json={"input": "hello"})
@@ -118,17 +116,12 @@ class StorageStartupTests(unittest.TestCase):
 
     def test_database_requirements(self):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"
-        for runtime, migration, tables in product(("", url), ("", url), (False, True)):
-            if not (runtime or migration or tables):
-                continue  # Covered by the first question.
+        for runtime, tables in (("", True), (url, False), (url, True)):
             declaration = Mock(spec=BusinessSchema) if tables else None
             business = replace(application, database=declaration)
-            if runtime:
-                reason = "runtime role identity" if migration else "migration"
-            else:
-                reason = "POSTGRESQL_DATABASE_URL" if migration else "BusinessApp.database"
-            with self.subTest(runtime=bool(runtime), migration=bool(migration), tables=tables), patch.dict(
-                os.environ, POSTGRESQL_DATABASE_URL=runtime, POSTGRESQL_MIGRATION_URL=migration
+            reason = "migration" if runtime else "BusinessApp.database"
+            with self.subTest(postgres=bool(runtime), tables=tables), patch.dict(
+                os.environ, POSTGRESQL_DATABASE_URL=runtime
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))) as connect:
                 with self.assertRaisesRegex(DatabaseStartupError, reason), TestClient(create_app(business=business)):
                     self.fail("Unexpected startup")
@@ -137,8 +130,8 @@ class StorageStartupTests(unittest.TestCase):
 
     def test_process_settings_override_local_file(self):
         env_file = self.workspace / ".env"
-        env_file.write_text("POSTGRESQL_DATABASE_URL=invalid\nPOSTGRESQL_MIGRATION_URL=invalid\n")
-        environment = dict(os.environ, POSTGRESQL_DATABASE_URL="", POSTGRESQL_MIGRATION_URL="")
+        env_file.write_text("POSTGRESQL_DATABASE_URL=invalid\n")
+        environment = dict(os.environ, POSTGRESQL_DATABASE_URL="")
         environment.pop("PYTHON_DOTENV_DISABLED", None)
         subprocess.run([sys.executable, "-B", "-c", """
 from app.framework.config import paths
@@ -151,27 +144,35 @@ with TestClient(app) as client:
 """, str(env_file)], check=True, env=environment)
         self.assertTrue(self.path.is_file())
 
-    def test_startup_failures_preserve_the_original_file(self):
-        self.path.parent.mkdir()
+    def assert_startup_fails_safely(self, reason):
+        self.path.parent.mkdir(exist_ok=True)
         self.path.write_bytes(b"local marker")
+        with self.assertRaisesRegex(DatabaseStartupError, reason) as error, TestClient(app):
+            self.fail("Unexpected startup")
+        self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
+        self.assertEqual(self.path.read_bytes(), b"local marker")
+
+    def test_startup_failures_preserve_the_original_file(self):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"
         logs = self.enterContext(self.assertLogs("uvicorn.error", "INFO"))
-        for runtime, migration, reason in (
-            ("", "", "SQLite.*.storage"),
-            ("", url, "POSTGRESQL_DATABASE_URL"),
-            (" ", "", "runtime URL"),
-            (url, "invalid-secret", "migration URL"),
-            (url, url + "other", "same PostgreSQL database"),
-            (url, "", "migration"),
-        ):
+        for runtime, reason in (("", "SQLite.*.storage"), (" ", "URL configuration"), (url, "migration")):
             with self.subTest(reason=reason), patch.dict(
-                os.environ, POSTGRESQL_DATABASE_URL=runtime, POSTGRESQL_MIGRATION_URL=migration
+                os.environ, POSTGRESQL_DATABASE_URL=runtime
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))):
-                with self.assertRaisesRegex(DatabaseStartupError, reason) as error, TestClient(app):
-                    self.fail("Unexpected startup")
-                self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
-                self.assertEqual(self.path.read_bytes(), b"local marker")
+                self.assert_startup_fails_safely(reason)
         self.assertNotIn("secret", "".join(logs.output))
+
+    def test_postgres_initialization_failure_does_not_switch_to_sqlite(self):
+        url = "postgresql+asyncpg://app:secret@db.invalid/test"
+        for stage, reason in (("upgrade", "migration"), ("verify", "runtime verification")):
+            with self.subTest(stage=stage), patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), \
+                 patch("app.framework.db.startup.upgrade") as upgrade, \
+                 patch("app.framework.db.startup.verify") as verify:
+                failing = upgrade if stage == "upgrade" else verify
+                failing.side_effect = PermissionError(url)
+                self.assert_startup_fails_safely(reason)
+                if stage == "upgrade":
+                    verify.assert_not_awaited()
 
     def test_external_lookup_and_storage_switch(self):
         from uuid import uuid4
@@ -179,7 +180,7 @@ with TestClient(app) as client:
 
         router = APIRouter()
         os.environ.update(AGENT_ID="switch-" + uuid4().hex, EQUIPMENT_DB=str(self.workspace / "equipment.db"),
-                          POSTGRESQL_DATABASE_URL="", POSTGRESQL_MIGRATION_URL="")
+                          POSTGRESQL_DATABASE_URL="")
         with closing(sqlite3.connect(os.environ["EQUIPMENT_DB"])) as db, db:
             db.execute("CREATE TABLE devices (name TEXT)")
             db.execute("INSERT INTO devices VALUES ('pump')")
@@ -192,7 +193,8 @@ with TestClient(app) as client:
         def save(client, marker):
             self.assertEqual(client.get("/api/business/device").json(), "pump")
             ids = client.post("/api/runs", json={"input": marker}).json()
-            self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+            # Match the restart check's per-run deadline for remote PostgreSQL.
+            self.assertEqual(wait_run(client, ids["run_id"], timeout=45)["status"], "completed")
             return "/api/sessions/" + ids["session_id"]
 
         self.stub_model()

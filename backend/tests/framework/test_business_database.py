@@ -30,48 +30,6 @@ class DeclarationTests(unittest.TestCase):
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
-    async def test_renamed_table_and_sequence_stay_revoked(self):
-        from types import SimpleNamespace
-        from uuid import uuid4
-        from sqlalchemy import text
-        from app.framework.db.connection import create_engine
-        from app.framework.db.permissions import existing_relation_oids, grant_if_new
-
-        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
-        self.addAsyncCleanup(engine.dispose)
-        schema = "acl_" + uuid4().hex
-        async with engine.connect() as conn:  # Roll back all DDL and grants on exit.
-            sql = conn.exec_driver_sql
-            role = conn.dialect.identifier_preparer.quote_identifier(await conn.scalar(text("SELECT current_user")))
-            await sql(f"CREATE SCHEMA {schema}")
-            await sql(f"CREATE TABLE {schema}.daily (id serial PRIMARY KEY)")
-            await sql(f"REVOKE INSERT ON {schema}.daily FROM {role}")
-            await sql(f"REVOKE USAGE ON SEQUENCE {schema}.daily_id_seq FROM {role}")
-            existing = await existing_relation_oids(conn, SimpleNamespace(name=schema))
-            await sql(f"ALTER TABLE {schema}.daily RENAME TO archived")
-            await sql(f"ALTER SEQUENCE {schema}.daily_id_seq RENAME TO archived_id_seq")
-            await sql(f"CREATE TABLE {schema}.daily (id serial PRIMARY KEY)")
-            await sql(f"REVOKE INSERT ON {schema}.daily FROM {role}")
-            await sql(f"REVOKE USAGE ON SEQUENCE {schema}.daily_id_seq FROM {role}")
-            for table, new in (("archived", False), ("daily", True)):
-                for kind, privilege, name in (("table", "INSERT", table), ("sequence", "USAGE", table + "_id_seq")):
-                    relation = f"{schema}.{name}"
-                    await grant_if_new(conn, existing, kind, relation, privilege, role)
-                    # Inspect the ACL directly: a superuser running CI bypasses privilege checks.
-                    check = text("""
-                        SELECT EXISTS (
-                            SELECT FROM pg_class c,
-                                aclexplode(coalesce(c.relacl, acldefault(
-                                    CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END::"char", c.relowner
-                                ))) acl
-                            WHERE c.oid = to_regclass(:relation) AND acl.grantee = c.relowner
-                              AND acl.privilege_type = :privilege
-                        )
-                    """)
-                    granted = await conn.scalar(check, {"relation": relation, "privilege": privilege})
-                    self.assertEqual(granted, new, relation)
-
-    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
     async def test_business_migration_preserves_agent_history(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
@@ -83,7 +41,7 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         from app.framework.db.store import Store
 
         url = os.environ["STORE_TEST_POSTGRESQL_URL"]
-        self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, POSTGRESQL_MIGRATION_URL=""))
+        self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url))
         schema = "reports_" + uuid4().hex
         versions = Path(self.enterContext(TemporaryDirectory(dir=BUSINESS_ROOT)))
         (versions / "daily.py").write_text(f"""
@@ -121,6 +79,38 @@ def upgrade():
             async with runtime.connect() as conn:
                 self.assertEqual(await conn.scalar(daily.select()), 42)
 
+    async def test_missing_business_table_or_sequence_permission_blocks_startup(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import AsyncMock, MagicMock
+        from sqlalchemy.dialects import postgresql
+        from app.framework.config.paths import BUSINESS_ROOT
+        from app.framework.db.errors import DatabaseStartupError
+        from app.framework.db.permissions import verify_runtime_privileges
+
+        versions = Path(self.enterContext(TemporaryDirectory(dir=BUSINESS_ROOT)))
+        metadata = MetaData(schema="reports")
+        Table("daily", metadata, Column("number", Integer, primary_key=True))
+        business = BusinessSchema("reports", metadata, versions, {"daily": TableGrant(("INSERT",), ("number",))})
+        conn = AsyncMock()
+        conn.dialect = postgresql.dialect()
+
+        def missing_privileges(statement, params):
+            rows = MagicMock()
+            denied = params["table"] == "reports.daily" and "INSERT" in params["privileges"]
+            rows.all.return_value = ["INSERT"] if denied else []
+            return rows
+
+        conn.scalars.side_effect = missing_privileges
+        with self.assertRaisesRegex(DatabaseStartupError, r"reports\.daily requires INSERT"):
+            await verify_runtime_privileges(conn, business)
+
+        conn.scalars.side_effect = None
+        conn.scalars.return_value = MagicMock()
+        conn.scalars.return_value.all.return_value = []
+        conn.scalar.side_effect = lambda statement, params: params["table"] != "reports.daily"
+        with self.assertRaisesRegex(DatabaseStartupError, r"reports\.daily\.number sequence"):
+            await verify_runtime_privileges(conn, business)
+
     async def test_multiple_heads_abort_before_schema_creation(self):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
@@ -139,35 +129,6 @@ def upgrade():
             with self.assertRaisesRegex(RuntimeError, "reports.*head"):
                 await upgrade(engine, sdk_schema(), business=domain)
             conn.run_sync.assert_not_awaited()
-
-    async def test_migration_grants_new_sequence_on_existing_table_without_restoring_table_access(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import AsyncMock, MagicMock
-        from sqlalchemy.dialects import postgresql
-        from app.framework.config.paths import BUSINESS_ROOT
-        from app.framework.db.permissions import apply_runtime_grants
-
-        with TemporaryDirectory(dir=BUSINESS_ROOT) as revisions:
-            metadata = MetaData(schema="reports")
-            Table("daily", metadata, Column("number", Integer, primary_key=True))
-            domain = BusinessSchema("reports", metadata, Path(revisions),
-                                    {"daily": TableGrant(("SELECT", "INSERT"), ("number",))})
-            conn = AsyncMock()
-            conn.dialect = postgresql.dialect()
-            conn.scalars.return_value = MagicMock()
-            conn.scalars.return_value.all.return_value = []
-
-            def lookup(_, params):
-                if "name" in params:
-                    return 2 if params["name"] == "reports.daily_number_seq" else 1
-                return "reports.daily_number_seq" if params["table"] == "reports.daily" else None
-
-            conn.scalar.side_effect = lookup
-            existing = {1}
-            await apply_runtime_grants(conn, "runtime", existing, sdk_schema().metadata, domain)
-            conn.exec_driver_sql.assert_awaited_once_with(
-                'GRANT USAGE ON SEQUENCE reports.daily_number_seq TO "runtime"'
-            )
 
 
 class TransactionTests(unittest.TestCase):

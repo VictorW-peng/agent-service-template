@@ -36,7 +36,6 @@ def exercise(directory, window):
     env["PYTHON_DOTENV_DISABLED"] = "1"
     env["AGENT_PRINCIPAL_ID"] = "restart-check"
     env.pop("POSTGRESQL_DATABASE_URL", None)
-    env.pop("POSTGRESQL_MIGRATION_URL", None)
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
         env["POSTGRESQL_DATABASE_URL"] = postgres

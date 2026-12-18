@@ -125,10 +125,10 @@ backend/
 │       └── db/
 │           ├── declarations.py       BusinessSchema、TableGrant 与路径校验
 │           ├── errors.py             DatabaseStartupError 和启动诊断
-│           ├── connection.py         连接与目标库识别
+│           ├── connection.py         PostgreSQL 连接参数与引擎创建
 │           ├── startup.py            启动、迁移、验证和释放
 │           ├── migrations.py         迁移锁与独立修订历史
-│           ├── permissions.py        运行角色和迁移角色的权限
+│           ├── permissions.py        应用账号的表和序列权限校验
 │           ├── schema.py             agent_app 表、索引和约束
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
 │           └── alembic/
@@ -296,7 +296,7 @@ sequenceDiagram
 
 完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
-默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
+默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。自动迁移、独立迁移命令和应用读写共用这一个账号。
 
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
@@ -422,7 +422,7 @@ def count_characters(text: str) -> str:
 ### 增加业务接口和表
 
 - 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。
-- 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。每个 schema 保持一个迁移头。
+- 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。`TableGrant` 只声明运行所需的表和序列权限，模板在启动时检查，不会替账号授予或撤销权限。每个 schema 保持一个迁移头。
 - 在运行中用 `async with run.transaction() as conn`，在路由中用 `async with business_transaction(request) as conn`。短事务在调用外部模型或工具前结束。
 
 ## 开发业务前端

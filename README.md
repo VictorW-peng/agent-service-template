@@ -13,7 +13,6 @@ OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
 POSTGRESQL_DATABASE_URL=
-POSTGRESQL_MIGRATION_URL=
 ```
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
@@ -22,8 +21,8 @@ POSTGRESQL_MIGRATION_URL=
 
 本机和镜像都只需改环境变量，再用原命令启动。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
 
-- **SQLite** 仅用于单机单进程开发。两条连接都未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
-- **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。默认用运行账号自动迁移，也可用 `POSTGRESQL_MIGRATION_URL` 指定同库迁移账号。仅填迁移连接、配置无效、连接或迁移校验失败都会阻止启动。
+- **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
+- **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
 
 SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。
 
@@ -156,14 +155,14 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-正式部署必须按[首次部署准备](docs/first-deployment.md)配置 PostgreSQL 运行与迁移账号，并核对启动日志显示 PostgreSQL。漏配两条连接时，默认助手会使用卷内的 `/service/workspace/.storage/agent.sqlite3`。修改环境变量后重新创建应用容器。
+正式部署必须按[首次部署准备](docs/first-deployment.md)配置 `POSTGRESQL_DATABASE_URL`，并核对启动日志显示 PostgreSQL。漏配时，默认助手会使用卷内的 `/service/workspace/.storage/agent.sqlite3`。修改环境变量后重新创建应用容器。
 
 ```sh
 docker compose build
 docker compose up -d --wait
 ```
 
-使用 PostgreSQL 时，应用在启动时取得数据库迁移锁，依次升级 SDK、模板和已声明的业务域，提交后使用运行账号校验权限，再恢复会话。
+使用 PostgreSQL 时，应用在启动时取得数据库迁移锁，依次升级 SDK、模板和已声明的业务域，提交后使用同一账号校验权限，再恢复会话。
 
 Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
@@ -186,7 +185,7 @@ Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的两条连接变量。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
 - 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 

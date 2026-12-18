@@ -54,7 +54,6 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
         with patch.dict(os.environ, env), transport:
             if default_storage:
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
-                os.environ.pop("POSTGRESQL_MIGRATION_URL", None)
             else:
                 options["database"] = sqlite_database(Path(directory) / "test.db")
             app = create_app(**options)
@@ -62,8 +61,8 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
                 yield client
 
 
-def wait_run(client, rid):
-    deadline = time.monotonic() + 15
+def wait_run(client, rid, *, timeout=15):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         response = client.get(f"/api/runs/{rid}")
         response.raise_for_status()

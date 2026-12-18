@@ -6,9 +6,8 @@
 
 | 环境变量配置 | 应用行为 |
 | --- | --- |
-| `POSTGRESQL_DATABASE_URL` 和 `POSTGRESQL_MIGRATION_URL` 均未设置或留空 | 默认使用文件型 SQLite。若应用通过模板声明了业务表，提示需要 PostgreSQL 并停止启动 |
-| 填写 `POSTGRESQL_DATABASE_URL` | 使用 PostgreSQL。可另填 `POSTGRESQL_MIGRATION_URL` 指定同库迁移账号。连接、迁移或权限校验失败时停止启动 |
-| 仅填写 `POSTGRESQL_MIGRATION_URL` | 配置不完整，提示缺少运行连接并停止启动 |
+| `POSTGRESQL_DATABASE_URL` 未设置或留空 | 默认使用文件型 SQLite。若应用通过模板声明了业务表，提示需要 PostgreSQL 并停止启动 |
+| 填写 `POSTGRESQL_DATABASE_URL` | 使用 PostgreSQL。迁移、权限校验和应用读写使用同一账号。连接、迁移或权限校验失败时停止启动 |
 
 选库后向上层交付同一份引擎和连接地址。SQLite 只保存 Agent 运行数据，由模板初始化文件、校验结构和协调写入。业务团队自行接入的数据源不参与选库。
 
@@ -46,7 +45,8 @@
 | 位置 | 职责及允许的依赖 |
 | --- | --- |
 | [bootstrap.py](../../backend/app/bootstrap.py) | 唯一装配点。从 `framework.agentscope.schema` 取得 `sdk_schema()`，连同业务声明交给默认工厂。原样保留显式注入的 `database()` 和已有 `postgres_database(business=None)` 包装 |
-| [framework/db/startup.py](../../backend/app/framework/db/startup.py) | 增加 `runtime_database`。读取现有两项环境变量后按规格表选库，不接受驱动类型或命令行参数。复用现有 `postgres_database`。选库与配置错误先于任何 SQLite 文件操作 |
+| [framework/db/startup.py](../../backend/app/framework/db/startup.py) | `runtime_database` 只读取 `POSTGRESQL_DATABASE_URL` 选库。`postgres_database` 管理一个引擎，供启动迁移、校验和运行共用。选库与配置错误先于任何 SQLite 文件操作 |
+| [framework/db/migrations.py](../../backend/app/framework/db/migrations.py) 和 [permissions.py](../../backend/app/framework/db/permissions.py) | 保留迁移锁、分域修订历史和运行权限校验。`TableGrant` 声明应用所需权限，不触发跨账号授权、回收或所有权变更 |
 | `framework/db/sqlite.py`（新增） | SQLite 适配器。接收 SDK 元数据和绝对路径，依赖同模块的 `schema.metadata`、错误类型及 SQLAlchemy。负责连接设置、初始化、核验和释放 |
 | [framework/config/paths.py](../../backend/app/framework/config/paths.py) | 提供 `workspace_directory() -> Path`，沿用 `AGENT_WORKSPACE_DIR`。由 SQLite 适配器和 SDK 工作区共用，解析时不创建目录 |
 | [framework/db/errors.py](../../backend/app/framework/db/errors.py) | 沿用 `DatabaseStartupError`。为 `database_stage` 增加仅限关键字的数据库名称参数，默认仍为 PostgreSQL。只对 PostgreSQL 提取合法 SQLSTATE |
@@ -98,8 +98,8 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 
 ### 启动与关闭
 
-1. 业务声明和本地工具校验通过后，在应用生命周期内读取本次启动配置。严格按[规格选库表](spec.md#统一入口与选库规则)判断，只有未设置或空串算未填写。非空空白、非法 URL 均交给配置校验。仅填迁移连接时优先报告缺少运行连接。两项都空且声明了模板业务表时提示需配置 PostgreSQL。
-2. 运行连接非空直接进入 [PostgreSQL 适配器](../../backend/app/framework/db/startup.py)。保持同库检查、迁移锁、SDK → 模板 → 已声明业务域的升级顺序、授权及运行账号复核。任一环节失败即停止，禁止异常捕获后再选库。
+1. 业务声明和本地工具校验通过后，在应用生命周期内读取本次启动配置。严格按[规格选库表](spec.md#统一入口与选库规则)判断，只有未设置或空串算未填写。非空空白、非法 URL 均交给配置校验。未填写且声明了模板业务表时提示需配置 PostgreSQL。
+2. 连接非空时，[PostgreSQL 适配器](../../backend/app/framework/db/startup.py)只创建一个引擎。获取迁移锁后依次升级 SDK、模板和已声明的业务域。提交后使用同一引擎核对修订、表和应用账号所需的表及序列权限，再交给运行层。服务关闭或初始化失败时释放引擎。任一阶段失败均停止启动，禁止切换到 SQLite。
 3. SQLite 分支按「初始化与兼容性」执行。启动异常通过 `DatabaseStartupError` 报告数据库类型、阶段及安全提示，异常转换只包围初始化步骤，不跨越交付引擎后的运行期。失败时同样释放已创建的引擎。
 4. 向 SDK 和 Store 交付同一引擎，保留 `engine.begin` 作为既有业务事务工厂。依次打开工具目录和 SDK、初始化 Agent、创建 Runs、执行 `Runs.restore()`。恢复先完成待清理的删除，再处理中断运行。成功后才开始接收请求。启动和关闭都不改变健康检查响应字段。
 5. 关闭时沿用 `Runs.close()`，待在途任务和受理核对结束，再退出 SDK 和工具上下文，最后由数据库适配器释放引擎。SDK 使用外部引擎，不单独创建或释放第二个引擎。
@@ -138,11 +138,11 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 
 主验收使用常规 `app.main:app` 启动和 HTTP/SSE。复用 [可控模型与事件补读](../../backend/tests/support/runs.py) 和 [重启脚本](../../backend/tests/check_restart.py)。新增 `backend/tests/framework/test_storage_startup.py` 覆盖未注入数据库的启动路径，新增 `test_sqlite_storage.py` 集中验证文件和事务约束。用 `TestClient` 走完整生命周期，并保留跨进程重启验证。
 
-测试在导入应用前设置隔离的工作区和身份，禁用真实 Nacos 配置。SQLite 子进程通过 `PYTHON_DOTENV_DISABLED=1` 隔离开发机配置，显式移除继承的两条 PostgreSQL 变量，另测空串。进程内已加载的配置须在环境隔离上下文中覆盖。配置优先级另用受控配置文件验证。测试模型只替换模型传输，常规启动和重启续问不传 `database=`。
+测试在导入应用前设置隔离的工作区和身份，禁用真实 Nacos 配置。SQLite 子进程通过 `PYTHON_DOTENV_DISABLED=1` 隔离开发机配置，显式移除继承的 `POSTGRESQL_DATABASE_URL`，另测空串。进程内已加载的配置须在环境隔离上下文中覆盖。配置优先级另用受控配置文件验证。测试模型只替换模型传输，常规启动和重启续问不传 `database=`。
 
 重启测试也只用一条命令。调整 `check_restart.py`，移除旧的选库参数、向子进程转发该参数的逻辑和直接注入 `records.db` 的工厂，同步更新脚本帮助与 README。保留强退控制点，确保创建及两次重启使用同一工作区、身份和环境。已有 [HTTP 测试工厂](../../backend/tests/support/http_fixture.py) 可供其他隔离测试复用。仅测试 Store 的内存库不承担文件持久化验收。
 
-重启脚本沿用专用测试变量 `STORE_TEST_POSTGRESQL_URL`，防止误用开发机或正式环境的连接。父进程构造隔离环境，禁用本地配置文件并移除继承的两条应用连接变量。仅当测试变量已填写时，才将获准的专用测试库连接作为子进程的 `POSTGRESQL_DATABASE_URL`。子进程和常规应用走同一套选库逻辑。应用本身不读取测试变量。核对实际数据库类型，未提供专用库时只记录 SQLite 结果，PostgreSQL 验收保持未执行。
+重启脚本沿用专用测试变量 `STORE_TEST_POSTGRESQL_URL`，防止误用开发机或正式环境的连接。父进程构造隔离环境，禁用本地配置文件并移除继承的 `POSTGRESQL_DATABASE_URL`。仅当测试变量已填写时，才将获准的专用测试库连接作为子进程的 `POSTGRESQL_DATABASE_URL`。子进程和常规应用走同一套选库逻辑。应用本身不读取测试变量。核对实际数据库类型，未提供专用库时只记录 SQLite 结果，PostgreSQL 验收保持未执行。
 
 ### 行为覆盖
 
@@ -158,8 +158,8 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 | 06 并发与写入 | 10、11 | 写事务和只读视图 | 对空闲会话同时提交两次提问，在模型端暂停获准的请求直至两次受理均返回，预期一个 202 和一个带正确标识的 409。不同会话同时到达模型端，交错保存与补读，分别核对序号、正文和终态 |
 | 07 缺少模型配置 | 12 | 现有运行受理与历史读取 | 去掉模型配置重启原库，原会话可读，发起运行返回 503，无新增历史 |
 | 08 本地库异常 | 5、13 | 格式检查及文件保护 | 使用不可写位置、损坏文件、缺失或未知格式号的文件，核对拒绝启动、原文件及标记保留、无替代库。访问失败提示检查路径、权限或锁，格式异常提示备份及重新初始化 |
-| 09 PostgreSQL 配置或连接异常 | 4、5、17 | 选库和迁移校验 | 复用 `test_store_migrations`，覆盖仅填迁移连接、非空非法值、不同目标、连接、迁移和授权失败。核对日志及完整异常链无凭据，本地标记和文件位置未改变 |
-| 10 PostgreSQL 回归和切换 | 3、6、7、17、18 | 环境变量、存储隔离 | 在获准库复测单账号、双账号、锁、权限、独立迁移及重启。固定命令、参数、工作区和身份，依次留空、填写、清空 PostgreSQL 连接变量。核对 SQLite → PostgreSQL → 原 SQLite 的标记可见性，并验证进程环境覆盖本地配置 |
+| 09 PostgreSQL 配置或连接异常 | 4、5、17 | 选库和迁移校验 | 复用 `test_store_migrations`，覆盖非空非法值、连接不可用、迁移失败及所需权限不足。核对日志及完整异常链无凭据，本地标记和文件位置未改变 |
+| 10 PostgreSQL 回归和切换 | 3、6、7、17、18 | 环境变量、存储隔离 | 在获准库验证同一账号启动迁移、权限校验和运行读写，复测迁移锁、独立迁移及重启。固定命令、参数、工作区和身份，依次留空、填写、清空 PostgreSQL 连接变量。核对 SQLite → PostgreSQL → 原 SQLite 的标记可见性，并验证进程环境覆盖本地配置 |
 | 11 模板业务表 | 14、15、17 | `BusinessApp.database` | 复用 `test_business_database` 和设备示例的声明。无 PostgreSQL 时先失败，配置后按独立 schema 迁移、检查权限和读写，原会话保留 |
 | 12 业务组自接数据源 | 16、18 | 路由和工具扩展 | 用现有业务扩展访问受控外部接口，不注册业务表。两种 Agent 存储下都能查询，独立业务连接不参与模板选库 |
 
@@ -167,17 +167,17 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 
 | 约束 | 独立检查 |
 | --- | --- |
-| 选库与依赖方向 | 将运行连接、迁移连接和表声明的八种有无组合逐一送入默认工厂，验证只进入选定适配器或在连接前拒绝。执行 `test_imports`，核对数据库层没有反向导入 SDK、业务包或 HTTP 路由 |
+| 选库与依赖方向 | 将 PostgreSQL 连接与模板业务表声明的四种有无组合逐一送入默认工厂，验证只进入选定适配器或在连接前拒绝。执行 `test_imports`，核对数据库层没有反向导入 SDK、业务包或 HTTP 路由 |
 | 引擎与文件 | 同时借出两条物理连接读取外键开关，核对同一文件、两套表和约束。覆盖含中文及空格的路径、两个工作区互不影响、正常关闭和启动失败后文件句柄可释放。核对 Git 与镜像均不含测试数据库 |
 | 初始化原子性 | 在第二套表创建时注入失败，检查没有已提交的半套表或有效格式号。核对正常初始化生成的活动运行索引及其过滤条件。所有故障样本只使用测试自建文件 |
 | 事务与恢复 | 用独立连接在小批写入提交前读旧视图，结束读事务后放行写入，再读新视图。持外部写锁超过等待上限，确认受理返回 503 且无残留记录、未调用模型。释放锁、取消或抛错后下一笔写入能完成。复测同源事件去重、受理回执丢失、停止与完成竞争、分批删除。跨连接测试必须用文件库 |
-| PostgreSQL 行为保留 | `test_store_postgres` 用两个连接验证写锁期间的快照和事件补读。单独核对迁移锁、同库校验和权限，不用 SQLite 结果替代。运行现有独立迁移命令时验证未配置 PG 不会创建 SQLite 文件 |
+| PostgreSQL 行为保留 | `test_store_postgres` 用两个连接验证写锁期间的快照和事件补读。单独核对迁移锁、各域修订及账号权限，不用 SQLite 结果替代。运行现有独立迁移命令时验证未配置 PG 不会创建 SQLite 文件 |
 
 执行顺序如下，后端命令均从 `backend/` 运行。
 
 1. 在未设置 `STORE_TEST_POSTGRESQL_URL` 的隔离测试环境中运行 `uv run --locked python -m unittest discover -s tests` 和 `uv run --locked python tests/check_restart.py`。记录 SQLite 结果及跳过项。
 2. `uv export --offline --locked --no-dev --no-emit-project --no-hashes` 核对运行依赖包含 `aiosqlite`。用现有镜像构建和启动流程验证非开发依赖可实际启动，核对 [Dockerfile](../../Dockerfile) 和 [Compose](../../compose.yaml) 的单进程及工作区约定。
-3. 将 `STORE_TEST_POSTGRESQL_URL` 指向已获准、已迁移的专用 PostgreSQL 测试库，使用步骤 1 的相同命令复测，核对实际数据库类型。独立迁移另按[首次部署准备](../../docs/first-deployment.md)配置专用库的运行及迁移环境变量后验证。记录结果时隐藏凭据。
+3. 将 `STORE_TEST_POSTGRESQL_URL` 指向已获准、已迁移的专用 PostgreSQL 测试库，使用步骤 1 的相同命令复测，核对实际数据库类型。独立迁移另按[首次部署准备](../../docs/first-deployment.md)配置专用库的 `POSTGRESQL_DATABASE_URL` 后验证。记录结果时隐藏凭据。
 4. 在对应工单与规格记录版本、命令、结果和跳过原因。未获准使用的实例不连接，未执行项不勾选。浏览器回归按影响范围选用，主验收保持后端与 HTTP/SSE。
 
 ## 待确认问题
@@ -193,3 +193,4 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 | 2026-12-18 | 初稿，明确默认选库、SQLite 文件格式、并发控制和验收映射 | 支持仅配置模型的单机开发，保持 PostgreSQL 与业务扩展契约 |
 | 2026-12-18 | 明确只按环境变量选择存储，固定启动及重启测试命令 | 消除测试参数与应用配置之间的歧义，切换存储无需换命令 |
 | 2026-12-18 | 根据用户决定，将 SQLite 兼容保证限定为模板自动生成且未经人工修改的结构，同步验收 03、08 | 保证同版本重启和异常文件保护，人工改表后的行为不纳入交付范围 |
+| 2026-12-18 | 按用户决定统一 PostgreSQL 账号，调整选库表、启动流程及验收 01、09、10、11 | 部署只需配置一个连接，所选账号负责迁移和运行 |

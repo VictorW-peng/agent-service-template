@@ -1,7 +1,4 @@
-"""PostgreSQL engine configuration shared by migration and runtime roles."""
-
-import os
-from getpass import getuser
+"""PostgreSQL engine configuration for migrations and application queries."""
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -22,21 +19,4 @@ def create_engine(url):
             "ssl": tls,
             "server_settings": {"search_path": "agentscope", "timezone": "Asia/Shanghai"},
         },
-    )
-
-
-def database_target(engine):
-    # Use the dialect's effective endpoint, including host/port/database query overrides.
-    _, options = engine.dialect.create_connect_args(engine.url)
-    database = (
-        options.get("database") or os.getenv("PGDATABASE")
-        or options.get("user") or os.getenv("PGUSER") or getuser()
-    )
-    return (
-        options.get("host") or os.getenv("PGHOST"),
-        options.get("port") or int(os.getenv("PGPORT") or 5432),
-        database,
-        options.get("dsn"),
-        options.get("service"),
-        options.get("servicefile"),
     )
