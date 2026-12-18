@@ -1,3 +1,5 @@
+import json
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -15,7 +17,17 @@ from app.bootstrap import application
 from app.extensions import BusinessSchema
 from app.framework.db.errors import DatabaseStartupError
 from app.main import app, create_app
-from support.runs import model_client, model_stream, replay, wait_run
+from support.runs import model_client, model_stream, replay, wait_run, with_model
+
+
+def save_first_turn(marker, record):
+    with with_model(lambda _: model_stream({"content": "saved"}, "stop"),
+                    default_storage=True, AGENT_WORKSPACE_DIR=str(record.parent)) as client:
+        ids = client.post("/api/runs", json={"input": marker}).json()
+        run = wait_run(client, ids["run_id"])
+        cursors = []
+        events = replay(client, ids["session_id"], cursors=cursors)
+        record.write_text(json.dumps([run, cursors[1], events[2:]]))
 
 
 class StorageStartupTests(unittest.TestCase):
@@ -49,6 +61,58 @@ class StorageStartupTests(unittest.TestCase):
                 self.assertEqual(client.get(f"/api/sessions/{sid}").status_code, 200)
                 self.assertEqual(replay(client, sid)[0]["run_id"], ids["run_id"])
             self.path.unlink()
+
+    def test_restart_replays_committed_suffix_and_continues_history(self):
+        marker = self.workspace.name
+        record = self.workspace / "first.json"
+        os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+        child = multiprocessing.get_context("spawn").Process(target=save_first_turn, args=(marker, record))
+        child.start()
+        try:
+            child.join(45)
+            self.assertEqual(child.exitcode, 0)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join()
+            child.close()
+        run, cursor, suffix = json.loads(record.read_text())
+        sid = run["session_id"]
+        self.assertEqual(run["answer"], "saved")
+        messages = []
+
+        def respond(request):
+            messages.extend(json.loads(request.content)["messages"])
+            return model_stream({"content": "continued"}, "stop")
+
+        with with_model(respond, default_storage=True, AGENT_WORKSPACE_DIR=str(self.workspace)) as client:
+            self.assertEqual(client.get(f"/api/sessions/{sid}").json()["runs"], [run])
+            self.assertEqual(client.get("/api/runs/" + run["run_id"]).json(), run)
+            self.assertEqual(replay(client, sid, after=cursor), suffix)
+            followup = client.post("/api/runs", json={"session_id": sid, "input": "continue"}).json()
+            self.assertEqual(wait_run(client, followup["run_id"])["status"], "completed")
+            self.assertIn(marker, str(messages))
+
+    def test_restart_without_model_keeps_history_and_respects_deletion(self):
+        with with_model(lambda _: model_stream({"content": "saved"}, "stop"),
+                        default_storage=True, AGENT_WORKSPACE_DIR=str(self.workspace)) as client:
+            kept, deleted = [
+                wait_run(client, client.post("/api/runs", json={"input": question}).json()["run_id"])
+                for question in ("keep", "delete")
+            ]
+            removed = "/api/sessions/" + deleted["session_id"]
+            self.assertEqual(client.delete(removed).status_code, 204)
+            history = client.get("/api/sessions").json()
+            sid = kept["session_id"]
+            snapshot = client.get(f"/api/sessions/{sid}").json()
+
+        with patch.dict(os.environ, OPENAI_MODEL="", OPENAI_API_KEY="", OPENAI_BASE_URL=""), TestClient(app) as client:
+            for path in (removed, removed + "/events", "/api/runs/" + deleted["run_id"]):
+                self.assertEqual(client.get(path).status_code, 404)
+            self.assertEqual(client.get("/api/runs/" + kept["run_id"]).json(), kept)
+            self.assertEqual(client.post("/api/runs", json={"session_id": sid, "input": "continue"}).status_code, 503)
+            self.assertEqual(client.get("/api/sessions").json(), history)
+            self.assertEqual(client.get(f"/api/sessions/{sid}").json(), snapshot)
 
     def test_database_requirements(self):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"

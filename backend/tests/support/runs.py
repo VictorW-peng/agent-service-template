@@ -74,7 +74,7 @@ def wait_run(client, rid):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"/api/sessions/{sid}/events"
@@ -99,6 +99,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None):
             item = json.loads(data.removeprefix("data: "))
             assert name == "event: " + item["type"]
             assert key.startswith(f"id: {sid}:")
+            if cursors is not None:
+                cursors.append(key.removeprefix("id: "))
             events.append(item)
             if item["type"] in ("run.ended", "reset", "session.deleted"):
                 done.set()
