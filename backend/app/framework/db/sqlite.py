@@ -1,6 +1,5 @@
 """SQLite file storage for a single application workspace."""
-import sqlite3
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from sqlalchemy import CheckConstraint, MetaData, URL, UniqueConstraint, event, inspect
@@ -48,42 +47,24 @@ def _verify(conn, schemas):
             _verify_table(inspector, table, dialect, ddl)
 
 
-def _has_non_null_default(expression):
-    if expression is None:
-        return False
-    # Reflection strips the outer parentheses of expressions. A bare word, however,
-    # is a text default and would become a column reference inside parentheses.
-    default = expression if expression.isidentifier() else f"({expression})"
-    with closing(sqlite3.connect(":memory:")) as probe:
-        probe.execute(f"CREATE TABLE probe (value DEFAULT {default})")
-        probe.execute("INSERT INTO probe DEFAULT VALUES")
-        return probe.execute("SELECT value IS NOT NULL FROM probe").fetchone()[0]
-
-
 def _verify_table(inspector, table, dialect, ddl):
     name = table.name
     columns = {c["name"]: c for c in inspector.get_columns(name)}
     for column in table.c:
-        actual = columns.pop(column.name, None)
+        actual = columns.get(column.name)
         if actual is None:
             raise _Incompatible(f"缺少列 {name}.{column.name}")
         if (_affinity(column.type.compile(dialect=dialect)) != _affinity(actual["type"].compile(dialect=dialect))
                 or column.nullable != actual["nullable"]
                 or ddl.get_column_default_string(column) != actual["default"]):
             raise _Incompatible(f"{name}.{column.name}")
-    if any(not c["nullable"] and not _has_non_null_default(c["default"]) for c in columns.values()):
-        raise _Incompatible(f"{name} extra required column")
     if inspector.get_pk_constraint(name)["constrained_columns"] != table.primary_key.columns.keys():
         raise _Incompatible(f"{name} primary key")
-    expected_unique = {index.name for index in table.indexes if index.unique}
-    for index_name, origin in inspector.bind.exec_driver_sql(
-        'SELECT name, origin FROM pragma_index_list(?) WHERE "unique" = 1', (name,)
-    ):
-        # INTEGER PRIMARY KEY aliases rowid and needs no separate index.
-        if origin == "pk" and table.autoincrement_column is not None:
-            raise _Incompatible(f"{name} rowid")
-        if origin == "c" and index_name not in expected_unique:
-            raise _Incompatible(f"{name} extra unique index")
+    # INTEGER PRIMARY KEY aliases rowid and needs no separate index.
+    if table.autoincrement_column is not None and inspector.bind.exec_driver_sql(
+        "SELECT 1 FROM pragma_index_list(?) WHERE origin='pk'", (name,)
+    ).first():
+        raise _Incompatible(f"{name} rowid")
     checks = {(c.name, ddl.sql_compiler.process(c.sqltext, literal_binds=True, include_table=False))
               for c in table.constraints if isinstance(c, CheckConstraint)}
     if checks != {(c["name"], c["sqltext"]) for c in inspector.get_check_constraints(name)}:

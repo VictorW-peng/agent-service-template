@@ -17,6 +17,7 @@ from app.framework.config.paths import workspace_directory
 from app.framework.db.errors import DatabaseStartupError
 from app.framework.db.schema import metadata
 from app.framework.db.sqlite import sqlite_database
+from app.framework.db.store import Store
 
 
 class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
@@ -74,49 +75,21 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
         self.path.rename(self.path.with_suffix(".closed"))
 
-    async def test_existing_file_is_never_repaired_on_startup(self):
-        async with self.database():
-            pass
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("CREATE TABLE marker AS SELECT 'keep' AS value")
-        original = self.path.read_bytes()
-        for alteration in (
-            "PRAGMA user_version=0",
-            "PRAGMA user_version=99",
-            "DROP TABLE messages",
-            "ALTER TABLE t_session DROP COLUMN revision",
-            "ALTER TABLE t_session ADD COLUMN required TEXT NOT NULL",
-            "DROP INDEX uk_t_run_active",
-            "DROP INDEX uk_t_run_active; CREATE UNIQUE INDEX uk_t_run_active ON t_run(session_id) WHERE status=1",
-            "DROP INDEX idx_t_run_session_id_id; CREATE INDEX idx_t_run_session_id_id ON t_run(id, session_id)",
-        ):
-            with self.subTest(alteration=alteration):
-                self.path.write_bytes(original)
+    async def test_unrecognized_file_format_preserves_history(self):
+        async with self.database() as (engine, _):
+            await Store(engine, "test").accept("keep")
+        for version in (0, 99):
+            with self.subTest(version=version):
                 with closing(sqlite3.connect(self.path)) as db:
-                    db.executescript(alteration)
+                    db.execute(f"PRAGMA user_version={version}")
                 await self.assert_incompatible()
         self.path.write_bytes(b"corrupt SQLite file with marker")
         await self.assert_incompatible()
 
-    async def test_incompatible_run_schema_is_rejected_without_changes(self):
-        async with self.database():
+    async def test_existing_file_without_sdk_tables_is_not_repaired(self):
+        async with sqlite_database(MetaData(), self.path):
             pass
-        with closing(sqlite3.connect(self.path)) as db:
-            table, *indexes = [row[0] for row in db.execute(
-                "SELECT sql FROM sqlite_master WHERE tbl_name='t_run' AND sql IS NOT NULL ORDER BY type DESC"
-            )]
-        for changed in (
-            table.replace("id INTEGER", "id BIGINT", 1),
-            table.replace("CONSTRAINT ck_t_run_status CHECK (status IN (1,2,3,4,5,6,7)),", ""),
-            table.replace("status IN (1,2,3,4,5,6,7)", "status IN (1,2,3)"),
-        ):
-            with self.subTest(ddl=changed):
-                with closing(sqlite3.connect(self.path)) as db:
-                    db.execute("DROP TABLE t_run")
-                    db.execute(changed)
-                    for index in indexes:
-                        db.execute(index)
-                await self.assert_incompatible()
+        await self.assert_incompatible()
 
     async def assert_incompatible(self):
         before = self.path.read_bytes()

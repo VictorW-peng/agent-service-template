@@ -25,7 +25,9 @@ POSTGRESQL_MIGRATION_URL=
 - **SQLite** 仅用于单机单进程开发。两条连接都未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
 - **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。默认用运行账号自动迁移，也可用 `POSTGRESQL_MIGRATION_URL` 指定同库迁移账号。仅填迁移连接、配置无效、连接或迁移校验失败都会阻止启动。
 
-同版本重启可继续使用本地文件。遇到结构不兼容时，先停服并备份工作区下整个 `.storage` 目录。确认要重建空库后，移开原目录再启动。暂不支持 SQLite 跨版本自动迁移。
+SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。
+
+启动时若提示文件损坏或格式不兼容，先停服并备份工作区下整个 `.storage` 目录。确认要重建空库后，移开原目录再启动。
 
 ### 运行与模型超时
 
