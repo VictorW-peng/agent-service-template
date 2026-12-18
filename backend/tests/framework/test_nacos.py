@@ -61,6 +61,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(Path(settings.cache_dir).is_dir())
             with self.assertLogs("app.framework.tools.nacos", level="WARNING"):
                 bindings = await registry.read_bindings()
+        self.assertIn("invalid", bindings.declared)
         self.assertEqual(set(bindings), {"dedicated", "flow", "chat"})
         self.assertIsNone(bindings["dedicated"].tools)
         self.assertIsNone(bindings["dedicated"].model_tools)

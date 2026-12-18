@@ -10,6 +10,11 @@ TEMPLATE_FILE = ROOT / "template.json"
 APPLICATION_FILE = ROOT / "application.json"
 
 
+def static_mcp_file() -> Path | None:
+    path = os.getenv("AGENT_STATIC_MCP_FILE")
+    return ROOT / path if path else None
+
+
 def site_directory():
     return os.getenv("AGENT_SITE")
 

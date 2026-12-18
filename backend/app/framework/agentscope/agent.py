@@ -4,7 +4,6 @@ from agentscope.agent import Agent
 from agentscope.message import ToolResultState
 from agentscope.middleware import MiddlewareBase
 
-from ..extensions import DirectCallError
 from .events import active_attempt
 from .tools import RunToolkit
 
@@ -58,12 +57,14 @@ def template_agent(agent_cls: type[Agent]) -> type[Agent]:
 
         async def _handle_error_tool_call(self, tool_call, message, state):
             # SDK preflight can include raw input in its validation message.
-            if tool_call.name in self.toolkit.direct_names:
+            target = self.toolkit.run.model_targets.get(tool_call.name)
+            static_mcp = target is not None and target.binding.version is None
+            if static_mcp or tool_call.name in self.toolkit.direct_names:
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
                 if invocation:
                     invocation.audit(status)
-                message = str(DirectCallError(status))
+                message = "工具不可用。" if status == "denied" else "参数无效。"
             async for event in super()._handle_error_tool_call(tool_call, message, state):
                 yield event
 

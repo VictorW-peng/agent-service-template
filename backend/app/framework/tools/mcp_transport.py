@@ -39,6 +39,10 @@ class ToolCallError(RuntimeError):
     """The approved tool could not produce a verified result."""
 
 
+class ContractChanged(ToolCallError):
+    """The selected tool no longer has the verified input contract."""
+
+
 def origin(url):
     parts = urlsplit(str(url))
     return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
@@ -178,7 +182,7 @@ class MCPTransport:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
             if len(matches) != 1 or not contracts_match(endpoint.schemas[name], matches[0].input_schema):
-                error = ToolCallError(f"{name} 无法核实结果：工具定义已变更。")
+                error = ContractChanged(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:
                     # High-level Client.call_tool can relist and replay on a header mismatch.
