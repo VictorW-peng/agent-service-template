@@ -73,7 +73,9 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.database must be BusinessSchema")
 
 
-def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None):
+def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
+               debug_model_requests=False):
+    from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.service import open_agent_service
     from sqlalchemy.exc import SQLAlchemyError
     from .framework.api.app import build_app
@@ -88,6 +90,9 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     @asynccontextmanager
     async def lifespan(app):
+        generation = resolve_generation(business, os.environ)
+        if debug_model_requests:
+            print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         timeouts = TimeoutSettings()
         app.state.missing = missing_settings()
         branding = business.branding
@@ -106,7 +111,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
-                                          timeouts=timeouts) as service:
+                                          timeouts=timeouts, generation=generation,
+                                          debug_model_requests=debug_model_requests) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)
@@ -121,3 +127,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app
+
+
+def create_debug_app():
+    return create_app(debug_model_requests=True)

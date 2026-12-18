@@ -38,12 +38,13 @@ def model_client(respond, *, connect=None, **kwargs):
 
 @contextmanager
 def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None,
-               default_storage=False, **environment):
+               default_storage=False, debug_model_requests=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
-        env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
+        env = {"MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
+               "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
                "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         options = {"catalog_factory": catalog_factory} if catalog_factory else {}
@@ -56,7 +57,7 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
             else:
                 options["database"] = sqlite_database(Path(directory) / "test.db")
-            app = create_app(**options)
+            app = create_app(debug_model_requests=debug_model_requests, **options)
             with TestClient(app) as client:
                 yield client
 

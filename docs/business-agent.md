@@ -312,6 +312,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
+| 配置生成参数、切换兼容端点 | `agent.py`、根目录 `.env` | [生成参数与本地调试](#生成参数与本地调试) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | `App.tsx`、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -361,6 +362,35 @@ if run.context is not None:
 - `requirements` 只写业务指令。`data` 传可序列化为 JSON 的字典，只挑选允许模型看到的字段。量测值、员工备注等放在这里，框架将其标为仅供分析的临时用户消息。原先用 `on_system_prompt` 追加这些字段的应用应删除重复拼接。
 - 每项独立替换，省略或传 `None` 保留原值。传 `requirements=""`、`data={}` 分别清空。工具返回后可调用 `run.update_prompt(requirements="根据回执核对结果。")`，从下一次推理起生效。
 - 临时要求和数据不追加到历史，历史回答与工具结果仍保留。追问时以当前授权的对象为准。重试从原问题的起点恢复原引用，按当前权限重新预查并使用最新角色。可连续传入两个不同对象再省略对象，核对模型请求中的临时数据随之切换和清除。
+
+### 生成参数与本地调试
+
+在 `BusinessApp` 上声明默认值和端点允许的扩展。下例沿用上面的 `prompt`。
+
+```python
+from typing import Annotated
+from pydantic import Field
+
+application = BusinessApp(
+    agent=AgentData(name="assistant", system_prompt=prompt),
+    branding=Branding(),
+    generation_defaults={"temperature": 0.3, "enable_thinking": False},
+    generation_extensions={"top_k": Annotated[int, Field(gt=0)], "enable_thinking": bool},
+)
+```
+
+标准参数为 `temperature`（0 到 2）、`top_p`（大于 0 且不超过 1）和 `max_tokens`（正整数）。扩展名使用端点实际接受的字段，嵌套对象用 Pydantic 模型声明字段。只声明类型不会发送参数。模型、消息、工具、流式控制、认证和客户端配置等保留字段不能用作扩展。
+
+切换端点时在根目录 `.env` 修改连接配置，按需增加以下两行并重启。进程环境优先。
+
+```dotenv
+MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'
+MODEL_MAX_TOKENS_FIELD=max_tokens
+```
+
+此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
+
+临时核对请求时，在仓库根目录运行 `python scripts/dev.py backend --start --show-model-requests`。按运行标识和序号对照控制台中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，终端也可能留存输出。仅在可信本地环境使用，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
 
 ### 扩展原生执行过程
 

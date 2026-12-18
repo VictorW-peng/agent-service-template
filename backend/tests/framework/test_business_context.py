@@ -139,6 +139,7 @@ class ContextTests(TestCase):
                     self.assertEqual(wait_run(client, rid)["status"], "completed")
                     if obj == A:
                         path = f"/api/runs/{rid}/retry"
+            os.environ["MODEL_GENERATION_PARAMS"] = '{"temperature":0.4}'
             with start("新角色", (read_marker,)) as client:
                 retry = client.post(path).json()
                 result = wait_run(client, retry["run_id"])
@@ -150,6 +151,8 @@ class ContextTests(TestCase):
         self.assertEqual(authorized, ["A08", "B09", "A08", "A08"])
         self.assertEqual(queried, ["A08", "B09", "A08"])
         self.assertEqual(len(requests), 4)
+        self.assertNotIn("temperature", requests[1])
+        self.assertEqual(requests[-1]["temperature"], 0.4)
         self.assertIn("旧角色", str(requests[1]["messages"][0]))
         messages = requests[-1]["messages"]
         for text in ("新角色", "开场", "原问题", "read_marker"):
