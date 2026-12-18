@@ -1,4 +1,4 @@
-"""Persistent session commands and snapshots. Each mutation locks the session row."""
+"""Persistent session commands and snapshots. Serialize mutations by session on PostgreSQL and by file on SQLite."""
 
 from contextlib import asynccontextmanager
 from functools import wraps
@@ -111,10 +111,18 @@ class Store:
         await self._event(conn, session, row_id, "run.accepted", {"input": question})
         return {"session_id": session["session_no"], "run_id": rid}
 
+    @asynccontextmanager
+    async def _write(self):
+        async with self.engine.begin() as conn:
+            # SQLite ignores FOR UPDATE. Reserve the writer before reading shared state.
+            if conn.dialect.name == "sqlite":
+                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            yield conn
+
     async def _admit(self, *, question=None, sid=None, retry_of=None, context=None):
         ids = None
         try:
-            async with self.engine.begin() as conn:
+            async with self._write() as conn:
                 if retry_of is not None:
                     session, row = await self._locked_run(conn, retry_of)
                     if row["business_context"] != context:
@@ -144,10 +152,11 @@ class Store:
         )
 
     @asynccontextmanager
-    async def _read_view(self):
+    async def _read_view(self, *, lock_run=False):
         async with self.engine.begin() as conn:
             if conn.dialect.name == "postgresql":
-                await conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not lock_run:
+                    await conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             else:
                 # SQLite's legacy transaction mode doesn't issue BEGIN for SELECT.
                 await conn.exec_driver_sql("BEGIN")
@@ -318,7 +327,7 @@ class Store:
 
     @storage_operation
     async def execution(self, rid):
-        async with self.engine.begin() as conn:
+        async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
             state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
             refs = await self._references(conn, session["id"], (row,))
@@ -338,7 +347,7 @@ class Store:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
             raise ValueError("Completed runs require a committed SDK state")
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             if error_code == "admission_unconfirmed":
                 await lock_admission(conn, rid)
             session, row = await self._locked_run(conn, rid)
@@ -372,7 +381,7 @@ class Store:
 
     @storage_operation
     async def run_snapshot(self, rid):
-        async with self.engine.begin() as conn:
+        async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
             refs = await self._references(conn, session["id"], (row,))
@@ -382,7 +391,7 @@ class Store:
 
     @storage_operation
     async def bind(self, rid, queue_item_id=None, reply_id=None):
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             _, row = await self._locked_run(conn, rid)
             if row["status"] > 3:
                 return
@@ -405,7 +414,7 @@ class Store:
             raise ValueError("Unsupported run event")
         if (boot_id is None) != (source_entry_id is None):
             raise ValueError("Source identity requires boot_id and source_entry_id")
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
             if source_entry_id is not None:
@@ -443,7 +452,7 @@ class Store:
 
     @storage_operation
     async def stop(self, rid):
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             session, row = await self._locked_run(conn, rid)
             if row["status"] >= STATUS["stopping"]:
                 return NAMES[row["status"]]
@@ -501,7 +510,7 @@ class Store:
 
     @storage_operation
     async def delete(self, sid):
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             session = await self._session(conn, sid, lock=True)
             current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
             if current:
@@ -525,7 +534,7 @@ class Store:
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
         for table in (e, r):
             while True:
-                async with self.engine.begin() as conn:
+                async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)
                     if session_id is None:
                         return
@@ -534,5 +543,5 @@ class Store:
                     deleted = await conn.execute(table.delete().where(table.c.id.in_(batch)))
                 if deleted.rowcount < PURGE_BATCH_SIZE:
                     break
-        async with self.engine.begin() as conn:
+        async with self._write() as conn:
             await conn.execute(s.delete().where(tombstone))
