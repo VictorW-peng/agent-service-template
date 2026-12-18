@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import unittest
+from collections.abc import Iterable
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -206,6 +207,25 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual([body["temperature"] for body in requests], [1, 0])
         for body in requests:
             self.assertIn("marker?", str([msg for msg in body["messages"] if msg["role"] == "user"]))
+
+    def test_lazy_parameters_are_rejected_at_startup(self):
+        class Nested(BaseModel):
+            levels: Iterable[int]
+
+        requests = []
+        for annotation, value in (
+            (Iterable[Thinking], [{"enabled": True, "other": 2}]),
+            (Iterable[int], ["3"]),
+            (Nested, {"levels": ["3"]}),
+            (list[Nested], [{"levels": [3]}]),
+        ):
+            business = replace(application, generation_extensions={"thinking": annotation})
+            with self.subTest(annotation=annotation):
+                with self.assertRaisesRegex(ValueError, r"generation_extensions\.thinking"):
+                    with with_model(requests.append, business=business,
+                                    MODEL_GENERATION_PARAMS=json.dumps({"thinking": value})):
+                        self.fail("lazy parameter declaration accepted")
+                self.assertEqual(requests, [])
 
     def test_object_parameters_require_declared_fields(self):
         class OpenSettings(BaseModel):

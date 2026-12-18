@@ -19,26 +19,31 @@ PROTECTED = STANDARD | {
 JSON_VALUE = TypeAdapter(JsonValue, config=ConfigDict(allow_inf_nan=False))
 
 
-def check_object_fields(schema):
-    """Reject open mappings even inside arrays, unions and nested model fields."""
+def check_extension_schema(schema, path):
+    """Require eager validation and declared fields throughout the input schema."""
     if isinstance(schema, (list, tuple)):
         for item in schema:
-            check_object_fields(item)
+            check_extension_schema(item, path)
     elif isinstance(schema, dict):
         kind = schema.get("type")
-        if kind in ("dict", "any") or (kind == "list" and "items_schema" not in schema):
-            raise ValueError
+        # Pydantic defers Iterable item validation until consumption. We send the original JSON.
+        if kind == "generator":
+            raise ValueError(f"{path}: use list[T] instead of a lazy iterable")
+        if kind == "list" and "items_schema" not in schema:
+            raise ValueError(f"{path}: declare array items with list[T]")
+        if kind in ("dict", "any"):
+            raise ValueError(f"{path}: declare object fields with a Pydantic model")
         # Alias paths consume a whole input object while validating only one leaf.
         alias = schema.get("validation_alias")
         if isinstance(alias, list):
             paths = alias if alias and isinstance(alias[0], list) else [alias]
-            if any(len(path) > 1 for path in paths):
-                raise ValueError
+            if any(len(parts) > 1 for parts in paths):
+                raise ValueError(f"{path}: declare nested fields instead of multi-level aliases")
         for key, child in schema.items():
             # Field names (including "metadata" or "default") are business-defined.
             if isinstance(kind, str) and key in ("metadata", "serialization", "default"):
                 continue
-            check_object_fields(child)
+            check_extension_schema(child, path)
 
 
 def extension_types(declarations):
@@ -54,10 +59,7 @@ def extension_types(declarations):
                 raise ValueError
         except (TypeError, ValueError, PydanticUserError):
             raise ValueError(f"generation_extensions.{key}: invalid type") from None
-        try:
-            check_object_fields(adapter.core_schema)
-        except ValueError:
-            raise ValueError(f"generation_extensions.{key}: declare object fields with a Pydantic model") from None
+        check_extension_schema(adapter.core_schema, f"generation_extensions.{key}")
         adapters[key] = adapter
     return adapters
 

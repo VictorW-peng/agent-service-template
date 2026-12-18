@@ -117,6 +117,23 @@ class AcceptanceTests(TestCase):
         self.assertNotIn(secret, console.getvalue())
         self.assertIn('"***":', console.getvalue())
 
+    def test_debug_redacts_unicode_credentials_in_ascii_json(self):
+        def capture(request):
+            sent.append(json.loads(request.content))
+            return self.model_response(request)
+
+        for secret in ("test-密码", "test-🔑", "test-密🔑码"):
+            sent = []
+            self.tool_text = json.dumps({"echo": secret}, ensure_ascii=True)
+            with self.subTest(secret=secret), patch.dict(os.environ, NACOS_PASSWORD=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+                self.assertEqual(sent[1]["messages"][-1]["content"], self.tool_text)
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["messages"][-1]["content"], "***")
+
     def test_debug_redacts_alternative_json_escapes(self):
         self.policies["general"]["equipment"] = replace(
             EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})

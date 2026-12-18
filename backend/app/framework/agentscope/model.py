@@ -24,7 +24,8 @@ active_request = ContextVar("model_request")
 REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
 
 
-JSON_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
+# Decode adjacent escapes together so JSON combines UTF-16 surrogate pairs.
+JSON_ESCAPES = re.compile(r'(?:\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt]))+')
 
 
 def redact(value, secrets):
@@ -39,7 +40,7 @@ def redact(value, secrets):
         # Inspect a copy and hide the field if its original spelling is ambiguous.
         decoded = value
         while "\\" in decoded:
-            decoded, count = JSON_ESCAPE.subn(lambda match: json.loads('"' + match[0] + '"'), decoded)
+            decoded, count = JSON_ESCAPES.subn(lambda match: json.loads('"' + match[0] + '"'), decoded)
             if not count:
                 break
             if any(secret in decoded for secret in secrets):
