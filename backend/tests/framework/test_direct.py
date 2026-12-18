@@ -330,6 +330,81 @@ class DirectTests(TestCase):
         self.assertEqual(errors, ["invalid_arguments"] * 2)
         self.assertFalse(seen)
 
+    def test_cleanup_error_preserves_timeout_for_both_callers(self):
+        calls, errors, requests = [], [], []
+
+        @direct_tool(timeout=0.05, public_result=str)
+        async def lookup(number: int):
+            """Read a record."""
+            calls.append(number)
+            if number == 0:
+                raise RuntimeError("private-error")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("private-cleanup")
+
+        def bind(run):
+            async def saved(answer):
+                for number in (2, 0):
+                    try:
+                        await run.call_direct(lookup, number=number)
+                    except DirectCallError as exc:
+                        errors.append(exc.kind)
+            return RunHooks(after_saved=saved)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) > 1:
+                return finish(request)
+            call = {"index": 0, "id": "slow", "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"number":1}'}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+        business = replace(application, bind=bind, local_tools=(lookup,))
+        with self.assertLogs("uvicorn.error.mcp_audit") as logs, with_model(respond, business=business) as client:
+            run = execute(client)
+            events = replay(client, run["session_id"])
+        self.assertEqual(calls, [1, 2, 0])
+        self.assertEqual(errors, ["timeout", "failed"])
+        for data in (requests[-1]["messages"], run, events):
+            self.assertIn("工具调用超时，结果未知", str(data))
+        self.assertNotIn("private-", str((requests, run, events, logs.output)))
+        ends = [line for line in logs.output if "phase=finished" in line]
+        self.assertEqual([line.split("status=")[1].split()[0] for line in ends], ["unknown", "unknown", "failed"])
+
+    def test_cleanup_error_on_external_stop_remains_stopped(self):
+        from threading import Event
+
+        started = Event()
+        outcomes = []
+
+        @direct_tool()
+        async def lookup():
+            """Wait until stopped."""
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("private-cleanup")
+
+        def bind(run):
+            async def saved(answer):
+                try:
+                    await run.call_direct(lookup)
+                except DirectCallError as exc:
+                    outcomes.append(exc.kind)
+            return RunHooks(after_saved=saved)
+
+        with self.assertLogs("uvicorn.error.mcp_audit") as logs:
+            with with_model(finish, business=replace(application, bind=bind)) as client:
+                rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+                self.assertTrue(started.wait(5))
+                client.post(f"/api/runs/{rid}/stop")
+                self.assertEqual(wait_run(client, rid)["status"], "stopped")
+        self.assertFalse(outcomes)
+        self.assertEqual(sum("phase=finished" in line and "status=unknown" in line for line in logs.output), 1)
+
     def test_late_async_sdk_result_after_timeout_is_ignored(self):
         outcomes = []
 

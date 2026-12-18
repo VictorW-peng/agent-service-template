@@ -110,6 +110,8 @@ class RunToolkit(Toolkit):
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
         if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
+            if invocation is not None:
+                invocation.dispatched = True
             async for item in super().call_tool(tool_call, state):
                 yield item
             return

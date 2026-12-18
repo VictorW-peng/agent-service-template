@@ -91,26 +91,30 @@ async def execute(attempt, fn, arguments, invocation):
             raise DirectCallError(status) from None
 
         status = "failed"
+        limit = None
         try:
             if rule.http is not None:
                 fn = partial(fn, attempt.direct_clients.get(rule.http))
             attempt.check_active()
+            limit = asyncio.timeout(rule.timeout)
+            invocation.dispatched = True
             status = "unknown"
-            async with asyncio.timeout(rule.timeout) as limit:
+            async with limit:
                 if iscoroutinefunction(fn):
                     result = await fn(**arguments)
                 else:
                     result = await asyncio.to_thread(fn, **arguments)
-            # A downstream SDK may catch cancellation and still return a value.
-            if limit.expired():
-                raise TimeoutError
-        except (TimeoutError, httpx.TimeoutException):
-            raise DirectCallError("timeout") from None
-        except (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError):
+        except Exception as exc:
+            # SDK cleanup may replace cancellation with its own error.
+            if attempt.stopping:
+                raise asyncio.CancelledError from None
+            if (limit is not None and limit.expired()) or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                raise DirectCallError("timeout") from None
+            if not isinstance(exc, (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)):
+                status = "failed"
             raise DirectCallError("failed") from None
-        except Exception:
-            status = "failed"
-            raise DirectCallError(status) from None
+        if limit.expired():
+            raise DirectCallError("timeout")
         attempt.check_active()
         if invocation.initiator == "model":
             status = "failed"

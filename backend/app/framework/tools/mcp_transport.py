@@ -21,12 +21,12 @@ def contract(schema):
     for key, value in schema.items():
         if key in {"required", "enum", "type"} and isinstance(value, list):
             normalized[key] = sorted(value, key=lambda item: json.dumps(item, sort_keys=True))
-        elif key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}:
+        elif isinstance(value, dict) and key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}:
             normalized[key] = {k: contract(v) for k, v in value.items()}
         elif key in {"items", "contains", "additionalProperties", "unevaluatedProperties",
                      "unevaluatedItems", "if", "then", "else", "not", "propertyNames"}:
             normalized[key] = contract(value)
-        elif key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
+        elif isinstance(value, list) and key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
             normalized[key] = [contract(v) for v in value]
     return normalized
 

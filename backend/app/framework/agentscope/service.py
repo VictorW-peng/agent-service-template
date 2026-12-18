@@ -168,6 +168,8 @@ class AgentService(SessionStorage):
             return state
         finally:
             attempt.closed = True
+            if attempt.tools is not None:
+                attempt.tools.finish_model_calls()
             self.active.pop(run_id)
             self.bus.bindings.pop(key)
             for client in attempt.clients:

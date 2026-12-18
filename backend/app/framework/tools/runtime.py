@@ -41,6 +41,13 @@ class RunTools:
     def active_model_call(self, reply, call):
         return self._active_calls.get((reply, call))
 
+    def finish_model_calls(self):
+        # The SDK can stop streaming arguments or skip the rest of a tool batch.
+        # Invocation.audit preserves outcomes already recorded by the executor.
+        for invocation in self._active_calls.values():
+            invocation.audit(invocation.interrupted_status)
+        self._active_calls.clear()
+
     def model_event(self, reply, call, name, state):
         # The SDK can reuse the pair across reasoning steps in one reply.
         self.tracks_model_events = True
@@ -56,7 +63,7 @@ class RunTools:
                 invocation.audit("denied")
             else:
                 invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
-                                 .get(state, "unknown"))
+                                 .get(state, invocation.interrupted_status))
         return invocation
 
     def model_invocation(self, name):
@@ -102,6 +109,7 @@ class RunTools:
             nonlocal status
             check_access()
             # No confirmed reply after dispatch means that the operation may have run.
+            invocation.dispatched = True
             status = "unknown"
 
         try:
@@ -139,5 +147,8 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
             status = "success"
             return result, invocation
+        except asyncio.CancelledError:
+            status = invocation.interrupted_status
+            raise
         finally:
             invocation.audit(status)

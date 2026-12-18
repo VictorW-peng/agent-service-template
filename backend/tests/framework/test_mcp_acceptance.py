@@ -14,7 +14,7 @@ import httpx2
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import RunHooks, direct_tool
 from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
@@ -92,15 +92,18 @@ class AcceptanceTests(TestCase):
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
 
+    def static_equipment(self, *tools):
+        names = frozenset(tools)
+        fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names)
+        return {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
+
     def test_static_drift(self):
         def respond(request):
             reply = self.model_response(request)
             self.listed["equipment/1.2"]["status"] = {"type": "object"}
             return reply
 
-        names = frozenset({"status", "alarms"})
-        fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names)
-        options = {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
+        options = self.static_equipment("status", "alarms")
         with self.agent("none", respond=respond, static_bindings=options) as client:
             previous = client.portal.call(client.app.state.catalog.for_run, "prior")
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
@@ -115,6 +118,95 @@ class AcceptanceTests(TestCase):
             restored = client.portal.call(client.app.state.catalog.for_run, "restored")
             self.assertIn("status", restored.remote_model_names)
 
+    def test_malformed_contract_isolated_at_dispatch(self):
+        options = self.static_equipment("status", "alarms")
+        schemas = self.listed["equipment/1.2"]
+
+        def respond(request):
+            schemas["status"] = {"type": "object", "properties": []}
+            return self.model_response(request)
+
+        with self.agent("none", respond=respond, static_bindings=options) as client:
+            self.assertIn("工具定义已变更", self.ask(client, "status alarms"))
+            self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 7})])
+            schemas["status"] = SCHEMA
+            run = client.portal.call(client.app.state.catalog.for_run, "restored")
+            schemas["status"] = {"type": "object", "properties": []}
+            with self.assertRaisesRegex(ToolCallError, "工具定义已变更"):
+                client.portal.call(run.call, "equipment", "status", {"id": 8})
+            client.portal.call(run.call, "equipment", "alarms", {"id": 8})
+            self.assertEqual(self.calls[1:], [("equipment/1.2", "alarms", {"id": 8})])
+
+    def test_stop_closes_pending_model_audits(self):
+        options = self.static_equipment("status", "alarms")
+        started = Event()
+
+        @direct_tool(public_result=str)
+        async def lookup(id: int):
+            """Read a record."""
+            self.calls.append(("direct", "lookup", id))
+
+        connect = self.connect
+
+        @asynccontextmanager
+        async def blocked(endpoint):
+            async with connect(endpoint) as client:
+                async def send(name, arguments):
+                    self.calls.append((name, arguments))
+                    started.set()
+                    await asyncio.Event().wait()
+                client.session.call_tool = send
+                yield client
+
+        self.requested_tools = ["status", "alarms", "lookup"]
+        with patch.object(self, "connect", blocked), self.assertLogs("uvicorn.error.mcp_audit") as audit:
+            with self.agent("none", static_bindings=options, local_tools=(lookup,),
+                            business=replace(application, local_tools=(lookup,))) as client:
+                rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+                self.assertTrue(started.wait(5))
+                client.post(f"/api/runs/{rid}/stop")
+                run = wait_run(client, rid)
+                self.assertEqual(run["status"], "stopped")
+                replay(client, run["session_id"])
+        self.assertEqual(self.calls, [("status", {"id": 7})])
+        self.check_audits(audit, rid, {"status": "unknown", "alarms": "not_sent", "lookup": "not_sent"})
+
+    def test_stop_during_tool_arguments_closes_audit(self):
+        streaming = Event()
+
+        class Partial(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                call = {"index": 0, "id": "partial", "type": "function",
+                        "function": {"name": "status", "arguments": '{"id":'}}
+                yield model_stream({"role": "assistant", "tool_calls": [call]}, None).content
+                streaming.set()
+                await asyncio.Event().wait()
+
+        def respond(request):
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Partial())
+
+        with self.assertLogs("uvicorn.error.mcp_audit") as audit, self.agent("general", respond=respond) as client:
+            rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+            self.assertTrue(streaming.wait(5))
+            client.post(f"/api/runs/{rid}/stop")
+            self.assertEqual(wait_run(client, rid)["status"], "stopped")
+        self.assertFalse(self.calls)
+        self.check_audits(audit, rid, {"status": "not_sent"})
+
+    def check_audits(self, audit, rid, expected):
+        lines = [line for line in audit.output if f"Tool call run={rid} " in line]
+        self.assertEqual(len(lines), 2 * len(expected), lines)
+        ids = set()
+        for name, status in expected.items():
+            start, end = [line for line in lines if f"tool={name} " in line]
+            self.assertIn("phase=started", start)
+            self.assertIn("phase=finished", end)
+            self.assertIn(f"status={status} ", end)
+            invocation = start.split("invocation_id=")[1].split()[0]
+            self.assertIn(f"invocation_id={invocation} ", end)
+            ids.add(invocation)
+        self.assertEqual(len(ids), len(expected))
+
     def test_static_preflight(self):
         def respond(request):
             if json.loads(request.content)["messages"][-1]["role"] == "tool":
@@ -123,8 +215,7 @@ class AcceptanceTests(TestCase):
                     "function": {"name": "status", "arguments": '{"id":"private-marker"}'}}
             return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
 
-        fixed = replace(EQUIPMENT, version=None, tools=frozenset({"status"}), model_tools=frozenset({"status"}))
-        options = {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
+        options = self.static_equipment("status")
         with self.agent("none", respond=respond, static_bindings=options) as client:
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
                 answer = self.ask(client, "status", stream=True)

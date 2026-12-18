@@ -17,6 +17,11 @@ class Invocation:
     version: str = "-"
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     status: str | None = None
+    dispatched: bool = False
+
+    @property
+    def interrupted_status(self):
+        return "unknown" if self.dispatched else "not_sent"
 
     def audit(self, status=None):
         if self.status is not None:

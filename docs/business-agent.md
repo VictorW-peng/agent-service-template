@@ -419,6 +419,8 @@ async def require_sample(run):
 
 要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`，返回可公开的非空文本或非空 JSON 字典。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
 
+让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
+
 **远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
 业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
