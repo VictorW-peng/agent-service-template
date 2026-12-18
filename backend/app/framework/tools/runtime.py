@@ -3,7 +3,7 @@ import logging
 from collections import defaultdict
 
 from .audit import Invocation, publish_summary
-from .mcp_transport import DiscoveryTiming, ToolCallError
+from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError
 from .policy import authorized, model_targets, valid_arguments
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ class RunTools:
         else:
             binding = candidates[0] if len(candidates) == 1 else None
         return Invocation(self.run_id, name, "model", "mcp" if candidates else "unknown",
-                          binding.name if binding else "-", binding.version if binding else "-")
+                          binding.name if binding else "-", binding.version if binding and binding.version else "-")
 
     async def call(self, service, name, arguments, *, summarize=None, emit=None):
         result, invocation = await self._call(service, name, arguments, "business")
@@ -85,7 +85,7 @@ class RunTools:
         target = self.targets.get((service, name))
         state = self.catalog.services.get(service)
         binding = target.binding if target else self.catalog.binding_for(service)
-        version = binding.version if binding else "-"
+        version = binding.version if binding and binding.version else "-"
         if invocation is None:
             invocation = Invocation(self.run_id, name, initiator, "mcp", service, version)
             invocation.audit()
@@ -110,17 +110,25 @@ class RunTools:
             if not valid_arguments(target, arguments):
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
-            await self.catalog.verify_policy()
-            check_access()
-            if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                logger.warning("MCP registration check timed out service=%s version=%s", service, version)
-            check_access()
+            if state.static_endpoint is None:
+                await self.catalog.verify_policy()
+                check_access()
+                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
+                    logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+                check_access()
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
                 async with asyncio.timeout(self.catalog.call_timeout):
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
                                                                before_send=before_send)
+            except ContractChanged:
+                if state.static_endpoint is not None and authorized(self.catalog, target, "business"):
+                    state.epoch += 1
+                    del state.targets[name]
+                    state.retry = True
+                    self.catalog.audit_service(state, "contract_changed")
+                raise
             except ToolCallError:
                 if status == "unknown":
                     status = "failed"  # Explicit endpoint error.
@@ -128,7 +136,8 @@ class RunTools:
             except Exception as exc:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
-                raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
+                reason = "工具调用超时" if isinstance(exc, TimeoutError) else "工具调用失败"
+                raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。") from None
             if result.is_error:
                 status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")

@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
 from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings
-from .framework.config.paths import site_directory
+from .framework.config.paths import site_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -82,6 +82,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.runtime.runs import Runs
     from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
+    from .framework.tools.static_mcp import load_static
 
     validate_business(business)
     validate_local_tools(business.local_tools)
@@ -99,7 +100,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                             if suggestions is not None else branding.suggestions),
         }
         tools = catalog_factory() if catalog_factory else open_catalog(
-            local_tools=business.local_tools, call_timeout=timeouts.mcp_call)
+            local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
+            static_bindings=load_static(static_mcp_file()))
         db = database() if database else runtime_database(sdk_schema(), business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
 from ..config.settings import timeout_seconds
@@ -26,6 +27,7 @@ def _transient(exc):
 @dataclass
 class Service:
     binding: Binding
+    static_endpoint: Endpoint | None = None
     watch: object | None = None
     endpoint: Endpoint | None = None
     targets: dict[str, Target] = field(default_factory=dict)
@@ -47,6 +49,7 @@ class Catalog:
     def __init__(self, registry, transport, discovery_timeout, call_timeout, registry_timeout=5):
         self.registry = registry
         self.transport = transport
+        self.static_names = frozenset()
         self.services: dict[str, Service] = {}
         self.discovery_timeout = discovery_timeout
         self.registry_timeout = registry_timeout
@@ -141,15 +144,20 @@ class Catalog:
         except Exception as exc:
             if not _transient(exc):
                 self.apply_bindings({})
-            self.policy_failed = not self.services
+            self.policy_failed = not self.registry_bindings()
             self.resync = True
             self.retry_policy = getattr(exc, "retryable", True)
             logger.warning("MCP binding discovery failed reason=%s %s", _reason(exc), timing)
             return
         self.policy_failed = self.retry_policy = False
+        for name in self.static_names.intersection(getattr(bindings, "declared", bindings)):
+            if name in self.services:
+                self.remove_service(name)
+                logger.warning("MCP service disabled due to conflicting sources service=%r", name)
+        bindings = {name: binding for name, binding in bindings.items() if name not in self.static_names}
         if self.applied_revision == self.revision and not self.resync:
             # Routine checks must not retry unrelated offline or denied services.
-            if bindings == {name: state.binding for name, state in self.services.items()}:
+            if bindings == self.registry_bindings():
                 return
             self.revision += 1
         self.applied_revision = self.revision
@@ -162,19 +170,27 @@ class Catalog:
         model = sorted(name for name, target in state.targets.items() if target.model_allowed)
         audit_logger.info("MCP catalog instance=%s revision=%s event=%s service=%s version=%s "
                           "epoch=%s business=%s model=%s", os.getpid(), self.revision, event,
-                          state.binding.name, state.binding.version, state.epoch, sorted(state.targets), model)
+                          state.binding.name, state.binding.version or "-", state.epoch, sorted(state.targets), model)
+
+    def registry_bindings(self):
+        return {name: state.binding for name, state in self.services.items() if state.static_endpoint is None}
+
+    def remove_service(self, name):
+        state = self.services.pop(name)
+        state.epoch += 1
+        state.targets.clear()
+        self.audit_service(state, "removed")
+        task = asyncio.create_task(self.retire(state))
+        self.retiring.add(task)
+        task.add_done_callback(self.retiring.discard)
 
     def apply_bindings(self, bindings):
         for name, state in list(self.services.items()):
+            if state.static_endpoint is not None:
+                continue
             binding = bindings.get(name)
             if binding is None or binding.version != state.binding.version:
-                del self.services[name]
-                state.epoch += 1
-                state.targets.clear()
-                self.audit_service(state, "removed")
-                task = asyncio.create_task(self.retire(state))
-                self.retiring.add(task)
-                task.add_done_callback(self.retiring.discard)
+                self.remove_service(name)
         for name, binding in bindings.items():
             state = self.services.get(name)
             if state is None:
@@ -325,24 +341,33 @@ class Catalog:
         watch = await self.registry.watch_service(key, changed)
         state.watch = watch
 
+    async def discovery_candidates(self, state, epoch, timing):
+        if state.static_endpoint is not None:
+            return [state.static_endpoint]
+        binding = state.binding
+        async with asyncio.timeout(self.registry_timeout):
+            if state.watch is None:
+                await self.subscribe(state)
+            endpoint = state.endpoint
+            candidates = [endpoint] if endpoint is not None else state.candidates
+            if not candidates:
+                timing.enter("nacos_resolve")
+                candidates = await self.registry.resolve(binding)
+                if epoch != state.epoch:
+                    return
+                state.verified = True
+            if not candidates:
+                raise RegistryError("no active endpoint", retryable=True)
+        return candidates
+
     async def discover(self, state):
         binding = state.binding
         epoch = state.epoch
-        timing = DiscoveryTiming("nacos_subscribe")
+        timing = DiscoveryTiming("static" if state.static_endpoint else "nacos_subscribe")
         try:
-            async with asyncio.timeout(self.registry_timeout):
-                if state.watch is None:
-                    await self.subscribe(state)
-                endpoint = state.endpoint
-                candidates = [endpoint] if endpoint is not None else state.candidates
-                if not candidates:
-                    timing.enter("nacos_resolve")
-                    candidates = await self.registry.resolve(binding)
-                    if epoch != state.epoch:
-                        return
-                    state.verified = True
-                if not candidates:
-                    raise RegistryError("no active endpoint", retryable=True)
+            candidates = await self.discovery_candidates(state, epoch, timing)
+            if not candidates:
+                return
             async with asyncio.timeout(self.discovery_timeout) as budget:
                 for index, candidate in enumerate(candidates):
                     remaining = budget.when() - asyncio.get_running_loop().time()
@@ -357,6 +382,10 @@ class Catalog:
                     endpoint = candidate
                     break
                 timing.enter("contract")
+                if state.static_endpoint is not None:
+                    listed = [tool for tool in listed if tool.name in binding.tools]
+                    schemas = {tool.name: tool.input_schema for tool in listed}
+                    endpoint = replace(endpoint, schemas=schemas | endpoint.schemas)
                 targets = match(state, endpoint, listed)
         except Exception as exc:
             if state.epoch == epoch:
@@ -368,7 +397,7 @@ class Catalog:
                 else:
                     self.offline(state, exc, timing)
             return
-        if state.epoch == epoch:
+        if state.epoch == epoch and self.services.get(binding.name) is state:
             logger.debug("MCP discovery succeeded service=%s version=%s %s", binding.name, binding.version, timing)
             previous = state.targets
             changed = state.endpoint != endpoint or state.list_failed
@@ -377,9 +406,13 @@ class Catalog:
             state.failures = state.skip_retries = 0
             state.endpoint = endpoint
             state.candidates = []
-            if state.verified and not self.resync:
+            if state.static_endpoint is not None:
+                for name in targets:
+                    if name not in state.static_endpoint.schemas:
+                        state.static_endpoint.schemas[name] = deepcopy(endpoint.schemas[name])
+            if state.static_endpoint is not None or (state.verified and not self.resync):
                 state.targets = targets
-                state.retry = False
+                state.retry = state.static_endpoint is not None and targets.keys() != binding.tools
             else:
                 state.targets = {name: target for name, target in state.targets.items()
                                  if name in targets and target.matches(binding, endpoint)}
@@ -401,7 +434,10 @@ class Catalog:
                 if state.list_failed and state.pending is not None and not state.pending.done():
                     continue
                 if state.retry or getattr(state.watch, "out_of_sync", False):
-                    self.recheck(state, notified=state.list_failed)
+                    if state.static_endpoint is not None:
+                        self.refresh(state)
+                    else:
+                        self.recheck(state, notified=state.list_failed)
             elif state.retry:
                 if state.skip_retries:
                     state.skip_retries -= 1
@@ -427,7 +463,8 @@ class Catalog:
 
 @asynccontextmanager
 async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30,
-                       registry_timeout=None, discovery_timeout=None, call_timeout=20, local_tools=()):
+                       registry_timeout=None, discovery_timeout=None, call_timeout=20, local_tools=(),
+                       static_bindings=None):
     if registry_timeout is None:
         registry_timeout = timeout_seconds("NACOS_QUERY_TIMEOUT_SECONDS", 5)
     if discovery_timeout is None:
@@ -443,9 +480,14 @@ async def open_catalog(settings=None, *, registry=None, transport=None, recovery
             catalog.local_tools[function.__name__] = function
 
         try:
+            catalog.static_names = frozenset(static_bindings or ())
+            for name, (binding, endpoint) in (static_bindings or {}).items():
+                state = catalog.services[name] = Service(binding, static_endpoint=replace(endpoint, schemas={}))
+                catalog.refresh(state)
             if client.configured:
                 await catalog.policy_changed("startup")
                 await asyncio.wait([catalog.policy_task], timeout=registry_timeout)
+            if client.configured or static_bindings:
                 initial = [state.pending for state in catalog.services.values()]
                 if initial:
                     # A slow endpoint may finish in the background without delaying local tools.
