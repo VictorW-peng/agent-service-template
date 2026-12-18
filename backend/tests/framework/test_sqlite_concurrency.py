@@ -12,9 +12,9 @@ from unittest.mock import patch
 from agentscope.app.storage import AgentData
 from sqlalchemy import event
 
-from app.extensions import Branding, BusinessApp
+from app.extensions import Branding, BusinessApp, RunHooks
 from app.framework.db.store import Store
-from app.framework.runtime.errors import DatabaseUnavailable, Missing
+from app.framework.runtime.errors import DatabaseUnavailable, Missing, StorageError
 from support.http_fixture import sqlite_database
 from support.runs import model_stream, replay, wait_run, with_model
 
@@ -71,6 +71,60 @@ class SQLiteConcurrencyTests(unittest.TestCase):
             ids = client.post("/api/runs", json={"input": "retry"}).json()
             self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
             self.assertEqual(len(calls), 1)
+
+    def test_finish_recovers_after_real_writer_timeout_without_replaying_work(self):
+        messages, tools, archives = [], [], []
+        saved, timed_out = Event(), Event()
+        release = asyncio.Event()
+
+        def lookup() -> str:
+            """Look up a marker."""
+            tools.append("lookup")
+            return "orchid"
+
+        def respond(request):
+            history = json.loads(request.content)["messages"]
+            messages.append(history)
+            if len(messages) == 1:
+                call = {"index": 0, "id": "lookup", "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"}}
+                return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+            return model_stream({"content": "saved orchid"}, "stop")
+
+        def bind(run):
+            async def archive(answer):
+                archives.append(run.run_id)
+                saved.set()
+                await release.wait()
+            return RunHooks(after_saved=archive)
+
+        business = BusinessApp(AgentData(name="helper", system_prompt="Look up a marker."),
+                               branding=Branding(), local_tools=(lookup,), bind=bind)
+        with with_model(respond, business=business, default_storage=True) as client:
+            engine = client.app.state.runs.store.engine
+
+            @event.listens_for(engine.sync_engine, "handle_error")
+            def observe_timeout(context):
+                if getattr(context.original_exception, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                    timed_out.set()
+
+            ids = client.post("/api/runs", json={"input": "lookup"}).json()
+            sid, rid = ids["session_id"], ids["run_id"]
+            with closing(sqlite3.connect(engine.url.database)) as writer:
+                try:
+                    self.assertTrue(saved.wait(10))
+                    writer.execute("BEGIN IMMEDIATE")
+                finally:
+                    client.portal.call(release.set)
+                self.assertTrue(timed_out.wait(10))
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            self.assertEqual([e["type"] for e in replay(client, sid)].count("run.ended"), 1)
+            self.assertEqual((len(messages), tools, archives), (2, ["lookup"], [rid]))
+            followup = client.post("/api/runs", json={"session_id": sid, "input": "continue"})
+            self.assertEqual(followup.status_code, 202)
+            reply = wait_run(client, followup.json()["run_id"])
+            self.assertEqual((reply["status"], reply["base_run_id"]), ("completed", rid))
+            self.assertIn("saved orchid", str(messages[-1]))
 
     def test_parallel_sessions_keep_independent_tools_answers_and_streams(self):
         keys = ("orchid", "maple")
@@ -157,6 +211,14 @@ class SQLiteViewTests(unittest.IsolatedAsyncioTestCase):
         engine, _ = await self.enterAsyncContext(sqlite_database(self.path)())
         self.store = Store(engine, "test")
         self.engine = engine.sync_engine
+
+    async def test_missing_table_is_not_a_retryable_lock_timeout(self):
+        ids = await self.store.accept("question")
+        with closing(sqlite3.connect(self.path)) as writer:
+            writer.execute("DROP TABLE log_session_event")
+        with self.assertRaises(StorageError) as error:
+            await self.store.finish(ids["run_id"], "completed", state={})
+        self.assertNotIsInstance(error.exception, DatabaseUnavailable)
 
     async def test_run_reads_keep_the_view_where_the_session_was_visible(self):
         # The WAL test fixture lets a second connection commit during a read.

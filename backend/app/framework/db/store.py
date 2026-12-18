@@ -1,5 +1,6 @@
 """Persistent session commands and snapshots. Serialize mutations by session on PostgreSQL and by file on SQLite."""
 
+import sqlite3
 from contextlib import asynccontextmanager
 from functools import wraps
 from uuid import uuid4
@@ -37,7 +38,10 @@ def storage_operation(operation):
             raise DatabaseUnavailable() from exc
         except (PostgresError, sa.exc.SQLAlchemyError) as exc:
             # asyncpg can fail before SQLAlchemy creates its DBAPI adapter.
-            sqlstate = getattr(getattr(exc, "orig", exc), "sqlstate", "") or ""
+            driver_error = getattr(exc, "orig", exc)
+            if getattr(driver_error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                raise DatabaseUnavailable() from exc
+            sqlstate = getattr(driver_error, "sqlstate", "") or ""
             disconnected = isinstance(exc, sa.exc.DBAPIError) and exc.connection_invalidated
             if disconnected or sqlstate.startswith("08") or sqlstate in {"53300", "57P01", "57P02", "57P03"}:
                 raise DatabaseUnavailable() from exc
