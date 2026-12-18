@@ -1,11 +1,13 @@
 import json
 import multiprocessing
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import traceback
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
@@ -61,6 +63,28 @@ class StorageStartupTests(unittest.TestCase):
                 self.assertEqual(client.get(f"/api/sessions/{sid}").status_code, 200)
                 self.assertEqual(replay(client, sid)[0]["run_id"], ids["run_id"])
             self.path.unlink()
+
+    def test_restart_rejects_extra_write_constraints_without_changing_history(self):
+        self.stub_model()
+        for scenario, ddl in (
+            ("history", "CREATE UNIQUE INDEX extra ON t_run(session_id)"),
+            ("empty", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT NULL"),
+        ):
+            workspace = self.workspace / scenario
+            path = workspace / ".storage" / "agent.sqlite3"
+            with self.subTest(ddl=ddl), patch.dict(os.environ, AGENT_WORKSPACE_DIR=str(workspace)):
+                with TestClient(app) as client:
+                    if scenario == "history":
+                        ids = client.post("/api/runs", json={"input": "marker"}).json()
+                        self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("CREATE TABLE marker AS SELECT 'keep' AS value")
+                    db.execute(ddl)
+                original = path.read_bytes()
+                with self.assertRaisesRegex(DatabaseStartupError, "备份.*重新初始化"), TestClient(app):
+                    self.fail("Incompatible SQLite file accepted")
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_restart_replays_committed_suffix_and_continues_history(self):
         marker = self.workspace.name
@@ -172,8 +196,6 @@ with TestClient(app) as client:
         self.assertNotIn("secret", "".join(logs.output))
 
     def test_external_lookup_and_storage_switch(self):
-        import sqlite3
-        from contextlib import closing
         from uuid import uuid4
         from fastapi import APIRouter
 

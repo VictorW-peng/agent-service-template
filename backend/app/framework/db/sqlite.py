@@ -58,15 +58,20 @@ def _verify_table(inspector, table, dialect, ddl):
                 or column.nullable != actual["nullable"]
                 or ddl.get_column_default_string(column) != actual["default"]):
             raise _Incompatible(f"{name}.{column.name}")
-    if any(not c["nullable"] and c["default"] is None for c in columns.values()):
+    if any(not c["nullable"] and (c["default"] or "").strip().upper() in ("", "NULL")
+           for c in columns.values()):
         raise _Incompatible(f"{name} extra required column")
     if inspector.get_pk_constraint(name)["constrained_columns"] != table.primary_key.columns.keys():
         raise _Incompatible(f"{name} primary key")
-    # INTEGER PRIMARY KEY aliases rowid. Other integer types need a separate primary key index.
-    if table.autoincrement_column is not None and inspector.bind.exec_driver_sql(
-        "SELECT 1 FROM pragma_index_list(?) WHERE origin='pk'", (name,)
-    ).first():
-        raise _Incompatible(f"{name} rowid")
+    expected_unique = {index.name for index in table.indexes if index.unique}
+    for index_name, origin in inspector.bind.exec_driver_sql(
+        'SELECT name, origin FROM pragma_index_list(?) WHERE "unique" = 1', (name,)
+    ):
+        # INTEGER PRIMARY KEY aliases rowid and needs no separate index.
+        if origin == "pk" and table.autoincrement_column is not None:
+            raise _Incompatible(f"{name} rowid")
+        if origin == "c" and index_name not in expected_unique:
+            raise _Incompatible(f"{name} extra unique index")
     checks = {(c.name, ddl.sql_compiler.process(c.sqltext, literal_binds=True, include_table=False))
               for c in table.constraints if isinstance(c, CheckConstraint)}
     if checks != {(c["name"], c["sqltext"]) for c in inspector.get_check_constraints(name)}:
