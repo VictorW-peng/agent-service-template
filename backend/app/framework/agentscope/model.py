@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -8,16 +9,46 @@ from typing import Literal
 import httpx2
 from agentscope.credential import CredentialBase, OpenAICredential
 from agentscope.model import OpenAIChatModel
-from openai import APITimeoutError, AuthenticationError, DefaultAsyncHttpxClient, PermissionDeniedError
+from openai import (
+    APITimeoutError, AuthenticationError, BadRequestError, DefaultAsyncHttpxClient,
+    PermissionDeniedError, UnprocessableEntityError,
+)
 
-from ..runtime.errors import IncompleteModelReply, ModelAccessDenied
+from ..runtime.errors import IncompleteModelReply, ModelAccessDenied, ModelRequestRejected
 from .events import active_attempt
 
 logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
 
 
+def redact(value, secrets):
+    if isinstance(value, dict):
+        return {key: redact(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item, secrets) for item in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "***")
+    return value
+
+
+def show_request(request, attempt):
+    body = json.loads(request.content)
+    fields = {"model", "messages", "tools", "tool_choice", "temperature", "top_p",
+              "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
+    fields.update(attempt.generation.get("extra_body", {}))
+    selected = {key: value for key, value in body.items() if key in fields}
+    attempt.request_sequence += 1
+    secrets = [os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name)]
+    record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,
+              "request": redact(selected, sorted(secrets, key=len, reverse=True))}
+    print(json.dumps(record, ensure_ascii=False), flush=True)
+
+
 async def start_request(request):
+    attempt = active_attempt.get()
+    if attempt.debug_model_requests:
+        show_request(request, attempt)
     budget = active_request.get()
     request.extensions["trace"] = budget.trace
     budget.start("model_connect", budget.timeouts.connect)
@@ -105,6 +136,8 @@ def raise_model_error(error):
         raise TimeoutError() from error
     if isinstance(error, (AuthenticationError, PermissionDeniedError)):
         raise ModelAccessDenied() from error
+    if isinstance(error, (BadRequestError, UnprocessableEntityError)):
+        raise ModelRequestRejected() from None
     raise error
 
 
@@ -165,6 +198,10 @@ class EnvironmentModel(OpenAIChatModel):
         self.attempt = attempt
         self.attempt.clients.append(self.client)
 
+    async def __call__(self, messages, tools=None, tool_choice=None, **kwargs):
+        # Structured history compression calls _call_api directly.
+        return await super().__call__(messages, tools, tool_choice, **(self.attempt.generation | kwargs))
+
     async def _call_api(self, *args, **kwargs):
         budget = ModelBudget(self.attempt)
         token = active_request.set(budget)
@@ -173,6 +210,9 @@ class EnvironmentModel(OpenAIChatModel):
                 return await super()._call_api(*args, **kwargs)
         except Exception as exc:
             self.attempt.failure = exc
+            if isinstance(exc, (BadRequestError, UnprocessableEntityError)):
+                # Keep raw response details out of SDK tracebacks.
+                raise_model_error(exc)
             raise
         finally:
             active_request.reset(token)

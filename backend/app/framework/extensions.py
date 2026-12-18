@@ -107,3 +107,5 @@ class BusinessApp[C]:
     bind: Callable[[Run[C]], RunHooks] | None = None
     router: APIRouter | None = None
     database: BusinessSchema | None = None
+    generation_defaults: dict[str, object] = field(default_factory=dict)
+    generation_extensions: dict[str, object] = field(default_factory=dict)
