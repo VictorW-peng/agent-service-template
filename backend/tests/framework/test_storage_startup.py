@@ -28,16 +28,18 @@ class StorageStartupTests(unittest.TestCase):
         os.environ.pop("POSTGRESQL_DATABASE_URL", None)
         os.environ.pop("POSTGRESQL_MIGRATION_URL", None)
 
-    def test_first_question_without_database_settings(self):
+    def stub_model(self):
         def transport(**kwargs):
             return model_client(lambda request: model_stream({"content": "ok"}, "stop"), **kwargs)
 
+        self.enterContext(patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", transport))
+
+    def test_first_question_without_database_settings(self):
+        self.stub_model()
         for empty in (False, True):
             if empty:
                 os.environ.update(POSTGRESQL_DATABASE_URL="", POSTGRESQL_MIGRATION_URL="")
-            with self.subTest(empty=empty), self.assertLogs("uvicorn.error", "INFO") as logs, patch(
-                "app.framework.agentscope.model.DefaultAsyncHttpxClient", transport
-            ), TestClient(app) as client:
+            with self.subTest(empty=empty), self.assertLogs("uvicorn.error", "INFO") as logs, TestClient(app) as client:
                 self.assertIn(repr(str(self.path)), "".join(logs.output))
                 response = client.post("/api/runs", json={"input": "hello"})
                 self.assertEqual(response.status_code, 202)
@@ -104,3 +106,45 @@ with TestClient(app) as client:
                 self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
                 self.assertEqual(self.path.read_bytes(), b"local marker")
         self.assertNotIn("secret", "".join(logs.output))
+
+    def test_external_lookup_and_storage_switch(self):
+        import sqlite3
+        from contextlib import closing
+        from uuid import uuid4
+        from fastapi import APIRouter
+
+        router = APIRouter()
+        os.environ.update(AGENT_ID="switch-" + uuid4().hex, EQUIPMENT_DB=str(self.workspace / "equipment.db"),
+                          POSTGRESQL_DATABASE_URL="", POSTGRESQL_MIGRATION_URL="")
+        with closing(sqlite3.connect(os.environ["EQUIPMENT_DB"])) as db, db:
+            db.execute("CREATE TABLE devices (name TEXT)")
+            db.execute("INSERT INTO devices VALUES ('pump')")
+
+        @router.get("/device")
+        def device():
+            with closing(sqlite3.connect(os.environ["EQUIPMENT_DB"])) as db:
+                return db.execute("SELECT name FROM devices").fetchone()[0]
+
+        def save(client, marker):
+            self.assertEqual(client.get("/api/business/device").json(), "pump")
+            ids = client.post("/api/runs", json={"input": marker}).json()
+            self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+            return "/api/sessions/" + ids["session_id"]
+
+        self.stub_model()
+        business = replace(application, router=router)
+        with TestClient(create_app(business=business)) as client:
+            local = save(client, "A")
+        self.assertTrue(self.path.is_file())
+        with self.subTest(storage="PostgreSQL"):
+            if not (url := os.getenv("STORE_TEST_POSTGRESQL_URL")):
+                self.skipTest("requires PostgreSQL")
+            with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), TestClient(create_app(business=business)) as client:
+                self.assertEqual(client.get(local).status_code, 404)
+                remote = save(client, "B")
+            with TestClient(create_app(business=business)) as client:
+                self.assertEqual(client.get(local).status_code, 200)
+                self.assertEqual(client.get(remote).status_code, 404)
+            with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), TestClient(create_app(business=business)) as client:
+                self.assertEqual(client.get(remote).status_code, 200)
+                self.assertEqual(client.delete(remote).status_code, 204)

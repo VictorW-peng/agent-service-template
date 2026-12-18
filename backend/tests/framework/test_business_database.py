@@ -71,6 +71,56 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
                     granted = await conn.scalar(check, {"relation": relation, "privilege": privilege})
                     self.assertEqual(granted, new, relation)
 
+    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
+    async def test_business_migration_preserves_agent_history(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from uuid import uuid4
+        from sqlalchemy import text
+        from app.framework.config.paths import BUSINESS_ROOT
+        from app.framework.db.connection import create_engine
+        from app.framework.db.startup import runtime_database
+        from app.framework.db.store import Store
+
+        url = os.environ["STORE_TEST_POSTGRESQL_URL"]
+        self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, POSTGRESQL_MIGRATION_URL=""))
+        schema = "reports_" + uuid4().hex
+        versions = Path(self.enterContext(TemporaryDirectory(dir=BUSINESS_ROOT)))
+        (versions / "daily.py").write_text(f"""
+from alembic import op
+revision = "daily"
+down_revision = None
+
+def upgrade():
+    op.execute("CREATE TABLE {schema}.daily (number integer PRIMARY KEY)")
+""")
+        metadata = MetaData(schema=schema)
+        daily = Table("daily", metadata, Column("number", Integer, primary_key=True))
+        business = BusinessSchema(schema, metadata, versions, {"daily": TableGrant(("SELECT", "INSERT"))})
+        engine = create_engine(url)
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
+
+        async def cleanup():
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+
+        self.addAsyncCleanup(cleanup)
+        store = Store(engine, schema)
+        ids = await store.accept("initial")
+        sid = ids["session_id"]
+        self.addAsyncCleanup(store.purge, sid)
+        self.addAsyncCleanup(store.delete, sid)
+        await store.finish(ids["run_id"], "completed", state={})
+        async with runtime_database(sdk_schema(), business) as (runtime, _):
+            self.assertIn(sid, await Store(runtime, schema).visible_sessions())
+            async with runtime.begin() as conn:
+                self.assertEqual(await conn.scalar(text(f"SELECT version_num FROM {schema}.alembic_version")), "daily")
+                await conn.execute(daily.insert().values(number=42))
+            async with runtime.connect() as conn:
+                self.assertEqual(await conn.scalar(daily.select()), 42)
+
     async def test_multiple_heads_abort_before_schema_creation(self):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
