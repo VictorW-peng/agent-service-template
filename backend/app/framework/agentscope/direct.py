@@ -20,7 +20,8 @@ class DirectClients:
         self.clients = {}
 
     def get(self, factory):
-        if factory not in self.clients:
+        key = id(factory)
+        if key not in self.clients:
             client = factory()
             self.stack.push_async_callback(client.aclose)
             expected = origin(client.base_url)
@@ -32,8 +33,9 @@ class DirectClients:
                     raise ValueError("HTTP origin changed")
 
             client.event_hooks["request"].append(check_origin)
-            self.clients[factory] = client
-        return self.clients[factory]
+            # Keep the factory alive so its identity cannot be reused.
+            self.clients[key] = (factory, client)
+        return self.clients[key][1]
 
 
 def business_callable(fn):

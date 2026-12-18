@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
+import httpx2
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
@@ -102,13 +103,17 @@ class AcceptanceTests(TestCase):
         options = {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
         with self.agent("none", respond=respond, static_bindings=options) as client:
             previous = client.portal.call(client.app.state.catalog.for_run, "prior")
-            self.assertIn("工具定义已变更", self.ask(client, "status"))
+            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                self.assertIn("工具定义已变更", self.ask(client, "status"))
+            self.assertIn("event=contract_changed service=equipment", str(audit.output))
             self.assertEqual(self.calls, [])
             self.listed["equipment/1.2"]["status"] = SCHEMA
             with self.assertRaisesRegex(ToolCallError, "工具不可用"):
                 client.portal.call(previous.call, "equipment", "status", {"id": 1})
             client.portal.call(previous.call, "equipment", "alarms", {"id": 2})
             self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 2})])
+            restored = client.portal.call(client.app.state.catalog.for_run, "restored")
+            self.assertIn("status", restored.remote_model_names)
 
     def test_static_preflight(self):
         def respond(request):
@@ -190,6 +195,8 @@ class AcceptanceTests(TestCase):
             for field, change in [
                 ("file", None), ("JSON", "{"), ("duplicate", '{"a":{}, "a":{}}'),
                 ("field", {"version": "private-marker"}), ("transport", {"transport": "http"}),
+                ("url", {"url": "https://fixture.test:99999/private-marker"}),
+                ("url", {"url": "https://fixture.test:0/mcp"}),
                 ("url", {"url": 1}), ("tools", {"tools": "*"}), ("tools", {"tools": ["*"]}),
                 ("modelTools", {"modelTools": ["admin"]}), ("headersFromEnv", auth),
                 ("credentialOrigin", {**auth, "credentialOrigin": "http://fixture.test"}),
@@ -592,6 +599,36 @@ class AcceptanceTests(TestCase):
                     self.assertIn("orders/2/order 7", answer)
                     self.ask(client, "order")
                     self.assertNotIn("status", self.visible[-1])
+
+    def test_transport_timeout_after_send(self):
+        connect = self.connect
+
+        @asynccontextmanager
+        async def timeout_after_send(endpoint):
+            async with connect(endpoint) as remote:
+                send = remote.session.call_tool
+
+                async def timeout(name, arguments):
+                    await send(name, arguments)
+                    raise error
+
+                remote.session.call_tool = timeout
+                yield remote
+
+        for error in (httpx2.ReadTimeout("private-marker"),
+                      ExceptionGroup("private-marker", [ExceptionGroup("transport", [httpx2.ReadTimeout("hidden")])])):
+            self.calls.clear()
+            with (
+                self.subTest(error=type(error)),
+                patch.object(self, "connect", timeout_after_send),
+                self.agent("general") as client,
+                self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
+            ):
+                answer = self.ask(client, "status", stream=True)
+                self.assertIn("equipment/status 无法核实结果：工具调用超时", answer)
+                self.assertNotIn("private-marker", answer + str(audit.output))
+                self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+                self.assertIn("tool=status status=unknown", str(audit.output))
 
     def test_configured_timeout_after_send_returns_tool_error_without_replay(self):
         registry = Registry("general", self.policies, self.endpoints)

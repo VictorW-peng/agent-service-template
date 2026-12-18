@@ -128,6 +128,7 @@ def http_url(value):
     except (TypeError, ValueError, httpx.InvalidURL):
         raise RegistryError("invalid HTTP address") from None
     if (url.scheme not in ("http", "https") or not url.host or url.userinfo
+            or (url.port is not None and not 1 <= url.port <= 65535)
             or url.query or url.fragment or "\\" in value):
         raise RegistryError("invalid HTTP address")
     return url

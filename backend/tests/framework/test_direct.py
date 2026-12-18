@@ -1,6 +1,6 @@
 import asyncio
 import json
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from unittest import TestCase
 
 import httpx
@@ -167,20 +167,24 @@ class DirectTests(TestCase):
                 return httpx.Response(302, headers={"location": "https://other.test"})
             return httpx.Response(200, json={"id": request.url.params["id"]})
 
-        def factory(host):
-            def create():
+        @dataclass(frozen=True)
+        class Factory:
+            # Equal factories may carry different service credentials.
+            host: str = field(compare=False)
+
+            def __call__(self):
+                host = self.host
                 client = httpx.AsyncClient(base_url=f"https://{host}.test", headers={"Authorization": host},
                                            transport=httpx.MockTransport(transport), follow_redirects=True)
                 clients.append(client)
                 return client
-            return create
 
-        @direct_tool(http=factory("first"), public_result=lambda r: r)
+        @direct_tool(http=Factory("first"), public_result=lambda r: r)
         async def lookup(client: httpx.AsyncClient, /, number: int, path: str = "/lookup"):
             """Lookup records."""
             return (await client.get(path, params={"id": number})).json()
 
-        @direct_tool(http=factory("second"))
+        @direct_tool(http=Factory("second"))
         async def other(client: httpx.AsyncClient, /):
             """Other service."""
             return await lookup(client, 7)
@@ -189,7 +193,8 @@ class DirectTests(TestCase):
             async def saved(answer):
                 results = await asyncio.gather(run.call_direct(lookup, number=6), run.call_direct(other))
                 self.assertEqual(results, [{"id": "6"}, {"id": "7"}])
-                for path in ("https://other.test", "http://first.test", "https://first.test:99", "/redirect"):
+                for path in ("https://other.test", "http://first.test", "https://first.test:99",
+                             "https://first.test:0", "/redirect"):
                     with self.assertRaises(DirectCallError):
                         await run.call_direct(lookup, number=8, path=path)
             return RunHooks(after_saved=saved)

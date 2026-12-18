@@ -9,7 +9,7 @@ from ..config.settings import timeout_seconds
 from .audit import audit_logger
 from .mcp_transport import DiscoveryTiming, MCPTransport, transient_transport_error
 from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
-from .policy import Target, match
+from .policy import Target, authorized, match
 from .runtime import RunTools
 
 logger = logging.getLogger(__name__)
@@ -239,6 +239,15 @@ class Catalog:
                 await watch.aclose()
             except Exception as exc:
                 logger.warning("MCP unsubscribe failed reason=%s", _reason(exc))
+
+    def contract_changed(self, target):
+        state = self.services.get(target.binding.name)
+        if state is None or state.static_endpoint is None or not authorized(self, target, "business"):
+            return
+        state.epoch += 1
+        del state.targets[target.definition.name]
+        state.retry = True
+        self.audit_service(state, "contract_changed")
 
     def offline(self, state, exc, timing):
         state.epoch += 1

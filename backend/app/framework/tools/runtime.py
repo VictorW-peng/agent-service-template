@@ -3,7 +3,7 @@ import logging
 from collections import defaultdict
 
 from .audit import Invocation, publish_summary
-from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError
+from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
 from .policy import authorized, model_targets, valid_arguments
 
 logger = logging.getLogger(__name__)
@@ -123,11 +123,7 @@ class RunTools:
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
                                                                before_send=before_send)
             except ContractChanged:
-                if state.static_endpoint is not None and authorized(self.catalog, target, "business"):
-                    state.epoch += 1
-                    del state.targets[name]
-                    state.retry = True
-                    self.catalog.audit_service(state, "contract_changed")
+                self.catalog.contract_changed(target)
                 raise
             except ToolCallError:
                 if status == "unknown":
@@ -136,7 +132,7 @@ class RunTools:
             except Exception as exc:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
-                reason = "工具调用超时" if isinstance(exc, TimeoutError) else "工具调用失败"
+                reason = "工具调用超时" if transport_timeout(exc) else "工具调用失败"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。") from None
             if result.is_error:
                 status = "failed"

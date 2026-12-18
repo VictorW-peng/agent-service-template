@@ -45,7 +45,10 @@ class ContractChanged(ToolCallError):
 
 def origin(url):
     parts = urlsplit(str(url))
-    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
 
 
 _timing = ContextVar("mcp_discovery_timing", default=None)
@@ -86,6 +89,13 @@ class DiscoveryTiming:
         durations[self.stage] = durations.get(self.stage, 0) + now - self.since
         parts = " ".join(f"{key}_ms={value * 1000:.0f}" for key, value in durations.items())
         return f"stage={self.stage} elapsed_ms={(now - self.start) * 1000:.0f} {parts}"
+
+
+def transport_timeout(exc):
+    timeouts = (TimeoutError, httpx2.TimeoutException)
+    if isinstance(exc, ExceptionGroup):
+        return exc.subgroup(timeouts) is not None
+    return isinstance(exc, timeouts)
 
 
 def transient_transport_error(exc):
