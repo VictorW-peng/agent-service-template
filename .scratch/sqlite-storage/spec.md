@@ -1,6 +1,6 @@
 # MVP 任务 01 · SQLite 存储兼容
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -125,3 +125,11 @@ Status: ready-for-agent
 ## Further Notes
 
 本规格对应《MVP 版本开发范围》任务 01、能力 M09-02「会话历史与状态持久化」。原有 PostgreSQL 持久化继续保留。业务团队开始依赖跨版本的本地历史之前，应重新评估 SQLite 的升级承诺。
+
+## 合入与关闭
+
+2026-12-18，[功能 PR #12](https://github.com/VictorW-peng/agent-service-template/pull/12) 已压缩合入 `main`（`1c96c5f`）。逐项核对[正式评审](review.md)、12 项规格验收和 5 张工单的 28 项检查，全部通过。合入后的文件树与 `204ee20` 一致。从单账号评审版本 `754ab71` 到 `204ee20` 仅补录容器验收，后端代码和测试未变。
+
+在合入后的 `backend/` 隔离本机配置，执行 `uv run --locked python -m unittest discover -s tests`。共 257 项，251 项通过，6 项因未指定 PostgreSQL 专用库跳过。专用库全量回归及两种存储的强退恢复结果见[工单 05](issues/05-postgres-business.md#单账号回归)，容器验证见[工单 03](issues/03-environment-selection.md)。本次未重复联调或重建镜像。
+
+已同步[现行文档索引](../../docs/current/README.md)和[存储选择与会话历史](../../docs/current/agent-service.md#存储选择与会话历史)。HTTP、SSE 契约和页面交互未变，沿用现有原型。

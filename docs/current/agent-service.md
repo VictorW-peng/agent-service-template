@@ -4,7 +4,7 @@
 
 后端为当前应用的网页和 API 提供同一份会话历史。模板负责受理、状态查询、事件恢复和上下文选择，AgentScope Agent Service 负责排队执行、保存消息和 Agent 状态。首次部署见[数据库准备](../first-deployment.md)，调用示例见 [HTTP API](../../README.md#http-api)。
 
-[装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。默认助手只依赖模型和数据库。提示词、工具、原生中间件、Agent 子类、保存后处理和业务路由均通过 [BusinessApp](../business-agent.md#开发业务-agent) 声明。
+[装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。默认助手在本机只需配置模型即可开始对话。提示词、工具、原生中间件、Agent 子类、保存后处理和业务路由均通过 [BusinessApp](../business-agent.md#开发业务-agent) 声明。
 
 ## 业务规则
 
@@ -15,6 +15,24 @@
 - 同一会话最多有一个活动运行。停止请求一旦提交，在线收尾时优先判为 `stopped`。停止不会撤销已完成的工具操作，重试可能再次调用工具。
 - 只有运行中的[正文预览](../GLOSSARY.md)可先于保存显示。受理、状态、工具记录和终态都先提交再发布。正常完成、停止、超时或其他失败时，先保存已接收的正文，再发布终态。数据库暂时不可用时，终态确认可能晚于执行上限。
 - 服务重启只恢复已保存内容，未确认结束的运行标为 `interrupted`。用户可能失去已看到但未保存的末段。服务不会自动重发输入、重做工具调用或归档。见 [ADR 0006](../adr/0006-stream-before-persistence.md)。
+
+### 存储选择与会话历史
+
+本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于仓库根目录的 `.env`。修改后用原命令重启，启动日志会显示所选存储。
+
+| 配置 | 启动行为 |
+| --- | --- |
+| 未设置或留空，未声明模板业务表 | 使用工作区内的 `.storage/agent.sqlite3`，首次启动自动创建文件。日志显示实际路径。 |
+| 未设置或留空，已通过 `BusinessApp.database` 声明业务表 | 提示业务表需要 PostgreSQL，停止启动。 |
+| 已填写 | 使用 PostgreSQL。配置、连接、迁移或权限校验失败时停止启动，已有 SQLite 文件保持不变。 |
+
+**本机调试**时，SQLite 仅用于单机单进程开发。从 `backend/` 启动时默认工作区为 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定其他目录。同一版本、工作区和应用身份下，重启后可查历史、补读事件并继续追问。
+
+SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支持跨版本自动迁移。[文件校验](../../backend/app/framework/db/sqlite.py)失败会保留原文件。文件损坏或格式不兼容时，先停服并备份整个 `.storage` 目录，确认需要空库后移开原目录再启动。
+
+**正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。同一账号负责迁移、[权限校验](../../backend/app/framework/db/permissions.py)及应用读写。原先分设账号的部署升级前须核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
+
+**切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。恢复原连接或本地工作区并使用原应用身份，即可继续读取对应的会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 
 ## 页面与接口行为
 
@@ -46,8 +64,8 @@
 ## 关键数据流
 
 1. [HTTP 接口](../../backend/app/framework/api/runs.py)校验后，[运行存储](../../backend/app/framework/db/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/framework/runtime/runs.py)交给 [Agent Service 适配层](../../backend/app/framework/agentscope/service.py)。
-2. SDK 在 `agentscope` 保存消息和状态。模板在 `agent_app` 使用 `t_session`、`t_run` 和 `log_session_event` 记录会话控制信息、执行尝试和可恢复的事件。应用可注册独立业务 schema。三者共享数据库，各自维护迁移历史。业务写入用短事务，已提交的写入由业务按原始运行、对象和操作类型查重。
+2. SDK 保存消息和状态。模板用 `t_session`、`t_run` 和 `log_session_event` 记录会话、运行和事件。SQLite 将两组表保存在同一文件中，用短事务串行写入。使用 PostgreSQL 时，SDK 和模板分别写入 `agentscope` 和 `agent_app`。模板业务表使用同库独立的业务 schema，各域独立维护迁移历史。业务写入用短事务，已提交的写入由业务按原始运行、对象和操作类型查重。
 3. [运行输出](../../backend/app/framework/runtime/output.py)按运行、回复和内容块合并正文。首段到达后即可预览。当前批次从首段起满 100 毫秒、达到 4 KiB 或 64 段时封批，切换内容块、遇到工具事件或收尾也会提前封批。待保存内容达到上限时暂停接收，确认后继续。提交回执丢失时按来源核对原批次，避免重复追加。
-4. [订阅分发](../../backend/app/framework/runtime/events.py)先登记订阅并捕获待确认末段，再按已提交进度补读。追平后直接分发正文和工具事件的提交回执。会话快照与补读使用一致的只读视图，避免等待写入方释放会话行锁。预览和在线订阅保存在进程内，部署仍使用[单实例、单工作进程](../../README.md#流式输出部署与回退)。
+4. [订阅分发](../../backend/app/framework/runtime/events.py)先登记订阅并捕获待确认末段，再按已提交进度补读。追平后直接分发正文和工具事件的提交回执。会话快照与补读只包含已提交的数据。SQLite 使用显式读事务，PostgreSQL 使用可重复读的只读事务，读取快照时无需等待会话行锁。预览和在线订阅保存在进程内，部署仍使用[单实例、单工作进程](../../README.md#流式输出部署与回退)。
 5. [内容合并](../../backend/app/framework/runtime/content.py)优先采用已持久化的回复块，缺失部分从事件恢复。优先用 `invocation_id` 配对同一次工具调用，旧事件按 `reply_id` 与 `tool_call_id` 配对。业务代码主动调用 MCP 时，只有显式提供的公开摘要进入对话。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
 6. [网页](web-chat.md)与 API 根据同一会话快照继续追问。后端从成功起点恢复对话状态，调用方无需回传历史消息。历史成功快照、重试和重新生成能力保持不变。[ADR 0008](../adr/0008-answer-replay-window.md) 的一小时回放窗口留待存储治理阶段实施，当前没有按时回收正文增量的任务。
