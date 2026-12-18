@@ -9,3 +9,5 @@ node_modules/
 dist/
 test-results/
 *.tsbuildinfo
+**/.storage/agent.sqlite3
+**/.storage/agent.sqlite3-*

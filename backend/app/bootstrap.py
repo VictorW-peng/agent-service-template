@@ -11,7 +11,7 @@ from pydantic import BaseModel, TypeAdapter
 from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings
 from .framework.config.paths import site_directory
 from .framework.agentscope.schema import sdk_schema
-from .framework.db.startup import postgres_database as open_database
+from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
 from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
 
@@ -100,7 +100,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         }
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=timeouts.mcp_call)
-        db = database() if database else postgres_database(business.database)
+        db = database() if database else runtime_database(sdk_schema(), business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog

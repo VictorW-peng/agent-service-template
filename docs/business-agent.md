@@ -125,10 +125,10 @@ backend/
 │       └── db/
 │           ├── declarations.py       BusinessSchema、TableGrant 与路径校验
 │           ├── errors.py             DatabaseStartupError 和启动诊断
-│           ├── connection.py         连接与目标库识别
+│           ├── connection.py         PostgreSQL 连接参数与引擎创建
 │           ├── startup.py            启动、迁移、验证和释放
 │           ├── migrations.py         迁移锁与独立修订历史
-│           ├── permissions.py        运行角色和迁移角色的权限
+│           ├── permissions.py        应用账号的表和序列权限校验
 │           ├── schema.py             agent_app 表、索引和约束
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
 │           └── alembic/
@@ -296,7 +296,7 @@ sequenceDiagram
 
 完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
-同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
+默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。自动迁移、独立迁移命令和应用读写共用这一个账号。
 
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
@@ -321,7 +321,7 @@ sequenceDiagram
 ### 初始化并跑通默认助手
 
 1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
-2. 按[本机启动](../README.md#本机启动)配置 PostgreSQL 和模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
+2. 按[本机启动](../README.md#本机启动)配置模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
 3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
 
 ### 定义助手
@@ -422,7 +422,7 @@ def count_characters(text: str) -> str:
 ### 增加业务接口和表
 
 - 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。
-- 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。每个 schema 保持一个迁移头。
+- 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。`TableGrant` 只声明运行所需的表和序列权限，模板在启动时检查，不会替账号授予或撤销权限。每个 schema 保持一个迁移头。
 - 在运行中用 `async with run.transaction() as conn`，在路由中用 `async with business_transaction(request) as conn`。短事务在调用外部模型或工具前结束。
 
 ## 开发业务前端
@@ -488,7 +488,7 @@ const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
 | Agent、工具、运行规则 | `backend/` 下 `uv run --locked python -m unittest discover -s tests` | 导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
-| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
+| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 
 - **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证同一镜像的页面和 API，再按[发布指南](releases/README.md#发布应用)交付。

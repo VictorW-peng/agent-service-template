@@ -77,10 +77,13 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
             async with engine.connect() as writer:
                 # Hold an uncommitted revision on a separate physical connection.
                 await writer.execute(sessions.update().where(sessions.c.session_no == sid).values(revision=3))
-                async with asyncio.timeout(3):
-                    view = await Sessions(store).session(sid)
-                    head = await store.stream_head(sid)
-                    page = await store.event_page(sid, 1, 3, 128)
+                # The writer stays checked out. Limit lock waits on the sole pooled reader,
+                # excluding connection setup and remote round trips from the lock budget.
+                async with engine.begin() as reader:
+                    await reader.exec_driver_sql("SET lock_timeout = '3s'")
+                view = await Sessions(store).session(sid)
+                head = await store.stream_head(sid)
+                page = await store.event_page(sid, 1, 3, 128)
                 self.assertEqual((view["cursor"], view["runs"][0]["answer"]), (2, "甲乙"))
                 self.assertEqual((head.seq, head.active_run_id, head.through), (2, rid, 2))
                 self.assertEqual([(item["seq"], item["text"]) for item in page], [(2, "甲乙")])

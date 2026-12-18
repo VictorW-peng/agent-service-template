@@ -16,6 +16,7 @@ dependencies = [
     "uvicorn",
     "python-dotenv",
     "nacos-sdk-python==3.2.0",
+    "aiosqlite>=0.22.1",
     "asyncpg>=0.32.0",
     "sqlalchemy>=2.1.10",
     "alembic>=1.20.1",
@@ -24,8 +25,3 @@ dependencies = [
 [tool.agentos]
 model-protocol = "openai-chat-completions"
 local-tools = []
-
-[dependency-groups]
-dev = [
-    "aiosqlite>=0.22.1",
-]

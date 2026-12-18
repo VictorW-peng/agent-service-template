@@ -37,7 +37,8 @@ def model_client(respond, *, connect=None, **kwargs):
 
 
 @contextmanager
-def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None, **environment):
+def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None,
+               default_storage=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
@@ -51,13 +52,17 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
         transport = nullcontext() if loopback else patch(
             "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
         with patch.dict(os.environ, env), transport:
-            app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
+            if default_storage:
+                os.environ.pop("POSTGRESQL_DATABASE_URL", None)
+            else:
+                options["database"] = sqlite_database(Path(directory) / "test.db")
+            app = create_app(**options)
             with TestClient(app) as client:
                 yield client
 
 
-def wait_run(client, rid):
-    deadline = time.monotonic() + 15
+def wait_run(client, rid, *, timeout=15):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         response = client.get(f"/api/runs/{rid}")
         response.raise_for_status()
@@ -68,7 +73,7 @@ def wait_run(client, rid):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"/api/sessions/{sid}/events"
@@ -93,6 +98,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None):
             item = json.loads(data.removeprefix("data: "))
             assert name == "event: " + item["type"]
             assert key.startswith(f"id: {sid}:")
+            if cursors is not None:
+                cursors.append(key.removeprefix("id: "))
             events.append(item)
             if item["type"] in ("run.ended", "reset", "session.deleted"):
                 done.set()

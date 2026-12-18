@@ -8,7 +8,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from .errors import DatabaseStartupError, database_stage
-from .permissions import apply_runtime_grants, existing_relation_oids, verify_runtime_privileges
+from .permissions import verify_runtime_privileges
 from .schema import metadata
 
 MIGRATIONS = Path(__file__).parent / "alembic"
@@ -90,7 +90,7 @@ async def verify(engine, sdk, business=None):
         await verify_runtime_privileges(conn, business)
 
 
-async def upgrade(engine, sdk, *, runtime_role=None, business=None):
+async def upgrade(engine, sdk, *, business=None):
     async with engine.begin() as conn:
         with database_stage("migration lock"):
             await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
@@ -106,11 +106,6 @@ async def upgrade(engine, sdk, *, runtime_role=None, business=None):
                     raise DatabaseStartupError(
                         f"PostgreSQL migration requires pre-created schema {business.name} with USAGE and CREATE"
                     )
-        existing = None
-        if runtime_role is not None:
-            with database_stage("migration role identity"):
-                if await conn.scalar(text("SELECT current_user")) != runtime_role:
-                    existing = await existing_relation_oids(conn, business)
         for schema, head in plans:
             with database_stage(f"{schema} migration to {head}"):
                 if schema in SCHEMAS and not await conn.scalar(
@@ -118,8 +113,6 @@ async def upgrade(engine, sdk, *, runtime_role=None, business=None):
                 ):
                     await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.run_sync(upgrade_schema, schema, sdk, business)
-        if existing is not None:
-            await apply_runtime_grants(conn, runtime_role, existing, sdk.metadata, business)
 
 
 def upgrade_schema(connection, schema, sdk, business=None):

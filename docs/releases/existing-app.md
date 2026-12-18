@@ -37,8 +37,8 @@ FROM pg_class WHERE relnamespace = 'agent_app'::regnamespace;
 
 以下路径仅适用于已核实的旧历史 `0002_audit_defaults → legacy_report`。旧修订只创建 `agent_app.report15` 及其自有序列和索引，降级仅执行 `DROP TABLE IF EXISTS agent_app.report15`。业务表以 `run_id` 关联公开的 `t_run.run_no`。若降级还会删除其他对象、重写数据或要求旧表存在，需要单独设计并审查衔接步骤。不要改写已发布修订、直接修改版本表、用 stamp 跳过迁移或重建库。
 
-1. 管理员准备独立业务 schema（例为 `reports`），迁移账号需 USAGE、CREATE 和移动旧表的所有权，运行账号需 USAGE 和声明的表、序列权限。新业务目录中的首条修订应验证接管的结构，空库则创建相同结构。发现不兼容对象时中止。后续修订只接业务头。
-2. 在旧环境用同一个迁移连接和事务执行以下衔接。示例接收 SQLAlchemy 同步连接，可通过异步连接的 `run_sync` 调用。迁移事务提交前还须核对下列数据，失败抛异常回滚。
+1. 管理员准备独立业务 schema（例为 `reports`），`POSTGRESQL_DATABASE_URL` 中的应用账号需具备该 schema 的 USAGE、CREATE、移动旧表所需的所有权及声明的表、序列权限。新业务目录中的首条修订应验证接管的结构，空库则创建相同结构。发现不兼容对象时中止。后续修订只接业务头。
+2. 在旧环境用应用账号，在同一连接和事务内执行以下衔接。示例接收 SQLAlchemy 同步连接，可通过异步连接的 `run_sync` 调用。迁移事务提交前还须核对下列数据，失败抛异常回滚。
 
 ```python
 from alembic import command

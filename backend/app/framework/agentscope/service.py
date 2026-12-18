@@ -11,6 +11,7 @@ from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks
+from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import AgentStopped, IncompleteModelReply
@@ -195,7 +196,7 @@ class AgentService(SessionStorage):
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
-    workspace = LocalWorkspaceManager(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace"))
+    workspace = LocalWorkspaceManager(str(workspace_directory()))
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings())
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,

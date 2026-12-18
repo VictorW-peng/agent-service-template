@@ -9,14 +9,13 @@ Copy-Item examples/equipment/backend,examples/equipment/frontend -Destination . 
 git status --short
 ```
 
-按[首次部署准备](../../docs/first-deployment.md)配置 PostgreSQL。在同一应用库内由管理员额外准备业务域。以下使用正式环境的角色名，单账号开发环境只需执行 `CREATE SCHEMA equipment AUTHORIZATION agent_dev;`。
+按[首次部署准备](../../docs/first-deployment.md)配置 PostgreSQL。在同一应用库内由管理员额外准备业务域。以下示例使用与 `POSTGRESQL_DATABASE_URL` 相同的应用账号 `app_agent`。
 
 ```sql
-CREATE SCHEMA equipment AUTHORIZATION agent_migrate;
-GRANT USAGE ON SCHEMA equipment TO app_agent;
+CREATE SCHEMA equipment AUTHORIZATION app_agent;
 ```
 
-按[根目录说明](../../README.md)配置模型、数据库和 Nacos。按下文绑定设备工具后启动应用。首次启动自动迁移，亦可在 `backend/` 运行 `uv run --locked python -m app.migrate`。业务迁移头应为 `equipment.alembic_version` 中的 `0002_reports`。工单、回执和报告表的运行权限为 SELECT、INSERT。
+按[根目录说明](../../README.md)配置模型、数据库和 Nacos。按下文绑定设备工具后启动应用。首次启动自动迁移，亦可在 `backend/` 运行 `uv run --locked python -m app.migrate`。业务迁移头应为 `equipment.alembic_version` 中的 `0002_reports`。应用运行时需要对工单、回执和报告表执行 SELECT、INSERT，启动迁移也由该账号执行。
 
 后续修订放入 `backend/app/business/db/versions/`。在派生应用的 `backend/` 执行 `uv run --locked python -m unittest discover -s tests/business -p test_migrations.py`，验证已有工单和回执在升级、回退以及再次升级后保持不变。回退到 `0001_orders` 会删除报告表，正式回退前请备份报告。
 
