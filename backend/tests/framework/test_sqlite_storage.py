@@ -98,6 +98,26 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
         self.path.write_bytes(b"corrupt SQLite file with marker")
         await self.assert_incompatible()
 
+    async def test_incompatible_run_schema_is_rejected_without_changes(self):
+        async with self.database():
+            pass
+        with closing(sqlite3.connect(self.path)) as db:
+            table, *indexes = [row[0] for row in db.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name='t_run' AND sql IS NOT NULL ORDER BY type DESC"
+            )]
+        for changed in (
+            table.replace("id INTEGER", "id BIGINT", 1),
+            table.replace("CONSTRAINT ck_t_run_status CHECK (status IN (1,2,3,4,5,6,7)),", ""),
+            table.replace("status IN (1,2,3,4,5,6,7)", "status IN (1,2,3)"),
+        ):
+            with self.subTest(ddl=changed):
+                with closing(sqlite3.connect(self.path)) as db:
+                    db.execute("DROP TABLE t_run")
+                    db.execute(changed)
+                    for index in indexes:
+                        db.execute(index)
+                await self.assert_incompatible()
+
     async def assert_incompatible(self):
         before = self.path.read_bytes()
         with self.assertRaisesRegex(DatabaseStartupError, r"SQLite.*备份.*重新初始化"):

@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from sqlalchemy import MetaData, URL, UniqueConstraint, event, inspect
+from sqlalchemy import CheckConstraint, MetaData, URL, UniqueConstraint, event, inspect
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -62,6 +62,15 @@ def _verify_table(inspector, table, dialect, ddl):
         raise _Incompatible(f"{name} extra required column")
     if inspector.get_pk_constraint(name)["constrained_columns"] != table.primary_key.columns.keys():
         raise _Incompatible(f"{name} primary key")
+    # INTEGER PRIMARY KEY aliases rowid. Other integer types need a separate primary key index.
+    if table.autoincrement_column is not None and inspector.bind.exec_driver_sql(
+        "SELECT 1 FROM pragma_index_list(?) WHERE origin='pk'", (name,)
+    ).first():
+        raise _Incompatible(f"{name} rowid")
+    checks = {(c.name, ddl.sql_compiler.process(c.sqltext, literal_binds=True, include_table=False))
+              for c in table.constraints if isinstance(c, CheckConstraint)}
+    if checks != {(c["name"], c["sqltext"]) for c in inspector.get_check_constraints(name)}:
+        raise _Incompatible(f"{name} check constraints")
     unique = {tuple(c.columns.keys()) for c in table.constraints if isinstance(c, UniqueConstraint)}
     if unique != {tuple(c["column_names"]) for c in inspector.get_unique_constraints(name)}:
         raise _Incompatible(f"{name} unique keys")
