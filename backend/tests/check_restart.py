@@ -1,5 +1,6 @@
 """Exercise the five documented hard-stop windows. Run from backend with
-uv run --locked python tests/check_restart.py [--postgres].
+uv run --locked python tests/check_restart.py.
+Set STORE_TEST_POSTGRESQL_URL only for a dedicated PostgreSQL test database.
 """
 import argparse
 import asyncio
@@ -27,13 +28,18 @@ def wait_until(check, timeout=45):
     raise TimeoutError("Restart scenario did not reach the requested boundary")
 
 
-def exercise(directory, window, postgres):
+def exercise(directory, window):
     env = dict(os.environ, OPENAI_MODEL="restart-check", OPENAI_API_KEY="fixture",
                OPENAI_BASE_URL="http://fixture.invalid/v1", NACOS_MCP_POLICY_DATA_ID="",
                AGENT_ID="restart-" + uuid4().hex, AGENT_WORKSPACE_DIR=str(directory / "workspace"))
     script = [sys.executable, str(Path(__file__).resolve()), "--worker", str(directory), window]
+    env["PYTHON_DOTENV_DISABLED"] = "1"
+    env["AGENT_PRINCIPAL_ID"] = "restart-check"
+    env.pop("POSTGRESQL_DATABASE_URL", None)
+    env.pop("POSTGRESQL_MIGRATION_URL", None)
+    postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
-        script.append("--postgres")
+        env["POSTGRESQL_DATABASE_URL"] = postgres
     with subprocess.Popen([*script, "--phase", "create"], env=env) as child:
         try:
             def stopped_at_boundary():
@@ -55,7 +61,7 @@ def exercise(directory, window, postgres):
     print(f"PASS {window}", flush=True)
 
 
-def worker(directory, window, phase, postgres):
+def worker(directory, window, phase):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from contextlib import aclosing
     from dataclasses import replace
@@ -68,7 +74,6 @@ def worker(directory, window, phase, postgres):
     from app.framework.db.store import Store
     from app.bootstrap import application as default_app
     from app.extensions import RunHooks
-    from support.http_fixture import sqlite_database
 
     reached = threading.Event()
     armed = threading.Event()
@@ -150,16 +155,18 @@ def worker(directory, window, phase, postgres):
     def open_client(**kwargs):
         return model_client(model, **kwargs)
 
-    kwargs = {} if postgres else {"database": sqlite_database(directory / "records.db")}
     def bind(run):
         async def archive(answer):
             log_call("archive:" + run.run_id)
         return RunHooks(after_saved=archive)
 
-    application = create_app(business=replace(default_app, local_tools=(lookup,), bind=bind), **kwargs)
+    application = create_app(business=replace(default_app, local_tools=(lookup,), bind=bind))
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:
+        backend = client.app.state.runs.store.engine.dialect.name
+        assert backend == ("postgresql" if os.getenv("POSTGRESQL_DATABASE_URL") else "sqlite")
+        print(f"{window} {phase}: {backend}", flush=True)
         if phase == "create":
             first = client.post("/api/runs", json={"input": "baseline"})
             assert first.status_code == 202, first.text
@@ -236,14 +243,13 @@ def worker(directory, window, phase, postgres):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--postgres", action="store_true", help="Use the configured, migrated PostgreSQL test deployment")
     parser.add_argument("--window", choices=WINDOWS)
     parser.add_argument("--worker", nargs=2, metavar=("DIRECTORY", "WINDOW"))
     parser.add_argument("--phase", choices=("create", "first-restart", "second-restart"))
     args = parser.parse_args()
     if args.worker:
-        worker(Path(args.worker[0]), args.worker[1], args.phase, args.postgres)
+        worker(Path(args.worker[0]), args.worker[1], args.phase)
     else:
         for stage in (args.window,) if args.window else WINDOWS:
             with tempfile.TemporaryDirectory() as scratch:
-                exercise(Path(scratch), stage, args.postgres)
+                exercise(Path(scratch), stage)

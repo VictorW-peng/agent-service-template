@@ -36,3 +36,5 @@ frontend/scripts/**
 **/dist/
 **/test-results/
 **/.git/
+**/.storage/agent.sqlite3
+**/.storage/agent.sqlite3-*

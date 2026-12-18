@@ -1,14 +1,33 @@
 """Initialize the database before admitting application work."""
 
+import logging
 import os
 from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 
+from ..config.paths import workspace_directory
 from .declarations import BusinessSchema
 from .connection import create_engine, database_target
 from .errors import DatabaseStartupError, database_stage
 from .migrations import upgrade, verify
+from .sqlite import sqlite_database
+
+
+logger = logging.getLogger("uvicorn.error.storage")
+
+
+def runtime_database(sdk, business: BusinessSchema | None = None):
+    if os.getenv("POSTGRESQL_DATABASE_URL"):
+        logger.info("Agent storage: PostgreSQL")
+        return postgres_database(sdk, business)
+    if os.getenv("POSTGRESQL_MIGRATION_URL"):
+        raise DatabaseStartupError("POSTGRESQL_MIGRATION_URL requires POSTGRESQL_DATABASE_URL")
+    if business is not None:
+        raise DatabaseStartupError("BusinessApp.database requires PostgreSQL. Set POSTGRESQL_DATABASE_URL")
+    path = workspace_directory() / ".storage" / "agent.sqlite3"
+    logger.info("Agent storage: SQLite %r", str(path))
+    return sqlite_database(sdk.metadata, path)
 
 
 @asynccontextmanager

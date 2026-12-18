@@ -37,7 +37,8 @@ def model_client(respond, *, connect=None, **kwargs):
 
 
 @contextmanager
-def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None, **environment):
+def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None,
+               default_storage=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
@@ -51,7 +52,12 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
         transport = nullcontext() if loopback else patch(
             "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
         with patch.dict(os.environ, env), transport:
-            app = create_app(database=sqlite_database(Path(directory) / "test.db"), **options)
+            if default_storage:
+                os.environ.pop("POSTGRESQL_DATABASE_URL", None)
+                os.environ.pop("POSTGRESQL_MIGRATION_URL", None)
+            else:
+                options["database"] = sqlite_database(Path(directory) / "test.db")
+            app = create_app(**options)
             with TestClient(app) as client:
                 yield client
 

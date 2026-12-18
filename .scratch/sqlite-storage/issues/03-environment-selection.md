@@ -16,12 +16,28 @@ Blocked by: [01 SQLite 文件持久化与初始化](01-sqlite-file.md)、[02 SQL
 
 ## 验收
 
-- [ ] 从空工作区按常规入口启动，不注入测试数据库。两条连接分别测试均未设置和均为空串。仅配置模型，首问返回 202 并最终完成，能查询会话、运行和事件，启动日志能定位本地文件。
-- [ ] 自动化覆盖运行连接、迁移连接、模板业务表声明的八种有无组合。进程环境变量优先于本地配置。仅填迁移连接或声明模板业务表却没有运行连接时，启动即报错且不创建本地库。
+- [x] 从空工作区按常规入口启动，不注入测试数据库。两条连接分别测试均未设置和均为空串。仅配置模型，首问返回 202 并最终完成，能查询会话、运行和事件，启动日志能定位本地文件。
+- [x] 自动化覆盖运行连接、迁移连接、模板业务表声明的八种有无组合。进程环境变量优先于本地配置。仅填迁移连接或声明模板业务表却没有运行连接时，启动即报错且不创建本地库。
 - [ ] 只由 `POSTGRESQL_DATABASE_URL` 指定 PostgreSQL 运行连接，`POSTGRESQL_MIGRATION_URL` 仅指定同库迁移账号。验证非空非法值、不同库、连接不可用、迁移和权限校验失败均阻止启动，无凭据泄露、无静默换库，本地标记数据不变。
 - [ ] 本机与镜像分别固定启动命令和参数，仅改变环境变量验证选库。将现有 SQLite 驱动纳入运行依赖，更新锁文件。按镜像的非开发依赖安装方式验证两种配置可启动，保持单进程和已有卷布局，不新增数据库服务。
 - [ ] 常规启动复测工单 01 的异常文件保护及工单 02 的并发受理。验证恢复完成后才接收请求，关闭后资源释放，既有注入契约、健康检查和导入分层保持有效。
 - [ ] 重启测试移除选库参数和直接注入本地文件的逻辑。隔离开发机连接和本地配置，仅将显式提供的 `STORE_TEST_POSTGRESQL_URL` 映射为测试子进程的运行连接。两种存储使用相同的测试命令，记录实际数据库类型，未配置专用库时不报告 PostgreSQL 通过。
-- [ ] 更新本机、镜像、首次部署、业务接入和重启测试说明。写明只改环境变量、正式部署须提供 PostgreSQL、文件位置、备份重建和切换后历史独立。检查默认与自定义工作区的数据库及附属文件均不进入 Git 或镜像。
+- [x] 更新本机、镜像、首次部署、业务接入和重启测试说明。写明只改环境变量、正式部署须提供 PostgreSQL、文件位置、备份重建和切换后历史独立。检查默认与自定义工作区的数据库及附属文件均不进入 Git 或镜像。
 
-**验证记录**　未执行，待实施。逐项记录版本、实际命令、结果和证据。真实数据库只使用已获准的专用测试库。未通过或跳过的项保留未勾选并注明原因。
+## 验证记录
+
+2026-12-18，基于 `013ecd2` 的工单 03 工作树，Python 3.13。在 `backend/` 执行：
+
+```powershell
+$env:PYTHON_DOTENV_DISABLED='1'
+$env:PYTHONPATH='tests'
+& ../../../../backend/.venv/Scripts/python.exe -B -m unittest framework.test_storage_startup framework.test_sqlite_concurrency.SQLiteConcurrencyTests framework.test_store_migrations framework.test_imports
+uv lock --offline
+uv export --offline --locked --no-dev --no-emit-project --no-hashes | Select-String 'aiosqlite'
+git check-ignore .agent-workspace/.storage/agent.sqlite3 app/custom/.storage/agent.sqlite3 app/custom/.storage/agent.sqlite3-journal
+& ../../../../backend/.venv/Scripts/python.exe -B tests/check_restart.py --help
+```
+
+- 25 项通过。常规入口在两种空配置下都能返回 202、完成运行并读回事件，关闭后能删除库文件。八种配置均已覆盖，隔离子进程验证空串可覆盖配置文件。默认入口复测不兼容文件、并发 202/409、写锁超时和双会话交错。健康检查、导入分层通过。
+- 非法连接、不同库和连接失败时未泄露凭据，原文件标记未变。迁移锁与权限单测通过。待整合验证真实 PostgreSQL 故障、重启恢复和注入契约。
+- 运行依赖导出包含 `aiosqlite==0.22.1`。Git 忽略检查三项命中。核对 Docker 构建上下文排除规则末尾覆盖默认与自定义目录，镜像仍为单进程且工作区卷不变。帮助已无选库参数。非开发安装和两种存储的重启实测由整合阶段执行。

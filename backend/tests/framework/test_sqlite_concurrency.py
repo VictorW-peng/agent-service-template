@@ -30,7 +30,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
                 await release.wait()
             return model_stream({"content": "ok"}, "stop")
 
-        with with_model(respond) as client, ThreadPoolExecutor(2) as pool:
+        with with_model(respond, default_storage=True) as client, ThreadPoolExecutor(2) as pool:
             seed = client.post("/api/runs", json={"input": "seed"}).json()
             sid = seed["session_id"]
             wait_run(client, seed["run_id"])
@@ -60,7 +60,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
             calls.append(request)
             return model_stream({"content": "ok"}, "stop")
 
-        with with_model(respond) as client:
+        with with_model(respond, default_storage=True) as client:
             path = client.app.state.runs.store.engine.url.database
             with closing(sqlite3.connect(path)) as writer:
                 writer.execute("BEGIN IMMEDIATE")
@@ -101,7 +101,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
 
         business = BusinessApp(AgentData(name="helper", system_prompt="Echo the input."),
                                branding=Branding(), local_tools=(echo,))
-        with with_model(respond, business=business) as client, ThreadPoolExecutor(4) as pool:
+        with with_model(respond, business=business, default_storage=True) as client, ThreadPoolExecutor(4) as pool:
             store = client.app.state.runs.store
             finish = store.finish
             attempts = []

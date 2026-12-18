@@ -296,7 +296,7 @@ sequenceDiagram
 
 完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
-同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
+默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。
 
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
@@ -321,7 +321,7 @@ sequenceDiagram
 ### 初始化并跑通默认助手
 
 1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
-2. 按[本机启动](../README.md#本机启动)配置 PostgreSQL 和模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
+2. 按[本机启动](../README.md#本机启动)配置模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
 3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
 
 ### 定义助手
@@ -488,7 +488,7 @@ const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
 | Agent、工具、运行规则 | `backend/` 下 `uv run --locked python -m unittest discover -s tests` | 导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
-| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
+| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 
 - **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证同一镜像的页面和 API，再按[发布指南](releases/README.md#发布应用)交付。
