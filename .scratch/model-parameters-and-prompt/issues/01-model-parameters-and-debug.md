@@ -4,6 +4,8 @@ Status: ready-for-agent
 
 Blocked by: None (can start immediately)
 
+generation 负责参数与调试，维护 BusinessApp 生成参数声明和 EnvironmentModel.__call__。 两张工单无前置依赖，共用 AgentService、Attempt 和模型适配器，由集成负责人合并并执行全量验证。
+
 ## 交付目标
 
 业务团队为应用声明生成参数默认值和允许的扩展。部署人员更换兼容端点时只需修改环境配置并重启。开发人员可在本地临时核对实际请求。配置样板和开发指南说明用法及敏感数据风险。

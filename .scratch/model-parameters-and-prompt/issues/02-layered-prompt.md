@@ -4,6 +4,8 @@ Status: ready-for-agent
 
 Blocked by: None (can start immediately)
 
+prompt 负责提示词与数据隔离，维护 Run.update_prompt 和 EnvironmentModel.count_tokens。 两张工单无前置依赖，共用 AgentService、Attempt 和模型适配器，由集成负责人合并并执行全量验证。
+
 ## 交付目标
 
 业务团队可以独立修改 Agent 专属指令和本次业务要求，只把选定的获准字段交给模型。每次推理按实际工具范围说明能力。追问以当前业务对象为准，重试恢复原问题并重新授权。开发指南说明如何沿用现有业务入口更新要求与数据。
