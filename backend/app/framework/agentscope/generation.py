@@ -19,6 +19,22 @@ PROTECTED = STANDARD | {
 JSON_VALUE = TypeAdapter(JsonValue, config=ConfigDict(allow_inf_nan=False))
 
 
+def check_object_fields(schema):
+    """Reject open mappings even inside arrays, unions and nested model fields."""
+    if isinstance(schema, (list, tuple)):
+        for item in schema:
+            check_object_fields(item)
+    elif isinstance(schema, dict):
+        kind = schema.get("type")
+        if kind in ("dict", "any") or (kind == "list" and "items_schema" not in schema):
+            raise ValueError
+        for key, child in schema.items():
+            # Field names (including "metadata" or "default") are business-defined.
+            if isinstance(kind, str) and key in ("metadata", "serialization", "default"):
+                continue
+            check_object_fields(child)
+
+
 def extension_types(declarations):
     if not isinstance(declarations, dict):
         raise ValueError("generation_extensions must be a dictionary")
@@ -30,9 +46,13 @@ def extension_types(declarations):
             adapter = TypeAdapter(annotation)
             if not adapter.pydantic_complete:
                 raise ValueError
-            adapters[key] = adapter
         except (TypeError, ValueError, PydanticUserError):
             raise ValueError(f"generation_extensions.{key}: invalid type") from None
+        try:
+            check_object_fields(adapter.core_schema)
+        except ValueError:
+            raise ValueError(f"generation_extensions.{key}: declare object fields with a Pydantic model") from None
+        adapters[key] = adapter
     return adapters
 
 

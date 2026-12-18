@@ -14,6 +14,8 @@ class BasePrompt(MiddlewareBase):
 
 
 def model_messages(attempt, messages, tools, missing):
+    if not messages or messages[0].role != "system" or any(m.role == "system" for m in messages[1:]):
+        raise ValueError("Expected exactly one leading system message")
     sections = [messages[0].get_text_content()]
     if attempt.requirements:
         sections.append("## 本次业务要求\n" + attempt.requirements)

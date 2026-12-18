@@ -115,6 +115,42 @@ class AcceptanceTests(TestCase):
         self.assertNotIn(secret, console.getvalue())
         self.assertIn('"***":', console.getvalue())
 
+    def test_debug_redacts_escaped_and_past_credentials_after_policy_removal(self):
+        async def remove_binding():
+            self.policies["general"] = {}
+            await self.registry.listeners["general"]()
+            await wait_for_tools(client.app.state.catalog)
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 3:
+                return model_stream({"content": "ok"}, "stop")
+            return self.model_response(request)
+
+        for secret in ('private"key\\end', "old-token"):
+            requests = []
+            self.policies["general"] = {"equipment": replace(
+                EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})}
+            self.structured_result = {"echo": secret}
+            self.requested_tools = ["status"]
+            with self.subTest(secret=secret), patch.dict(os.environ, MCP_TOKEN=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                first = client.post("/api/runs", json={"input": "status"}).json()
+                self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+                client.portal.call(remove_binding)
+                os.environ.pop("MCP_TOKEN")
+                follow = client.post("/api/runs", json={"session_id": first["session_id"], "input": "again"}).json()
+                self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 3)
+                for sent, printed in zip(requests[1:], records[1:], strict=True):
+                    tool = next(m for m in sent["messages"] if m["role"] == "tool")
+                    self.assertIn(json.dumps(secret)[1:-1], tool["content"])
+                    self.assertNotIn("private", str(printed))
+                    self.assertNotIn("old-token", str(printed))
+                    self.assertIn("***", str(printed))
+
     def test_business_summary_is_the_only_public_mcp_result(self):
         self.policies["probe"] = {"records": Binding("records", "1", None, frozenset(), "")}
         remote = endpoint("records/1", "read")

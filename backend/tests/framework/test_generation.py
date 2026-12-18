@@ -207,6 +207,29 @@ class GenerationTests(unittest.TestCase):
         for body in requests:
             self.assertIn("marker?", str([msg for msg in body["messages"] if msg["role"] == "user"]))
 
+    def test_object_parameters_require_declared_fields(self):
+        class OpenSettings(BaseModel):
+            metadata: dict
+
+        for annotation, value in ((dict, {"unexpected": 3}), (list[dict], [{"more": 2}]),
+                                  (list, [{"more": 2}]), (OpenSettings, {"metadata": {"more": 2}}),
+                                  (dict[str, int], {"more": 2}), (list[Thinking], [{"enabled": True, "more": 2}])):
+            business = replace(application, generation_extensions={"thinking": annotation})
+            with self.subTest(annotation=annotation), self.assertRaisesRegex(ValueError, "thinking"):
+                with with_model(None, business=business, MODEL_GENERATION_PARAMS=json.dumps({"thinking": value})):
+                    self.fail("undeclared object fields accepted")
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"content": "ok"}, "stop")
+
+        business = replace(application, generation_extensions={"thinking": list[Thinking]})
+        with with_model(respond, business=business, MODEL_GENERATION_PARAMS='{"thinking":[{"enabled":false}]}') as client:
+            self.assertEqual(ask(client)["status"], "completed")
+        self.assertEqual(requests[0]["thinking"], [{"enabled": False}])
+
     def test_invalid_extension_schema(self):
         with self.assertRaisesRegex(ValueError, "generation_extensions.top_k"), with_model(
             None, business=replace(application, generation_extensions={"top_k": "missing_type"})

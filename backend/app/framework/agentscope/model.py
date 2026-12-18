@@ -41,8 +41,15 @@ def show_request(request, attempt):
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
     attempt.request_sequence += 1
-    secrets = {os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name)}
-    secrets.update(attempt.tools.credential_values())
+    known = attempt.debug_secrets
+    known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name))
+    known.update(attempt.tools.credential_values())
+    # Tool results and quoted replies can contain several layers of JSON escaping.
+    secrets = set()
+    for secret in known:
+        while secret and len(secret) <= len(request.content) and secret not in secrets:
+            secrets.add(secret)
+            secret = json.dumps(secret, ensure_ascii=False)[1:-1]
     record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,
               "request": redact(selected, sorted(secrets, key=len, reverse=True))}
     print(json.dumps(record, ensure_ascii=False), flush=True)
@@ -50,7 +57,7 @@ def show_request(request, attempt):
 
 async def start_request(request):
     attempt = active_attempt.get()
-    if attempt.debug_model_requests:
+    if attempt.debug_secrets is not None:
         show_request(request, attempt)
     budget = active_request.get()
     request.extensions["trace"] = budget.trace

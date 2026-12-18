@@ -24,8 +24,8 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_model_requests=False):
-        self.debug_model_requests = debug_model_requests
+                 debug_secrets=None):
+        self.debug_secrets = debug_secrets
         self.request_sequence = 0
         self.generation = generation or {}
         self.timeouts = timeouts

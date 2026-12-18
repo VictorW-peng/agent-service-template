@@ -15,6 +15,26 @@ from support.runs import model_stream, read_marker, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
+    def test_malformed_system_messages_fail_before_sending(self):
+        requests = []
+
+        class ChangeMessages(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                messages = input_kwargs["messages"]
+                return await next_handler(messages=messages[1:] if drop else [*messages, messages[0]])
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": "unexpected"}, "stop")
+
+        business = replace(application, bind=lambda run: RunHooks(middlewares=(ChangeMessages(),)))
+        with with_model(respond, business=business) as client:
+            for drop in (True, False):
+                with self.subTest(drop=drop):
+                    rid = client.post("/api/runs", json={"input": "user question"}).json()["run_id"]
+                    self.assertEqual(wait_run(client, rid)["status"], "failed")
+                    self.assertEqual(requests, [])
+
     def test_bound_middleware_is_reused_for_reasoning_only_within_one_attempt(self):
         bound, agents, requests = [], [], []
         waiting = Event()

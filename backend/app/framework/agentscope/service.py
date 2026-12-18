@@ -23,7 +23,8 @@ from .storage import SessionStorage
 
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None, debug_model_requests=False):
-        self.debug_model_requests = debug_model_requests
+        # Removed bindings can still have tool results in conversation history.
+        self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
         self.timeouts = timeouts
         self.engine = engine
@@ -55,7 +56,7 @@ class AgentService(SessionStorage):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=self.generation, debug_model_requests=self.debug_model_requests)
+                          generation=self.generation, debug_secrets=self.debug_secrets)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
