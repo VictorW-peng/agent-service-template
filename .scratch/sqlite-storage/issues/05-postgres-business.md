@@ -31,3 +31,5 @@ Blocked by: [03 环境变量选库与统一启动](03-environment-selection.md)
 - 专用库，d589a48，`python -B -` 通过 unittest.main 运行 framework.test_storage_startup、framework.test_business_database、framework.test_store_postgres，16 项全部通过。含两连接下写锁期间读取快照和事件、提交回执丢失、删除与事件补读交错。用随机独立 schema 和最小业务修订验证版本、运行权限、提交后读回及原会话可见。测试后移除该 schema。未改业务扩展、生产修订或新增数据迁移。
 - 切换另以 `python -B -c <固定测试脚本>` 启动四个独立进程，每次使用 app.main:app、同一临时工作区、身份及模型替身。仅改变运行连接，迁移连接保持为空。SQLite 写 A，PostgreSQL 对 A 返回 404 并写 B，SQLite 对 A 返回 200、B 返回 404，PostgreSQL 再次读取 B 返回 200。验收后才删除该脚本创建的 B。回归用例另以同一业务路由查询独立的设备库，两侧均返回 pump。
 - 集成验证，157cc14，`uv run --locked python tests/check_restart.py` 在 SQLite 和专用 PostgreSQL 各通过 5 个强退窗口。单账号独立迁移、迁移锁等待后成功由集成方验证。未提供独立迁移账号，真实双账号授权、权限隔离仍待验，保留首项未勾选。
+
+- 在 backend 执行 `python -m app.migrate`。013ecd2 在 PostgreSQL 15.17 用另一连接持有 AgentDB1 事务锁，pg_locks 可见迁移等待，释放后退出码 0。547733b 在隔离工作区移除连接后退出码 1，报 PostgreSQL runtime URL configuration failed，未创建 SQLite 文件。两次之间 PostgreSQL 迁移流程未改动。
