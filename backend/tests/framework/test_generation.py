@@ -140,7 +140,7 @@ class GenerationTests(unittest.TestCase):
             self.assertIn("previous question", str(body["messages"]))
             self.assertEqual((body["temperature"], body["top_k"]), (0, 3))
             for key in ("model", "messages", "tools", "temperature", "top_k"):
-                expected = json.dumps(body[key]).replace("test-only", "***")
+                expected = json.dumps(body[key], ensure_ascii=False).replace("test-only", "***")
                 if key in ("messages", "tools"):
                     expected = expected.replace("3", "***")
                 self.assertEqual(record["request"][key], json.loads(expected))
