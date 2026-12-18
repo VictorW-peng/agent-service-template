@@ -20,11 +20,12 @@ from .prompt import model_messages
 
 logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
+REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
 
 
 def redact(value, secrets):
     if isinstance(value, dict):
-        return {key: redact(item, secrets) for key, item in value.items()}
+        return {redact(key, secrets): redact(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
         return [redact(item, secrets) for item in value]
     if isinstance(value, str):
@@ -40,7 +41,8 @@ def show_request(request, attempt):
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
     attempt.request_sequence += 1
-    secrets = [os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name)]
+    secrets = {os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name)}
+    secrets.update(attempt.tools.credential_values())
     record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,
               "request": redact(selected, sorted(secrets, key=len, reverse=True))}
     print(json.dumps(record, ensure_ascii=False), flush=True)
@@ -137,7 +139,7 @@ def raise_model_error(error):
         raise TimeoutError() from error
     if isinstance(error, (AuthenticationError, PermissionDeniedError)):
         raise ModelAccessDenied() from error
-    if isinstance(error, (BadRequestError, UnprocessableEntityError)):
+    if isinstance(error, REQUEST_REJECTION_ERRORS):
         raise ModelRequestRejected() from None
     raise error
 
@@ -217,7 +219,7 @@ class EnvironmentModel(OpenAIChatModel):
                 return await super()._call_api(*args, **kwargs)
         except Exception as exc:
             self.attempt.failure = exc
-            if isinstance(exc, (BadRequestError, UnprocessableEntityError)):
+            if isinstance(exc, REQUEST_REJECTION_ERRORS):
                 # Keep raw response details out of SDK tracebacks.
                 raise_model_error(exc)
             raise

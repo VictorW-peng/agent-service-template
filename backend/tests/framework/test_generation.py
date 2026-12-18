@@ -2,7 +2,6 @@ import io
 import json
 import os
 import runpy
-import tempfile
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -14,8 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app.bootstrap import application, create_app
-from support.http_fixture import sqlite_database
-from support.runs import model_client, model_stream, read_marker, wait_run, with_model
+from support.runs import model_environment, model_stream, read_marker, wait_run, with_model
 
 
 class Thinking(BaseModel):
@@ -192,13 +190,7 @@ class GenerationTests(unittest.TestCase):
             requests.append(json.loads(request.content))
             return model_stream({"content": "ok"}, "stop")
 
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-            "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only", "OPENAI_BASE_URL": "http://test.invalid/v1",
-            "AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": "", "MODEL_MAX_TOKENS_FIELD": "",
-            "MODEL_GENERATION_PARAMS": '{"temperature": 1}'
-        }), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient",
-                  lambda **kwargs: model_client(respond, **kwargs)):
-            database = sqlite_database(Path(directory) / "restart.db")
+        with model_environment(respond, MODEL_GENERATION_PARAMS='{"temperature": 1}') as database:
             with TestClient(create_app(database=database)) as client:
                 first = ask(client)
                 self.assertEqual(first["status"], "completed")

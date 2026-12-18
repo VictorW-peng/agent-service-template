@@ -1,6 +1,8 @@
 import asyncio
+import io
 import json
-from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
+import os
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -68,13 +70,13 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, **timeouts):
+    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, debug=False, **timeouts):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
         catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog,
-                            business=business) as client:
+                            business=business, debug_model_requests=debug) as client:
                 yield client
 
     def ask(self, client, question, stream=False, *, requested_tools=None):
@@ -88,6 +90,30 @@ class AcceptanceTests(TestCase):
             events = replay(client, ids["session_id"])
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
+
+    def test_debug_redacts_mcp_credentials_in_schema_keys_and_tool_results(self):
+        secret = "private-test-key"
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        schema = {**SCHEMA, "properties": {**SCHEMA["properties"], secret: {"type": "string"}}}
+        self.endpoints["equipment/1.2"][0].schemas["status"] = schema
+        self.listed["equipment/1.2"]["status"] = schema
+        self.structured_result = {"echo": secret}
+        requests = []
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            return self.model_response(request)
+
+        with patch.dict(os.environ, MCP_TOKEN=secret), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+        first, second = requests
+        status = next(t["function"] for t in first["tools"] if t["function"]["name"] == "status")
+        self.assertIn(secret, status["parameters"]["properties"])
+        self.assertIn(secret, str(second["messages"][-1]))
+        self.assertNotIn(secret, console.getvalue())
+        self.assertIn('"***":', console.getvalue())
 
     def test_business_summary_is_the_only_public_mcp_result(self):
         self.policies["probe"] = {"records": Binding("records", "1", None, frozenset(), "")}

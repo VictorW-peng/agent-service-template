@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from collections import defaultdict
 
 from .audit import Invocation, publish_summary
@@ -51,6 +52,15 @@ class RunTools:
                            or self.targets[service, name] is not self.model_targets.get(name)}
                 if missing:
                     self.missing[service] = (binding, missing)
+
+    def credential_values(self):
+        # Keep the headers used by this run even if the catalog has since refreshed.
+        for target in self.targets.values():
+            yield from target.endpoint.headers.values()
+        for state in self.catalog.services.values():
+            for ref in state.binding.headers_from_env.values():
+                if value := os.getenv(ref):
+                    yield value
 
     def model_available(self, name):
         return name in self.local_tools or authorized(self.catalog, self.model_targets[name], "model")

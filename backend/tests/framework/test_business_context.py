@@ -1,9 +1,6 @@
 import asyncio
 import json
 import os
-import tempfile
-from pathlib import Path
-from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
@@ -16,8 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks
 from app.main import create_app
-from support.http_fixture import sqlite_database
-from support.runs import model_client, model_stream, read_marker, replay, wait_run, with_model
+from support.runs import model_environment, model_stream, read_marker, replay, wait_run, with_model
 
 
 class ObjectRef(BaseModel):
@@ -122,13 +118,7 @@ class ContextTests(TestCase):
                           context=ContextPolicy(ObjectRef, authorize), bind=bind)
             return TestClient(create_app(business=app, database=database))
 
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-            "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
-            "OPENAI_BASE_URL": "http://test.invalid/v1", "NACOS_MCP_POLICY_DATA_ID": "",
-            "AGENT_WORKSPACE_DIR": directory, "MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
-        }), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient",
-                  lambda **kwargs: model_client(capture, **kwargs)):
-            database = sqlite_database(Path(directory) / "retry.db")
+        with model_environment(capture) as database:
             with start("旧角色", ()) as client:
                 first = client.post("/api/runs", json={"input": "开场"}).json()
                 self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
@@ -313,7 +303,6 @@ class ContextTests(TestCase):
             self.assertEqual(len(queries), 4)
 
     def test_policy_requires_a_strict_frozen_model_and_async_authorizer(self):
-        from app.main import create_app
 
         class LooseModel(BaseModel):
             name: str
