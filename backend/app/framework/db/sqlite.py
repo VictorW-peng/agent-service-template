@@ -51,9 +51,11 @@ def _verify(conn, schemas):
 def _has_non_null_default(expression):
     if expression is None:
         return False
-    # Let SQLite apply the reflected default without running it against the user's file.
+    # Reflection strips the outer parentheses of expressions. A bare word, however,
+    # is a text default and would become a column reference inside parentheses.
+    default = expression if expression.isidentifier() else f"({expression})"
     with closing(sqlite3.connect(":memory:")) as probe:
-        probe.execute(f"CREATE TABLE probe (value DEFAULT ({expression}))")
+        probe.execute(f"CREATE TABLE probe (value DEFAULT {default})")
         probe.execute("INSERT INTO probe DEFAULT VALUES")
         return probe.execute("SELECT value IS NOT NULL FROM probe").fetchone()[0]
 

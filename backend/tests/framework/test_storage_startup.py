@@ -22,6 +22,10 @@ from app.main import app, create_app
 from support.runs import model_client, model_stream, replay, wait_run, with_model
 
 
+def required_column(default):
+    return f"ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT {default}"
+
+
 def save_first_turn(marker, record):
     with with_model(lambda _: model_stream({"content": "saved"}, "stop"),
                     default_storage=True, AGENT_WORKSPACE_DIR=str(record.parent)) as client:
@@ -68,10 +72,10 @@ class StorageStartupTests(unittest.TestCase):
         self.stub_model()
         for scenario, ddl in (
             ("history", "CREATE UNIQUE INDEX extra ON t_run(session_id)"),
-            ("empty", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT NULL"),
-            ("nested", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT ((NULL))"),
-            ("cast", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT (CAST(NULL AS TEXT))"),
-            ("function", "ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT (NULLIF(1, 1))"),
+            ("empty", required_column("NULL")),
+            ("nested", required_column("((NULL))")),
+            ("cast", required_column("(CAST(NULL AS TEXT))")),
+            ("function", required_column("(NULLIF(1, 1))")),
         ):
             workspace = self.workspace / scenario
             path = workspace / ".storage" / "agent.sqlite3"
@@ -94,14 +98,15 @@ class StorageStartupTests(unittest.TestCase):
         with TestClient(app):
             pass
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("ALTER TABLE t_run ADD COLUMN required TEXT NOT NULL DEFAULT 'NULL'")
+            db.execute(required_column("'NULL'"))
+            db.execute("ALTER TABLE t_run ADD COLUMN label TEXT NOT NULL DEFAULT hello")
             db.execute("CREATE INDEX extra ON t_run(session_id)")
         with TestClient(app) as client:
             response = client.post("/api/runs", json={"input": "hello"})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(wait_run(client, response.json()["run_id"])["status"], "completed")
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("SELECT required FROM t_run").fetchall(), [("NULL",)])
+            self.assertEqual(db.execute("SELECT required, label FROM t_run").fetchall(), [("NULL", "hello")])
 
     def test_restart_replays_committed_suffix_and_continues_history(self):
         marker = self.workspace.name
