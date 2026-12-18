@@ -1,0 +1,124 @@
+import asyncio
+import json
+from functools import partial
+from inspect import iscoroutinefunction, signature
+
+import httpx
+
+from agentscope.message import TextBlock, ToolResultState
+from agentscope.tool import FunctionTool, ToolChunk
+
+from ..extensions import DirectCallError
+from ..tools.audit import Invocation, public_copy, publish_summary
+from ..tools.mcp_transport import origin
+from ..tools.policy import checked_validator
+
+
+class DirectClients:
+    def __init__(self, stack):
+        self.stack = stack
+        self.clients = {}
+
+    def get(self, factory):
+        if factory not in self.clients:
+            client = factory()
+            self.stack.push_async_callback(client.aclose)
+            expected = origin(client.base_url)
+            if expected[0] not in {"http", "https"} or not expected[1]:
+                raise ValueError("A fixed HTTP base URL is required")
+
+            async def check_origin(request):
+                if origin(request.url) != expected:
+                    raise ValueError("HTTP origin changed")
+
+            client.event_hooks["request"].append(check_origin)
+            self.clients[factory] = client
+        return self.clients[factory]
+
+
+def business_signature(fn):
+    rule = getattr(fn, "__direct_tool__", None)
+    return partial(fn, None) if rule is not None and rule.http is not None else fn
+
+
+async def call_direct(attempt, fn, arguments, summarize):
+    invocation = Invocation(attempt.run_id, getattr(fn, "__name__", "-"), "business", "local")
+    invocation.audit()
+    result = await execute(attempt, fn, arguments, invocation)
+    await publish_summary(invocation, result, summarize, attempt.sink)
+    return result
+
+
+async def execute(attempt, fn, arguments, invocation):
+    status = "denied"
+    try:
+        attempt.check_active()
+        rule = getattr(fn, "__direct_tool__", None)
+        if rule is None or (invocation.initiator == "model" and (
+            attempt.tools.local_tools.get(invocation.name) is not fn or not callable(rule.public_result)
+        )):
+            raise DirectCallError(status)
+
+        status = "invalid_arguments"
+        try:
+            business = business_signature(fn)
+            schema = FunctionTool(business).input_schema
+            json.dumps(arguments, allow_nan=False)
+            signature(business).bind(**arguments)
+            if arguments.keys() - schema.get("properties", {}).keys():
+                raise ValueError
+            checked_validator(schema).validate(arguments)
+        except Exception:
+            raise DirectCallError(status) from None
+
+        status = "failed"
+        try:
+            if rule.http is not None:
+                fn = partial(fn, attempt.direct_clients.get(rule.http))
+            attempt.check_active()
+            status = "unknown"
+            async with asyncio.timeout(rule.timeout) as limit:
+                if iscoroutinefunction(fn):
+                    result = await fn(**arguments)
+                else:
+                    result = await asyncio.to_thread(fn, **arguments)
+            # A downstream SDK may catch cancellation and still return a value.
+            if limit.expired():
+                raise TimeoutError
+        except (TimeoutError, httpx.TimeoutException):
+            raise DirectCallError("timeout") from None
+        except (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError):
+            raise DirectCallError("failed") from None
+        except Exception:
+            status = "failed"
+            raise DirectCallError(status) from None
+        attempt.check_active()
+        if invocation.initiator == "model":
+            status = "failed"
+            try:
+                result = public_copy(rule.public_result(result))
+            except Exception:
+                raise DirectCallError(status) from None
+        status = "success"
+        return result
+    finally:
+        invocation.audit(status)
+
+
+def model_tool(fn, attempt, permission):
+    definition = FunctionTool(business_signature(fn))
+
+    async def invoke(arguments, invocation):
+        try:
+            if invocation is None or invocation.name != fn.__name__:
+                raise DirectCallError("denied")
+            output = await execute(attempt, fn, arguments, invocation)
+        except DirectCallError as error:
+            return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+        structured = isinstance(output, dict)
+        text = json.dumps(output, ensure_ascii=False) if structured else output
+        return ToolChunk(content=[TextBlock(text=text)], state=ToolResultState.SUCCESS,
+                         metadata={"structured_content": output} if structured else {})
+
+    return FunctionTool(invoke, name=definition.name, description=definition.description,
+                        input_schema=definition.input_schema, permission=permission)

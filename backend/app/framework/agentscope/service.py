@@ -1,6 +1,6 @@
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
@@ -15,6 +15,7 @@ from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import AgentStopped, IncompleteModelReply
+from .direct import DirectClients, call_direct
 from .agent import RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .model import EnvironmentCredential, raise_model_error
@@ -53,9 +54,11 @@ class AgentService(SessionStorage):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at)
+        attempt.direct_clients = self.direct_clients
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
+                          _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
@@ -202,7 +205,8 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
                      custom_agent_cls=template_agent(business.agent_cls))
-    async with app.router.lifespan_context(app):
+    async with AsyncExitStack() as stack, app.router.lifespan_context(app):
+        service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service
         await service.initialize(business)
         yield service
