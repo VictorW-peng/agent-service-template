@@ -4,7 +4,7 @@ import os
 from collections import defaultdict
 
 from .audit import Invocation, publish_summary
-from .mcp_transport import DiscoveryTiming, ToolCallError
+from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
 from .policy import authorized, model_targets, valid_arguments
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,13 @@ class RunTools:
     def active_model_call(self, reply, call):
         return self._active_calls.get((reply, call))
 
+    def finish_model_calls(self):
+        # The SDK can stop streaming arguments or skip the rest of a tool batch.
+        # Invocation.audit preserves outcomes already recorded by the executor.
+        for invocation in self._active_calls.values():
+            invocation.audit(invocation.interrupted_status)
+        self._active_calls.clear()
+
     def model_event(self, reply, call, name, state):
         # The SDK can reuse the pair across reasoning steps in one reply.
         self.tracks_model_events = True
@@ -100,7 +107,7 @@ class RunTools:
                 invocation.audit("denied")
             else:
                 invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
-                                 .get(state, "unknown"))
+                                 .get(state, invocation.interrupted_status))
         return invocation
 
     def model_invocation(self, name):
@@ -113,7 +120,7 @@ class RunTools:
         else:
             binding = candidates[0] if len(candidates) == 1 else None
         return Invocation(self.run_id, name, "model", "mcp" if candidates else "unknown",
-                          binding.name if binding else "-", binding.version if binding else "-")
+                          binding.name if binding else "-", binding.version if binding and binding.version else "-")
 
     async def call(self, service, name, arguments, *, summarize=None, emit=None):
         result, invocation = await self._call(service, name, arguments, "business")
@@ -129,7 +136,7 @@ class RunTools:
         target = self.targets.get((service, name))
         state = self.catalog.services.get(service)
         binding = target.binding if target else self.catalog.binding_for(service)
-        version = binding.version if binding else "-"
+        version = binding.version if binding and binding.version else "-"
         if invocation is None:
             invocation = Invocation(self.run_id, name, initiator, "mcp", service, version)
             invocation.audit()
@@ -146,6 +153,7 @@ class RunTools:
             nonlocal status
             check_access()
             # No confirmed reply after dispatch means that the operation may have run.
+            invocation.dispatched = True
             status = "unknown"
 
         try:
@@ -154,17 +162,21 @@ class RunTools:
             if not valid_arguments(target, arguments):
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
             status = "failed"
-            await self.catalog.verify_policy()
-            check_access()
-            if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                logger.warning("MCP registration check timed out service=%s version=%s", service, version)
-            check_access()
+            if state.static_endpoint is None:
+                await self.catalog.verify_policy()
+                check_access()
+                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
+                    logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+                check_access()
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
                 async with asyncio.timeout(self.catalog.call_timeout):
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
                                                                before_send=before_send)
+            except ContractChanged:
+                self.catalog.contract_changed(target)
+                raise
             except ToolCallError:
                 if status == "unknown":
                     status = "failed"  # Explicit endpoint error.
@@ -172,11 +184,15 @@ class RunTools:
             except Exception as exc:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
-                raise ToolCallError(f"{service}/{name} 无法核实结果：工具调用失败。") from None
+                reason = "工具调用超时" if transport_timeout(exc) else "工具调用失败"
+                raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。") from None
             if result.is_error:
                 status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
             status = "success"
             return result, invocation
+        except asyncio.CancelledError:
+            status = invocation.interrupted_status
+            raise
         finally:
             invocation.audit(status)

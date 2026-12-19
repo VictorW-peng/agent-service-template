@@ -45,7 +45,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
         env = {"MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
                "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
-               "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
+               "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         transport = nullcontext() if loopback else patch(
             "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
         with patch.dict(os.environ, env), transport:

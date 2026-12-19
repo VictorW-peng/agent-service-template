@@ -1,0 +1,10 @@
+{
+  "samples": {
+    "url": "https://samples.example.test/mcp",
+    "transport": "streamable_http",
+    "tools": ["sample_status", "read_internal"],
+    "modelTools": ["sample_status"],
+    "headersFromEnv": {"Authorization": "MCP_SERVICE_AUTH_VALUE"},
+    "credentialOrigin": "https://samples.example.test"
+  }
+}

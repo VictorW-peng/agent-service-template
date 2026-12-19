@@ -2,7 +2,9 @@ import asyncio
 import socket
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
+import httpx2
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
@@ -20,6 +22,18 @@ class TransportTests(IsolatedAsyncioTestCase):
             self.assertIn("stage=mcp_session", str(timing))
             self.assertIn("tls_ms=", str(timing))
             self.assertNotIn("private", str(timing))
+
+    async def test_only_windows_disables_idle_mcp_connections(self):
+        endpoint = SimpleNamespace(url="https://example.test/mcp", transport="streamable_http", headers={})
+        for platform, idle in (("win32", 0), ("linux", 2)):
+            with self.subTest(platform=platform), patch("app.framework.tools.mcp_transport.sys", platform=platform):
+                transport = MCPTransport()
+                self.addAsyncCleanup(transport.aclose)
+                with patch.object(httpx2, "AsyncClient", wraps=httpx2.AsyncClient) as create:
+                    async with transport.http_client(endpoint):
+                        limits = create.call_args.kwargs["limits"]
+                        self.assertEqual(limits.max_keepalive_connections, idle)
+                        self.assertEqual(limits.keepalive_expiry, 60)
 
     async def test_pool_isolates_sessions_credentials_and_cancelled_connections(self):
         transport = MCPTransport()

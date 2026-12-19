@@ -1,5 +1,6 @@
 """Public declarations for the business application."""
 import json
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
@@ -23,6 +24,34 @@ class Branding:
     suggestions: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class DirectTool:
+    http: Callable | None
+    timeout: float
+    public_result: Callable | None
+
+
+def direct_tool(*, http=None, timeout=20, public_result=None):
+    if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
+        raise ValueError("direct_tool timeout must be a finite positive number")
+
+    def decorate(fn):
+        fn.__direct_tool__ = DirectTool(http, timeout, public_result)
+        return fn
+    return decorate
+
+
+class DirectCallError(Exception):
+    def __init__(self, kind: str):
+        self.kind = kind
+        super().__init__({
+            "denied": "工具不可用。",
+            "invalid_arguments": "工具参数无效。",
+            "timeout": "工具调用超时，结果未知。",
+            "failed": "工具调用失败。",
+        }[kind])
+
+
 Summarizer = Callable[[CallToolResult], str | dict | None]
 
 
@@ -37,6 +66,7 @@ class Run[C]:
     _check_active: Callable[[], None] = field(repr=False, compare=False)
     _transaction: Callable[[], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
+    _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
@@ -53,6 +83,10 @@ class Run[C]:
             except (TypeError, ValueError, RecursionError):
                 raise ValueError("Invalid JSON business data") from None
         self._update_prompt(requirements, encoded)
+
+    async def call_direct(self, fn, /, *, summarize=None, **arguments):
+        self._check_active()
+        return await self._call_direct(fn, arguments, summarize)
 
     async def call_mcp(self, service: str, name: str, arguments: dict, *,
                        summarize: Summarizer | None = None) -> CallToolResult:

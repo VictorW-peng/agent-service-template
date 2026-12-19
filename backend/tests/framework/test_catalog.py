@@ -49,6 +49,82 @@ class CatalogTests(IsolatedAsyncioTestCase):
             while not condition():
                 await asyncio.sleep(0)
 
+    def fixed(self, name="fixed"):
+        names = frozenset({"status", "alarms", "local_lookup", "invalid"})
+        return {name: (Binding(name, None, names, names, name), replace(self.endpoint, schemas={}))}
+
+    async def test_static_contract(self):
+        self.registry.configured = False
+        listed = self.transport.list_tools.return_value
+        listed.append(Tool(name="local_lookup", input_schema=SCHEMA))
+        listed.append(Tool(name="invalid", input_schema={"type": "broken"}))
+        self.transport.list_tools.side_effect = ConnectionError()
+        fixed = self.fixed()
+        async with self.catalog(static_bindings=fixed) as catalog:
+            self.transport.list_tools.side_effect = None
+            catalog.recover_services()
+            await catalog.services["fixed"].pending
+            original = await catalog.for_run("verified")
+            self.assertEqual(original.remote_model_names, {"status", "alarms"})
+            with self.assertRaises(ToolCallError):
+                await original.call("fixed", "invalid", {})
+            self.transport.list_tools.side_effect = ConnectionError()
+            await catalog.for_run("brief-outage")
+            catalog.recover_services()
+            await asyncio.sleep(0)
+            self.registry.resolve.assert_not_awaited()
+            self.transport.list_tools.side_effect = None
+            catalog.recover_services()
+            await catalog.services["fixed"].pending
+            listed[0] = Tool(name="status", input_schema={"type": "object"})
+            changed = await catalog.for_run("changed")
+            self.assertEqual(changed.remote_model_names, {"alarms"})
+            with self.assertRaises(ToolCallError):
+                await original.call("fixed", "status", {"id": 1})
+            listed.append(listed[1])
+            self.assertFalse((await catalog.for_run("duplicate")).remote_model_names)
+            listed.pop()
+            listed[0] = Tool(name="status", input_schema=SCHEMA)
+            self.assertIn("status", (await catalog.for_run("restored")).remote_model_names)
+            self.registry.read_bindings.assert_not_awaited()
+        listed[0] = Tool(name="status", input_schema={"type": "object"})
+        async with self.catalog(static_bindings=fixed) as catalog:
+            self.assertIn("status", (await catalog.for_run("new-process")).remote_model_names)
+
+    async def test_static_conflict(self):
+        self.registry.read_bindings.side_effect = RegistryError("offline", transient=True)
+        async with self.catalog(static_bindings=self.fixed()) as catalog:
+            original = await catalog.for_run("offline")
+            await original.call("fixed", "status", {"id": 1})
+            self.registry.read_bindings.side_effect = None
+            await self.publish({"equipment": self.binding}, "reconnected")
+            await catalog.policy_task
+            await catalog.services["equipment"].pending
+            both = await catalog.for_run("online")
+            self.assertEqual(both.remote_model_names, {"status"})
+            for service in ["equipment", "fixed"]:
+                await both.call(service, "alarms", {"id": 2})
+
+            delayed = asyncio.Event()
+            async def listing(endpoint):
+                await delayed.wait()
+                return [Tool(name="status", input_schema=SCHEMA)]
+
+            self.transport.list_tools.side_effect = listing
+            pending = catalog.refresh(catalog.services["fixed"])
+            await self.publish({"fixed": replace(self.binding, name="fixed")})
+            await catalog.policy_task
+            delayed.set()
+            await pending
+            await self.publish({}, "disconnected")
+            await self.publish({})
+            await catalog.policy_task
+            with self.assertRaises(ToolCallError):
+                await original.call("fixed", "status", {"id": 3})
+            self.assertNotIn("fixed", catalog.services)
+            self.assertEqual(self.transport.call.await_count, 3)
+        self.assertTrue(all(task.done() for task in catalog.tasks | catalog.retiring))
+
     async def test_same_address_rollback_retires_old_watch_and_snapshot(self):
         watches = [SimpleNamespace(aclose=AsyncMock()) for _ in range(3)]
         self.registry.watch_service.side_effect = watches

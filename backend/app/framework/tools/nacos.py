@@ -56,7 +56,7 @@ def _sdk_errors():
 @dataclass(frozen=True)
 class Binding:
     name: str
-    version: str
+    version: str | None
     tools: frozenset[str] | None
     model_tools: frozenset[str] | None
     description: str
@@ -76,7 +76,7 @@ class Endpoint:
     schemas: dict[str, dict]
 
 
-def _names(value):
+def tool_names(value):
     if not isinstance(value, list) or not all(isinstance(n, str) and n.strip() for n in value):
         raise RegistryError("invalid tool name list")
     return frozenset(value)
@@ -94,19 +94,24 @@ def _binding(name, value):
             or version.lower() == "latest"
             or re.fullmatch(r"v?(?:\d+\.)*[x+](?:\.x)*", version, re.I)):
         raise RegistryError("invalid exact version")
-    tools = None if value.get("tools") == "*" else _names(value.get("tools"))
-    model_tools = _names(value["modelTools"]) if "modelTools" in value else None
+    tools = None if value.get("tools") == "*" else tool_names(value.get("tools"))
+    model_tools = tool_names(value["modelTools"]) if "modelTools" in value else None
     if tools is not None and model_tools is not None and not model_tools <= tools:
         raise RegistryError("modelTools exceeds approved tools")
     description = value.get("description", name)
     if not isinstance(description, str):
         raise RegistryError("invalid service description")
+    origin, refs = credentials(value)
+    return Binding(name, version, tools, model_tools, description, origin, refs)
+
+
+def credentials(value):
     origin = value.get("credentialOrigin", "")
     refs = value.get("headersFromEnv", {})
     if not isinstance(refs, dict) or not isinstance(origin, str) or bool(refs) != bool(origin):
         raise RegistryError("incomplete endpoint credential configuration")
     if origin:
-        url = _http_url(origin)
+        url = http_url(origin)
         if url.path not in ("", "/"):
             raise RegistryError("credential origin contains path")
         for header, ref in refs.items():
@@ -114,25 +119,26 @@ def _binding(name, value):
                     or header.lower() in {"host", "content-length", "transfer-encoding", "connection"}
                     or not isinstance(ref, str) or not re.fullmatch(r"MCP_[A-Za-z0-9_]+", ref)):
                 raise RegistryError("invalid endpoint credential reference")
-    return Binding(name, version, tools, model_tools, description, origin, refs)
+    return origin, refs
 
 
-def _http_url(value):
+def http_url(value):
     try:
         url = httpx.URL(value)
-    except (ValueError, httpx.InvalidURL):
+    except (TypeError, ValueError, httpx.InvalidURL):
         raise RegistryError("invalid HTTP address") from None
     if (url.scheme not in ("http", "https") or not url.host or url.userinfo
+            or (url.port is not None and not 1 <= url.port <= 65535)
             or url.query or url.fragment or "\\" in value):
         raise RegistryError("invalid HTTP address")
     return url
 
 
-def _headers(binding, endpoint_url):
+def endpoint_headers(binding, endpoint_url):
     if not binding.headers_from_env:
         return {}
-    actual = _http_url(endpoint_url)
-    approved = _http_url(binding.credential_origin)
+    actual = http_url(endpoint_url)
+    approved = http_url(binding.credential_origin)
     if (actual.scheme, actual.host, actual.port) != (approved.scheme, approved.host, approved.port):
         raise RegistryError("endpoint credential origin mismatch")
     headers = {}
@@ -227,6 +233,14 @@ class Watch:
                 logger.warning("Nacos subscription cleanup failed: %s", type(exc).__name__)
 
 
+class Bindings(dict):
+    """Retain declarations even when individual bindings fail validation."""
+
+    def __init__(self, policy):
+        super().__init__()
+        self.declared = frozenset(policy)
+
+
 class NacosRegistry:
     def __init__(self, settings=None):
         self.settings = settings or NacosSettings()
@@ -300,7 +314,7 @@ class NacosRegistry:
 
     def _client_config(self, watch):
         s = self.settings
-        url = _http_url(s.base_url)
+        url = http_url(s.base_url)
         if url.scheme == "https":
             raise RegistryError("Nacos SDK 3.2.0 cannot use this HTTPS configuration")
         if not re.fullmatch(r"[a-zA-Z0-9._-]+", url.host):
@@ -357,7 +371,7 @@ class NacosRegistry:
             raise RegistryError("invalid binding configuration") from None
         if not isinstance(policy, dict):
             raise RegistryError("invalid binding configuration")
-        bindings = {}
+        bindings = Bindings(policy)
         for name, value in policy.items():
             try:
                 bindings[name] = _binding(name, value)
@@ -420,7 +434,7 @@ class NacosRegistry:
                 if not isinstance(entry, dict):
                     raise RegistryError("invalid registered endpoint")
                 url = _endpoint_url(entry)
-                candidates.append(Endpoint(url, transport, _headers(binding, url), schemas))
+                candidates.append(Endpoint(url, transport, endpoint_headers(binding, url), schemas))
             except RegistryError as exc:
                 logger.warning("MCP endpoint excluded service=%s version=%s reason=%s", binding.name, binding.version, exc)
                 if not candidates and index + 1 == len(endpoints):
