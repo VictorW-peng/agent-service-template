@@ -235,6 +235,84 @@ class ValidDefaults(BaseModel):
     tags: list[str] = Field(default_factory=lambda: ["ok"])
 
 
+class AliasLeaf(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    count: int
+
+
+class LooseAliasLeaf(BaseModel):
+    count: int
+
+
+type StrictAliasRows = list[AliasLeaf]
+type LooseAliasRows = list[LooseAliasLeaf]
+type LooseAliasContainer = dict[str, LooseAliasRows]
+type LooseRecursiveAlias = LooseAliasLeaf | list["LooseRecursiveAlias"]
+type StrictRecursiveAlias = AliasLeaf | list["StrictRecursiveAlias"]
+
+
+class DirectLooseReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: LooseAliasLeaf
+
+
+class NamedAliasReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: LooseAliasRows
+
+
+class ContainerAliasReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: LooseAliasContainer
+
+
+class RecursiveAliasReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: LooseRecursiveAlias
+
+
+class ValidAliasReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: StrictAliasRows
+
+
+class ValidRecursiveAliasReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    rows: StrictRecursiveAlias
+
+
+class DynamicDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    total: int
+    available: Annotated[int, Field(ge=0)] = Field(default_factory=lambda data: data["total"] - 1)
+
+
+class ValidatedDynamicDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+    total: int
+    available: Annotated[int, Field(ge=0)] = Field(default_factory=lambda data: data["total"] - 1)
+
+
+class FieldValidatedDynamicDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    total: int
+    available: Annotated[int, Field(ge=0, validate_default=True)] = Field(
+        default_factory=lambda data: data["total"] - 1)
+
+
+class DynamicDefaultWrongType(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+    total: int
+    label: int = Field(default_factory=lambda data: str(data["total"]))
+class DisabledDynamicDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+    total: int
+    available: Annotated[int, Field(ge=0)] = Field(
+        default_factory=lambda data: data["total"] - 1, validate_default=False)
+
+
+
+
 class SelfField(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     self: str
@@ -347,6 +425,26 @@ class OutputTypeDiscoveryTests(TestCase):
 
     def test_valid_declared_defaults_and_factories_are_accepted(self):
         create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidDefaults)))
+
+    def test_named_type_aliases_still_require_strict_closed_nested_models(self):
+        for schema in (DirectLooseReference, NamedAliasReference, ContainerAliasReference,
+                       RecursiveAliasReference):
+            with self.subTest(schema=schema.__name__), self.assertRaisesRegex(
+                    ValueError, r"output_types\[0\]\.schema\.rows.*LooseAliasLeaf"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_valid_named_and_recursive_aliases_are_accepted(self):
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidAliasReference)))
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidRecursiveAliasReference)))
+
+    def test_validated_data_default_factories_require_default_validation(self):
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.available.*validate_default"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=DynamicDefault)))
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidatedDynamicDefault)))
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=FieldValidatedDynamicDefault)))
+        self.assertTrue(ValidatedDynamicDefault.model_config["validate_default"])
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.available.*validate_default"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=DisabledDynamicDefault)))
 
     def test_sdk_call_reserved_root_fields_are_rejected_at_the_output_type_field(self):
         for schema, field in ((SelfField, "self"), (AgentStateField, "_agent_state")):

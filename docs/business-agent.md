@@ -525,7 +525,9 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 #### 结构化终稿
 
-在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。声明的字段默认值（含 `default_factory` 的返回值）必须满足字段类型和约束；根字段不能使用 SDK 注入的 `_agent_state` 或 `self`。校验失败会指出类型与字段。模板不会新增、改写或补默认值到声明的模型。
+在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型）都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。声明的字段默认值（含 `default_factory` 的返回值）必须满足字段类型和约束；依赖已校验字段的 `default_factory` 还须在模型或字段上设置 `validate_default=True`，否则启动失败。根字段不能使用 SDK 注入的 `_agent_state` 或 `self`。校验失败会指出类型与字段。模板不会新增、改写或补默认值到声明的模型。
+
+交付对象沿用 SDK 原生 `model_validate` 后的 `model_dump(mode="json")` 结果，模板不会改写字段名或补回被排除的字段。使用 `alias` 时模型按别名传入，交付对象使用字段名（例如 `value: int = Field(alias="valuePid")` 的输入是 `valuePid`，回调与查询收到 `value`）；`Field(exclude=True)` 会从交付对象移除字段，自定义验证器或序列化器也会改变结果。要让输入字段与交付字段一致，请使用同名普通字段，不声明别名、`exclude` 或自定义序列化；其他用法须按 `model_dump(mode="json")` 的实际结果核对调用方契约。
 
 调用方在 `POST /api/runs` 中传可选的 `output_type`，每次提问单独选择；省略即普通文本。未知类型、空白或非字符串返回 422，且不创建运行。`GET /api/app` 的 `output_types` 只返回 `name` 和 `description`，调用方提交的 Schema 等未知字段会被拒绝。本次运行的 `Run.output_type` 可用于预查、提示词和保存后处理，选择类型不扩大工具或数据权限。
 
@@ -546,7 +548,7 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 模板在业务预查和模型调用前检查这四种绑定和回调接口。`after_result` 必须是可接收一个 `RunResult` 的 `async def`；`after_saved` 保留既有兼容契约，必须是可接收一个正文字符串并返回 awaitable 的可调用对象（`async def`，或返回 Future 等 awaitable 的同步函数）。`after_saved` 的返回值不是 awaitable 时，本次运行以 `callback_invalid` 失败；不会在模型调用前拒绝返回 Future 的同步回调。回复、Agent 状态和本次结果确认保存后才调用回调一次；必需步骤失败时运行结果为 `failed`，不交付对象也不推进追问起点。回调在整轮执行时限内运行，`run.transaction()` 和 `run.call_mcp()` 在到期或停止后拒绝新操作。
 
-**从 `after_saved` 切换到 `after_result`**：把 `async def archive(answer: str)` 改为 `async def archive(result: RunResult)`，原正文改读 `result.answer`，需要时再读 `result.output_type` 和 `result.structured_output`；把 `RunHooks(after_saved=archive)` 改为 `RunHooks(after_result=archive)`，不要同时保留两个（会冲突）。按上面的表格逐个核对 `bind(run)` 的返回分支，结构化运行不能返回 `after_saved`。业务写入仍需用 `original_run_id` 等标识保持幂等：重试和确认丢失的重试都会重新进入回调，模板不会替你重放或撤销已完成的写入。
+**从 `after_saved` 切换到 `after_result`**：把 `async def archive(answer: str)` 改为 `async def archive(result: RunResult)`，原正文改读 `result.answer`，需要时再读 `result.output_type` 和 `result.structured_output`；把 `RunHooks(after_saved=archive)` 改为 `RunHooks(after_result=archive)`，不要同时保留两个（会冲突）。按上面的表格逐个核对 `bind(run)` 的返回分支，结构化运行不能返回 `after_saved`。业务写入仍需用 `original_run_id` 等标识保持幂等：提交确认丢失时，模板只对同一份幂等提交重试确认，不会重新进入业务回调；用户主动发起新的重试运行才会再执行并回调一次。模板不会替你重放或撤销已完成的写入。
 
 ### 增加业务接口和表
 

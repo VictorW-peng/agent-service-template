@@ -222,7 +222,7 @@ docker compose up -d --wait
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证八个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
 - 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 

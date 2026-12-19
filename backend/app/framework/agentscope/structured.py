@@ -81,6 +81,7 @@ class StructuredRun:
     def __init__(self, schema):
         self.schema = schema
         self.tool = None
+        self._native_call = None
         self.calls = set()
         self.successes = []
 
@@ -90,9 +91,20 @@ class StructuredRun:
         if self.tool is not None:
             raise RuntimeError("Structured output tool is already bound for this reply")
         self.tool = tool
+        self._native_call = _GenerateStructuredOutput.call.__get__(tool)
 
     def release(self):
         self.tool = None
+        self._native_call = None
+
+    def verify(self):
+        """Reject a bound instance whose native implementation was replaced."""
+        if self.tool is None or not trusted_instance(self.tool, self.schema):
+            raise RuntimeError("Unexpected structured output tool instance")
+
+    async def native_call(self, **kwargs):
+        self.verify()
+        return await self._native_call(**kwargs)
 
     def mark_call(self, reply_id, call_id):
         self.calls.add((reply_id, call_id))

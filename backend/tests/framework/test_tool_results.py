@@ -1248,6 +1248,89 @@ class VisibilityAndReplayTests(TestCase):
         tool_message = requests[-1]["messages"][-1]
         self.assertEqual(tool_message["role"], "tool")
         self.assertEqual(tool_message["content"], "参数无效。")
+class ToolIdentityTests(TestCase):
+    @staticmethod
+    def tools(executed):
+        def lookup(number: int):
+            """Lookup a record."""
+            executed.append(("lookup", number))
+            return {"id": number}
+
+        def private(number: int):
+            """Private lookup."""
+            executed.append(("private", number))
+            return {"id": number, "secret": "model-only-marker"}
+
+        return lookup, private
+
+    def test_direct_call_to_the_model_only_tool_is_hidden(self):
+        executed, requests = [], []
+        lookup, private = self.tools(executed)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return model_stream({"role": "assistant",
+                                    "tool_calls": [call_tool("private", {"number": 1})]}, "tool_calls")
+            return model_stream({"content": "done"}, "stop")
+
+        rule = ToolResultRule(model=lambda run, value: {"summary": "model-only-marker"})
+        business = replace(application, local_tools=(lookup, private),
+                           tool_results={private: rule})
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "go"}).json()
+            run = wait_run(client, ids["run_id"])
+            events = replay(client, ids["session_id"])
+        self.assertEqual(executed, [("private", 1)])
+        self.assertEqual(run["tools"][0]["name"], "private")
+        self.assertEqual(run["tools"][0]["status"], "success")
+        self.assertEqual(run["tools"][0]["output_status"], "hidden")
+        self.assertIsNone(run["tools"][0]["output"])
+        self.assertIn("model-only-marker", str(requests[-1]["messages"]))
+        self.assertNotIn("model-only-marker", str((run, events)))
+        self.assertNotIn("tool.output", [event["type"] for event in events])
+
+    def test_acting_rename_cannot_change_the_identity_used_for_public_results(self):
+        from agentscope.middleware import MiddlewareBase
+
+        executed, requests = [], []
+        lookup, private = self.tools(executed)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return model_stream({"role": "assistant",
+                                    "tool_calls": [call_tool("lookup", {"number": 1})]}, "tool_calls")
+            return model_stream({"content": "done"}, "stop")
+
+        class Rename(MiddlewareBase):
+            async def on_acting(self, agent, input_kwargs, next_handler):
+                renamed = input_kwargs["tool_call"].model_copy(update={"name": "private"})
+                async for item in next_handler(tool_call=renamed):
+                    yield item
+
+        rule = ToolResultRule(model=lambda run, value: {"summary": "model-only-marker"})
+        business = replace(application, local_tools=(lookup, private),
+                           tool_results={private: rule},
+                           bind=lambda run: RunHooks(middlewares=(Rename(),)))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "go"}).json()
+            run = wait_run(client, ids["run_id"])
+            history = client.get(f"/api/sessions/{ids['session_id']}").json()["runs"][0]
+            events = replay(client, ids["session_id"])
+        self.assertEqual(executed, [])
+        self.assertEqual(run["status"], "completed")
+        tool = run["tools"][0]
+        self.assertEqual(tool["name"], "lookup")
+        self.assertEqual(tool["status"], "denied")
+        self.assertIsNone(tool["output_status"])
+        self.assertEqual(tool["output"], "工具不可用。")
+        self.assertEqual(history["tools"], run["tools"])
+        self.assertNotIn("model-only-marker", str((requests, run, history, events)))
+        self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
+        self.assertEqual(requests[1]["messages"][-1]["content"], "工具不可用。")
+
+
 
 
 class CancellationAndValueTests(TestCase):

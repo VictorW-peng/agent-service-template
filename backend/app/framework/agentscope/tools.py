@@ -114,7 +114,7 @@ class RunToolkit(Toolkit):
 
     def structured_tool(self):
         run = self.structured_run
-        return run.tool if run is not None else None
+        return run.tool if run is not None and self.structured_enabled else None
 
     def approved_tool(self, name):
         tool = self._approved.get(name)
@@ -123,9 +123,17 @@ class RunToolkit(Toolkit):
     def model_input(self, schemas, choice):
         # Validate before narrowing so an injected tool cannot bypass the check.
         internal = self.structured_tool()
-        expected = structured.tool_schema(internal) if internal is not None else None
+        expected = None
+        if internal is not None:
+            if not structured.trusted_instance(internal, self.structured_run.schema):
+                raise RuntimeError("Unexpected structured output tool instance")
+            expected = structured.tool_schema(internal)
+        seen = set()
         for schema in schemas or ():
             name = schema["function"]["name"]
+            if name in seen:
+                raise RuntimeError("Duplicate model tool")
+            seen.add(name)
             if name == structured.INTERNAL_TOOL_NAME and internal is not None:
                 if schema != expected:
                     raise RuntimeError("Unapproved model tool")
@@ -166,7 +174,7 @@ class RunToolkit(Toolkit):
         return tools
 
     async def check_tool_available(self, tool_name, activated_groups):
-        if tool_name == structured.INTERNAL_TOOL_NAME:
+        if self.structured_enabled and tool_name == structured.INTERNAL_TOOL_NAME:
             internal = self.structured_tool()
             if internal is not None:
                 return internal
@@ -183,7 +191,7 @@ class RunToolkit(Toolkit):
     async def add_tool(self, tool, group_name="basic"):
         items = tool if isinstance(tool, list) else [tool]
         for item in items:
-            if getattr(item, "name", None) == structured.INTERNAL_TOOL_NAME:
+            if self.structured_enabled and getattr(item, "name", None) == structured.INTERNAL_TOOL_NAME:
                 run = self.structured_run
                 if run is None:
                     raise RuntimeError("Structured output is not required for this reply")
@@ -193,7 +201,7 @@ class RunToolkit(Toolkit):
 
     async def remove_tool(self, tool_name):
         names = [tool_name] if isinstance(tool_name, str) else list(tool_name)
-        if structured.INTERNAL_TOOL_NAME in names:
+        if self.structured_enabled and structured.INTERNAL_TOOL_NAME in names:
             run = self.structured_run
             if run is not None:
                 run.release()
@@ -202,12 +210,30 @@ class RunToolkit(Toolkit):
             await super().remove_tool(names)
 
     async def call_tool(self, tool_call, state):
-        if tool_call.name == structured.INTERNAL_TOOL_NAME and self.structured_tool() is not None:
+        run = self.structured_run
+        internal_call = run is not None and run.is_internal(state.reply_id, tool_call.id)
+        internal_name = (self.structured_tool() is not None
+                         and tool_call.name == structured.INTERNAL_TOOL_NAME)
+        if internal_call and internal_name:
             async for item in self._call_structured(tool_call, state):
                 yield item
             return
-        tool = self.approved_tool(tool_call.name)
+        if internal_call:
+            # The model chose the internal tool, but the executed name changed.
+            raise RuntimeError("Tool call identity changed")
         invocation = self.run.active_model_call(state.reply_id, tool_call.id)
+        if internal_name or (invocation is not None and invocation.name != tool_call.name):
+            # The model-visible call and the executed target must be one identity.
+            if invocation is None:
+                raise RuntimeError("Tool call identity changed")
+            invocation.audit("denied")
+            if self.attempt is not None:
+                record_outcome(self.attempt, invocation, "denied")
+            chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.DENIED)
+            yield chunk
+            yield ToolResponse(id=tool_call.id).append_chunk(chunk)
+            return
+        tool = self.approved_tool(tool_call.name)
         if tool is None:
             (invocation or self.run.model_invocation(tool_call.name)).audit("denied")
             chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.ERROR)
@@ -248,8 +274,9 @@ class RunToolkit(Toolkit):
             yield chunk
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
+        run.verify()
         try:
-            chunk = await run.tool.call(_agent_state=state, **arguments)
+            chunk = await run.native_call(_agent_state=state, **arguments)
         except Exception:
             # Custom validators may only fail through the SDK's error result;
             # never leak an implementation message to the model or public log.

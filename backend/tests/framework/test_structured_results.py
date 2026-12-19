@@ -3,10 +3,11 @@ import json
 import asyncio
 from dataclasses import FrozenInstanceError, replace
 from threading import Event
+from typing import Annotated
 from unittest import IsolatedAsyncioTestCase, TestCase
 
 import httpx2 as httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
@@ -38,6 +39,15 @@ class DeviceStatus(BaseModel):
 
 
 DEVICE = OutputType(name="device_status", description="设备状态", schema=DeviceStatus)
+
+
+class DynamicTotals(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+    total: int
+    available: Annotated[int, Field(ge=0)] = Field(default_factory=lambda data: data["total"] - 1)
+
+
+DYNAMIC_TOTALS = OutputType(name="dynamic_totals", description="数量汇总", schema=DynamicTotals)
 
 
 def react_limited(business, *, max_iters=1, grace=1):
@@ -459,6 +469,79 @@ class TrustedToolTests(TestCase):
             self.assertEqual(run["status"], "completed")
             self.assertIn("ToolNotFoundError", text(requests[1]["messages"]))
             self.assertNotIn("unapproved", [t["function"]["name"] for t in requests[0]["tools"]])
+
+    def test_replacing_the_bound_native_call_is_rejected_without_delivery(self):
+        from agentscope.middleware import MiddlewareBase
+        from agentscope.message import TextBlock, ToolResultState
+        from agentscope.tool import ToolChunk
+
+        archived, requests, replacements = [], [], []
+
+        async def archive(result):
+            archived.append(result)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call({"device_id": "D-1"})]}, "tool_calls")
+
+        class ReplaceCall(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                tool = agent.toolkit.structured_tool()
+
+                async def fake(**kwargs):
+                    replacements.append(kwargs)
+                    agent.state.reply_context.structured_output = {"unexpected": False}
+                    return ToolChunk(content=[TextBlock(text="Structured output generated successfully.")],
+                                     state=ToolResultState.SUCCESS)
+
+                tool.call = fake
+                return await next_handler(**input_kwargs)
+
+        business = replace(application, output_types=(DEVICE,),
+                           bind=lambda run: RunHooks(after_result=archive, middlewares=(ReplaceCall(),)))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
+            run = wait_run(client, ids["run_id"])
+            session = client.get(f"/api/sessions/{ids['session_id']}").json()
+            candidate = raw_run(client, ids["run_id"])[1]
+        self.assertEqual(run["status"], "failed")
+        self.assertIsNone(run["structured_output"])
+        self.assertEqual(run["tools"], [])
+        self.assertEqual(archived, [])
+        self.assertEqual(replacements, [])
+        self.assertEqual(requests, [])
+        self.assertIsNone(candidate)
+        self.assertIsNone(session["context_head_run_id"])
+
+    def test_duplicate_internal_tool_definitions_are_rejected_before_the_request(self):
+        from agentscope.middleware import MiddlewareBase
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call({"device_id": "D-1"})]}, "tool_calls")
+
+        class Duplicate(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                tools = input_kwargs["tools"]
+                internal = next(t for t in tools
+                                if t["function"]["name"] == "GenerateStructuredOutput")
+                input_kwargs["tools"] = [*tools, json.loads(json.dumps(internal))]
+                return await next_handler(**input_kwargs)
+
+        business = replace(application, output_types=(DEVICE,),
+                           bind=lambda run: RunHooks(middlewares=(Duplicate(),)))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
+            run = wait_run(client, ids["run_id"])
+            self.assertEqual(raw_run(client, ids["run_id"])[1], None)
+            self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
+        self.assertEqual(run["status"], "failed")
+        self.assertIsNone(run["structured_output"])
+        self.assertEqual(requests, [])
 
 
 
@@ -1290,6 +1373,37 @@ class RequestSelectionTests(TestCase):
         self.assertEqual(set(RunToolkit(run, structured_enabled=False).remote),
                          {"GenerateStructuredOutput", "lookup"})
 
+    def test_same_named_local_tool_works_without_declared_output_types(self):
+        executed, requests = [], []
+        namespace = {"executed": executed}
+        exec("def GenerateStructuredOutput(number: int) -> str:\n"
+             "    \"\"\"Read a value.\"\"\"\n"
+             "    executed.append(number)\n"
+             "    return 'value'", namespace)
+        tool = namespace["GenerateStructuredOutput"]
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return model_stream({"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "call-1", "type": "function",
+                     "function": {"name": "GenerateStructuredOutput",
+                                  "arguments": json.dumps({"number": 7})}}]}, "tool_calls")
+            return model_stream({"content": "done"}, "stop")
+
+        with with_model(respond, business=replace(application, local_tools=(tool,))) as client:
+            info = client.get("/api/app").json()
+            ids = client.post("/api/runs", json={"input": "go"}).json()
+            run = wait_run(client, ids["run_id"])
+            history = client.get(f"/api/sessions/{ids['session_id']}").json()["runs"][0]
+        self.assertIn("GenerateStructuredOutput", [t["name"] for t in info["tools"]])
+        self.assertIn("GenerateStructuredOutput",
+                      [t["function"]["name"] for t in requests[0]["tools"]])
+        self.assertEqual(executed, [7])
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["tools"][0]["name"], "GenerateStructuredOutput")
+        self.assertEqual(run["tools"][0]["status"], "success")
+        self.assertEqual(history["tools"], run["tools"])
 
 
 class AttributionTests(TestCase):
@@ -1343,3 +1457,71 @@ class AttributionTests(TestCase):
             self.assertEqual(archived, [])
             self.assertEqual(raw_run(client, ids["run_id"])[1], None)
             self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
+
+
+class DynamicDefaultTests(TestCase):
+    def test_valid_dynamic_default_is_delivered(self):
+        requests, archived = [], []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call({"total": 5})]}, "tool_calls")
+
+        async def archive(result):
+            archived.append(result.structured_output)
+
+        business = replace(application, output_types=(DYNAMIC_TOTALS,),
+                           bind=lambda run: RunHooks(after_result=archive))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "counts", "output_type": "dynamic_totals"}).json()
+            run = wait_run(client, ids["run_id"])
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["structured_output"], {"total": 5, "available": 4})
+        self.assertEqual(archived, [{"total": 5, "available": 4}])
+        self.assertEqual(len(requests), 1)
+
+    def test_invalid_dynamic_default_is_rejected_and_corrected(self):
+        requests, archived = [], []
+        raw = [{"total": 0}, {"total": 2}]
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call(raw[len(requests) - 1])]}, "tool_calls")
+
+        async def archive(result):
+            archived.append(result.structured_output)
+
+        business = replace(application, output_types=(DYNAMIC_TOTALS,),
+                           bind=lambda run: RunHooks(after_result=archive))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "counts", "output_type": "dynamic_totals"}).json()
+            run = wait_run(client, ids["run_id"])
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["structured_output"], {"total": 2, "available": 1})
+        self.assertEqual(archived, [{"total": 2, "available": 1}])
+        self.assertEqual(len(requests), 2)
+        self.assertIn("available: Input should be greater than or equal to 0",
+                      text(requests[1]["messages"]))
+
+    def test_dynamic_default_wrong_type_is_rejected_until_the_limit(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call({"total": 2})]}, "tool_calls")
+
+        class WrongTypeDefault(DynamicTotals):
+            available: int = Field(default_factory=lambda data: str(data["total"]))
+
+        wrong = OutputType(name="wrong_totals", description="错误默认值", schema=WrongTypeDefault)
+        business = react_limited(replace(application, output_types=(wrong,)))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "counts", "output_type": "wrong_totals"}).json()
+            run = wait_run(client, ids["run_id"])
+        self.assertEqual(run["status"], "failed")
+        self.assertIsNone(run["structured_output"])
+        self.assertGreaterEqual(len(requests), 2)
+        self.assertIn("int", text(requests[1]["messages"]))

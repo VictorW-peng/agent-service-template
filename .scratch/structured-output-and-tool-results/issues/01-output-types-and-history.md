@@ -22,7 +22,7 @@ Blocked by: None (can start immediately)
 
 - [x] **A01 · 类型发现**　启动未注册类型和注册多种类型的隔离应用。核对 `output_types` 按声明顺序只返回名称及说明，默认值为 `[]`。两应用互不影响。重复名、名称首尾空白、空白说明、非对象结构及不合规的嵌套声明在启动时定位到声明项，校验期间不调用工具和模型。
 - [x] **A02 · 普通文本兼容**　不传类型发起流式对话并追问，原工具、正文、文本回调和已有受理响应保持兼容。运行详情及会话记录的 `output_type` 和 `structured_output` 均为 `null`。旧记录不推断历史展示状态。
-- [ ] **I04 · PostgreSQL 升级**　从现有应用修订升级，仅新增可空的 `output_type` 和 `structured_output`。核对旧文本、工具详情、重试链和事件游标可读。验证迁移与元数据一致、SDK 修订未变，并说明旧读端回退风险。
+- [x] **I04 · PostgreSQL 升级**　从现有应用修订升级，仅新增可空的 `output_type` 和 `structured_output`。核对旧文本、工具详情、重试链和事件游标可读。验证迁移与元数据一致、SDK 修订未变，并说明旧读端回退风险。
 - [x] **I04 · SQLite 文件保护**　格式 2 空库可建表、写入和同格式重启。格式 1 或不兼容文件原样保留，启动明确提示备份和重新初始化，不自动覆盖或切换空库。
 - [x] **I03 · 历史合并**　分别构造旧版受理事件、新版受理事件和缺失受理事件。旧记录沿用原合并逻辑。新版只有明确允许且唯一匹配的公开开始记录才可合并 SDK 工具块。缺少受理事件、新运行缺少开始记录或来源、同 ID 歧义及仅使用公开事件的调用均不得从 SDK 补值。两处查询结果一致，SSE 不公开内部标记。
 - [x] **A10、I05 · 模板独立性**　默认助手在无示例工程、无 MCP、无业务表配置下可启动、对话和查询。导入检查通过。无演示注册、业务数据写入或对示例模块的依赖。
@@ -52,11 +52,12 @@ Blocked by: None (can start immediately)
 - `test_runs.test_retry_chain_and_new_identical_question_have_distinct_origins` 等既有重试/追问用例保持通过；`retry_input` 同时返回 `context` 与 `output_type`，原类型仍注册时重试沿用原类型名（`test_output_types.OutputTypeHttpTests.test_registered_type_is_passed_to_the_run_and_kept_when_it_fails`），类型已下线时 409 且不新增运行、不调用模型（同文件 `test_retry_rejects_a_retired_output_type_without_creating_a_run`）。
 - 选择类型经 `AcceptedRun.output_type` → `AgentService` 构造 `Run.output_type`，业务 `bind` 可读到（上述测试）。
 
-### I04 · PostgreSQL 升级（未勾选，部分证据）
+### I04 · PostgreSQL 升级（已通过）
 
 - 已完成：`test_store_migrations.test_run_results_revision_adds_only_nullable_columns` 用 Alembic 离线 PostgreSQL 方言 DDL 验证 `0004_run_results` 的 `down_revision=0003_run_context`、仅 2 条 `ALTER TABLE agent_app.t_run ADD COLUMN`（`output_type TEXT`、`structured_output JSONB`）且均可空；`test_run_result_columns_match_metadata_without_new_indexes` 验证元数据列类型/可空/无新索引；`test_locked_heads_and_postgres_constraints` 验证应用 head 为 `0004_run_results` 且 SDK head 仍为 `0005_voice_profiles`（SDK 修订未改）；`test_downgrade_to_base_tolerates_missing_application_tables` 覆盖降级。
 - 已完成（SQLite 模拟 `0003 → 0004`）：`test_run_context_migration.RunResultsMigrationTests.test_upgrade_from_0003_keeps_old_text_tools_retries_and_cursor_readable` 在旧结构（无两新列）写入旧文本、工具详情、重试链与事件，迁移后核对两新列对旧行为 `NULL`，经 `Store`/`Sessions` 读取答案、工具、重试链、事件分页和游标一致，旧 `run.accepted` 无标记而新重试运行带标记、`retry_input` 正常。
-- 未执行：真实 PostgreSQL 上从旧 head 升级、旧记录可读及重启复验（环境无 PostgreSQL 测试库）。**旧读端回退风险**：旧应用版本会忽略新列，仍可能用 SDK 最终消息覆盖公开工具块，不得让新旧进程交替读写新格式记录；升级须先备份、停写并走原迁移入口；回退须停写并恢复匹配版本的备份，`0004` downgrade 会删除已交付的 `structured_output` 和 `output_type`，不是无损线上回退。
+**旧读端回退风险**：旧应用版本会忽略新列，仍可能用 SDK 最终消息覆盖公开工具块，不得让新旧进程交替读写新格式记录；升级须先备份、停写并走原迁移入口；回退须停写并恢复匹配版本的备份，`0004` downgrade 会删除已交付的 `structured_output` 和 `output_type`，不是无损线上回退。
+- 2026-12-19 评审修复阶段补交（专用 PostgreSQL 测试库，未记录凭据）：`STORE_TEST_POSTGRESQL_URL` 指向项目 `.env` 的专用测试库（PostgreSQL 15.17；核对时 `agent_app` 为 `0004_run_results`、`agentscope` 为 `0005_voice_profiles`）。临时核验脚本先把 `agent_app` 降级到 `0003_run_context` 并确认两列已移除，再插入旧格式会话：旧文本运行 `旧答案`、`lookup` 工具的 `tool.started`/`tool.finished` 公开结果 `公开结果`、重试运行 `重试旧答案`（`retry_of_run_id`/`original_run_id` 指向首轮）、8 条事件（`run.accepted` 不含 `require_tool_start`）及会话游标 8。随后以与 `python -m app.migrate` 同一入口的 `upgrade_schema(connection, "agent_app", sdk_schema())` 升至 `0004_run_results`。核对两新列均可空、旧记录两列为 `NULL`、`agentscope.alembic_version` 仍为 `0005_voice_profiles`；释放并重建引擎（重启）后，经 `Store`/`Sessions` 读到 `旧答案`、工具 `lookup` 的公开结果、重试链 `(None,r1)→(r1,r1)`、会话游标 8、事件分页第 6–8 条和 `retry_input` 的 `output_type=None`。核验后删除本次插入的 1 个会话、2 个运行、8 条事件，库恢复 32 runs / 1070 events / 18 sessions，版本仍为 0004/0005。真实 PostgreSQL 升级与重启读取由一次性临时脚本补证，未新增永久 PostgreSQL 条件测试；既有 `test_run_context_migration.RunResultsMigrationTests` 仍是 SQLite 模拟升级。
 
 ### I04 · SQLite 文件保护（已通过）
 
@@ -76,4 +77,4 @@ Blocked by: None (can start immediately)
 - `test_output_types` 断言默认 `application.output_types == ()`、默认 `GET /api/app` 的 `output_types` 为 `[]`，且两应用注册互不泄漏。
 - 既有默认助手启动/对话/查询与重启用例在全量回归中通过；未修改 `app/business`、默认提示词、示例目录、业务表或种子数据，未新增依赖或示例按钮。
 
-未勾选单项的剩余工作：在可用的 PostgreSQL 测试库上执行 0003→0004 升级、旧文本/工具/重试链/游标读取与重启核验，并据实补记结果。
+I04 已由 2026-12-19 评审修复阶段补交真实 PostgreSQL 升级、重启读取与清理证据，见上文；复审状态以 [review.md](../review.md) 为准。
