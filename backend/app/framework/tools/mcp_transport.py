@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
@@ -21,12 +22,12 @@ def contract(schema):
     for key, value in schema.items():
         if key in {"required", "enum", "type"} and isinstance(value, list):
             normalized[key] = sorted(value, key=lambda item: json.dumps(item, sort_keys=True))
-        elif key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}:
+        elif isinstance(value, dict) and key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}:
             normalized[key] = {k: contract(v) for k, v in value.items()}
         elif key in {"items", "contains", "additionalProperties", "unevaluatedProperties",
                      "unevaluatedItems", "if", "then", "else", "not", "propertyNames"}:
             normalized[key] = contract(value)
-        elif key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
+        elif isinstance(value, list) and key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
             normalized[key] = [contract(v) for v in value]
     return normalized
 
@@ -39,9 +40,16 @@ class ToolCallError(RuntimeError):
     """The approved tool could not produce a verified result."""
 
 
+class ContractChanged(ToolCallError):
+    """The selected tool no longer has the verified input contract."""
+
+
 def origin(url):
     parts = urlsplit(str(url))
-    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
 
 
 _timing = ContextVar("mcp_discovery_timing", default=None)
@@ -82,6 +90,13 @@ class DiscoveryTiming:
         durations[self.stage] = durations.get(self.stage, 0) + now - self.since
         parts = " ".join(f"{key}_ms={value * 1000:.0f}" for key, value in durations.items())
         return f"stage={self.stage} elapsed_ms={(now - self.start) * 1000:.0f} {parts}"
+
+
+def transport_timeout(exc):
+    timeouts = (TimeoutError, httpx2.TimeoutException)
+    if isinstance(exc, ExceptionGroup):
+        return exc.subgroup(timeouts) is not None
+    return isinstance(exc, timeouts)
 
 
 def transient_transport_error(exc):
@@ -135,7 +150,8 @@ class MCPTransport:
             client = httpx2.AsyncClient(
                 headers=endpoint.headers, event_hooks={"request": [check_origin]},
                 timeout=timeout or httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
-                limits=httpx2.Limits(max_keepalive_connections=2, keepalive_expiry=60),
+                # Windows Proactor can raise WinError 10054 when closing a stale idle socket.
+                limits=httpx2.Limits(max_keepalive_connections=0 if sys.platform == "win32" else 2, keepalive_expiry=60),
             )
         try:
             yield client
@@ -178,7 +194,7 @@ class MCPTransport:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
             if len(matches) != 1 or not contracts_match(endpoint.schemas[name], matches[0].input_schema):
-                error = ToolCallError(f"{name} 无法核实结果：工具定义已变更。")
+                error = ContractChanged(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:
                     # High-level Client.call_tool can relist and replay on a header mismatch.

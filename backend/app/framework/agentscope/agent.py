@@ -1,6 +1,7 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent
+from agentscope.message import ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
@@ -10,7 +11,7 @@ from .tools import RunToolkit
 class RunToolBinding(MiddlewareBase):
     def __init__(self, attempt):
         self.attempt = attempt
-        self.toolkit = RunToolkit(attempt.tools)
+        self.toolkit = RunToolkit(attempt.tools, attempt)
 
     async def list_tools(self):
         return []
@@ -53,6 +54,19 @@ def template_agent(agent_cls: type[Agent]) -> type[Agent]:
                 if list(map(id, actual)) != list(map(id, expected)):
                     raise RuntimeError(f"Business Agent replaced service {hook} middleware")
             self._business_run = attempt.run
+
+        async def _handle_error_tool_call(self, tool_call, message, state):
+            # SDK preflight can include raw input in its validation message.
+            target = self.toolkit.run.model_targets.get(tool_call.name)
+            static_mcp = target is not None and target.binding.version is None
+            if static_mcp or tool_call.name in self.toolkit.direct_names:
+                status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
+                invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
+                if invocation:
+                    invocation.audit(status)
+                message = "工具不可用。" if status == "denied" else "参数无效。"
+            async for event in super()._handle_error_tool_call(tool_call, message, state):
+                yield event
 
         async def reply_stream(self, *args, **kwargs):
             try:

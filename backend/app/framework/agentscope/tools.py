@@ -7,6 +7,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChunk, Toolkit, ToolResponse
 
 from ..tools.mcp_transport import ToolCallError
+from . import direct
 
 
 class ModelTool(ToolBase):
@@ -41,18 +42,23 @@ class ModelTool(ToolBase):
                          metadata={"structured_content": result.structured_content} if result.structured_content is not None else {})
 
 
-def local_tool(function):
+def local_tool(function, attempt=None):
     permission = PermissionDecision(PermissionBehavior.ALLOW, "Registered local function")
+    if hasattr(function, "__direct_tool__"):
+        return direct.model_tool(function, attempt, permission)
     return FunctionTool(function, permission=permission)
 
 
 def validate_local_tools(functions):
     for index, function in enumerate(functions):
+        rule = getattr(function, "__direct_tool__", None)
+        if rule is not None and not callable(rule.public_result):
+            raise ValueError(f"{function.__name__} requires a callable public_result")
         try:
             schema = local_tool(function).input_schema
             # FunctionTool invokes the callable with **kwargs. Check both the
             # minimal payload and every advertised optional keyword, without calling it.
-            parameters = signature(function)
+            parameters = signature(direct.business_callable(function))
             parameters.bind(**dict.fromkeys(schema.get("required", ())))
             parameters.bind(**dict.fromkeys(schema.get("properties", {})))
         except Exception as error:
@@ -65,8 +71,9 @@ def validate_local_tools(functions):
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
-    def __init__(self, run):
-        local = {name: local_tool(fn) for name, fn in run.local_tools.items()}
+    def __init__(self, run, attempt=None):
+        self.direct_names = frozenset(name for name, fn in run.local_tools.items() if hasattr(fn, "__direct_tool__"))
+        local = {name: local_tool(fn, attempt) for name, fn in run.local_tools.items()}
         remote = [ModelTool(run, target) for target in run.model_targets.values()]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
@@ -102,7 +109,9 @@ class RunToolkit(Toolkit):
             yield chunk
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
-        if tool_call.name in self.local_names:
+        if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
+            if invocation is not None:
+                invocation.dispatched = True
             async for item in super().call_tool(tool_call, state):
                 yield item
             return
@@ -110,7 +119,10 @@ class RunToolkit(Toolkit):
             arguments = json.loads(tool_call.input)
         except ValueError:
             arguments = None
-        chunk = await tool.invoke(arguments, invocation)
+        if tool_call.name in self.direct_names:
+            chunk = await tool.call(arguments=arguments, invocation=invocation)
+        else:
+            chunk = await tool.invoke(arguments, invocation)
         yield chunk
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 

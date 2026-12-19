@@ -45,7 +45,7 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
     with tempfile.TemporaryDirectory() as directory:
         env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
-               "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
+               "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         options = {"catalog_factory": catalog_factory} if catalog_factory else {}
         if business is not None:
             options["business"] = business
