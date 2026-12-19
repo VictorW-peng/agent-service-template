@@ -79,7 +79,7 @@ def worker(directory, window, phase):
     from unittest.mock import patch
     from fastapi.testclient import TestClient
     from pydantic import BaseModel, ConfigDict
-    from support.runs import model_client, model_stream, replay
+    from support.runs import model_client, model_stream, replay, structured_call
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
@@ -113,10 +113,6 @@ def worker(directory, window, phase):
         note: str
 
     REPORT = OutputType(name="report", description="重启报告", schema=Report)
-
-    def structured_call(arguments):
-        return {"index": 0, "id": "structured-restart", "type": "function",
-                "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
 
     async def records():
         """Return all approved records."""
@@ -193,7 +189,7 @@ def worker(directory, window, phase):
             if armed.is_set() and "crash-window" in str(prompt):
                 if window == "candidate":
                     return model_stream({"role": "assistant", "tool_calls": [
-                        structured_call({"total": 1, "high": 1, "note": CANDIDATE_MARKER})]}, "tool_calls")
+        structured_call({"total": 1, "high": 1, "note": CANDIDATE_MARKER}, "structured-restart")]}, "tool_calls")
                 if not any(m.get("role") == "tool" and m.get("tool_call_id") == "records-1" for m in messages):
                     call = {"index": 0, "id": "records-1", "type": "function",
                             "function": {"name": "records", "arguments": "{}"}}
@@ -202,10 +198,10 @@ def worker(directory, window, phase):
                         delta["content"] = "先汇总统计。"
                     return model_stream(delta, "tool_calls")
                 return model_stream({"role": "assistant", "tool_calls": [
-                    structured_call(DELIVERED_OBJECT)]}, "tool_calls")
+        structured_call(DELIVERED_OBJECT, "structured-restart")]}, "tool_calls")
             if not armed.is_set() and "crash-window" in str(prompt):
                 return model_stream({"role": "assistant", "tool_calls": [
-                    structured_call(ORIGINAL_OBJECT)]}, "tool_calls")
+        structured_call(ORIGINAL_OBJECT, "structured-restart")]}, "tool_calls")
             return reply("persisted answer")
         if armed.is_set() and window == "preview":
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PreviewStream())

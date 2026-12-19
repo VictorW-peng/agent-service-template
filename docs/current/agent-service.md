@@ -10,7 +10,7 @@
 
 - 一个 `session_id` 标识一段会话，一个 `run_id` 标识一次尝试。每次提问、重试或重新生成都会新增运行，历史保留原有尝试。第一阶段单进程运行，按应用共享会话，未做用户隔离。
 - 普通追问沿用最近成功的状态。重试沿用原问题的 `base_run_id` 和业务对象，`retry_of_run_id` 指向直接来源，`original_run_id` 指向首次尝试。重新提交相同文字会创建新的原始运行。
-- 看到流式正文时，运行可能仍在执行。SDK 保存最终回复和状态、必需的 `after_saved` 步骤成功后，才提交 `completed` 并推进 `context_head_run_id`。最终正文为空时跳过归档并判为失败。
+- 看到流式正文时，运行可能仍在执行。SDK 保存最终回复和状态，必要的保存后回调（普通文本兼容的 `after_saved` 或统一结果回调 `after_result`）成功后，才提交 `completed` 并推进 `context_head_run_id`。普通文本最终正文为空时跳过回调并判为失败；结构化运行必须有校验通过的对象，正文可为空。
 - 例如 A、B、C 依次成功，重新生成 B 时仍从 A 开始。若新回答 B′ 成功，下一次追问接在 B′ 后。若 B′ 失败、停止或中断，追问仍从 C 继续。
 - 同一会话最多有一个活动运行。停止请求一旦提交，在线收尾时优先判为 `stopped`。停止不会撤销已完成的工具操作，重试可能再次调用工具。
 - 只有运行中的[正文预览](../GLOSSARY.md)可先于保存显示。受理、状态、工具记录和终态都先提交再发布。正常完成、停止、超时或其他失败时，先保存已接收的正文，再发布终态。数据库暂时不可用时，终态确认可能晚于执行上限。
@@ -32,7 +32,17 @@
 
 `tools` 限定业务可用的 MCP 工具，`modelTools` 限定模型能选择的子集。省略 `modelTools` 时，静态服务仅允许业务调用，Nacos 沿用 `tools`。两者显式设为 `[]` 时都只允许业务调用。Windows 上 MCP 客户端不保留空闲 HTTP 连接，后续请求重新建连。
 
-业务代码可用 `run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools` 并声明 `public_result`。模型、实时事件和历史回放只使用筛选后的结果。筛选失败时返回安全错误。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+业务代码可用 `run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+
+### 结构化终稿与工具结果状态
+
+业务应用可在 `BusinessApp.output_types` 注册可选输出类型。`GET /api/app` 的 `output_types` 按声明顺序列出 `name` 和 `description`，未注册时为 `[]`。`POST /api/runs` 可带可选的 `output_type`，省略即普通文本；未知名、空白、非字符串以及调用方传入 Schema 等未知字段返回 422，且不创建运行。`Run.output_type` 可供本次预查、提示词和保存后处理读取；重试沿用原类型名，类型已下线时返回 409。完整声明见[开发指南](../business-agent.md#结构化终稿)。
+
+运行详情和会话历史中的每条运行都包含 `output_type`、`answer` 和 `structured_output`。`output_type` 保留本次选择（普通文本为 `null`），失败时仍可识别；只有 `completed` 的结构化运行才返回校验通过的对象（空对象 `{}` 也是有效对象），其余情况为 `null`。正文和对象可同时存在；只有对象的成功回答 `answer` 为空字符串。历史按保存原样返回，不按当前 Schema 重验。
+
+工具的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空数组或含空数组的对象）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 文本已截断、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段均为 `null`；旧记录没有展示状态时也返回 `null`。`output_status` 只说明能展示什么，不证明源数据完整。规则声明与两侧转换见[工具结果筛选](../business-agent.md#分别设置模型和公开工具结果)。
+
+回调方面，`after_result` 必须是可接收一个 `RunResult` 的 `async def`；`after_saved` 保留既有兼容契约（接收正文并返回 awaitable，可为 `async def` 或返回 Future 的同步函数）。两者只能绑定一个；结构化运行不支持 `after_saved`。冲突或不兼容在模型调用前失败，详见[开发指南](../business-agent.md#统一结果回调与-runresult)。
 
 ### 存储选择与会话历史
 
@@ -56,11 +66,12 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 | 操作 | 调用方可观察到的结果 |
 | --- | --- |
-| 受理 | `POST /api/runs` 接收 `input` 与可选的 `session_id`。省略 ID 创建会话，返回 202 和两个 ID。未知字段、空输入返回 422，会话不存在返回 404，已有活动运行返回 409。 |
+| 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
+| 应用信息 | `GET /api/app` 返回页面展示内容、工具列表与 `output_types`，每项仅含 `name` 和 `description`；未注册时为空列表。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，拒绝访问返回 403，授权服务异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。可单独轮询 `GET /api/runs/{rid}`。 |
+| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标；运行记录包含 `output_type`、`answer`、`structured_output` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
 | 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
-| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID。历史引用无法恢复返回 409。 |
+| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
 | 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
 
 模型未配置、受理时数据库不可用或事务提交确认丢失都可能返回 503。若无法确认是否受理，先查询共享历史，避免重复提交。服务会核对未确认的事务，将已提交但未派发的运行标为中断。

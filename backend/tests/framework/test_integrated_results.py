@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks, ToolResultRule, direct_tool
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, replay, structured_call, wait_run, with_model
 
 
 PRIVATE = "private-detail-marker-"
@@ -30,11 +30,6 @@ class Report(BaseModel):
 
 
 REPORT = OutputType(name="report", description="记录报告", schema=Report)
-
-
-def structured_call(arguments, call_id="structured-1"):
-    return {"index": 0, "id": call_id, "type": "function",
-            "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
 
 
 def tool_call(name, arguments, call_id):

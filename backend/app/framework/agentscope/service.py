@@ -1,7 +1,7 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
-from inspect import iscoroutinefunction, signature
+from inspect import isawaitable, iscoroutinefunction, signature
 
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
@@ -244,7 +244,10 @@ class AgentService(SessionStorage):
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()
                     attempt.check_active()
-                    await callback(argument)
+                    pending = callback(argument)
+                    if not isawaitable(pending):
+                        raise HookConfigurationError()
+                    await pending
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())

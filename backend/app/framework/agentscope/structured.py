@@ -12,15 +12,11 @@ from agentscope.message import HintBlock, TextBlock, ToolResultState
 from agentscope.tool import RegisteredTool, ToolChunk
 
 from ..runtime.errors import IncompleteModelReply
+from ..runtime.contracts import canonical_json
 
 INTERNAL_TOOL_NAME = _GenerateStructuredOutput.name
 _CALL_PARAMETERS = inspect.signature(_GenerateStructuredOutput.call).parameters
 RESERVED_ARGUMENTS = frozenset(name for name in _CALL_PARAMETERS if name != "kwargs")
-
-
-def canonical_json(value):
-    """A compact, type-preserving JSON spelling used for comparisons."""
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def snapshot(value):

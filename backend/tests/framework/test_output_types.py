@@ -208,6 +208,43 @@ class LoosenedField(BaseModel):
     value: int = Field(default=0, strict=False)
 
 
+class InvalidDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    count: int = "3"
+
+
+class InvalidConstraintDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    count: Annotated[int, Field(gt=0)] = 0
+
+
+class InvalidFactoryDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    count: int = Field(default_factory=lambda: "3")
+
+
+class InvalidNestedDefault(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reading: Reading = {"value": "1"}
+
+
+class ValidDefaults(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    count: int = 0
+    note: str | None = None
+    tags: list[str] = Field(default_factory=lambda: ["ok"])
+
+
+class SelfField(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    self: str
+
+
+class AgentStateField(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", populate_by_name=True)
+    state: str = Field(alias="_agent_state")
+
+
 class CustomValue:
     pass
 
@@ -300,6 +337,22 @@ class OutputTypeDiscoveryTests(TestCase):
     def test_field_level_strict_relaxation_is_rejected(self):
         with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema.*value"):
             create_app(business=business_with(OutputType(name="risk", description="风险", schema=LoosenedField)))
+
+    def test_declared_defaults_must_match_the_strict_field_declaration(self):
+        for schema in (InvalidDefault, InvalidConstraintDefault, InvalidFactoryDefault, InvalidNestedDefault):
+            field = "reading" if schema is InvalidNestedDefault else "count"
+            with self.subTest(schema=schema.__name__), self.assertRaisesRegex(
+                    ValueError, rf"output_types\[0\]\.schema\.{field}.*default"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_valid_declared_defaults_and_factories_are_accepted(self):
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidDefaults)))
+
+    def test_sdk_call_reserved_root_fields_are_rejected_at_the_output_type_field(self):
+        for schema, field in ((SelfField, "self"), (AgentStateField, "_agent_state")):
+            with self.subTest(schema=schema.__name__), self.assertRaisesRegex(
+                    ValueError, rf"output_types\[0\]\.schema\.{field}\b.*reserved"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
 
     def test_startup_validation_does_not_call_tools_or_model(self):
         called = []

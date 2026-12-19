@@ -30,6 +30,16 @@ class ToolResultUnavailable(DeveloperOrientedException):
         super().__init__("Tool result could not be provided safely")
 
 
+class OutputStatus:
+    """Public display states recorded alongside an invocation's execution status."""
+
+    AVAILABLE = "available"
+    HIDDEN = "hidden"
+    TRUNCATED = "truncated"
+    TOO_LARGE = "too_large"
+    CONVERSION_FAILED = "conversion_failed"
+
+
 @dataclass(frozen=True)
 class PublicResult:
     output_status: str
@@ -51,28 +61,14 @@ class ToolOutcome:
 
 
 @dataclass(frozen=True)
-class CompiledToolResults:
+class ToolResultIndex:
+    """Rules bound to declared tools, or to the approved tools of one run snapshot."""
+
     local: Mapping[int, ToolResultRule]
     remote: Mapping[tuple[str, str], ToolResultRule]
 
     def has_local(self, function) -> bool:
         return id(function) in self.local
-
-    def for_local(self, function) -> ToolResultRule | None:
-        return self.local.get(id(function)) if function is not None else None
-
-    def for_target(self, target) -> ToolResultRule | None:
-        if target is None:
-            return None
-        return self.remote.get((target.binding.name, target.definition.name))
-
-
-@dataclass(frozen=True)
-class RuleIndex:
-    """Rules bound to the approved tools of one run snapshot."""
-
-    local: Mapping[int, ToolResultRule]
-    remote: Mapping[tuple[str, str], ToolResultRule]
 
     def for_local(self, function) -> ToolResultRule | None:
         return self.local.get(id(function)) if function is not None else None
@@ -117,7 +113,7 @@ def _key_label(key) -> str:
     return repr(key)[:60]
 
 
-def compile_tool_results(business) -> CompiledToolResults:
+def compile_tool_results(business) -> ToolResultIndex:
     """Validate declarations without calling tools or selectors."""
     table = business.tool_results
     if not isinstance(table, Mapping):
@@ -155,13 +151,13 @@ def compile_tool_results(business) -> CompiledToolResults:
         if lookup in slot:
             raise ValueError(f"{where}: duplicate tool result rule")
         slot[lookup] = rule
-    return CompiledToolResults(local, remote)
+    return ToolResultIndex(local, remote)
 
 
-def bind_tool_results(compiled: CompiledToolResults | None, tools) -> RuleIndex:
+def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultIndex:
     """Keep only rules for the local functions and approved targets of this run."""
     if compiled is None:
-        return RuleIndex({}, {})
+        return ToolResultIndex({}, {})
     local = {}
     for function in tools.local_tools.values():
         rule = compiled.for_local(function)
@@ -172,7 +168,7 @@ def bind_tool_results(compiled: CompiledToolResults | None, tools) -> RuleIndex:
         rule = compiled.for_target(target)
         if rule is not None:
             remote[(target.binding.name, target.definition.name)] = rule
-    return RuleIndex(local, remote)
+    return ToolResultIndex(local, remote)
 
 
 def direct_status(kind: str | None) -> str:
@@ -265,9 +261,9 @@ def _freeze_value(value) -> _FrozenValue:
 def _public_result(value: _FrozenValue, max_chars: int | None) -> PublicResult:
     if max_chars is not None and len(value.text) > max_chars:
         if value.kind == "text":
-            return PublicResult("truncated", value.text[:max_chars])
-        return PublicResult("too_large", None)
-    return PublicResult("available", value.value)
+            return PublicResult(OutputStatus.TRUNCATED, value.text[:max_chars])
+        return PublicResult(OutputStatus.TOO_LARGE, None)
+    return PublicResult(OutputStatus.AVAILABLE, value.value)
 
 
 async def _count_checked(budget: ResultBudget, text: str) -> int:
@@ -319,14 +315,15 @@ async def project(rule: ToolResultRule, run, raw, budget: ResultBudget) -> Proje
         model_failed = True
 
     if rule.public is None:
-        public = PublicResult("hidden", None)
+        public = PublicResult(OutputStatus.HIDDEN, None)
     elif rule.public == "same":
-        public = PublicResult("conversion_failed", None) if model_failed else _public_result(model_value, rule.public_max_chars)
+        public = (PublicResult(OutputStatus.CONVERSION_FAILED, None) if model_failed
+                  else _public_result(model_value, rule.public_max_chars))
     else:
         try:
             public = _public_result(_freeze_value(rule.public(run, raw)), rule.public_max_chars)
         except Exception:
-            public = PublicResult("conversion_failed", None)
+            public = PublicResult(OutputStatus.CONVERSION_FAILED, None)
 
     if model_failed:
         return Projection(await _checked_notice(budget, CONVERSION_FAILED_NOTICE), False, public)
@@ -404,16 +401,14 @@ def _state_message(state) -> str:
 
 def filtered_local_tool(function, attempt, permission):
     """Wrap a declared local function without changing its public definition."""
-    from agentscope.tool import FunctionTool as _FunctionTool
-
-    definition = _FunctionTool(function)
+    definition = FunctionTool(function)
 
     async def wrapped(**kwargs):
         invocation = current_invocation.get()
         return await run_filtered_local(attempt, function, invocation, kwargs)
 
-    return _FunctionTool(wrapped, name=definition.name, description=definition.description,
-                         input_schema=definition.input_schema, permission=permission)
+    return FunctionTool(wrapped, name=definition.name, description=definition.description,
+                        input_schema=definition.input_schema, permission=permission)
 
 
 async def run_filtered_local(attempt, function, invocation, arguments):
@@ -442,6 +437,11 @@ async def run_filtered_local(attempt, function, invocation, arguments):
         record_outcome(attempt, invocation, "error")
         return ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
     invocation.audit("success")
+    return await filtered_chunk(rule, attempt, raw, invocation)
+
+
+async def filtered_chunk(rule, attempt, raw, invocation):
+    """Project a successful result and record its public outcome for this invocation."""
     projection = await project(rule, attempt.run, raw, budget_for(attempt))
     record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
     return ToolChunk(content=[TextBlock(text=projection.text)],

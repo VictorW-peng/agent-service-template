@@ -3,10 +3,12 @@ import types
 from types import MappingProxyType
 from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from .extensions import OutputType
 from .runtime.errors import valid_public_text
+
+RESERVED_ROOT_FIELDS = ("_agent_state", "self")
 
 
 def compile_output_types(declarations):
@@ -44,8 +46,10 @@ def validate_output_schema(schema, path):
         root = contract.get("$defs", {}).get(root["$ref"].removeprefix("#/$defs/"))
     if not isinstance(root, dict) or root.get("type") != "object":
         raise ValueError(f"{path} must describe a JSON object")
-    if "_agent_state" in (root.get("properties") or {}):
-        raise ValueError(f"{path} cannot declare the reserved field _agent_state")
+    properties = root.get("properties") or {}
+    for reserved in RESERVED_ROOT_FIELDS:
+        if reserved in properties:
+            raise ValueError(f"{path}.{reserved} cannot declare the reserved field {reserved}")
     _check_model(schema, path, set())
 
 
@@ -61,6 +65,32 @@ def _check_model(model, path, seen):
         field_path = f"{path}.{name}"
         _check_strict_metadata(field.metadata, field_path)
         _check_annotation(field.annotation, field_path, seen)
+        if not field.is_required():
+            _check_default(field, field_path)
+
+
+def _check_default(field, path):
+    if field.default_factory is not None:
+        if getattr(field, "default_factory_takes_validated_data", False):
+            return
+        try:
+            value = field.get_default(call_default_factory=True)
+        except Exception:
+            raise ValueError(f"{path}: default factory must return a value satisfying the field declaration") from None
+    else:
+        value = field.default
+    annotation = field.annotation
+    if field.metadata:
+        annotation = Annotated[(annotation, *field.metadata)]
+    try:
+        TypeAdapter(annotation).validate_python(value, strict=True)
+    except ValidationError as exc:
+        detail = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc']) or 'value'}: {error['msg']}"
+            for error in exc.errors())
+        raise ValueError(f"{path}: default value does not satisfy the field declaration ({detail})") from None
+    except Exception:
+        raise ValueError(f"{path}: default value cannot be validated against the field declaration") from None
 
 
 def _check_annotation(annotation, path, seen):

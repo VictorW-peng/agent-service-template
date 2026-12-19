@@ -1,9 +1,15 @@
 """Ports supplied to the runtime by the composition root."""
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
+
+
+def canonical_json(value):
+    """A compact, type-preserving JSON spelling shared by storage and callbacks."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 @dataclass(frozen=True)

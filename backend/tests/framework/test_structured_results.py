@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.framework.db.store import STATUS
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, replay, structured_call, wait_run, with_model
 
 
 def text(messages):
@@ -46,11 +46,6 @@ def react_limited(business, *, max_iters=1, grace=1):
         "max_iters": max_iters, "structured_output_grace_iters": grace})
     return replace(business, agent=business.agent.model_copy(
         update={"chat_config": chat.model_copy(update={"react_config": react})}))
-
-
-def structured_call(arguments, call_id="structured-1"):
-    return {"index": 0, "id": call_id, "type": "function",
-            "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
 
 
 class StructuredResultTests(TestCase):
@@ -923,7 +918,6 @@ class RetryTests(TestCase):
 
 class CandidateTransactionTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        import sqlalchemy as sa  # noqa: F401
         from app.framework.db.store import Store
         from app.framework.runtime.sessions import Sessions
         from support.store_fixture import make_store_engine
@@ -1349,4 +1343,3 @@ class AttributionTests(TestCase):
             self.assertEqual(archived, [])
             self.assertEqual(raw_run(client, ids["run_id"])[1], None)
             self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
-
