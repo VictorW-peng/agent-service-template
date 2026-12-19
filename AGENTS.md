@@ -27,10 +27,10 @@ This project has a single domain context. For glossary terms and architectural d
 - **设计与拆单**　复杂特性在规格确定后用 `/to-design <feature>`。需要设计评审时先通过评审。`/to-tickets` 发布前核对关键决策均有工单和验收方式承接，有 `design.md` 时工单引用对应章节。仅凭仓库文档应能独立实施。
 - **实施**　按规格、设计和工单开发。多人分工时，在规格或工单中写明负责人、依赖和共享接口。需求或架构需调整时交回设计方确认，再更新依据。开发自审用 `code-review`。
 - **正式评审**　有设计的特性合入前用 `/sdd-review <feature>`。用户针对明确特性要求审核实现或复审修复时也用 `sdd-review`。检查分支相对目标分支的差异，按[工单约定](docs/agents/issue-tracker.md#本项目约定)交接问题与修复。
-- **验证**　全项目一键验证命令待补充。记录验证版本、实际命令、结果和跳过原因。
-  - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，离线检查请求校验、模型错误反馈、工具调用和追问。
-  - 在 `frontend/` 安装依赖后，运行 `npm run build` 检查 TypeScript 类型并构建静态文件。浏览器回归用 `npm run test:e2e`，该命令先构建前端，再用 Playwright 验证流式回答、追问、刷新与新对话隔离、截断错误和工具结果。
-  - 真实模型联调和 Compose 部署按 [README](README.md) 验收。
+- **验证**　开发、工单合并、评审复验和临时集成 PR 按改动选关联用例。仅在向 `main` 创建非纯文档 PR 前，PR 作者须在本地通过完整离线 Python 测试，可复用覆盖拟提交版本的结果。纯文档只查内容和引用，混有源码、测试、依赖或运行配置改动时按非纯文档处理。按[验证范围和记录示例](docs/contributing.md#验证范围)写明版本、命令、结果、跳过与未执行的原因。
+  - 在 `backend/` 用 `uv run --locked pytest -q tests/framework/fast` 跑快速组，或[按节点和模块选择](README.md#日常验证)。全量用 `uv run --locked pytest -q -n 4 --dist worksteal --durations=15`，勿追加 `tests` 以免漏掉模板脚本。
+  - 页面或接口契约改动在 `frontend/` 安装依赖后，按需运行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。涉及持久化或恢复时，按需在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。
+  - 按 [README](README.md#专项验收) 单独验证 PostgreSQL、真实模型、镜像或 Compose。离线通过不能替代规格和工单要求的专项证据。
 - **验收**　把规格和工单的验收项写成复选框，逐项记录验证方法和结果。通过的项勾选，失败或未执行的项保持未勾选并注明原因。所有项都已通过或由用户明确取消后，实施工单才可设为 `Status: done`。
 - **现行文档与原型**　从[现行文档索引](docs/current/README.md)按模块查找已接受的需求和对应代码。实现偏离需求时登记缺陷。涉及 UI 变更时，先用可直接打开的 HTML 确认页面行为，首次制作时创建 `docs/prototype/` 存放原型。`/prototype` 产生的一次性探索原型留在本地研究分支。
 - **收尾**　合入目标分支并验证后，运行 `/doc-sync <feature>`，核对评审与验收，同步受影响的模块文档和已有 UI 原型。完成后将规格设为 `Status: done`，留在原目录供追溯。新需求或缺陷另开特性。
