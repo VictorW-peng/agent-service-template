@@ -8,7 +8,7 @@
 | 后端 API、Agent 运行与工具 | [Agent 服务与运行](agent-service.md)、[模型参数与分层提示词](agent-service.md#模型参数与分层提示词)、[工具接入与结果展示](agent-service.md#工具接入与结果展示)、[存储选择与会话历史](agent-service.md#存储选择与会话历史)、[HTTP API](../../README.md#http-api)、[运行与模型超时](../../README.md#运行与模型超时) | `backend/app/` `backend/tests/` `backend/pyproject.toml` `backend/uv.lock` `.env.example` `examples/direct-tools/` | 静态 MCP、Nacos 与 HTTP／SDK 直连，运行数据存储、输入受理、SDK 队列、上下文检查点、正文预览与批量保存、超时、停止、重试和恢复。 |
 | Nacos MCP 工具 | [环境绑定配置](../../README.md#为业务-agent-准备-nacos-mcp-配置)、[SDK 规格](../../.scratch/nacos-mcp-tools/spec.md)、[集成验收](../../.scratch/nacos-mcp-tools/issues/08-validation.md) | `backend/app/framework/tools/` `backend/app/framework/config/settings.py` `backend/tests/` | 配置监听、精确版本订阅、业务与模型授权、契约校验及断连恢复。 |
 | 对话页面与流式响应 | [网页对话](web-chat.md)、[完整页原型](../prototype/web-app.html)、[嵌入与侧栏原型](../prototype/chat-entries.html)、[浏览器回归](../../README.md#定制与验证)、[复测流式输出](../../README.md#复测流式输出) | `frontend/src/` `frontend/tests/` `frontend/scripts/check-imports.mjs` `frontend/playwright*.config.ts` `backend/tests/browser_service.py` | 完整页、侧栏、面板的会话绑定、流式回答、详情与恢复。 |
-| 发布与部署 | [选择存储](../../README.md#选择存储)、[首次部署准备](../first-deployment.md)、[Compose 部署与检查](../../README.md#compose-部署与检查)、[流式输出部署与回退](../../README.md#流式输出部署与回退)、[模板与业务应用发布](../releases/README.md) | `scripts/` `compose.yaml` `Dockerfile` `.dockerignore` `.gitignore` `backend/app/framework/api/site.py` `backend/app/framework/db/` | PostgreSQL 单账号迁移与权限校验、SQLite 工作区、模板基线、单镜像交付及同源访问。 |
+| 发布与部署 | [选择存储](../../README.md#选择存储)、[首次部署准备](../first-deployment.md)、[Compose 部署与检查](../../README.md#compose-部署与检查)、[流式输出部署与回退](../../README.md#流式输出部署与回退)、[模板与业务应用发布](../releases/README.md) | `scripts/` `compose.yaml` `Dockerfile` `.dockerignore` `.gitignore` `frontend/nginx.conf` `backend/app/serve.py` `backend/app/framework/db/` | PostgreSQL 单账号迁移与权限校验、SQLite 工作区、模板基线、同版本双镜像交付及同源访问。 |
 
 领域用语见[术语表](../GLOSSARY.md)。新增模块时登记文档相对链接和代码范围，尚无文档时在文档列填“待建”。涉及页面的模块同时链接 `docs/prototype/` 中的现行原型。
 
@@ -18,7 +18,7 @@
 
 | 编号 | 决策主题 | 状态说明 |
 | --- | --- | --- |
-| 0001 | [Agent 服务模板独立发版，由平台通过 Git 子模块引用](../adr/0001-independent-template-releases.md) | 现行（规划清单已收口至平台仓 `docs/planning/`） |
+| 0001 | [Agent 服务模板独立发版，由平台通过 Git 子模块引用](../adr/0001-independent-template-releases.md) | 独立发版约定延续，镜像交付方式见 0014 |
 | 0002 | [业务 Agent 在启动时接入明确版本的 MCP 服务](../adr/0002-mcp-service-version-binding.md) | 0003 改为运行时订阅，0010 增加静态绑定。精确版本约束适用于 Nacos 服务 |
 | 0003 | [通过 Nacos 官方 Python SDK 接入配置中心与 MCP 注册中心](../adr/0003-nacos-sdk-subscriptions.md) | 现行 |
 | 0004 | [业务团队独立维护应用代码和业务数据迁移](../adr/0004-business-code-ownership.md) | 现行 |
@@ -31,6 +31,7 @@
 | 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 现行 |
 | 0012 | [模板组合系统提示词，业务团队维护角色和本次要求](../adr/0012-system-prompt-ownership.md) | 现行 |
 | 0013 | [业务推理与历史压缩共用模型，分别确定生成参数](../adr/0013-model-generation-parameters.md) | 现行 |
+| 0014 | [同一业务版本交付前后端两份镜像](../adr/0014-frontend-backend-images.md) | 现行，取代 0001 的单镜像约定 |
 
 ## 模块文档模板
 

@@ -7,8 +7,8 @@
 | 阶段 | 文档入口 | 适用场景 |
 | --- | --- | --- |
 | 1. 首次生产建库 | [首次部署准备](../first-deployment.md) | PostgreSQL 14+ 单账号建库、schema 与权限核验 |
-| 2. 容器与流式部署 | [Compose 部署与检查](../../README.md#compose-部署与检查) | 单实例单 worker 启动、反向代理 SSE 与回退 |
-| 3. 镜像构建与发布 | 本页 [发布应用](#发布应用) / [部署正式镜像](#部署正式镜像) | 按业务 tag 推送镜像或导出离线 tar 包 |
+| 2. 容器与流式部署 | [Compose 部署与检查](../../README.md#compose-部署与检查) | 前端 Nginx 代理同源 API 和 SSE，后端单实例单 worker |
+| 3. 镜像构建与发布 | 本页 [发布应用](#发布应用) / [部署正式镜像](#部署正式镜像) | 同一业务版本的前后端镜像成对发布、升级和回退 |
 | 4. 模板派生与升级 | 本页 [创建和升级业务应用](#创建和升级业务应用) | 新项目初始化、保护 `business/` 目录合并基线 |
 | 5. 存量旧应用迁移 | [存量应用升级](existing-app.md) | 目录拆分版改造、独立业务 schema 迁入演练 |
 | 6. 逐版发布说明 | [v0.1.0](notes/v0.1.0.md) · [发布说明模板](template.md) | 核对每版破坏性变更与升级提示 |
@@ -53,10 +53,24 @@ python scripts/template.py upgrade v0.2.0
 python scripts/release.py app v0.1.0 --registry registry.example.com/team --push --output ../delivery
 ```
 
-命令交付 `registry.example.com/team/quality-agent:0.1.0` 和 `quality-agent-0.1.0.tar.gz`。可单独使用任一交付参数。输出目录放在仓库外。推送或导出中断后，在相同 tag 重跑；保留已构建的本地镜像，或从已发布的同版镜像恢复。再次构建产生不同内容时应发布新的修订版。
+命令构建 `registry.example.com/team/quality-agent-frontend:0.1.0` 和 `registry.example.com/team/quality-agent-backend:0.1.0`。`--push` 推送两份镜像，`--output` 将两份镜像导出为一个 `quality-agent-0.1.0.tar.gz`。可只选一个交付参数。
+
+脚本核对两个构建目标的角色、版本、提交和模板基线。推送无法保证两个标签同时生效。若中途失败，保留本地镜像，在相同 tag 重跑，脚本会核验并复用已发布的镜像。两个标签都验证通过后再部署。重建产生不同内容时应发布新版本。
 
 ## 部署正式镜像
 
-现场准备 Docker Engine、Compose、部署用的 `compose.yaml` 和 `.env`，设置 `AGENT_IMAGE` 为完整镜像名。联网现场执行 `docker compose pull`，离线现场执行 `docker load -i quality-agent-0.1.0.tar.gz`。采用共享会话版模板的业务应用还需配置 PostgreSQL，按[首次部署准备](../first-deployment.md)配置数据库连接和角色。应用启动时自动迁移，现场执行 `docker compose up --no-build --pull never -d`。回滚前核对目标镜像与数据库版本兼容性，并保留迁移前的备份。健康接口报告应用版本及模板基线，镜像标签还记录业务提交和模板提交。[部署配置与迁移命令](../../README.md#compose-部署与检查)
+现场准备 Docker Engine、Compose、对应版本的 `compose.yaml` 和根目录 `.env`。从单镜像版升级时，原 `AGENT_IMAGE` 改为下列两项。原 `PORT` 可迁至 `FRONTEND_PORT` 保留网页访问地址，直连 API 用 `BACKEND_PORT`。
+
+```dotenv
+FRONTEND_IMAGE=registry.example.com/team/quality-agent-frontend:0.1.0
+BACKEND_IMAGE=registry.example.com/team/quality-agent-backend:0.1.0
+FRONTEND_PORT=15001
+BACKEND_PORT=15002
+```
+
+1. 按[首次部署准备](../first-deployment.md)配置 PostgreSQL。保留原来的 Compose 项目名、工作卷和应用身份。
+2. 联网执行 `docker compose pull`，离线执行 `docker load -i quality-agent-0.1.0.tar.gz`。核对两个镜像的版本和提交标签一致，角色分别为 `frontend` 和 `backend`。
+3. 执行 `docker compose up --no-build --pull never -d --wait`。后端在启动时迁移数据。检查[两个入口及流式回答](../../README.md#compose-部署与检查)。
+4. 回滚前核对数据库兼容性并保留备份。成对恢复上一版镜像和配置，再次检查网页、历史会话和 API。回到单镜像版时使用对应版本的 Compose 文件、`AGENT_IMAGE` 和 `PORT`，并移除多余的前端容器，保留持久卷。
 
 共享会话版替换了创建运行的请求和响应。业务版本的升级说明应提醒 API 调用方改传本轮 `input` 和可选 `session_id`，收到 202 后查询运行或订阅会话。默认本地工具集合为空，依赖示例工具的业务应用需显式注册。[调用示例](../../README.md#http-api)

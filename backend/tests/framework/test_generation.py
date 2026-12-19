@@ -145,12 +145,23 @@ class GenerationTests(unittest.TestCase):
                 self.assertEqual(record["request"][key], json.loads(expected))
 
     def test_local_debug_flag(self):
+        from app import serve
+
         script = Path(__file__).resolve().parents[3] / "scripts" / "dev.py"
-        for flags, target in (([], ["app.main:app"]), (["--show-model-requests"],
-                                                       ["--factory", "app.bootstrap:create_debug_app"])):
-            with patch("sys.argv", ["dev.py", "backend", "--start", *flags]), patch("subprocess.run") as launch:
-                runpy.run_path(str(script), run_name="__main__")
-                self.assertEqual(launch.call_args.args[0][4:-2], target)
+        for flags in ([], ["--show-model-requests"]):
+            with (self.subTest(flags=flags), patch("sys.argv", ["dev.py", "backend", "--start", *flags]),
+                  patch("subprocess.run"), patch("subprocess.Popen") as launch):
+                launch.return_value.__enter__.return_value.wait.return_value = 0
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(script), run_name="__main__")
+                self.assertEqual(result.exception.code, 0)
+                command = launch.call_args.args[0]
+                self.assertEqual(command, ["uv", "run", "--no-sync", "python", "-m", "app.serve", *flags])
+                with (patch("sys.argv", command[5:]), patch("app.bootstrap.create_app") as factory,
+                      patch.object(serve, "AgentServer") as server):
+                    serve.main()
+                    self.assertEqual(factory.call_args.kwargs.get("debug_model_requests", False), bool(flags))
+                    server.assert_called_once_with(factory.return_value, host="127.0.0.1", port=15002)
 
     def test_automatic_summary_uses_original_model_defaults(self):
         agent = application.agent.model_copy(deep=True)

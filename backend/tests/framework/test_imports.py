@@ -17,6 +17,7 @@ class ImportPolicy(unittest.TestCase):
     def test_dependency_matrix(self):
         for file, text in [
             ("app/bootstrap.py", "from .business import application"),
+            ("app/serve.py", "from .bootstrap import create_app"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import Run"),
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
@@ -31,6 +32,7 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
             ("app/business/agent.py", "from app.main import create_app"),
+            ("app/serve.py", "from .business import application"),
             ("tests/business/test_agent.py", "from app.main import private"),
             ("app/business/agent.py", "from ..framework import extensions"),
             ("tests/business/test_agent.py", "from framework import test_runs"),
@@ -167,7 +169,7 @@ def allowed(file, target):
         return under(target, "app.extensions", "app.business")
     if file == "app/bootstrap.py":
         return under(target, "app.framework", "app.business")
-    if file in ("app/main.py", "app/migrate.py"):
+    if file in ("app/main.py", "app/migrate.py", "app/serve.py"):
         return under(target, "app.bootstrap")
     if file == "app/extensions.py":
         return under(target, "app.framework.extensions")

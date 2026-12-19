@@ -9,7 +9,7 @@
 - **后端**在 [agent.py](../backend/app/business/agent.py) 用 AgentScope 定义 Agent，将工具、运行规则等声明组合成一个 `BusinessApp`，导出为 `application`。
 - **前端**在 [App.tsx](../frontend/src/business/App.tsx) 选择聊天首页，或在独立业务页面中嵌入助手。
 
-前后端分开开发，交付一个同时提供网页和 HTTP API 的镜像。
+前后端分开开发和构建，交付同一版本的网页与 HTTP API 两份镜像。
 
 | 能力 | 模板提供 | 业务团队决定 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ template.json               模板身份和版本
 application.json            初始化后生成，记录应用身份、版本和模板基线
 .env.example                运行配置样板，复制为本机 .env
 build.env.example           可选的构建依赖源配置样板
-Dockerfile、compose.yaml    单镜像构建与部署
+Dockerfile、compose.yaml    双镜像构建与部署
 docs/                       使用指南、现行文档、架构决策和发布说明
 .scratch/                   规格、设计与工单
 examples/                   可选参考资料，运行和构建均不依赖示例
@@ -55,7 +55,7 @@ examples/                   可选参考资料，运行和构建均不依赖示�
 
 ### 后端
 
-[main.py](../backend/app/main.py) 提供 Web 入口，[migrate.py](../backend/app/migrate.py) 提供独立迁移命令。两者共用 [bootstrap.py](../backend/app/bootstrap.py) 读取 `app.business.application`。业务包导入时只构造声明、读取本地资源，独立迁移无需启动模型、工具订阅或 SDK 工作者。
+[serve.py](../backend/app/serve.py) 提供开发和部署启动命令，退出时先结束事件订阅。[main.py](../backend/app/main.py) 暴露 ASGI 应用，[migrate.py](../backend/app/migrate.py) 提供独立迁移命令。三个入口共用 [bootstrap.py](../backend/app/bootstrap.py) 读取 `app.business.application`。业务包导入时只构造声明、读取本地资源，独立迁移无需启动模型、工具订阅或 SDK 工作者。
 
 | `backend/app/` 下的模块 | 职责与依赖 |
 | --- | --- |
@@ -76,6 +76,7 @@ backend/
 ├── pyproject.toml、uv.lock、uv.toml  依赖、锁定版本和下载源
 ├── app/
 │   ├── main.py                       app.main:app、create_app
+│   ├── serve.py                      python -m app.serve
 │   ├── bootstrap.py                  加载 application，校验声明，装配与释放资源
 │   ├── migrate.py                    python -m app.migrate
 │   ├── extensions.py                 业务扩展的公开入口
@@ -561,5 +562,5 @@ const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 | 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 
-- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证同一镜像的页面和 API，再按[发布指南](releases/README.md#发布应用)交付。
+- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证网页、同源代理和后端直连 API，再按[发布指南](releases/README.md#发布应用)交付。
 - **升级**时按[创建和升级业务应用](releases/README.md#创建和升级业务应用)在干净分支执行 `upgrade`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，验证旧会话、业务迁移与自定义行为后，提交前执行 `finish`。

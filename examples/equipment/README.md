@@ -64,7 +64,7 @@ def status(workshop_id: str, device_id: str) -> CallToolResult:
 
 ## 验证交付
 
-在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -k business.test_`，用本地替身验证设备查询、归档和报修。按[发布指南](../../docs/releases/README.md#发布应用)提交业务目录和应用版本、打标签并构建镜像。部署时设置 `AGENT_IMAGE`，执行 `docker compose up --no-build --pull never -d`。
+在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -k business.test_`，用本地替身验证设备查询、归档和报修。按[发布指南](../../docs/releases/README.md#发布应用)提交业务目录和应用版本、打标签并构建镜像。部署时设置同版本的 `FRONTEND_IMAGE` 和 `BACKEND_IMAGE`，执行 `docker compose up --no-build --pull never -d`。
 
 1. 将 `GET /api/health` 的 `app`、`version`、`template_version` 与 `application.json` 的名称、版本和基线版本比对。打开 A08 页面，确认同源加载 `/business/equipment.svg`。后端提示词来自 `backend/app/business/prompt.md`。
 2. 选择“全局会话”，打开助手，发送“请查询告警并分析它为什么报警”。收起再打开，确认继续同一轮。以 `POST /api/runs` 返回的 `run_id` 查询 `GET /api/runs/{run_id}`，核对业务预查的公开字段 `state` 和模型选择的 `alarms`。设备页的模拟温度独立于 MCP 返回值。

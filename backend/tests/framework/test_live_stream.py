@@ -130,6 +130,9 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                     for n in range(1, 4):
                         await emit("answer.delta", dict(text=str(n)))
                         self.assertEqual(frame(await anext(fast))["n"], n)
+                # The in-memory SQLite fixture shares one connection. Flush the
+                # batch before the other write, keeping the slow client blocked.
+                await emit("reply.saved", {})
                 other = await self.store.accept("elsewhere")
                 async with events.record(other["session_id"], other["run_id"]) as send_other:
                     await send_other("run.started", {"_entry_id": "other"})
