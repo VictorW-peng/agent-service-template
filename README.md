@@ -4,6 +4,8 @@
 
 参阅[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)和[发布说明 v0.1.0](docs/releases/notes/v0.1.0.md)（路线与 MVP 进度由平台仓统一维护）。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
+需要将说明、模板、脚本及其依赖带到离线现场时，参见[制作 Skill 离线包](docs/package-skill.md)。
+
 ## 本机启动
 
 准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，默认助手只需填写模型参数。环境中同名变量优先，修改后重启后端。

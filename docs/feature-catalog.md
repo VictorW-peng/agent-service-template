@@ -17,6 +17,7 @@
 | HTTP／SDK 直连 | 业务代码用 `run.call_direct` 取得完整结果。显式注册并提供 `public_result` 或 `ToolResultRule` 后，模型可调用同一函数，模型和对话历史只接收筛选后的结果。[接入指南](business-agent.md#接入工具) |
 | 结构化终稿 | 业务应用用 `OutputType` 注册 Pydantic 结构，调用方在 `POST /api/runs` 选择 `output_type`；运行详情和会话历史返回 `output_type`、`answer` 与 `structured_output`。只有校验通过且完成交付的对象可见。[结构化终稿](business-agent.md#结构化终稿) |
 | 工具结果筛选 | 通过 `BusinessApp.tool_results` 的 `ToolResultRule` 分别选择模型可见结果与公开工具结果，支持 `"same"`、两侧长度限制和转换失败隔离；工具记录用 `output_status` 区分展示状态。[工具结果筛选](business-agent.md#分别设置模型和公开工具结果) |
+| Skill 离线制包 | [制包命令](package-skill.md)使用目标后端镜像，从批准源或断网 wheel 仓库准备整包依赖，不执行实际业务脚本。 |
 | 本地工具 | 业务应用显式注册 Python 函数，供模型选择。 |
 | 工具审计与详情 | 按调用标识区分同名调用，记录发起方、来源和结果状态。业务预查默认不公开，显式摘要和模型公开结果可用业务组件展示，未匹配时显示文本或 JSON。 |
 | API 与错误反馈 | POST 受理后返回会话及运行 ID。可查询快照或[订阅会话级 SSE](../README.md#订阅与恢复)。默认接收已提交事件，`live=1` 可预览正文。进程异常退出时仅恢复已保存内容，未确认的末段可能丢失。 |

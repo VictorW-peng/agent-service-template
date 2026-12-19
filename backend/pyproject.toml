@@ -12,6 +12,8 @@ dependencies = [
     "mcp",
     "referencing",
     "openai",
+    "packaging",
+    "pyyaml",
     "pydantic",
     "uvicorn",
     "python-dotenv",
