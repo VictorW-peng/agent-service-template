@@ -55,15 +55,23 @@ class Runs:
         ids = await self.recovery.admit(self.store.retry(rid, saved))
         return self.dispatch(ids, context)
 
-    async def close(self):
+    def begin_shutdown(self):
+        if self.closing:
+            return
         self.closing = True
         self.events.close()
+        for _, _, task in self.active.values():
+            task.cancel()
+
+    async def close(self):
+        self.begin_shutdown()
         active = self.active.copy()
         tasks = [task for _, _, task in active.values()]
-        tasks.extend(self.recovery.reconciliations)
-        for task in tasks:
+        for task in self.recovery.reconciliations:
             task.cancel()
+            tasks.append(task)
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.active.clear()
 
         # A task cancelled before its first await may never enter execute().
         for rid, (sid, _, task) in active.items():
@@ -80,9 +88,14 @@ class Runs:
         stopping = asyncio.Event()
         task = asyncio.create_task(self.execute(sid, rid, stopping, context))
         self.active[rid] = (sid, stopping, task)
+        if self.closing:
+            # Admission may have committed while HTTP requests were draining.
+            task.cancel()
 
         def finished(task):
-            self.active.pop(rid, None)
+            # Keep cancelled runs until close() persists their terminal status.
+            if not self.closing:
+                self.active.pop(rid, None)
             if not task.cancelled() and (error := task.exception()):
                 logger.error("Could not persist run %s (%s)", rid, type(error).__name__)
 

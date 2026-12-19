@@ -285,15 +285,48 @@ class Lifecycle(unittest.TestCase):
                 release.template_release("v0.2.0", second)
             self.assertTrue(git("ls-remote", "origin", "stable").startswith(selected))
 
+    def test_release_validates_both_images_and_resumes_partial_push(self):
+        self.create_application()
+        self.commit("application")
+        git("tag", "v0.1.0")
+        args = Namespace(tag="v0.1.0", registry="local", push=True, output="delivery")
+        web = "local/equipment-agent-frontend:0.1.0"
+        api = "local/equipment-agent-backend:0.1.0"
+        published = {}
+
+        def push(*command):
+            image = command[-1]
+            if image == api and push_mock.call_count == 2:
+                raise OSError("interrupted")
+            published[image] = {"config": image}
+
+        with patch.object(release, "inspect_remote", side_effect=published.get), \
+                patch.object(release, "prepare_image") as prepare, \
+                patch.object(release, "run", side_effect=push) as push_mock, \
+                patch.object(release, "export_images") as export:
+            prepare.side_effect = [{"Id": web}, ValueError("conflict")]
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                release.application_release(args)
+            push_mock.assert_not_called()
+            prepare.side_effect = lambda image, *rest: {"Id": image}
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                release.application_release(args)
+            export.assert_not_called()
+            release.application_release(args)
+            self.assertEqual([call.args[-1] for call in push_mock.call_args_list], [web, api, api])
+            self.assertEqual(list(export.call_args.args[0]), [web, api])
+
     @unittest.skipUnless(os.getenv("RUN_IMAGE_RELEASE_TEST"), "requires Docker")
     def test_real_image_delivery(self):
         # Use the production build for deployment acceptance or a tiny fixture for fast delivery checks.
         from uuid import uuid4
         app_name = "delivery-test-" + uuid4().hex[:12]
         registry = os.environ.get("TEST_IMAGE_REGISTRY", "localhost")
-        image = f"{registry}/{app_name}:1.0.0"
-        full = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST") == "1"
-        if full and not os.environ.get("IMAGE_TEST_POSTGRESQL_URL"):
+        images = [f"{registry}/{app_name}-{role}:1.0.0" for role in ("frontend", "backend")]
+        mode = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST")
+        full = mode in ("1", "sqlite")
+        database = "${IMAGE_TEST_POSTGRESQL_URL}" if mode == "1" else ""
+        if database and not os.environ.get("IMAGE_TEST_POSTGRESQL_URL"):
             self.skipTest("requires an explicitly selected migrated PostgreSQL test database reachable by the image")
         project = Path(__file__).resolve().parents[2]
         shutil.copy2(project / "build.env.example", ".")
@@ -304,11 +337,13 @@ class Lifecycle(unittest.TestCase):
             shutil.copy2(project / "scripts/package_sources.py", "scripts")
             for folder in ("frontend", "backend"):
                 shutil.copytree(project / folder, folder, ignore=shutil.ignore_patterns(
-                    ".venv", "node_modules", "__pycache__", "dist", "test-results", "*.tsbuildinfo", ".env*"))
+                    ".venv", ".agent-workspace", "node_modules", "__pycache__", "dist", "test-results",
+                    "*.tsbuildinfo", ".env*"))
         else:
-            Path("Dockerfile").write_text("FROM scratch\nARG PIP_INDEX_URL\nARG NPM_CONFIG_REGISTRY\n"
+            Path("Dockerfile").write_text("FROM scratch AS common\nARG PIP_INDEX_URL\nARG NPM_CONFIG_REGISTRY\n"
                                           "LABEL test.pypi=$PIP_INDEX_URL test.npm=$NPM_CONFIG_REGISTRY\n"
-                                          "COPY application.json /application.json\n")
+                                          "COPY application.json /application.json\n"
+                                          "FROM common AS frontend\nFROM common AS backend\n")
             Path(".gitignore").write_text("/build.env\n")
             Path("build.env").write_text("PIP_INDEX_URL=http://packages.lan/simple\n"
                                          "NPM_CONFIG_REGISTRY=http://packages.lan/npm/\n")
@@ -319,51 +354,62 @@ class Lifecycle(unittest.TestCase):
                                   "created_from": baseline, "baseline": baseline})
         self.commit("application")
         git("tag", "v1.0.0")
-        self.addCleanup(subprocess.run, release.docker("image", "rm", image), capture_output=True)
+        self.addCleanup(subprocess.run, release.docker("image", "rm", *images), capture_output=True)
         args = Namespace(tag="v1.0.0", registry=registry, push="TEST_IMAGE_REGISTRY" in os.environ,
                          output=str(self.directory))
         release.application_release(args)
-        if not full:
+        for role, image in zip(("frontend", "backend"), images):
             labels = json.loads(subprocess.check_output(release.docker(
                 "image", "inspect", "--format", "{{json .Config.Labels}}", image)))
-            self.assertEqual(labels["test.pypi"], os.getenv("PIP_INDEX_URL") or "http://packages.lan/simple")
-            self.assertEqual(labels["test.npm"], os.getenv("NPM_CONFIG_REGISTRY") or "http://packages.lan/npm/")
+            self.assertEqual(labels["io.agentos.image.role"], role)
+            self.assertEqual(labels["org.opencontainers.image.version"], "1.0.0")
+            if not full:
+                self.assertEqual(labels["test.pypi"], os.getenv("PIP_INDEX_URL") or "http://packages.lan/simple")
+                self.assertEqual(labels["test.npm"], os.getenv("NPM_CONFIG_REGISTRY") or "http://packages.lan/npm/")
+
         def identity():
-            return subprocess.check_output(release.docker("image", "inspect", "--format", "{{.Id}}", image))
+            return subprocess.check_output(release.docker("image", "inspect", "--format", "{{.Id}}", *images))
+
         built = identity()
         release.application_release(args)
-        subprocess.run(release.docker("image", "rm", image), check=True)
+        subprocess.run(release.docker("image", "rm", *images), check=True)
         if args.push:
-            subprocess.run(release.docker("pull", image), check=True)
+            for image in images:
+                subprocess.run(release.docker("pull", image), check=True)
             self.assertEqual(identity(), built)
             if full:
-                self.check_deployment(project, image, app_name)
-            subprocess.run(release.docker("image", "rm", image), check=True)
+                self.check_deployment(project, images, app_name, database)
+            subprocess.run(release.docker("image", "rm", *images), check=True)
         with (self.directory / f"{app_name}-1.0.0.tar.gz").open("rb") as archive:
             subprocess.run(release.docker("load"), stdin=archive, check=True)
         self.assertEqual(identity(), built)
         if full:
-            self.check_deployment(project, image, app_name)
+            self.check_deployment(project, images, app_name, database)
 
-    def check_deployment(self, project, image, app_name):
+    def check_deployment(self, project, images, app_name, database):
         deploy = self.directory / "deploy"
         deploy.mkdir(exist_ok=True)
         shutil.copy2(project / "compose.yaml", deploy)
-        (deploy / ".env").write_text(f"AGENT_IMAGE={image}\nPORT=0\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
+        (deploy / ".env").write_text(f"FRONTEND_IMAGE={images[0]}\nBACKEND_IMAGE={images[1]}\n"
+                                     "FRONTEND_PORT=0\nBACKEND_PORT=0\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
                                      "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
-                                     "POSTGRESQL_DATABASE_URL=${IMAGE_TEST_POSTGRESQL_URL}\n")
+                                     f"POSTGRESQL_DATABASE_URL={database}\n")
         env = os.environ.copy()
+        for key in ("FRONTEND_IMAGE", "BACKEND_IMAGE", "FRONTEND_PORT", "BACKEND_PORT", "BIND_ADDRESS"):
+            env.pop(key, None)
         if env.get("AGENT_DOCKER_WSL") == "1":
             env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = release.docker("compose", "-p", app_name)
         try:
             subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"], cwd=deploy, env=env, check=True)
-            address = subprocess.check_output([*compose, "port", "app", "8000"], cwd=deploy, env=env, text=True).strip()
             probe_host = (["wsl.exe", "--exec", "python3"] if os.environ.get("AGENT_DOCKER_WSL") == "1"
                           else [sys.executable])
-            subprocess.run([*probe_host, "-c", "import sys, urllib.request as u; "
-                            "assert u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=8).status == 200",
-                            f"http://{address}/api/health"], check=True)
+            for service, port in (("app", "8000"), ("web", "80")):
+                address = subprocess.check_output([*compose, "port", service, port],
+                                                  cwd=deploy, env=env, text=True).strip()
+                subprocess.run([*probe_host, "-c", "import sys, urllib.request as u; "
+                                "assert u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=8).status == 200",
+                                f"http://{address}/api/health"], check=True)
             probe = (project / "scripts/tests/image_probe.py").read_bytes()
             command = [*compose, "exec", "-T", "app", ".venv/bin/python", "-"]
             ids = subprocess.check_output(command, cwd=deploy, env=env, input=probe).decode().split()

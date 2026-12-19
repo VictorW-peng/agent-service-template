@@ -1,4 +1,4 @@
-"""Publish a template release or deliver a tagged application image."""
+"""Publish a template release or deliver a tagged pair of application images."""
 import argparse
 import gzip
 import hashlib
@@ -91,12 +91,12 @@ def matches_remote(details, remote):
     return (descriptor["digest"] == remote["manifest"] if descriptor else details["Id"] == remote["config"])
 
 
-def export_image(image, destination):
+def export_images(images, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
         temporary = Path(output.name)
     try:
-        with subprocess.Popen(docker("save", image), stdout=subprocess.PIPE) as process:
+        with subprocess.Popen(docker("save", *images), stdout=subprocess.PIPE) as process:
             with gzip.open(temporary, "wb", compresslevel=1) as packed:
                 shutil.copyfileobj(process.stdout, packed)
             if process.wait():
@@ -104,6 +104,28 @@ def export_image(image, destination):
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def prepare_image(image, role, commit, labels, remote):
+    labels = {**labels, "io.agentos.image.role": role}
+    exists = run(*docker("image", "ls", "-q", image), capture_output=True, text=True).stdout.strip()
+    if not exists and remote:
+        run(*docker("pull", image))
+    elif not exists:
+        flags = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
+        for key, address in package_sources(Path.cwd()).items():
+            flags.extend(["--build-arg", f"{key}={address}"])
+        # Only the tagged tree can enter the build, including on a dirty host with ignored files.
+        with subprocess.Popen(["git", "archive", "--format=tar", commit], stdout=subprocess.PIPE) as archive:
+            run(*docker("build", "--target", role, "--provenance=false", *flags, "-t", image, "-"),
+                stdin=archive.stdout)
+            if archive.wait():
+                raise ValueError("Could not read tagged source")
+    details = json.loads(run(*docker("image", "inspect", image), capture_output=True).stdout)[0]
+    actual = details["Config"].get("Labels") or {}
+    if any(actual.get(k) != v for k, v in labels.items()) or (remote and not matches_remote(details, remote)):
+        raise ValueError(f"Existing image conflicts with the requested release: {image}")
+    return details
 
 
 def application_release(args):
@@ -115,35 +137,27 @@ def application_release(args):
     source = read("template.json")
     if app["version"] != number or source != {"version": app["baseline"]["version"], "repository": app["template"]}:
         raise ValueError("Application tag, metadata and adopted template must agree")
-    image = f"{args.registry.rstrip('/')}/{app['name']}:{number}"
     labels = {"org.opencontainers.image.version": number, "org.opencontainers.image.revision": commit,
               "org.opencontainers.image.title": app["name"], "io.agentos.template.source": app["template"],
               "io.agentos.template.version": app["baseline"]["version"],
               "io.agentos.template.revision": app["baseline"]["commit"]}
-    exists = run(*docker("image", "ls", "-q", image), capture_output=True, text=True).stdout.strip()
-    remote = inspect_remote(image) if args.push else None
-    if not exists and remote:
-        run(*docker("pull", image))
-    elif not exists:
-        flags = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
-        for key, address in package_sources(Path.cwd()).items():
-            flags.extend(["--build-arg", f"{key}={address}"])
-        # Only the tagged tree can enter the build, including on a dirty host with ignored files.
-        with subprocess.Popen(["git", "archive", "--format=tar", commit], stdout=subprocess.PIPE) as archive:
-            run(*docker("build", "--provenance=false", *flags, "-t", image, "-"), stdin=archive.stdout)
-            if archive.wait():
-                raise ValueError("Could not read tagged source")
-    details = json.loads(run(*docker("image", "inspect", image), capture_output=True).stdout)[0]
-    actual = details["Config"].get("Labels") or {}
-    if any(actual.get(k) != v for k, v in labels.items()) or (remote and not matches_remote(details, remote)):
-        raise ValueError("Existing image conflicts with the requested release")
-    if args.push and not remote:
+    images = {role: f"{args.registry.rstrip('/')}/{app['name']}-{role}:{number}"
+              for role in ("frontend", "backend")}
+    # Validate both roles before publishing either. Resume a partial push by
+    # verifying the published role and pushing only the missing one.
+    pending = {}
+    for role, image in images.items():
+        remote = inspect_remote(image) if args.push else None
+        details = prepare_image(image, role, commit, labels, remote)
+        if args.push and not remote:
+            pending[image] = details
+    for image, details in pending.items():
         run(*docker("push", image))
         published = inspect_remote(image)
         if not published or not matches_remote(details, published):
-            raise ValueError("Registry does not identify the built image")
+            raise ValueError(f"Registry does not identify the built image: {image}")
     if args.output:
-        export_image(image, Path(args.output) / f"{app['name']}-{number}.tar.gz")
+        export_images(images.values(), Path(args.output) / f"{app['name']}-{number}.tar.gz")
 
 
 def main():

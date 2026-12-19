@@ -43,7 +43,7 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 ## 启动与核对
 
-本机从 `backend/` 执行 `uv sync --locked` 和 `uv run --locked uvicorn app.main:app --port 8000 --workers 1`。Compose 从仓库根目录执行 `docker compose up -d --wait`。日志应显示 `Agent storage: PostgreSQL`。服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，可在 `backend/` 运行 `uv run --locked python -m app.migrate`，同样须配置 PostgreSQL。
+本机从 `backend/` 执行 `uv sync --locked` 和 `uv run --locked python -m app.serve`。Compose 从仓库根目录执行 `docker compose up -d --wait`。日志应显示 `Agent storage: PostgreSQL`。服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，可在 `backend/` 运行 `uv run --locked python -m app.migrate`，同样须配置 PostgreSQL。
 
 使用应用账号连接目标库，核对身份和版本。下面两个 schema 应都有 `USAGE`、`CREATE` 权限，版本表分别返回一条当前修订。启用了业务表时，同时核对业务 schema 和版本表。
 
@@ -56,6 +56,6 @@ SELECT version_num FROM agentscope.alembic_version;
 SELECT version_num FROM agent_app.alembic_version;
 ```
 
-Compose 默认访问 `http://127.0.0.1:8080/api/health`，本机开发端口为 8000。健康检查通过后，发送首问并在重启后用同一会话 ID 追问，确认历史正常读写。
+本机开发和 Compose 的默认健康检查地址均为 `http://127.0.0.1:15002/api/health`。通过前端代理访问 `http://127.0.0.1:15001/api/health` 应得到相同响应。健康检查通过后，发送首问并在重启后用同一会话 ID 追问，确认历史正常读写。
 
 启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移遇到 `42501` 时核对目标库、schema 和已有对象的所有者。若提交后校验失败，按提示核对具体版本表、应用表及序列的权限。模板不会自动补授或撤销权限。修正配置或权限后用原命令重启，数据库错误不会触发 SQLite 兜底。

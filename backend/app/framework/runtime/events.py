@@ -124,6 +124,7 @@ class Events:
         self.waiters = defaultdict(set)
         self.boot_id = uuid4().hex
         self.outputs = {}
+        self.closed = False
 
     def publish(self, row):
         sid = row["session_id"]
@@ -159,6 +160,7 @@ class Events:
                 del self.outputs[key]
 
     def close(self):
+        self.closed = True
         for output in self.outputs.values():
             output.abort()
         for listeners in self.waiters.values():
@@ -178,6 +180,9 @@ class Events:
             sub.end("session.deleted")
 
     async def subscribe(self, sid, seq, *, live=False):
+        # The endpoint may still be awaiting its revision check at shutdown.
+        if self.closed:
+            return
         sub = Subscription(sid, seq, live)
         self.waiters[sid].add(sub)
         try:
