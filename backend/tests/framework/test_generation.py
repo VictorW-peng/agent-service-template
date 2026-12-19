@@ -152,7 +152,7 @@ class GenerationTests(unittest.TestCase):
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
-            if body.get("tools"):
+            if any(tool["function"]["name"] == "generate_structured_output" for tool in body.get("tools", [])):
                 summary = {key: "summary text" for key in ("task_overview", "current_state",
                            "important_discoveries", "next_steps", "context_to_preserve")}
                 call = {"index": 0, "id": "summary", "type": "function",
@@ -160,7 +160,7 @@ class GenerationTests(unittest.TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             return model_stream({"content": "history " * 6000 if len(requests) == 1 else "ok"}, "stop")
 
-        with with_model(respond, business=business) as client:
+        with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="32000") as client:
             first = ask(client)
             self.assertEqual(first["status"], "completed")
             self.assertEqual(ask(client, session_id=first["session_id"])["status"], "completed")

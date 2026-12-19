@@ -1,12 +1,13 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent
-from agentscope.message import ToolResultState
+from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 
+from .context import window
 from .events import active_attempt
 from .prompt import BasePrompt, model_messages
-from .results import record_outcome
+from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
 
@@ -19,9 +20,14 @@ class RunToolBinding(MiddlewareBase):
     async def list_tools(self):
         return []
 
+    async def on_compress_context(self, agent, input_kwargs, next_handler):
+        # Defer until the SDK has injected its hints and business middleware has selected tools.
+        self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
+
     async def on_model_call(self, agent, input_kwargs, next_handler):
         tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
+        messages = await window.prepare(agent, self.attempt, messages, tools, choice)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):
@@ -76,6 +82,21 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                 if list(map(id, actual)) != list(map(id, expected)):
                     raise RuntimeError(f"Business Agent replaced service {hook} middleware")
             self._business_run = attempt.run
+
+        async def _split_tool_result_for_compression(self, tool_result):
+            # AgentScope 2.0.12 saves any returned tail and inserts its path in the prompt.
+            # A projected result has already passed the same SDK token check. Never allow
+            # an unexpected second split to turn its JSON into an incomplete object.
+            kept, tail = await super()._split_tool_result_for_compression(tool_result)
+            if tail is None:
+                return kept, None
+            attempt = active_attempt.get()
+            invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_result.id)
+            if attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None:
+                raise ToolResultUnavailable()
+            # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
+            kept.output.append(TextBlock(text="\n<<<TRUNCATED>>>\n[结果已截断，内容不完整。]"))
+            return kept, None
 
         async def _handle_error_tool_call(self, tool_call, message, state):
             # SDK preflight can include raw input in its validation message.

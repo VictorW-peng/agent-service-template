@@ -29,6 +29,7 @@ class Attempt:
         self.debug_secrets = debug_secrets
         self.request_sequence = 0
         self.generation = generation or {}
+        self.compression = (None, None)
         self.timeouts = timeouts
         self.expires_at = expires_at
         self.run_id = run_id

@@ -1,0 +1,83 @@
+"""Budget the actual request after business middleware has narrowed its tools."""
+from agentscope.exception import StructuredOutputError
+from agentscope.message import UserMsg
+
+from ...runtime.errors import IncompleteModelReply
+from .history import groups, largest, rebuild, summarize
+
+
+def history_groups(state, messages, input_id, protected_ids):
+    """Only consume persisted SDK history present in this request and cleared by the source policy."""
+    known = {msg.id: msg for msg in state.context}
+    for msg in messages:
+        if msg.id in (input_id, state.reply_id):
+            break
+        if msg.id not in protected_ids and known.get(msg.id) == msg:
+            yield from groups(msg)
+
+
+def replace_history(messages, removed, remaining):
+    kept = {msg.id: msg for msg in rebuild(remaining)}
+    return [kept.get(msg.id, msg) for msg in messages if msg.id not in removed or msg.id in kept]
+
+
+async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
+    current = [m for m in messages if m.id == attempt.input_id]
+    if len(current) != 1 or current[0].role != "user" or current[0].get_text_content() != attempt.run.input:
+        raise ValueError("Expected the original user input exactly once")
+    config, instructions = attempt.compression
+    attempt.compression = (None, None)
+    window = attempt.window
+    size = await agent.model.request_tokens(messages, tools, choice)
+    if size < window.trigger:
+        return messages
+
+    state = agent.state
+    parts = list(history_groups(state, messages, attempt.input_id, protected_ids))
+    removed = {part.id for part in parts}
+    if not parts:
+        return messages
+
+    async def fits_recent(count):
+        tokens = await agent.model.request_tokens(rebuild(parts[-count:]), None, None)
+        return tokens <= window.recent_tokens
+
+    recent_count = await largest(len(parts), fits_recent)
+    # SDK prepends its summary before the first context message, after our temporary data.
+    insert_at = 2 if attempt.data_json else 1
+    first = messages[insert_at]
+    if (state.summary and first.role == "user" and first.name == "user"
+            and all(first.id != m.id for m in state.context)
+            and first.get_text_content() == UserMsg("user", state.summary).get_text_content()):
+        removed.add(first.id)
+    original = messages
+    while size >= window.trigger and parts:
+        boundary = len(parts) - recent_count
+        if not boundary:
+            if size <= window.available:
+                break
+            # A recent-history preference never prevents reducing an overfull input.
+            recent_count = 0
+            boundary = len(parts)
+        try:
+            result = await summarize(agent, attempt, parts[:boundary], config or agent.context_config, instructions)
+        except StructuredOutputError:
+            if attempt.failure is not None:
+                raise attempt.failure
+            if size <= window.available:
+                break
+            raise IncompleteModelReply("Could not summarize history") from None
+        if result is None:
+            break
+        summary, remaining = result
+        parts = [*remaining, *parts[boundary:]]
+        candidate = replace_history(original, removed, parts)
+        candidate.insert(insert_at, UserMsg("user", summary))
+        updated = await agent.model.request_tokens(candidate, tools, choice)
+        if updated >= size:
+            break
+        attempt.check_active()
+        state.context = replace_history(state.context, removed, parts)
+        state.summary = summary
+        messages, size = candidate, updated
+    return messages
