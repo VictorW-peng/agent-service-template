@@ -14,6 +14,7 @@ from mcp.types import CallToolResult
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from .retention import Keep, validate as validate_retention
 from .runtime.errors import BusinessFailure
 from .runtime.contracts import canonical_json
 from .db.declarations import BusinessSchema, TableGrant
@@ -31,6 +32,10 @@ class OutputType:
     name: str
     description: str
     schema: type[BaseModel]
+    retain: tuple[Keep, ...] = ()
+
+    def __post_init__(self):
+        validate_retention(self.retain)
 
 
 ToolValue = str | dict[str, object] | list[object]
@@ -45,6 +50,10 @@ class ToolResultRule(Generic[T]):
     public: Callable[..., ToolValue] | Literal["same"] | None = None
     model_max_chars: int | None = None
     public_max_chars: int | None = None
+    retain: tuple[Keep, ...] = ()
+
+    def __post_init__(self):
+        validate_retention(self.retain)
 
 
 @dataclass(frozen=True, init=False)
