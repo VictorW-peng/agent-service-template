@@ -12,6 +12,7 @@ from ..extensions import DirectCallError
 from ..tools.audit import Invocation, public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.policy import checked_validator
+from .results import direct_status, filtered_chunk, record_outcome
 
 
 class DirectClients:
@@ -69,8 +70,11 @@ async def execute(attempt, fn, arguments, invocation):
     try:
         attempt.check_active()
         rule = getattr(fn, "__direct_tool__", None)
+        rules = getattr(attempt, "tool_rules", None)
+        filtered = rules is not None and rules.for_local(fn) is not None
         if rule is None or (invocation.initiator == "model" and (
-            attempt.tools.local_tools.get(invocation.name) is not fn or not callable(rule.public_result)
+            attempt.tools.local_tools.get(invocation.name) is not fn
+            or (not filtered and not callable(rule.public_result))
         )):
             raise DirectCallError(status)
 
@@ -116,7 +120,7 @@ async def execute(attempt, fn, arguments, invocation):
         if limit.expired():
             raise DirectCallError("timeout")
         attempt.check_active()
-        if invocation.initiator == "model":
+        if invocation.initiator == "model" and not filtered:
             status = "failed"
             try:
                 result = public_copy(rule.public_result(result))
@@ -132,12 +136,27 @@ def model_tool(fn, attempt, permission):
     definition = FunctionTool(business_callable(fn))
 
     async def invoke(arguments, invocation):
+        rule = None
+        if attempt is not None and getattr(attempt, "tool_rules", None) is not None:
+            rule = attempt.tool_rules.for_local(fn)
         try:
             if invocation is None or invocation.name != fn.__name__:
                 raise DirectCallError("denied")
             output = await execute(attempt, fn, arguments, invocation)
         except DirectCallError as error:
+            if rule is not None and invocation is not None:
+                record_outcome(attempt, invocation, direct_status(error.kind))
             return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if rule is None or invocation is None:
+                raise
+            invocation.audit("failed")
+            record_outcome(attempt, invocation, "error")
+            return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
+        if rule is not None and invocation is not None:
+            return await filtered_chunk(rule, attempt, output, invocation)
         structured = isinstance(output, dict)
         text = json.dumps(output, ensure_ascii=False) if structured else output
         return ToolChunk(content=[TextBlock(text=text)], state=ToolResultState.SUCCESS,

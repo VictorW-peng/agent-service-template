@@ -36,14 +36,16 @@ class RunContextMigrationTests(unittest.TestCase):
     def test_upgrade_preserves_questions_and_backfills_visible_chains_only(self):
         self.migrate()
         rows = self.conn.exec_driver_sql("""
-            SELECT run_no, input, retry_of_run_id, original_run_id, business_context
+            SELECT run_no, input, retry_of_run_id, original_run_id, business_context, output_type, structured_output
             FROM agent_app.t_run ORDER BY id
         """)
         self.assertEqual(rows.all(), [
-            ("a", "first", None, None, None), ("b", "other", None, None, None),
-            ("c", "first", 1, 1, None), ("d", "other", 2, 2, None),
-            ("e", "first", 3, 1, None), ("deleted", "removed", 99, None, None),
+            ("a", "first", None, None, None, None, None), ("b", "other", None, None, None, None, None),
+            ("c", "first", 1, 1, None, None, None), ("d", "other", 2, 2, None, None, None),
+            ("e", "first", 3, 1, None, None, None), ("deleted", "removed", 99, None, None, None, None),
         ])
+        self.assertEqual(self.conn.exec_driver_sql(
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0004_run_results")
         self.conn.exec_driver_sql("DELETE FROM agent_app.t_run WHERE session_id=3")
 
     def test_invalid_source_rolls_back_columns_and_version(self):
@@ -60,4 +62,115 @@ class RunContextMigrationTests(unittest.TestCase):
                         "SELECT version_num FROM agent_app.alembic_version"
                     ).scalar_one(), "0002_audit_defaults")
                     columns = sa.inspect(self.conn).get_columns("t_run", schema="agent_app")
-                    self.assertFalse({"original_run_id", "business_context"} & {c["name"] for c in columns})
+                    self.assertFalse({"original_run_id", "business_context", "output_type", "structured_output"}
+                                     & {c["name"] for c in columns})
+
+
+class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
+    def _connect(self, path):
+        sync = sa.create_engine(f"sqlite:///{path}")
+        self.addCleanup(sync.dispose)
+        conn = sync.connect()
+        self.addCleanup(conn.close)
+        escaped = str(path).replace("'", "''")
+        conn.exec_driver_sql(f"ATTACH DATABASE '{escaped}' AS agent_app")
+        return conn
+
+    async def test_upgrade_from_0003_keeps_old_text_tools_retries_and_cursor_readable(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from alembic import command
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from app.framework.db.migrations import migration_config
+        from app.framework.db.store import Store
+        from app.framework.runtime.sessions import Sessions
+
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(root) / "agent.sqlite3"
+        conn = self._connect(path)
+        from app.framework.db.schema import metadata
+
+        metadata.create_all(conn)
+        conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN structured_output")
+        conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN output_type")
+        conn.exec_driver_sql("CREATE TABLE agent_app.alembic_version (version_num TEXT PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO agent_app.alembic_version VALUES ('0003_run_context')")
+        conn.commit()
+        config = migration_config("agent_app", sdk_schema())
+        config.attributes["connection"] = conn
+
+        conn.execute(sa.text("""
+            INSERT INTO agent_app.t_session
+              (id, session_no, context_head_run_id, revision, created_by, updated_by, is_deleted)
+            VALUES (1, 'legacy', 2, 8, 'test', 'test', 0)
+        """))
+        conn.execute(sa.text("""
+            INSERT INTO agent_app.t_run
+              (id, session_id, run_no, input, input_msg_id, reply_ids, base_run_id, retry_of_run_id,
+               original_run_id, business_context, success_state, status, created_by, updated_by, is_deleted)
+            VALUES
+              (1, 1, 'r1', '旧问题', 'm1', :reply1, NULL, NULL, NULL, NULL, :state1, 4, 'test', 'test', 0),
+              (2, 1, 'r2', '旧问题', 'm2', :reply2, NULL, 1, 1, NULL, :state2, 4, 'test', 'test', 0)
+        """), {"reply1": json.dumps(["rep1"]), "reply2": json.dumps(["rep2"]),
+               "state1": json.dumps({"history": ["ok"]}), "state2": json.dumps({"history": ["ok", "retry"]})})
+        events = [
+            (1, 1, 1, "run.accepted", {"input": "旧问题"}),
+            (2, 1, 2, "answer.delta", {"reply_id": "rep1", "block_index": 0, "text": "旧答案"}),
+            (3, 1, 3, "tool.started", {"reply_id": "rep1", "tool_call_id": "call", "name": "lookup",
+                                      "source": "local"}),
+            (4, 1, 4, "tool.finished", {"reply_id": "rep1", "tool_call_id": "call", "name": "lookup",
+                                       "source": "local", "status": "success", "output": "公开结果"}),
+            (5, 1, 5, "run.ended", {"status": "completed", "error": None, "error_code": None}),
+            (6, 2, 6, "run.accepted", {"input": "旧问题"}),
+            (7, 2, 7, "answer.delta", {"reply_id": "rep2", "block_index": 0, "text": "重试旧答案"}),
+            (8, 2, 8, "run.ended", {"status": "completed", "error": None, "error_code": None}),
+        ]
+        for seq, run_id, event_seq, kind, payload in events:
+            conn.execute(sa.text("""
+                INSERT INTO agent_app.log_session_event
+                  (id, session_id, run_id, seq, event_type, payload, created_by, updated_by, is_deleted)
+                VALUES (:id, 1, :run_id, :seq, :kind, :payload, 'test', 'test', 0)
+            """), {"id": seq, "run_id": run_id, "seq": event_seq, "kind": kind,
+                   "payload": json.dumps(payload, ensure_ascii=False)})
+        conn.commit()
+
+        command.upgrade(config, "head")
+        conn.commit()
+        self.assertEqual(conn.exec_driver_sql(
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0004_run_results")
+        self.assertEqual(tuple(conn.exec_driver_sql(
+            "SELECT output_type, structured_output FROM agent_app.t_run WHERE id=1").one()), (None, None))
+
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{path.as_posix()}",
+            execution_options={"schema_translate_map": {"agent_app": None}},
+        )
+        self.addAsyncCleanup(engine.dispose)
+        store = Store(engine, "test")
+        history = Sessions(store)
+        first = await history.run("r1")
+        self.assertEqual((first["answer"], first["status"], first["output_type"], first["structured_output"]),
+                         ("旧答案", "completed", None, None))
+        self.assertEqual([(tool["tool_call_id"], tool["name"], tool["output"], tool["status"])
+                          for tool in first["tools"]], [("call", "lookup", "公开结果", "success")])
+        session = await history.session("legacy")
+        self.assertEqual((session["cursor"], session["context_head_run_id"]), (8, "r2"))
+        self.assertEqual([run["answer"] for run in session["runs"]], ["旧答案", "重试旧答案"])
+        self.assertEqual([(run["retry_of_run_id"], run["original_run_id"]) for run in session["runs"]],
+                         [(None, "r1"), ("r1", "r1")])
+        self.assertEqual([event["type"] for event in await store.event_page("legacy", 5, 8, 128)],
+                         ["run.accepted", "answer.delta", "run.ended"])
+        self.assertNotIn("require_tool_start", (await store.events("legacy", 0))[0])
+
+        retry_input = await store.retry_input("r2")
+        self.assertEqual((retry_input.context, retry_input.output_type), (None, None))
+        retried = await store.retry("r2", output_type=retry_input.output_type)
+        execution = await store.execution(retried["run_id"])
+        self.assertEqual((execution["retry_of_run_id"], execution["original_run_id"], execution["output_type"]),
+                         ("r2", "r1", None))
+        self.assertIsNone(execution["base_state"])
+        retry_events = await store.events("legacy", 8)
+        self.assertIs(retry_events[0]["require_tool_start"], True)

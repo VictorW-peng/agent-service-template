@@ -1,4 +1,5 @@
 """Ports supplied to the runtime by the composition root."""
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -6,11 +7,23 @@ from typing import Protocol
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
 
 
+def canonical_json(value):
+    """A compact, type-preserving JSON spelling shared by storage and callbacks."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
+    output_type: str | None = None
+
+
+@dataclass(frozen=True)
+class RetryInput:
+    context: dict | None
+    output_type: str | None
 
 
 @dataclass(frozen=True)
@@ -39,11 +52,12 @@ class ReplyReader(Protocol):
 
 
 class RunStore(Protocol):
-    async def accept(self, input: str, session_id=None, context=None) -> dict: ...
-    async def retry_context(self, rid: str) -> dict | None: ...
-    async def retry(self, rid: str, context=None) -> dict: ...
+    async def accept(self, input: str, session_id=None, context=None, *, output_type=None) -> dict: ...
+    async def retry_input(self, rid: str) -> RetryInput: ...
+    async def retry(self, rid: str, context=None, *, output_type=None) -> dict: ...
     async def execution(self, rid: str) -> dict: ...
     async def bind(self, rid: str, queue_item_id=None, reply_id=None): ...
+    async def stage_output(self, rid: str, reply_id: str, value: dict) -> None: ...
     async def append(self, rid: str, event_type: str, payload: dict, *, boot_id=None, source_entry_id=None) -> CommittedEvent | None: ...
     async def finish(self, rid: str, status: str, *, state=None, error_code=None, error_message=None,
                      recovery: bool = False): ...

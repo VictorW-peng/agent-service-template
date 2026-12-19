@@ -9,6 +9,10 @@ class ContextChanged(Exception):
     pass
 
 
+class OutputTypeUnavailable(Exception):
+    pass
+
+
 class StorageError(Exception):
     pass
 
@@ -44,6 +48,25 @@ class IncompleteModelReply(RuntimeError):
     pass
 
 
+class HookConfigurationError(Exception):
+    code = "callback_invalid"
+    public_message = "保存后回调必须是可接收一个结果的异步函数。"
+
+
+class HookConflict(HookConfigurationError):
+    code = "callback_conflict"
+    public_message = "after_saved 和 after_result 不能同时绑定，请只保留一种保存后回调。"
+
+
+class HookIncompatible(HookConfigurationError):
+    code = "callback_incompatible"
+    public_message = "结构化运行不支持 after_saved，请改用 after_result 统一结果回调。"
+
+
+class OutputConflict(Exception):
+    pass
+
+
 def valid_public_text(value, *, allow_blank=False):
     return (isinstance(value, str) and (allow_blank or bool(value.strip())) and "\x00" not in value
             and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
@@ -71,4 +94,8 @@ def failure(error):
         return "model_access_denied", "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
     if isinstance(error, IncompleteModelReply):
         return "incomplete_reply", "模型回答未完整结束，请重新提问。"
+    if isinstance(error, HookConfigurationError):
+        return error.code, error.public_message
+    if isinstance(error, OutputTypeUnavailable):
+        return "output_type_unavailable", "输出类型当前不可用。"
     return "agent_error", "Agent 运行失败，请检查模型端点、凭据及工具支持。"

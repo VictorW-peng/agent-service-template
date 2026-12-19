@@ -154,12 +154,18 @@ if ($run.status -eq 'completed') {
 
 | 操作 | 路径和语义 |
 | --- | --- |
-| 创建或续问 | `POST /api/runs` 返回 202、`session_id` 和 `run_id`。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。未知字段、空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
-| 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。 |
+| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
+| 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output` 和 `tools[].output_status`。 |
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
-| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点和原对象，重新鉴权后返回新运行 ID。成功后续问沿新的成功结果继续。 |
+| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
-| 公开信息 | `GET /api/app` 提供页面展示内容和工具说明。`GET /api/health` 提供应用名、版本及模型配置状态。 |
+| 公开信息 | `GET /api/app` 提供页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。`GET /api/health` 提供应用名、版本及模型配置状态。 |
+
+运行详情与会话历史返回相同的 `output_type`、`answer` 与 `structured_output`：
+
+- 仅 `completed` 的结构化运行返回校验通过的 `structured_output` 对象（`{}` 也是有效对象）；普通文本、未完成、失败、停止或中断时为 `null`。`output_type` 保留本次选择，普通文本为 `null`。成功回答可以同时有说明文字；只有对象时 `answer` 为空字符串。
+- `GET /api/app` 的 `output_types` 按注册顺序列出可选的 `name` 和 `description`，未注册时为 `[]`。`Run.output_type` 可供业务代码读取；输出类型声明和结构化回调见[开发指南](docs/business-agent.md#结构化终稿)。
+- 工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空集合）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 已截断文本、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段为 `null`，旧记录没有展示状态时返回 `null`。规则声明与 `ToolResultRule` 见[工具结果筛选](docs/business-agent.md#分别设置模型和公开工具结果)。
 
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
 
@@ -216,7 +222,7 @@ docker compose up -d --wait
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证五个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
+- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证八个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
 - 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
 - 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 

@@ -1,9 +1,10 @@
 """Public declarations for the business application."""
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
+from typing import Generic, Literal, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -14,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure
+from .runtime.contracts import canonical_json
 from .db.declarations import BusinessSchema, TableGrant
 
 
@@ -22,6 +24,47 @@ class Branding:
     name: str | None = None
     welcome: str = ""
     suggestions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class OutputType:
+    name: str
+    description: str
+    schema: type[BaseModel]
+
+
+ToolValue = str | dict[str, object] | list[object]
+T = TypeVar("T")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolResultRule(Generic[T]):
+    """Choose the model-visible and public values from one raw tool result."""
+
+    model: Callable[..., ToolValue] | None = None
+    public: Callable[..., ToolValue] | Literal["same"] | None = None
+    model_max_chars: int | None = None
+    public_max_chars: int | None = None
+
+
+@dataclass(frozen=True, init=False)
+class RunResult:
+    """Read-only values confirmed for one run before its post-save callback."""
+
+    output_type: str | None
+    answer: str
+    _snapshot: str | None = field(repr=False)
+
+    def __init__(self, *, output_type: str | None = None, answer: str = "",
+                 structured_output: dict | None = None):
+        object.__setattr__(self, "output_type", output_type)
+        object.__setattr__(self, "answer", answer)
+        encoded = None if structured_output is None else canonical_json(structured_output)
+        object.__setattr__(self, "_snapshot", encoded)
+
+    @property
+    def structured_output(self) -> dict | None:
+        return None if self._snapshot is None else json.loads(self._snapshot)
 
 
 @dataclass(frozen=True)
@@ -68,6 +111,8 @@ class Run[C]:
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
+    _: KW_ONLY
+    output_type: str | None = None
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
         """Replace supplied fields for subsequent inference. Empty values clear them."""
@@ -120,6 +165,7 @@ def run_for(agent: Agent) -> Run:
 class RunHooks:
     middlewares: tuple[MiddlewareBase, ...] = ()
     after_saved: Callable[[str], Awaitable[None]] | None = None
+    after_result: Callable[[RunResult], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -159,3 +205,5 @@ class BusinessApp[C]:
     database: BusinessSchema | None = None
     generation_defaults: dict[str, object] = field(default_factory=dict)
     generation_extensions: dict[str, object] = field(default_factory=dict)
+    output_types: tuple[OutputType, ...] = ()
+    tool_results: Mapping[Callable | tuple[str, str], ToolResultRule] = field(default_factory=dict)

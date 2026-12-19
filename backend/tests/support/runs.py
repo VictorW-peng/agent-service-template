@@ -127,3 +127,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
 def read_marker() -> str:
     """Return a fixed marker for local tool calls."""
     return "sample-marker"
+
+
+def structured_call(arguments, call_id="structured-1"):
+    return {"index": 0, "id": call_id, "type": "function",
+            "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
