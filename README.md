@@ -2,7 +2,7 @@
 
 通用 Agent 服务的起始工程。业务团队通过 GitHub **Use this template** 从最新正式版创建独立仓库。前后端独立构建，以同一版本发布。Compose 启动两个容器，网页通过同源 `/api` 访问后端。
 
-参阅[已有功能清单](docs/feature-catalog.md)、[规划功能清单](docs/planned-features.md)和[逐版发布说明](docs/releases/notes/)。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
+参阅[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)和[发布说明 v0.1.0](docs/releases/notes/v0.1.0.md)（路线与 MVP 进度由平台仓统一维护）。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
 ## 本机启动
 

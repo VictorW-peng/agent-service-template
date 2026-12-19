@@ -12,6 +12,27 @@
 
 领域用语见[术语表](../GLOSSARY.md)。新增模块时登记文档相对链接和代码范围，尚无文档时在文档列填“待建”。涉及页面的模块同时链接 `docs/prototype/` 中的现行原型。
 
+## 架构决策记录（ADR）
+
+新增功能特性并沉淀 ADR 时，同步在此表登记相对链接与取代关系。
+
+| 编号 | 决策主题 | 状态说明 |
+| --- | --- | --- |
+| 0001 | [Agent 服务模板独立发版，由平台通过 Git 子模块引用](../adr/0001-independent-template-releases.md) | 独立发版约定延续，镜像交付方式见 0014 |
+| 0002 | [业务 Agent 在启动时接入明确版本的 MCP 服务](../adr/0002-mcp-service-version-binding.md) | 0003 改为运行时订阅，0010 增加静态绑定。精确版本约束适用于 Nacos 服务 |
+| 0003 | [通过 Nacos 官方 Python SDK 接入配置中心与 MCP 注册中心](../adr/0003-nacos-sdk-subscriptions.md) | 现行 |
+| 0004 | [业务团队独立维护应用代码和业务数据迁移](../adr/0004-business-code-ownership.md) | 现行 |
+| 0005 | [业务代码控制业务步骤，模板统一管理运行](../adr/0005-business-agent-execution.md) | 现行 |
+| 0006 | [运行中的回答正文可以先展示，再异步批量保存](../adr/0006-stream-before-persistence.md) | 现行 |
+| 0007 | [模板提供通用对话能力，业务应用决定页面入口和布局](../adr/0007-chat-entry-points.md) | 现行 |
+| 0008 | [正文增量只用于短期回放](../adr/0008-answer-replay-window.md) | 已决策，待存储治理阶段启用定时回收 |
+| 0009 | [统一启动入口，按 PostgreSQL 配置选择 Agent 存储](../adr/0009-agent-storage-selection.md) | 现行 |
+| 0010 | [按服务选择 Nacos 发现或静态 MCP 绑定](../adr/0010-mcp-service-sources.md) | 现行，取代 0002 的单一来源约定 |
+| 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 现行 |
+| 0012 | [模板组合系统提示词，业务团队维护角色和本次要求](../adr/0012-system-prompt-ownership.md) | 现行 |
+| 0013 | [业务推理与历史压缩共用模型，分别确定生成参数](../adr/0013-model-generation-parameters.md) | 现行 |
+| 0014 | [同一业务版本交付前后端两份镜像](../adr/0014-frontend-backend-images.md) | 现行，取代 0001 的单镜像约定 |
+
 ## 模块文档模板
 
 ```markdown
