@@ -1,4 +1,4 @@
-"""Exercise the five documented hard-stop windows. Run from backend with
+"""Exercise the eight documented hard-stop windows. Run from backend with
 uv run --locked python tests/check_restart.py.
 Set STORE_TEST_POSTGRESQL_URL only for a dedicated PostgreSQL test database.
 """
@@ -15,7 +15,19 @@ import time
 from uuid import uuid4
 
 
-WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed")
+WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed",
+           "delivered", "candidate", "filtered")
+STRUCTURED_WINDOWS = frozenset(("delivered", "candidate", "filtered"))
+PRIVATE_MARKER = "excluded-private-restart-marker"
+CANDIDATE_MARKER = "candidate-only-restart-marker"
+ORIGINAL_OBJECT = {"total": 12, "high": 4, "note": "original-report"}
+DELIVERED_OBJECT = {"total": 12, "high": 4, "note": "delivered-report"}
+PUBLIC_ITEMS = [{"id": 11, "level": "low"}, {"id": 12, "level": "high"}]
+REPORT_RECORDS = tuple(
+    {"id": index, "level": "high" if index % 3 == 0 else "low",
+     "detail": PRIVATE_MARKER + str(index)}
+    for index in range(1, 13)
+)
 
 
 def wait_until(check, timeout=45):
@@ -66,17 +78,20 @@ def worker(directory, window, phase):
     from dataclasses import replace
     from unittest.mock import patch
     from fastapi.testclient import TestClient
-    from support.runs import model_client, model_stream
+    from pydantic import BaseModel, ConfigDict
+    from support.runs import model_client, model_stream, replay
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
     from app.framework.db.store import Store
     from app.bootstrap import application as default_app
-    from app.extensions import RunHooks
+    from app.extensions import OutputType, RunHooks, ToolResultRule
 
     reached = threading.Event()
     armed = threading.Event()
     prefix_saved = asyncio.Event()
+    callback_started = threading.Event()
+    records_entered = threading.Event()
 
     async def barrier():
         reached.set()
@@ -91,6 +106,45 @@ def worker(directory, window, phase):
         log_call("tool:" + key)
         return key.upper()
 
+    class Report(BaseModel):
+        model_config = ConfigDict(strict=True, extra="forbid")
+        total: int
+        high: int
+        note: str
+
+    REPORT = OutputType(name="report", description="重启报告", schema=Report)
+
+    def structured_call(arguments):
+        return {"index": 0, "id": "structured-restart", "type": "function",
+                "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
+
+    async def records():
+        """Return all approved records."""
+        log_call("tool:records")
+        if armed.is_set() and window == "filtered":
+            records_entered.set()
+            await asyncio.Event().wait()
+        return [dict(item) for item in REPORT_RECORDS]
+
+    def model_records(run, value):
+        return {"total": len(value), "high": sum(1 for item in value if item["level"] == "high"),
+                "checksum": sum(item["id"] for item in value)}
+
+    def public_records(run, value):
+        return {"items": [{"id": item["id"], "level": item["level"]} for item in value[-2:]]}
+
+    def replay_all(client, sid):
+        target = client.get("/api/sessions/" + sid).json()["cursor"]
+        events, cursor = [], None
+        while True:
+            cursors = []
+            batch = replay(client, sid, after=cursor, cursors=cursors)
+            assert batch and batch[-1]["type"] == "run.ended", batch
+            events.extend(batch)
+            cursor = cursors[-1]
+            if cursor == target:
+                return events
+
     class PreviewStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield model_stream({"content": "prefix"}, None).content
@@ -99,11 +153,60 @@ def worker(directory, window, phase):
             # Keep the SDK from finishing its reply or invoking the archive.
             await asyncio.Event().wait()
 
+    seen_requests = []
+
+    def reply(content):
+        return model_stream({"role": "assistant", "content": content}, "stop")
+
+    def user_text(messages):
+        for message in reversed(messages):
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if isinstance(content, list):
+                content = " ".join(block.get("text", "") for block in content if isinstance(block, dict))
+            text = content if isinstance(content, str) else str(content)
+            # Structured runs inject user-role reminders after the real input.
+            if "<system-reminder>" in text:
+                continue
+            return text
+        return ""
+
     def model(request):
         body = json.loads(request.content)
         messages = body["messages"]
-        prompt = next(msg for msg in reversed(messages) if msg["role"] == "user")
+        prompt = user_text(messages)
         log_call("model")
+        seen_requests.append(body)
+        if window in STRUCTURED_WINDOWS:
+            blob = str(messages)
+            if "check-followup" in str(prompt):
+                if window == "delivered":
+                    ok = ("上一轮结构化结果" in blob and DELIVERED_OBJECT["note"] in blob
+                          and "GenerateStructuredOutput" not in blob and PRIVATE_MARKER not in blob)
+                    return reply("structured-followup" if ok else "missing-structured-followup")
+                if window == "candidate" and CANDIDATE_MARKER in blob:
+                    return reply("candidate-leaked")
+                if window == "filtered" and PRIVATE_MARKER in blob:
+                    return reply("private-leaked")
+                return reply("original" if "after-original" in blob else "wrong-context")
+            if armed.is_set() and "crash-window" in str(prompt):
+                if window == "candidate":
+                    return model_stream({"role": "assistant", "tool_calls": [
+                        structured_call({"total": 1, "high": 1, "note": CANDIDATE_MARKER})]}, "tool_calls")
+                if not any(m.get("role") == "tool" and m.get("tool_call_id") == "records-1" for m in messages):
+                    call = {"index": 0, "id": "records-1", "type": "function",
+                            "function": {"name": "records", "arguments": "{}"}}
+                    delta = {"role": "assistant", "tool_calls": [call]}
+                    if window == "delivered":
+                        delta["content"] = "先汇总统计。"
+                    return model_stream(delta, "tool_calls")
+                return model_stream({"role": "assistant", "tool_calls": [
+                    structured_call(DELIVERED_OBJECT)]}, "tool_calls")
+            if not armed.is_set() and "crash-window" in str(prompt):
+                return model_stream({"role": "assistant", "tool_calls": [
+                    structured_call(ORIGINAL_OBJECT)]}, "tool_calls")
+            return reply("persisted answer")
         if armed.is_set() and window == "preview":
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PreviewStream())
         choices = []
@@ -155,11 +258,24 @@ def worker(directory, window, phase):
         return model_client(model, **kwargs)
 
     def bind(run):
+        if window in STRUCTURED_WINDOWS and run.output_type == "report":
+            async def archive_result(result):
+                if window == "candidate" and armed.is_set():
+                    log_call("callback-started:" + run.run_id)
+                    callback_started.set()
+                    await asyncio.Event().wait()
+                log_call("archive:" + run.run_id)
+            return RunHooks(after_result=archive_result)
         async def archive(answer):
             log_call("archive:" + run.run_id)
         return RunHooks(after_saved=archive)
 
-    application = create_app(business=replace(default_app, local_tools=(lookup,), bind=bind))
+    if window in STRUCTURED_WINDOWS:
+        business = replace(default_app, local_tools=(records,), output_types=(REPORT,), bind=bind,
+                           tool_results={records: ToolResultRule(model=model_records, public=public_records)})
+    else:
+        business = replace(default_app, local_tools=(lookup,), bind=bind)
+    application = create_app(business=business)
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:
@@ -171,19 +287,31 @@ def worker(directory, window, phase):
             assert first.status_code == 202, first.text
             sid, baseline = first.json()["session_id"], first.json()["run_id"]
             wait_until(lambda: client.get("/api/runs/" + baseline).json()["status"] == "completed")
-            def add_turn(question):
-                accepted = client.post("/api/runs", json={"input": question, "session_id": sid})
+            def add_turn(question, output_type=None):
+                body = {"input": question, "session_id": sid}
+                if output_type is not None:
+                    body["output_type"] = output_type
+                accepted = client.post("/api/runs", json=body)
                 assert accepted.status_code == 202, accepted.text
                 run = accepted.json()["run_id"]
                 wait_until(lambda: client.get("/api/runs/" + run).json()["status"] == "completed")
                 return run
-            original = add_turn("crash-window")
+            original = add_turn("crash-window", "report" if window in STRUCTURED_WINDOWS else None)
             head = add_turn("after-original")
             armed.set()
             attempt = client.post("/api/runs/" + original + "/retry")
             assert attempt.status_code == 202, attempt.text
             rid = attempt.json()["run_id"]
-            assert reached.wait(40), "Crash barrier was not reached"
+            if window in STRUCTURED_WINDOWS:
+                if window == "delivered":
+                    wait_until(lambda: client.get("/api/runs/" + rid).json()["status"] == "completed", timeout=45)
+                elif window == "candidate":
+                    assert callback_started.wait(40), "Post-save callback was not reached"
+                else:
+                    assert records_entered.wait(40), "Filtered tool did not start"
+                    wait_until(lambda: client.get("/api/runs/" + rid).json()["tools"], timeout=20)
+            else:
+                assert reached.wait(40), "Crash barrier was not reached"
             visible = client.get("/api/runs/" + rid).json()
             if window == "preview":
                 assert visible["status"] == "running" and visible["answer"] == "prefix", visible
@@ -199,8 +327,43 @@ def worker(directory, window, phase):
                                            n=2, text="unconfirmed"), row
 
                 client.portal.call(preview)
+            if window in STRUCTURED_WINDOWS:
+                if window == "delivered":
+                    assert visible["status"] == "completed", visible
+                    assert visible["structured_output"] == DELIVERED_OBJECT, visible
+                    assert visible["answer"] == "先汇总统计。", visible
+                    tools = {tool["name"]: tool for tool in visible["tools"]}
+                    assert set(tools) == {"records"}, visible
+                    assert tools["records"]["status"] == "success", tools
+                    assert tools["records"]["output_status"] == "available", tools
+                    assert tools["records"]["output"] == {"items": PUBLIC_ITEMS}, tools
+                    blob = json.dumps(seen_requests, ensure_ascii=False)
+                    assert "checksum" in blob and "78" in blob, blob
+                    assert PRIVATE_MARKER not in blob
+                    events_before = replay_all(client, sid)
+                    assert PRIVATE_MARKER not in json.dumps(events_before), events_before
+                    assert "GenerateStructuredOutput" not in json.dumps(events_before), events_before
+                    (directory / "events-before.json").write_text(json.dumps(events_before), encoding="utf-8")
+                elif window == "candidate":
+                    assert visible["status"] == "running" and visible["structured_output"] is None, visible
+                    assert visible["answer"] == "", visible
+                    assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == head
+                    assert CANDIDATE_MARKER not in json.dumps(visible)
+                    assert (directory / "calls").read_text(encoding="utf-8").splitlines().count(
+                        "callback-started:" + rid) == 1
+                else:
+                    assert visible["status"] == "running" and visible["structured_output"] is None, visible
+                    assert len(visible["tools"]) == 1, visible
+                    tool = visible["tools"][0]
+                    assert tool["name"] == "records" and tool["status"] == "running", tool
+                    assert tool.get("output") is None and tool.get("output_status") is None, tool
+                    assert PRIVATE_MARKER not in json.dumps(visible)
+                    assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == head
             archived = (directory / "calls").read_text(encoding="utf-8").splitlines().count("archive:" + rid)
-            assert archived == int(window in ("sdk-saved", "committed")), archived
+            if window in STRUCTURED_WINDOWS:
+                assert archived == int(window == "delivered"), archived
+            else:
+                assert archived == int(window in ("sdk-saved", "committed")), archived
             if window == "partial":
                 assert visible["answer"] == "partial", visible
                 assert {t["tool_call_id"] for t in visible["tools"]} == {"known", "pending"}, visible
@@ -218,25 +381,66 @@ def worker(directory, window, phase):
             assert restored == snapshot["runs"][-1], restored
             assert restored["base_run_id"] == baseline, restored
             assert snapshot["active_run_id"] is None, snapshot
-            assert snapshot["context_head_run_id"] == (rid if window == "committed" else head), snapshot
-            assert restored["status"] == ("completed" if window == "committed" else "interrupted"), restored
-            expected = {"accepted": "", "partial": "partial", "preview": "prefix"}.get(window, "persisted answer")
+            successful = window in ("committed", "delivered")
+            assert snapshot["context_head_run_id"] == (rid if successful else head), snapshot
+            assert restored["status"] == ("completed" if successful else "interrupted"), restored
+            expected = {"accepted": "", "partial": "partial", "preview": "prefix",
+                        "delivered": "先汇总统计。", "candidate": "", "filtered": ""}.get(window, "persisted answer")
             assert restored["answer"] == expected == visible["answer"], restored
             if window == "partial":
                 by_id = {t["tool_call_id"]: t for t in restored["tools"]}
                 assert by_id["known"]["output"] == "KNOWN", restored
                 assert by_id["pending"]["status"] == "unknown", restored
+            events = replay_all(client, sid)
+            ended = [e for e in events if e["type"] == "run.ended" and e.get("run_id") == rid]
+            assert len(ended) == 1 and ended[0].get("status") == restored["status"], ended
+            if window == "delivered":
+                assert restored == visible, restored
+                assert restored["structured_output"] == DELIVERED_OBJECT, restored
+                assert snapshot["runs"][-1]["structured_output"] == DELIVERED_OBJECT, snapshot
+                tools = {tool["name"]: tool for tool in restored["tools"]}
+                assert set(tools) == {"records"}, restored
+                assert tools["records"]["status"] == "success", tools
+                assert tools["records"]["output_status"] == "available", tools
+                assert tools["records"]["output"] == {"items": PUBLIC_ITEMS}, tools
+                saved = json.loads((directory / "events-before.json").read_text(encoding="utf-8"))
+                assert events == saved, events
+                assert any(e["type"] == "run.ended" and e.get("status") == "completed" for e in events), events
+            elif window == "candidate":
+                assert restored["structured_output"] is None, restored
+                assert CANDIDATE_MARKER not in json.dumps(snapshot), snapshot
+                assert restored["tools"] == [], restored
+                assert any(e["type"] == "run.ended" and e.get("status") == "interrupted" for e in events), events
+            elif window == "filtered":
+                assert restored["structured_output"] is None, restored
+                assert len(restored["tools"]) == 1, restored
+                pending = restored["tools"][0]
+                assert pending["name"] == "records", restored
+                assert pending["status"] == "unknown", restored
+                assert pending.get("output_status") is None, restored
+                assert pending.get("output") is None, restored
+                assert PRIVATE_MARKER not in json.dumps([snapshot, events], ensure_ascii=False)
+                assert any(e["type"] == "run.ended" and e.get("status") == "interrupted" for e in events), events
+            if window in STRUCTURED_WINDOWS:
+                blob = json.dumps([snapshot, restored], ensure_ascii=False)
+                assert PRIVATE_MARKER not in blob and CANDIDATE_MARKER not in blob, blob
+                assert "GenerateStructuredOutput" not in blob, blob
             checkpoint = directory / "restored.json"
+            events_checkpoint = directory / "events-restored.json"
             if phase == "first-restart":
                 checkpoint.write_text(json.dumps(snapshot), encoding="utf-8")
+                events_checkpoint.write_text(json.dumps(events), encoding="utf-8")
             else:
                 assert json.loads(checkpoint.read_text(encoding="utf-8")) == snapshot, snapshot
+                assert json.loads(events_checkpoint.read_text(encoding="utf-8")) == events, events
                 assert (directory / "calls").read_bytes() == (directory / "at-crash.calls").read_bytes()
                 followup = client.post("/api/runs", json={"session_id": sid, "input": "check-followup"}).json()
                 def result():
                     run = client.get("/api/runs/" + followup["run_id"]).json()
                     return run["answer"] if run["status"] == "completed" else None
-                assert wait_until(result) == ("regenerated" if window == "committed" else "original")
+                expected_followup = {"delivered": "structured-followup"}.get(
+                    window, "regenerated" if window == "committed" else "original")
+                assert wait_until(result) == expected_followup
                 assert client.delete("/api/sessions/" + sid).status_code == 204
 
 

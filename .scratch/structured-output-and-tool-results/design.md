@@ -268,18 +268,27 @@ sequenceDiagram
 
 以下检查验证架构约束，补充上表的外部行为判据。不要断言私有调用先后次数或 SQL 字符串。
 
-- [ ] **I01 原生适配。** 在锁定的 SDK 下，分别只发数字字符串、只发未知字段、嵌套错误、缺必填项及截断参数，再纠正。确认错误发生在同一次回复、校验通过前没有回调。测试同名假工具、替换 Schema、中间件收窄、SDK 强制调用输出工具和下一轮文本。用真实流式事件及保存状态核对归属，不能只替换 `Agent.reply` 返回值。
-- [ ] **I02 候选与事务。** 对 `stage_output` 和 `finish` 模拟提交前失败、确认丢失、相同内容重复确认、冲突写入、停止先提交和服务关闭。核对不存在“看到对象但运行未成功”的快照。收为失败的运行无候选列残留，所有情形最多一次终态，只有成功才更新追问起点。删除后按既有清理流程不可再读。
-- [ ] **I03 隔离与缺失事件。** 在首段、元数据、原始异常、模型侧和公开侧分别放置独立标记。比对模型请求、SDK 已存消息和状态、工作区超长内容、公开事件与历史。注入仅 SDK 有工具块、开始后无结束、无受理事件和旧版受理事件四种情况。确认新行默认拒绝补值，旧行仍按原约定合并。`test_store` 中的历史合并用例要构造不含新标记的旧版受理事件，另测新事件缺少开始记录时拒绝合并。检查 SSE 不公开内部来源标记。
-- [ ] **I04 迁移。** 扩展 `test_store_migrations`、`test_run_context_migration`、`test_sqlite_storage`。验证 PostgreSQL 修订从旧 head 升级，旧文本、工具回放、重试链及游标可读，SDK 修订不动。迁移脚本兼容仓库用 SQLite 模拟应用修订的测试。SQLite 新格式创建、同格式重启、旧格式文件原样保留均须覆盖。
-- [ ] **I05 模板独立性。** 运行 `test_imports` 并检查变更范围。默认应用在无示例目录、无 MCP 和无业务表配置时可启动、对话和查询。不同测试应用间的类型与工具规则互不影响。检查生产代码没有示例导入、专用字段、业务写入实现或默认注册。
+- [x] **I01 原生适配。** 在锁定的 SDK 下，分别只发数字字符串、只发未知字段、嵌套错误、缺必填项及截断参数，再纠正。确认错误发生在同一次回复、校验通过前没有回调。测试同名假工具、替换 Schema、中间件收窄、SDK 强制调用输出工具和下一轮文本。用真实流式事件及保存状态核对归属，不能只替换 `Agent.reply` 返回值。
+- [x] **I02 候选与事务。** 对 `stage_output` 和 `finish` 模拟提交前失败、确认丢失、相同内容重复确认、冲突写入、停止先提交和服务关闭。核对不存在“看到对象但运行未成功”的快照。收为失败的运行无候选列残留，所有情形最多一次终态，只有成功才更新追问起点。删除后按既有清理流程不可再读。
+- [x] **I03 隔离与缺失事件。** 在首段、元数据、原始异常、模型侧和公开侧分别放置独立标记。比对模型请求、SDK 已存消息和状态、工作区超长内容、公开事件与历史。注入仅 SDK 有工具块、开始后无结束、无受理事件和旧版受理事件四种情况。确认新行默认拒绝补值，旧行仍按原约定合并。`test_store` 中的历史合并用例要构造不含新标记的旧版受理事件，另测新事件缺少开始记录时拒绝合并。检查 SSE 不公开内部来源标记。
+- [x] **I04 迁移。** 扩展 `test_store_migrations`、`test_run_context_migration`、`test_sqlite_storage`。验证 PostgreSQL 修订从旧 head 升级，旧文本、工具回放、重试链及游标可读，SDK 修订不动。迁移脚本兼容仓库用 SQLite 模拟应用修订的测试。SQLite 新格式创建、同格式重启、旧格式文件原样保留均须覆盖。
+- [x] **I05 模板独立性。** 运行 `test_imports` 并检查变更范围。默认应用在无示例目录、无 MCP 和无业务表配置时可启动、对话和查询。不同测试应用间的类型与工具规则互不影响。检查生产代码没有示例导入、专用字段、业务写入实现或默认注册。
 
+**验证记录（2026-12-19，工单 04）。** 版本、环境与完整命令见 [spec.md 验证记录](spec.md#验证记录)：Windows、Python 3.13.9、uv 0.9.26，`uv.lock` 锁定 AgentScope 2.0.12。`backend/` 下 `uv run --locked python -m unittest discover -s tests` → `Ran 413 tests in 314.299s`，`OK (skipped=6)`；`uv run --locked python tests/check_restart.py` 在 SQLite 与获准的 PostgreSQL 15.0.17 测试库上各以 8 窗口全部 PASS（分别输出 `sqlite` / `postgresql`，后者经 `uv run --locked python -m app.migrate` 退出 0 确认 `agent_app=0004_run_results`、`agentscope=0005_voice_profiles`）。
+
+- I01 通过：`test_structured_results.StrictValidationTests`、`TrustedToolTests`，并核对锁定版本 2.0.12 的真实流式事件与保存状态。
+- I02 通过：`test_structured_results.CandidateTransactionTests`、`DeliveryTests`、`IncompleteRunTests`，加 SQLite/PostgreSQL `check_restart candidate` 的真实进程硬停。
+- I03 通过：`test_tool_results.VisibilityAndReplayTests`、`test_store` 的旧版/新版/缺失受理事件合并门禁、`test_live_stream` SSE 白名单，加 SQLite/PostgreSQL `check_restart filtered` 的私有标记与回读核对。
+- I04 通过：`test_store_migrations`（`0004_run_results` 仅新增两条可空列、父修订 `0003_run_context`、SDK head 不变）、`test_run_context_migration.RunResultsMigrationTests`（SQLite 模拟 0003→0004，旧文本/工具/重试链/游标可读）、`test_sqlite_storage`；实际 PostgreSQL 测试库 `app.migrate` 退出 0 并查询确认版本及新增列。
+- I05 通过：`test_imports.py` 4 项、`test_output_types.OutputTypeDiscoveryTests` 的默认应用与互不影响用例；改动未触达 `app/business`、示例目录、依赖或默认注册。
+
+未验证：真实模型联调未执行（补充项，不影响验收）。
 #### 7.3 实施时的验证顺序
 
 1. 在 `backend/` 使用 `uv run --locked python -m unittest discover -s tests`，覆盖后端离线行为和导入边界。按实际存储和命令结果记录跳过项。
 2. 扩展 `backend/tests/check_restart.py` 原有进程重启流程，注入隔离的业务定义和可控模型。除原中断窗口外，覆盖已成功交付、候选已保存且回调未完成、工具开始后结果未公开。每次重启核对历史、补读、追问、执行次数和归档次数。
 3. 在 `backend/` 不设置 `STORE_TEST_POSTGRESQL_URL` 运行 `uv run --locked python tests/check_restart.py` 验证 B03。使用明确获准、已迁移的专用 PostgreSQL 测试库设置该变量，重跑存储测试和重启命令验证 B04。记录实际所选后端，不记录连接凭据。没有测试库时 B04 保持未勾选，不能用 SQLite 结果替代。
-4. 在规格清单按 A01–C08 和本设计 I01–I05 分别记录版本、命令、验证结果及未执行原因。当前仅做技术设计，以上功能与存储验收均未执行。真实模型联调可以补充验证端点对工具调用的支持。
+4. 在规格清单按 A01–C08 和本设计 I01–I05 分别记录版本、命令、验证结果及未执行原因。以上验收已按 2026-12-19 的工单 04 实施结果回填（见 [spec.md 验证记录](spec.md#验证记录) 及本节各项证据）；真实模型联调未执行，作为补充项保留。
 
 ## 待确认问题
 
