@@ -3,6 +3,7 @@
 .idea/
 .venv/
 .agent-workspace/
+/.codex-temp/
 __pycache__/
 .pytest_cache/
 node_modules/
