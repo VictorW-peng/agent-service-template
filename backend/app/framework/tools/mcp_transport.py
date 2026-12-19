@@ -39,6 +39,10 @@ def contracts_match(registered, live):
 class ToolCallError(RuntimeError):
     """The approved tool could not produce a verified result."""
 
+    def __init__(self, message, *, kind="error"):
+        super().__init__(message)
+        self.kind = kind
+
 
 class ContractChanged(ToolCallError):
     """The selected tool no longer has the verified input contract."""

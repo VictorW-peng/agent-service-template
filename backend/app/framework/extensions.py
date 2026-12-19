@@ -1,9 +1,10 @@
 """Public declarations for the business application."""
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
+from typing import Generic, Literal, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -29,6 +30,20 @@ class OutputType:
     name: str
     description: str
     schema: type[BaseModel]
+
+
+ToolValue = str | dict[str, object] | list[object]
+T = TypeVar("T")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolResultRule(Generic[T]):
+    """Choose the model-visible and public values from one raw tool result."""
+
+    model: Callable[..., ToolValue] | None = None
+    public: Callable[..., ToolValue] | Literal["same"] | None = None
+    model_max_chars: int | None = None
+    public_max_chars: int | None = None
 
 
 @dataclass(frozen=True, init=False)
@@ -191,3 +206,4 @@ class BusinessApp[C]:
     generation_defaults: dict[str, object] = field(default_factory=dict)
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
+    tool_results: Mapping[Callable | tuple[str, str], ToolResultRule] = field(default_factory=dict)

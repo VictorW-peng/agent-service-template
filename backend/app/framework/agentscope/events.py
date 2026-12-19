@@ -45,6 +45,12 @@ class Attempt:
         self.clients = []
         self.text_indices = {}
         self.tools = None
+        self.tool_rules = None
+        self.tool_outcomes = {}
+        self.filtered_invocations = set()
+        self.count_tokens = None
+        self.tool_result_limit = None
+        self.agent_name = ""
         self._sdk_ids = defaultdict(set)
         self.failure = None
         self.closed = False
@@ -148,10 +154,28 @@ class Attempt:
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":
+                rule = (self.tool_rules.for_invocation(self.tools, invocation)
+                        if self.tool_rules is not None else None)
+                if rule is not None:
+                    self.filtered_invocations.add(invocation.invocation_id)
+                payload["result_source"] = "public_event" if rule is not None else "sdk"
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
-                await emit("tool.output", {**payload, "output": event["delta"]})
+                if invocation.invocation_id not in self.filtered_invocations:
+                    await emit("tool.output", {**payload, "output": event["delta"]})
             elif kind == "TOOL_RESULT_END":
-                if "structured_content" in event["metadata"]:
-                    payload["output"] = event["metadata"]["structured_content"]
-                await emit("tool.finished", {**payload, "status": event["state"]})
+                if invocation.invocation_id in self.filtered_invocations:
+                    self.filtered_invocations.discard(invocation.invocation_id)
+                    outcome = self.tool_outcomes.pop(invocation.invocation_id, None)
+                    if outcome is None:
+                        status = state if state in ("denied", "interrupted", "error") else "unknown"
+                        await emit("tool.finished", {**payload, "status": status,
+                                                     "output_status": None, "output": None})
+                    else:
+                        await emit("tool.finished", {**payload, "status": outcome.status,
+                                                     "output_status": outcome.output_status,
+                                                     "output": outcome.output})
+                else:
+                    if "structured_content" in event["metadata"]:
+                        payload["output"] = event["metadata"]["structured_content"]
+                    await emit("tool.finished", {**payload, "status": event["state"]})

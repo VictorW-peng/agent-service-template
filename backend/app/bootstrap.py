@@ -1,5 +1,6 @@
 """Load and check the business entry before opening external dependencies."""
 import os
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction, isfunction, signature
 
@@ -15,6 +16,7 @@ from .framework.db.startup import postgres_database as open_database, runtime_da
 from .business import application
 from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
 from .framework.outputs import compile_output_types
+from .framework.agentscope.results import compile_tool_results
 
 
 def postgres_database(business=None):
@@ -48,6 +50,8 @@ def validate_business(business: BusinessApp) -> None:
     output_types = business.output_types
     if not isinstance(output_types, tuple) or not all(isinstance(item, OutputType) for item in output_types):
         raise ValueError("app.business.application.output_types must be a tuple of OutputType")
+    if not isinstance(business.tool_results, Mapping):
+        raise ValueError("app.business.application.tool_results must be a mapping")
     if not isinstance(business.agent_cls, type) or not issubclass(business.agent_cls, Agent):
         raise ValueError("app.business.application.agent_cls must be an Agent subclass")
     if (policy := business.context) is not None:
@@ -92,6 +96,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     validate_business(business)
     output_types = compile_output_types(business.output_types)
+    tool_results = compile_tool_results(business)
     if output_types:
         from .framework.agentscope.structured import INTERNAL_TOOL_NAME
         for index, tool in enumerate(business.local_tools):
@@ -99,8 +104,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 raise ValueError(
                     f"app.business.application.local_tools[{index}] ({tool.__name__}): "
                     "name is reserved for structured output")
-    validate_local_tools(business.local_tools)
-
+    validate_local_tools(business.local_tools, tool_results)
     @asynccontextmanager
     async def lifespan(app):
         generation = resolve_generation(business, os.environ)
@@ -127,7 +131,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=timeouts, generation=generation,
                                           debug_model_requests=debug_model_requests,
-                                          output_types=output_types) as service:
+                                          output_types=output_types, tool_results=tool_results) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)

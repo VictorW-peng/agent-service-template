@@ -6,6 +6,7 @@ from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
 from .prompt import BasePrompt, model_messages
+from .results import record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
 
@@ -24,6 +25,10 @@ class RunToolBinding(MiddlewareBase):
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):
+        # Bind the live token counter before any tool result reaches the SDK.
+        self.attempt.agent_name = agent.name
+        self.attempt.count_tokens = agent.model.count_tokens
+        self.attempt.tool_result_limit = agent.context_config.tool_result_limit
         expected = self.attempt.output_schema
         supplied = input_kwargs.get("structured_schema")
         if supplied is not None and supplied is not expected:
@@ -80,11 +85,21 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                 async for event in super()._handle_error_tool_call(tool_call, message, state):
                     yield event
                 return
+            attempt = active_attempt.get(None)
+            invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
+            rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
+            filtered = (rules is not None
+                        and rules.for_invocation(self.toolkit.run, invocation) is not None)
             target = self.toolkit.run.model_targets.get(tool_call.name)
             static_mcp = target is not None and target.binding.version is None
-            if static_mcp or tool_call.name in self.toolkit.direct_names:
+            if filtered:
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
-                invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
+                if invocation is not None:
+                    invocation.audit(status)
+                    record_outcome(attempt, invocation, status)
+                message = "工具不可用。" if status == "denied" else "参数无效。"
+            elif static_mcp or tool_call.name in self.toolkit.direct_names:
+                status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation:
                     invocation.audit(status)
                 message = "工具不可用。" if status == "denied" else "参数无效。"
