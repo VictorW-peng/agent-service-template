@@ -25,3 +25,15 @@ dependencies = [
 [tool.agentos]
 model-protocol = "openai-chat-completions"
 local-tools = []
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "pytest-xdist>=3",
+]
+
+[tool.pytest]
+testpaths = ["tests", "../scripts/tests"]
+python_files = ["test*.py", "*_test.py"]
+pythonpath = [".", "tests"]
+addopts = ["-ra"]

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from app.bootstrap import create_app, application
 from app.extensions import RunHooks, ToolResultRule, direct_tool
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import model_stream, poll_run, replay, wait_run, with_model
 
 
 def call_tool(name, arguments, call_id="call-1"):
@@ -284,7 +284,7 @@ class LocalExecutionTests(TestCase):
                 self.assertNotIn("first-chunk-private", str(data))
                 self.assertNotIn("raw-private", str(data))
             release.set()
-            run = wait_run(client, rid)
+            run = poll_run(client, rid)
             events = live.result(timeout=10)
             self.assertEqual(run["status"], "completed")
             self.assertEqual(run["tools"][0]["status"], "success")

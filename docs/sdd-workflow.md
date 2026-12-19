@@ -16,12 +16,17 @@ SDD 指规格驱动开发（Spec-Driven Development）。本模板结合 Matt Po
 
 ## 验证入口
 
-按改动范围选择验证命令，以下目录均相对于模板根目录。
+工单实施、合并、评审复验和临时集成 PR 按改动选[关联用例](../README.md#日常验证)。纯文档收尾检查内容和引用，混合改动按[验证范围](contributing.md#验证范围)处理。
+
+仅在向 `main` 创建非纯文档 PR 前，PR 作者须确认本地[完整离线测试](../README.md#完整离线测试)通过。多个工单一起交付时由集成负责人验证组合版本，可复用覆盖该版本的结果。
 
 | 验证内容 | 运行目录 | 命令 |
 | --- | --- | --- |
-| 后端单元测试 | `backend/` | `uv run --locked python -m unittest discover -s tests` |
+| 后端快速单元组 | `backend/` | `uv run --locked pytest -q tests/framework/fast` |
+| 后端集成测试示例 | `backend/` | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
+| 持久化与恢复，默认 SQLite | `backend/` | `uv run --locked python tests/check_restart.py` |
 | 前端类型检查与构建 | `frontend/` | `npm run build` |
+| 前端契约测试 | `frontend/` | `npm run test:contract` |
 | 浏览器交互回归 | `frontend/` | `npm run test:e2e` |
 
-前端验证前先安装依赖。真实模型联调和 Compose 部署的验收步骤见[模板 README](../README.md)，完整开发约定见[模板 AGENTS.md](../AGENTS.md)。
+按需选用表中命令。前端依赖、测试库、真实模型、镜像和 Compose 的准备与验证见[专项验收](../README.md#专项验收)。规格和工单要求的专项逐项验收，完整开发约定见[模板 AGENTS.md](../AGENTS.md)。

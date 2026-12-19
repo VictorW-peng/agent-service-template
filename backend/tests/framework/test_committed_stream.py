@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from app.framework.api.events import encode_event
 from app.framework.db.store import Store
 from app.framework.runtime.events import Events
+from support.run_tasks import active_task
 from support.store_fixture import make_store_engine
 
 
@@ -175,7 +176,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 await self.store.finish(previous, "completed", state={})
                 with patch.object(self.store, "append", pause):
                     rid = (await runs.accept("next", sid))["run_id"]
-                    task = runs.active[rid][2]
+                    task = active_task(runs, rid)
                     try:
                         await asyncio.wait_for(paused.wait(), 2)
                         self.assertTrue(returned.is_set())
@@ -220,7 +221,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.store, "append", pause), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
             ids = await runs.accept("pressure")
             rid = ids["run_id"]
-            task = runs.active[rid][2]
+            task = active_task(runs, rid)
             try:
                 await asyncio.wait_for(paused.wait(), 1)
                 self.assertEqual(await runs.stop(rid), "stopping")
@@ -261,7 +262,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runs.close)
         with patch.object(self.store, "append", broken):
             ids = await runs.accept("broken")
-            await asyncio.wait_for(runs.active[ids["run_id"]][2], 1)
+            await asyncio.wait_for(active_task(runs, ids["run_id"]), 1)
         self.assertTrue(woke.is_set())
         self.assertEqual(await self.store.revision(ids["session_id"]), 2)
         self.assertEqual((await self.store.stream_head(ids["session_id"])).active_run_id, ids["run_id"])

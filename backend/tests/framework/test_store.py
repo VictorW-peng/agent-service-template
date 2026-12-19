@@ -8,6 +8,7 @@ from app.framework.db.store import Store
 from app.framework.runtime.contracts import Executor, ReplyReader
 from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
+from support.run_tasks import active_task
 from support.store_fixture import make_store_engine
 
 
@@ -87,7 +88,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         ids = await runs.accept("first")
         sid, rid = ids["session_id"], ids["run_id"]
         with self.assertRaises(asyncio.CancelledError):
-            await runs.active[rid][2]
+            await active_task(runs, rid)
         view = await self.history.session(sid)
         self.assertIsNone(view["active_run_id"])
         self.assertEqual(view["runs"][0]["status"], "interrupted")
@@ -114,7 +115,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         ids = await runs.accept("cancel me")
         sid, rid = ids["session_id"], ids["run_id"]
         await asyncio.wait_for(started.wait(), 1)
-        task = runs.active[rid][2]
+        task = active_task(runs, rid)
         self.assertEqual(await runs.stop(rid), "stopping")
         with self.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(task, 1)

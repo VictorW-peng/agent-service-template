@@ -14,7 +14,7 @@ from app.bootstrap import application
 from app.extensions import RunHooks
 from app.main import create_app
 from app.framework.runtime.errors import DatabaseUnavailable
-from support.runs import model_stream, read_marker, replay, wait_run, with_model
+from support.runs import model_stream, poll_run, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
@@ -293,6 +293,7 @@ class RunTests(unittest.TestCase):
             store = client.app.state.runs.store
             finish = store.finish
             attempts = []
+            observed = asyncio.Event()
 
             async def disconnect(*args, **kwargs):
                 attempts.append(args)
@@ -300,13 +301,19 @@ class RunTests(unittest.TestCase):
                     raise DatabaseUnavailable()
                 result = await finish(*args, **kwargs)
                 if len(attempts) == 5:
-                    raise DatabaseUnavailable()  # Lost acknowledgement after commit.
+                    # Hold the lost acknowledgement until HTTP exposes the committed state.
+                    await observed.wait()
+                    raise DatabaseUnavailable()
                 return result
 
             with patch.object(store, "finish", disconnect):
-                ids = client.post("/api/runs", json={"input": "first"}).json()
-                self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
-                deadline = time.monotonic() + 4
+                try:
+                    ids = client.post("/api/runs", json={"input": "first"}).json()
+                    self.assertEqual(poll_run(client, ids["run_id"])["status"], "completed")
+                    deadline = time.monotonic() + 4
+                    self.assertEqual(len(attempts), 5)
+                finally:
+                    client.portal.call(observed.set)
                 while len(attempts) < 6 and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertEqual(len(attempts), 6)

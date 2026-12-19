@@ -238,8 +238,10 @@ backend/tests/
 │   └── migrations.py                   迁移链辅助函数
 ├── framework/
 │   ├── __init__.py
-│   ├── test_imports.py                 Python 静态依赖检查
-│   └── test_*.py                       所有通用回归，含业务扩展契约
+│   ├── fast/test_imports.py            Python 静态依赖检查
+│   ├── fast/test_runtime.py            运行生命周期
+│   ├── fast/test_generation_rules.py   生成参数规则
+│   └── test_*.py                       通用回归，含业务扩展契约
 └── business/                           可选，业务自有用例，带 __init__.py
 frontend/tests/
 ├── framework/
@@ -616,11 +618,12 @@ const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 
 ## 验证、交付与升级
 
-按改动选择检查项，在业务测试目录补充对应回归。先按[定制与验证](../README.md#定制与验证)准备浏览器或测试库，记录实际执行的命令和结果。
+按改动选择检查项，在业务测试目录补充对应回归。仅在向 `main` 创建非纯文档 PR 前须通过[完整离线测试](../README.md#完整离线测试)。临时集成、组合版本和文档改动沿用[验证范围和 PR 示例](contributing.md#验证范围)。按[专项验收](../README.md#专项验收)准备浏览器或测试库。
 
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
-| Agent、工具、运行规则 | `backend/` 下 `uv run --locked python -m unittest discover -s tests` | 导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
+| 业务 Agent | 在 `backend/tests/business/` 加入 `__init__.py` 和 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 新用例自动进入全量。模板没有业务用例时无需建目录。 |
+| 工具、运行规则 | 在 `backend/` [选择关联模块](../README.md#日常验证)，如 `uv run --locked pytest -q tests/framework/test_tool_boundary.py` | 按改动核对导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
 | 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 

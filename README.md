@@ -222,9 +222,45 @@ docker compose up -d --wait
 - [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
-- 后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`。运行 `uv run --locked python tests/check_restart.py` 验证八个强制退出窗口，覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。重启脚本默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。将进程环境变量 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库，原样运行上述两条命令即可验证 PostgreSQL 并发与恢复。追加 `--window preview` 可单独验证仅预览的末段在重启后消失、已保存的前缀仍可读。
-- 前端在 `frontend/` 运行 `npm ci`、`npm run build`、`npm run test:contract` 和 `npm run test:e2e`。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端和可控制输出的模型端点，默认使用临时 SQLite；将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库后，同一组用例会在 PostgreSQL 上运行。
-- 通过运行 ID 定位模型超时、拒绝访问、流截断和工具错误。重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
+
+### 日常验证
+
+开发、评审和临时集成 PR 按改动选关联用例。仅在向 `main` 创建非纯文档 PR 前需要通过[完整离线测试](#完整离线测试)，可复用覆盖拟提交版本的结果。组合版本、纯文档与混合改动见[验证范围和 PR 示例](docs/contributing.md#验证范围)。
+
+在 `backend/` 用 `uv sync --locked` 安装开发依赖。继续用 unittest 编写用例，用 pytest 选择和执行。日常默认单进程，按需选一条命令。
+
+| 验证范围 | 命令 |
+| --- | --- |
+| 单个导入规则用例 | `uv run --locked pytest -q tests/framework/fast/test_imports.py::ImportPolicy::test_dependency_matrix` |
+| 按名称筛选 | `uv run --locked pytest -q tests/framework/fast -k dependency_matrix` |
+| 快速单元组 | `uv run --locked pytest -q tests/framework/fast` |
+| 工具授权集成测试 | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
+| 生成参数的应用行为与规则 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py` |
+| 同时验证生成参数与工具授权 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py tests/framework/test_tool_boundary.py` |
+
+按归属单选时，在 `uv run --locked pytest -q` 后加 `tests/framework`、`tests/business`（如有）或 `../scripts/tests`。仅选脚本时可追加 `-ra` 查看跳过原因。用 `uv run --locked pytest --collect-only -q` 查看默认清单，加路径或 `-k` 可预览选择范围。未选中用例不算通过。
+
+### 完整离线测试
+
+在 `backend/` 运行以下命令，**不要追加测试路径**。默认发现框架、已有的业务测试和模板脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `../scripts/tests`。初始模板无需创建业务测试目录。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
+
+```sh
+uv run --locked pytest -q -n 4 --dist worksteal --durations=15
+```
+
+四个进程分担用例，末尾列出最慢的 15 个阶段。本机资源充足时可将 `-n 4` 改为 `-n 6`，测试范围不变。保留 `-q` 可看到子测试跳过及原因。排查并行差异时，用 `uv run --locked pytest -q -n 0 --durations=15` 单进程运行同一集合，或在命令末尾加失败节点单独复现。默认清单里的脚本节点省略了目录，单独复验时要在文件名前补 `../scripts/tests/`。
+
+### 专项验收
+
+离线测试无需外部凭据、真实模型、PostgreSQL 或 Docker。pytest 收集后端测试前禁用根目录 `.env`，清除[模板运行配置](backend/tests/conftest.py)和 `STORE_TEST_POSTGRESQL_URL`。测试内仍可显式设置超时、模型参数等配置。收集脚本测试前清除 `RUN_IMAGE_RELEASE_TEST`。按改动和验收项选择以下专项，环境变量仅在专项进程中设置。
+
+- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[八个强制退出窗口](backend/tests/check_restart.py)，包括受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。追加 `--window preview` 可单独验证重启后预览末段消失、已保存前缀仍可读。
+- **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_business_database framework.test_storage_startup`，验证并发、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
+- **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从仓库根目录运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要构建正式前后端镜像并用 Compose 验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
+- **前端**　在 `frontend/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
+- **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。部署按 [Compose 部署与检查](#compose-部署与检查)验收。
+
+重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 
 ### 复测流式输出
 
@@ -242,4 +278,4 @@ npx playwright test streaming.spec.ts --max-failures=1
 
 比较时固定 `STREAM_COUNT`（默认 100 段，适用于密集输出和矩阵）。在带相同采样脚本的旧版本上用 `STREAM_STAGE=baseline`，新版本用 `candidate`。每版分别将 `STREAM_OUTPUT` 指向新的 JSONL 文件，脚本按样本追加记录。复测后清除这些测试环境变量，避免常规回归重复执行速度对照。
 
-数据归属和运行状态见[前后端设计](.scratch/web-app-framework/design.md)，五个重启窗口见[进程恢复测试](backend/tests/check_restart.py)。
+数据归属和运行状态见[前后端设计](.scratch/web-app-framework/design.md)。
