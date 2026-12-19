@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from app.framework.runtime.contracts import AcceptedRun, Executor, RunStore, ReplyReader
+from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, RunStore, ReplyReader
 from app.framework.runtime.runs import Runs
 
 
@@ -17,7 +17,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.store.accept.return_value = self.ids
         self.store.execution.return_value = dict(
             original_run_id="r", retry_of_run_id=None, status="accepted",
-            context=None, input="hello", input_msg_id="msg", base_state=None,
+            context=None, input="hello", input_msg_id="msg", base_state=None, output_type=None,
         )
         self.finished = asyncio.Event()
 
@@ -34,6 +34,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         call = self.executor.execute.await_args
         self.assertEqual(call.args[:5], ("s", "r", "hello", "msg", None))
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
+        self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
         self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]})
 
     async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
@@ -41,18 +42,27 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         context = object()
         runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
         self.addAsyncCleanup(runs.close)
-        self.store.retry_context.return_value = saved
+        self.store.retry_input.return_value = RetryInput(saved, "risk")
         self.store.retry.return_value = self.ids
         self.store.execution.return_value.update(
             original_run_id="a", retry_of_run_id="b", base_state={"head": "before"}, context=saved,
+            output_type="risk",
         )
-        self.assertEqual(await runs.retry_context("b"), saved)
-        self.assertEqual(await runs.retry("b", saved, context), self.ids)
+        self.assertEqual(await runs.retry_input("b"), RetryInput(saved, "risk"))
+        self.assertEqual(await runs.retry("b", saved, context, output_type="risk"), self.ids)
         await asyncio.wait_for(self.finished.wait(), 1)
-        self.store.retry.assert_awaited_once_with("b", saved)
+        self.store.retry.assert_awaited_once_with("b", saved, output_type="risk")
         call = self.executor.execute.await_args
         self.assertEqual(call.args[2:5], ("hello", "msg", {"head": "before"}))
-        self.assertEqual(call.kwargs["accepted"], AcceptedRun("a", "b", context))
+        self.assertEqual(call.kwargs["accepted"], AcceptedRun("a", "b", context, "risk"))
+
+    async def test_accept_passes_output_type_to_store_and_executor(self):
+        self.store.execution.return_value.update(output_type="risk")
+        self.assertEqual(await self.runs.accept("hello", output_type="risk"), self.ids)
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.accept.assert_awaited_once_with("hello", None, None, output_type="risk")
+        call = self.executor.execute.await_args
+        self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None, "risk"))
 
     async def test_stop_signals_only_the_requested_run(self):
         from app.framework.runtime.errors import AgentStopped

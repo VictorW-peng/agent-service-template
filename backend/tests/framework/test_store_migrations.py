@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0003_run_context"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0004_run_results"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -114,7 +114,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0003_run_context")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0004_run_results")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -142,7 +142,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0003_run_context"
+            history_for("agent_app").get_current_head(), "0004_run_results"
         )
         self.assertEqual(
             history_for("agentscope").get_current_head(),
@@ -161,7 +161,35 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("UNIQUE (session_id, seq)", sql)
         self.assertIn("UNIQUE (session_id, boot_id, source_entry_id)", sql)
         self.assertIn("success_state JSONB", sql)
+        self.assertIn("output_type TEXT", sql)
+        self.assertIn("structured_output JSONB", sql)
         self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 6)
+
+    def test_run_results_revision_adds_only_nullable_columns(self):
+        history = history_for("agent_app")
+        revision = history.get_revision("0004_run_results")
+        self.assertEqual(revision.down_revision, "0003_run_context")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        ddl = output.getvalue()
+        self.assertEqual(ddl.count("ALTER TABLE agent_app.t_run ADD COLUMN"), 2)
+        self.assertIn("output_type TEXT", ddl)
+        self.assertIn("structured_output JSONB", ddl)
+        self.assertNotIn("NOT NULL", ddl)
+        with capture_ddl() as output:
+            revision.module.downgrade()
+        ddl = output.getvalue()
+        self.assertIn("DROP COLUMN IF EXISTS structured_output", ddl)
+        self.assertIn("DROP COLUMN IF EXISTS output_type", ddl)
+
+    def test_run_result_columns_match_metadata_without_new_indexes(self):
+        from app.framework.db.schema import runs
+        for name, sql_type in (("output_type", "TEXT"), ("structured_output", "JSON")):
+            column = runs.c[name]
+            self.assertTrue(column.nullable)
+            self.assertIn(sql_type, str(column.type).upper())
+        names = {index.name for index in runs.indexes}
+        self.assertEqual(names, {"idx_t_run_session_id_id", "uk_t_run_active"})
 
     def test_ssl_mode_is_configurable(self):
         for mode in ("disable", "prefer", "require", "verify-full"):

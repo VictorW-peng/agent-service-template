@@ -9,6 +9,10 @@ class ContextChanged(Exception):
     pass
 
 
+class OutputTypeUnavailable(Exception):
+    pass
+
+
 class StorageError(Exception):
     pass
 

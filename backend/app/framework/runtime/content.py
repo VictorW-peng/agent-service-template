@@ -14,12 +14,25 @@ def tool_key(data):
     return data.get("invocation_id") or (data.get("reply_id"), data["tool_call_id"])
 
 
+def _acceptance_mode(events):
+    """Classify how SDK tool blocks may merge without rewriting old runs."""
+    accepted = [event.payload for event in events if event.event_type == "run.accepted"]
+    if len(accepted) != 1:
+        return None
+    if "require_tool_start" not in accepted[0]:
+        return "legacy"
+    return "guarded" if accepted[0]["require_tool_start"] is True else None
+
+
 def project(run, events, final_blocks):
     texts = {}
     tools = {}
     started = {}
+    started_payload = {}
+    started_pairs = defaultdict(list)
     models = defaultdict(set)
     replies_by_call = defaultdict(set)
+    mode = _acceptance_mode(events)
     for data in chain((event.payload for event in events), final_blocks):
         if data.get("tool_call_id") is not None and data.get("reply_id") is not None:
             replies_by_call[data["tool_call_id"]].add(data["reply_id"])
@@ -42,6 +55,8 @@ def project(run, events, final_blocks):
             tool = tools.setdefault(key, {"reply_id": reply, "tool_call_id": call, "status": "running"})
             if kind == "tool.started":
                 started[key] = tool_identity(data)
+                started_payload[key] = data
+                started_pairs[reply, call].append(key)
             for field in ("name", "source", "block_index"):
                 if data.get(field) is not None:
                     tool[field] = data[field]
@@ -54,17 +69,37 @@ def project(run, events, final_blocks):
                 tool["status"] = data.get("status", "succeeded")
                 if "output" in data:
                     tool["output"] = data["output"]
+                if "output_status" in data:
+                    tool["output_status"] = data["output_status"]
     for block in final_blocks:
         if block["type"] == "text":
             texts[(block["reply_id"], block["block_index"])] = block["text"]
         elif block["type"] == "tool":
             call = block["tool_call_id"]
             pair = (block["reply_id"], call)
-            # SDK snapshots can collapse reused IDs. Keep each streamed result in that case.
-            if len(models[pair]) > 1:
+            if mode == "legacy":
+                # SDK snapshots can collapse reused IDs. Keep each streamed result in that case.
+                if len(models[pair]) > 1:
+                    continue
+                tool = tools.setdefault(next(iter(models[pair]), pair), {"tool_call_id": call})
+            elif mode == "guarded":
+                # New runs accept SDK tool blocks only through one trusted, explicitly
+                # mergeable start record for the same reply and call ID.
+                keys = models.get(pair, set())
+                if len(keys) != 1 or len(started_pairs.get(pair, ())) != 1:
+                    continue
+                key = next(iter(keys))
+                start = started_payload.get(key)
+                if (key not in tools or start is None
+                        or start.get("reply_id") != block["reply_id"]
+                        or start.get("tool_call_id") != call
+                        or start.get("initiator") != "model"
+                        or start.get("result_source") != "sdk"):
+                    continue
+                tool = tools[key]
+            else:
                 continue
-            tool = tools.setdefault(next(iter(models[pair]), pair), {"tool_call_id": call})
-            tool.update({key: value for key, value in block.items() if key != "type" and value is not None})
+            tool.update({field: value for field, value in block.items() if field != "type" and value is not None})
     # Old adapters could attach another reply's tool name/source to deltas and finishes.
     for key, identity in started.items():
         tools[key].update(identity)

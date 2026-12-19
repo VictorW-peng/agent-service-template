@@ -23,7 +23,8 @@ from .storage import SessionStorage
 
 
 class AgentService(SessionStorage):
-    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None, debug_model_requests=False):
+    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
+                 debug_model_requests=False, output_types=None):
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -34,6 +35,7 @@ class AgentService(SessionStorage):
         self.user, self.agent_id = service_identity()
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
+        self.output_types = output_types if output_types is not None else {}
 
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
@@ -61,7 +63,8 @@ class AgentService(SessionStorage):
         attempt.direct_clients = self.direct_clients
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
-                          context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
+                          context=accepted.context, output_type=accepted.output_type,
+                          _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
@@ -204,12 +207,12 @@ class AgentService(SessionStorage):
 
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
-                             generation=None, debug_model_requests=False):
+                             generation=None, debug_model_requests=False, output_types=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(str(workspace_directory()))
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
-                           generation, debug_model_requests)
+                           generation, debug_model_requests, output_types=output_types)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

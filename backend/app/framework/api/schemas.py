@@ -9,6 +9,7 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     input: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
     session_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    output_type: Annotated[str, StringConstraints(min_length=1)] | None = None
 
     @field_validator("session_id")
     @classmethod
@@ -17,13 +18,21 @@ class RunRequest(BaseModel):
             raise ValueError("session_id must be a non-empty string when supplied")
         return value
 
+    @field_validator("output_type")
+    @classmethod
+    def valid_output_type(cls, value):
+        if value is None or not value.strip():
+            raise ValueError("output_type must be a non-empty string when supplied")
+        return value
+
 
 def public_run(run):
     fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id",
-              "original_run_id")
+              "original_run_id", "output_type", "structured_output")
     result = {field: run[field] for field in fields}
     result["tools"] = [
-        {**tool_identity(tool), **{field: tool.get(field) for field in ("reply_id", "tool_call_id", "status", "output")}}
+        {**tool_identity(tool), **{field: tool.get(field) for field in (
+            "reply_id", "tool_call_id", "status", "output", "output_status")}}
         for tool in run["tools"]
     ]
     return result
