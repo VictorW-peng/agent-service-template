@@ -2,6 +2,8 @@
 
 Status: done
 
+2026-12-19 关闭。四张工单均已完成，22 项规格验收与 5 项设计检查全部通过，[正式评审](review.md#评审摘要)无未解决的阻塞项。按用户要求先关闭规格，合入 `main` 后的验证结果另记在 PR。
+
 ## Problem Statement
 
 同一个业务 Agent 应用既要回答用户的日常问题，也要向其他系统交付约定结构的结果。当前服务要求最后一次工具调用后有非空正文。即使 Agent 生成了合法对象，只有对象的回复也无法正常交付。调用方从正文里提取 JSON，或取最后一次工具查询结果，都无法确认那是本次运行的最终结论。
@@ -221,7 +223,7 @@ SQLite 和 PostgreSQL 均须实际验证保存与重启恢复。真实模型联�
 - `uv run --locked python -m unittest discover -s tests -p test_integrated_results.py` → `Ran 2 tests`，`OK`（C08：本地 + Nacos MCP、直连 + 静态 MCP）。
 - `uv run --locked python tests/check_restart.py`（不设置 `STORE_TEST_POSTGRESQL_URL`）→ 8 窗口均输出 `sqlite` 并 `PASS`：原 5 窗口 `accepted`、`partial`、`preview`、`sdk-saved`、`committed`，新增 `delivered`、`candidate`、`filtered`。
 - B04（设置 `STORE_TEST_POSTGRESQL_URL` 为专用测试库地址，不记录凭据）：`uv run --locked python -m app.migrate` → 退出 0；随后查询 `agent_app.alembic_version = 0004_run_results`、`agentscope.alembic_version = 0005_voice_profiles`、`server_version_num=150017`，`agent_app.t_run` 的 `output_type text` 与 `structured_output jsonb` 均可空。`test_store_postgres.py` → 4 tests OK（69.640s）；`test_storage_startup.py` → 8 tests OK（76.009s）；`test_business_database.py` → 6 tests OK（17.672s，含临时 PostgreSQL 业务 schema 迁移）；`python tests/check_restart.py`（同一 `STORE_TEST_POSTGRESQL_URL`）→ 8 窗口均输出 `postgresql` 并 `PASS`。
-- 真实模型联调未执行：规格将其列为补充项（Testing Decisions）；本验收使用可控模型边界与真实 AgentScope 流式服务。
+- 补充验证使用真实模型 `deepseek-flash` 和独立 SQLite。基于 `82ee9cd` 加[限定复验](review.md#r03r04-修复与限定复验)的工作区，在临时业务应用通过 `POST /api/runs` 发起两次 `report` 和一次普通文本请求，用运行详情及会话历史核对。三次均为 `completed`。两份报告均返回总数 12、高风险 4，普通文本运行的 `structured_output` 为 `null`。三次 `records` 工具调用均成功，公开记录仅包含 ID 11、12。临时服务与测试数据已清理。
 - 评审修复合并 `7f55dec` 后复验（lead，2026-12-19）：合并树与修复提交 `f20aba2` 一致；全量 `uv run --locked python -m unittest discover -s tests` → `Ran 417 tests in 299.576s`，`OK (skipped=6)`；设置 `STORE_TEST_POSTGRESQL_URL` 后 `test_store_postgres.py` → 4 tests OK（101.779s），`tests/check_restart.py` 8 窗口逐一输出 `postgresql` 并 PASS（并发负载下 partial/committed 首次超时，降低并发后重跑通过，未改测试）；既有迁移与版本核查结果保持有效。
 - 前置工单专项证据见 [01](issues/01-output-types-and-history.md)、[02](issues/02-structured-run-results.md)、[03](issues/03-tool-result-visibility.md)、[04](issues/04-integrated-results-and-recovery.md)。
 
@@ -252,7 +254,7 @@ SQLite 和 PostgreSQL 均须实际验证保存与重启恢复。真实模型联�
 | C07 | `test_tool_results.LengthAndFailureTests.test_empty_results_are_available_and_failures_have_null_display_fields`、`DirectToolResultTests.test_direct_rule_failure_statuses_are_safe`、`McpToolResultTests.test_model_then_revocation_blocks_filtered_mcp_call`、`VisibilityAndReplayTests.test_local_preflight_invalid_arguments_is_safe_for_filtered_tools`；五种 `output_status` 均有查询证据。通过。 |
 | C08 | `test_integrated_results.StructuredToolIntegrationTests` 2 项：同一次结构化运行组合本地 + Nacos MCP（另组：直连 + 静态 MCP）；已知 12 条记录，模型请求含全量统计 `total:12`/`high:4`/`checksum:78`，公开工具结果仅含 id 11/12（或 12），回调/运行详情/会话终稿一致，内部输出工具不公开；`check_restart delivered` 验证重启后终稿可读且工具公开结果保持。通过。 |
 
-未验证事项：真实模型联调未执行（规格列为补充项，不影响验收）；其余无未通过项。B04 已按获准专用 PostgreSQL 测试库的实际结果通过并勾选。
+验收无遗留项。B04 已在获准的专用 PostgreSQL 测试库验证，真实模型联调已作为补充项完成。
 
 ## Out of Scope
 

@@ -525,7 +525,9 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 #### 结构化终稿
 
-在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型）都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。声明的字段默认值（含 `default_factory` 的返回值）必须满足字段类型和约束；依赖已校验字段的 `default_factory` 还须在模型或字段上设置 `validate_default=True`，否则启动失败。根字段不能使用 SDK 注入的 `_agent_state` 或 `self`。校验失败会指出类型与字段。模板不会新增、改写或补默认值到声明的模型。
+在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型）都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。声明的字段默认值必须满足字段类型和约束。所有使用 `default_factory` 的字段（包括无参工厂）都须在模型或字段上设置 `validate_default=True`，否则启动失败。字段设置优先于模型设置。Pydantic 会在每次生成默认值时校验实际结果。根字段不能使用 SDK 注入的 `_agent_state` 或 `self`。校验失败会指出类型与字段。模板不会新增、改写或补默认值到声明的模型。
+
+嵌套的 `TypedDict` 可继承外层模型的严格配置。如果用 `@with_config` 单独配置，即使只想设置标题，也要保留 `strict=True` 和 `extra="forbid"`。启动时会检查实际生效的配置和字段的静态默认值，错误会指出嵌套字段路径。
 
 交付对象沿用 SDK 原生 `model_validate` 后的 `model_dump(mode="json")` 结果，模板不会改写字段名或补回被排除的字段。使用 `alias` 时模型按别名传入，交付对象使用字段名（例如 `value: int = Field(alias="valuePid")` 的输入是 `valuePid`，回调与查询收到 `value`）；`Field(exclude=True)` 会从交付对象移除字段，自定义验证器或序列化器也会改变结果。要让输入字段与交付字段一致，请使用同名普通字段，不声明别名、`exclude` 或自定义序列化；其他用法须按 `model_dump(mode="json")` 的实际结果核对调用方契约。
 

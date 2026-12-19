@@ -38,6 +38,8 @@
 
 业务应用可在 `BusinessApp.output_types` 注册可选输出类型。`GET /api/app` 的 `output_types` 按声明顺序列出 `name` 和 `description`，未注册时为 `[]`。`POST /api/runs` 可带可选的 `output_type`，省略即普通文本；未知名、空白、非字符串以及调用方传入 Schema 等未知字段返回 422，且不创建运行。`Run.output_type` 可供本次预查、提示词和保存后处理读取；重试沿用原类型名，类型已下线时返回 409。完整声明见[开发指南](../business-agent.md#结构化终稿)。
 
+启动时检查输出模型和嵌套对象的严格校验、额外字段策略及声明的默认值。嵌套 `TypedDict` 的有效配置也必须禁止宽松转换和额外字段。使用 `default_factory` 时须开启 `validate_default=True`，让 Pydantic 每次校验实际返回值。
+
 运行详情和会话历史中的每条运行都包含 `output_type`、`answer` 和 `structured_output`。`output_type` 保留本次选择（普通文本为 `null`），失败时仍可识别；只有 `completed` 的结构化运行才返回校验通过的对象（空对象 `{}` 也是有效对象），其余情况为 `null`。正文和对象可同时存在；只有对象的成功回答 `answer` 为空字符串。历史按保存原样返回，不按当前 Schema 重验。
 
 工具的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空数组或含空数组的对象）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 文本已截断、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段均为 `null`；旧记录没有展示状态时也返回 `null`。`output_status` 只说明能展示什么，不证明源数据完整。规则声明与两侧转换见[工具结果筛选](../business-agent.md#分别设置模型和公开工具结果)。

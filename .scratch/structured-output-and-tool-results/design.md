@@ -176,7 +176,7 @@ sequenceDiagram
 
 **已核对的版本行为。** 2.0.12 的 `Agent._execute_tool_call` 和 `Toolkit.call_tool` 均可能调用 `_json_loads_with_repair`。本地离线试验中，仅把整数写成数字字符串时，SDK 可先转成整数并一次通过。带额外字段的错误样本会走不同路径。对同样的数字字符串直接调用 SDK 内置输出工具并使用严格模型，结果为校验错误。两种样本须分开验收。
 
-- **注册时。** 只接受能生成对象 Schema 的 Pydantic 模型类。参考现有 `ContextPolicy` 和生成参数的声明校验，检查根模型及嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型，按类去重）明确开启 `strict=True`、`extra="forbid"`。拒绝显式放宽字段类型、无法形成对象契约或与 SDK 注入参数冲突的声明。对明确声明的字典字段保留其键值约束。业务默认值应符合声明，依赖已验证数据的 `default_factory` 只有模型或字段开启 `validate_default=True` 才接受；业务自定义验证与序列化必须遵守相同契约。启动失败指出类型和字段，不修改业务模型类。
+- **注册时。** 只接受能生成对象 Schema 的 Pydantic 模型类。参考现有 `ContextPolicy` 和生成参数的声明校验，检查根模型及嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型，按类去重）明确开启 `strict=True`、`extra="forbid"`。拒绝显式放宽字段类型、无法形成对象契约或与 SDK 注入参数冲突的声明。对明确声明的字典字段保留其键值约束。业务默认值应符合声明，所有 `default_factory`（包括无参工厂）只有模型或字段开启 `validate_default=True` 才接受，字段设置优先，每次生成的值都由 Pydantic 校验；业务自定义验证与序列化必须遵守相同契约。启动失败指出类型和字段，不修改业务模型类。
 - **调用时。** 保留 Agent 原生预检与权限流程。预检拒绝时继续走 SDK 的工具错误反馈。通过预检后，仅在可信内置工具分支从 `tool_call.input` 读取原始参数，不把经过修复的参数交给模型类。用标准 JSON 解码，拒绝无效 JSON、非对象、非有限数和覆盖 `_agent_state` 或方法绑定参数的键。这里读取的是内部工具实参，不解析回答正文。
 - **校验与纠正。** 直接调用已绑定的 SDK 内置实例，传入真实 `_agent_state` 和原始关键字参数。由原生工具调用已注册类的 `model_validate`、填充声明的默认值和执行 `model_dump(mode="json")`。避免在这一分支再次调用会修复参数的通用 `Toolkit.call_tool`。解码错误通过安全的 `ToolChunk(ERROR)` 返回。原生返回的成功或校验失败块沿用 `ToolResponse.append_chunk` 协议，让 SDK 执行原有纠正循环，受 `max_iters`、`structured_output_grace_iters` 和整次运行剩余时限约束。普通业务工具的参数处理路径不变。
 - **归属与并发。** 成功时记录 `(reply_id, tool_call_id, 已验证对象的独立快照)`。仅接受本次可信工具的成功回执，不能只检查对象是否存在。同一回复有多个不同的成功候选时停止交付并报结果不明确，避免并发调用按完成顺序覆盖。未得到成功回执或内容与已保存状态不符时按 `IncompleteModelReply` 处理。
@@ -204,7 +204,7 @@ sequenceDiagram
 
 `agentscope/results.py` 内部提供两个操作。`resolve(target) -> ToolResultRule | None` 只根据本次获准目标查规则，缺省走原路径。`await project(rule, run, raw, budget) -> Projection` 负责转换、冻结、长度和两侧错误隔离。`Projection` 包含用于 SDK 的模型文本及其状态，以及 `PublicResult(output_status, output)`。它不调用工具、不访问数据库、不发送事件。执行状态另由实际执行方提供。
 
-`RunToolBinding` 在 `RunTools` 快照确定后构建本次规则索引。`RunToolkit` 和 `Attempt` 共用索引，用同一工具身份判定该次调用是否受筛选。`RunTools.model_event` 创建的 `Invocation` 是本次调用的关联依据。在工具执行前取得 `active_model_call(reply_id, tool_call_id)`，缺失关联时不得执行受筛选的外部调用或退回原路径。并行调用使用各自的 `invocation_id`，不能用“最近一次工具”槽位。
+`RunToolBinding` 在 `RunTools` 快照确定后构建本次规则索引。`RunToolkit` 和 `Attempt` 共用索引，用同一工具身份判定该次调用是否受筛选。`RunTools.model_event` 创建的 `Invocation` 是本次调用的关联依据。在业务 `on_acting` 之前保存当前回复 ID、调用 ID 和名称，将调用副本传给中间件。执行前核对三者，以原始身份取得 `active_model_call(reply_id, tool_call_id)`，身份变化时拒绝分派，缺失关联时不得执行受筛选的外部调用或退回原路径。并行调用使用各自的 `invocation_id`，不能用“最近一次工具”槽位。
 
 | 执行适配器（Adapter） | 原始值交接位置 | 必须保留的行为 |
 | --- | --- | --- |
@@ -282,13 +282,13 @@ sequenceDiagram
 - I04 通过：`test_store_migrations`（`0004_run_results` 仅新增两条可空列、父修订 `0003_run_context`、SDK head 不变）、`test_run_context_migration.RunResultsMigrationTests`（SQLite 模拟 0003→0004，旧文本/工具/重试链/游标可读）、`test_sqlite_storage`；实际 PostgreSQL 测试库 `app.migrate` 退出 0 并查询确认版本及新增列。
 - I05 通过：`test_imports.py` 4 项、`test_output_types.OutputTypeDiscoveryTests` 的默认应用与互不影响用例；改动未触达 `app/business`、示例目录、依赖或默认注册。
 
-未验证：真实模型联调未执行（补充项，不影响验收）。
+补充验证已完成，见[真实模型联调记录](spec.md#验证记录)。
 #### 7.3 实施时的验证顺序
 
 1. 在 `backend/` 使用 `uv run --locked python -m unittest discover -s tests`，覆盖后端离线行为和导入边界。按实际存储和命令结果记录跳过项。
 2. 扩展 `backend/tests/check_restart.py` 原有进程重启流程，注入隔离的业务定义和可控模型。除原中断窗口外，覆盖已成功交付、候选已保存且回调未完成、工具开始后结果未公开。每次重启核对历史、补读、追问、执行次数和归档次数。
 3. 在 `backend/` 不设置 `STORE_TEST_POSTGRESQL_URL` 运行 `uv run --locked python tests/check_restart.py` 验证 B03。使用明确获准、已迁移的专用 PostgreSQL 测试库设置该变量，重跑存储测试和重启命令验证 B04。记录实际所选后端，不记录连接凭据。没有测试库时 B04 保持未勾选，不能用 SQLite 结果替代。
-4. 在规格清单按 A01–C08 和本设计 I01–I05 分别记录版本、命令、验证结果及未执行原因。以上验收已按 2026-12-19 的工单 04 实施结果回填（见 [spec.md 验证记录](spec.md#验证记录) 及本节各项证据）；真实模型联调未执行，作为补充项保留。
+4. 在规格清单按 A01–C08 和本设计 I01–I05 分别记录版本、命令、验证结果及未执行原因。以上验收已按 2026-12-19 的工单 04 实施结果回填（见 [spec.md 验证记录](spec.md#验证记录) 及本节各项证据）。真实模型联调结果已补入规格。
 
 ## 待确认问题
 
