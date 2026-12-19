@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from asyncpg import PostgresError
 
 from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.contracts import RetryInput, StreamHead, TERMINAL
+from ..runtime.contracts import RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
     AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
     OutputTypeUnavailable, StorageError,
@@ -29,7 +29,7 @@ PURGE_BATCH_SIZE = 1000
 def canonical_json(value):
     """A type-preserving JSON spelling; invalid values cannot be compared."""
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return _canonical_json(value)
     except (TypeError, ValueError):
         return None
 

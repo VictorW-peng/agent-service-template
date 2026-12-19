@@ -8,7 +8,7 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
-from .results import budget_for, current_invocation, direct_status, filtered_local_tool, project, record_outcome
+from .results import current_invocation, direct_status, filtered_chunk, filtered_local_tool, record_outcome
 
 
 class ModelTool(ToolBase):
@@ -51,10 +51,7 @@ class ModelTool(ToolBase):
             record_outcome(attempt, invocation, "error")
             return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
         if rule is not None and invocation is not None:
-            projection = await project(rule, attempt.run, result, budget_for(attempt))
-            record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
-            return ToolChunk(content=[TextBlock(text=projection.text)],
-                             state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)
+            return await filtered_chunk(rule, attempt, result, invocation)
         blocks = [TextBlock(text=item.text if item.type == "text" else item.model_dump_json(by_alias=True))
                   for item in result.content]
         if result.structured_content is not None:

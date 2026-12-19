@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure
+from .runtime.contracts import canonical_json
 from .db.declarations import BusinessSchema, TableGrant
 
 
@@ -58,8 +59,7 @@ class RunResult:
                  structured_output: dict | None = None):
         object.__setattr__(self, "output_type", output_type)
         object.__setattr__(self, "answer", answer)
-        encoded = None if structured_output is None else json.dumps(
-            structured_output, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+        encoded = None if structured_output is None else canonical_json(structured_output)
         object.__setattr__(self, "_snapshot", encoded)
 
     @property

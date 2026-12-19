@@ -12,7 +12,7 @@ from ..extensions import DirectCallError
 from ..tools.audit import Invocation, public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.policy import checked_validator
-from .results import budget_for, direct_status, project, record_outcome
+from .results import direct_status, filtered_chunk, record_outcome
 
 
 class DirectClients:
@@ -156,11 +156,7 @@ def model_tool(fn, attempt, permission):
             record_outcome(attempt, invocation, "error")
             return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
         if rule is not None and invocation is not None:
-            projection = await project(rule, attempt.run, output, budget_for(attempt))
-            record_outcome(attempt, invocation, "success",
-                           projection.public.output_status, projection.public.output)
-            return ToolChunk(content=[TextBlock(text=projection.text)],
-                             state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)
+            return await filtered_chunk(rule, attempt, output, invocation)
         structured = isinstance(output, dict)
         text = json.dumps(output, ensure_ascii=False) if structured else output
         return ToolChunk(content=[TextBlock(text=text)], state=ToolResultState.SUCCESS,
