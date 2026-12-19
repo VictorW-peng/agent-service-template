@@ -8,6 +8,7 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 
 from ..tools.mcp_transport import ToolCallError
 from . import direct
+from .results import budget_for, current_invocation, direct_status, filtered_local_tool, project, record_outcome
 
 
 class ModelTool(ToolBase):
@@ -15,9 +16,11 @@ class ModelTool(ToolBase):
     is_read_only = False
     is_mcp = True
 
-    def __init__(self, run, target):
+    def __init__(self, run, target, attempt=None):
         super().__init__()
         self.run = run
+        self.target = target
+        self.attempt = attempt
         self.mcp_name = target.binding.name
         self.name = target.definition.name
         self.description = target.definition.description or self.name
@@ -30,10 +33,28 @@ class ModelTool(ToolBase):
         return await self.invoke(kwargs)
 
     async def invoke(self, arguments, invocation=None):
+        attempt = self.attempt
+        rule = None
+        if attempt is not None and attempt.tool_rules is not None:
+            rule = attempt.tool_rules.for_target(self.target)
+        if rule is not None and invocation is None:
+            return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
         try:
             result = await self.run.call_model(self.name, arguments, invocation)
         except ToolCallError as exc:
+            if rule is not None and invocation is not None:
+                record_outcome(attempt, invocation, direct_status(exc.kind))
             return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
+        except Exception:
+            if rule is None or invocation is None:
+                raise
+            record_outcome(attempt, invocation, "error")
+            return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
+        if rule is not None and invocation is not None:
+            projection = await project(rule, attempt.run, result, budget_for(attempt))
+            record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
+            return ToolChunk(content=[TextBlock(text=projection.text)],
+                             state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)
         blocks = [TextBlock(text=item.text if item.type == "text" else item.model_dump_json(by_alias=True))
                   for item in result.content]
         if result.structured_content is not None:
@@ -46,13 +67,17 @@ def local_tool(function, attempt=None):
     permission = PermissionDecision(PermissionBehavior.ALLOW, "Registered local function")
     if hasattr(function, "__direct_tool__"):
         return direct.model_tool(function, attempt, permission)
+    rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
+    if rules is not None and rules.for_local(function) is not None:
+        return filtered_local_tool(function, attempt, permission)
     return FunctionTool(function, permission=permission)
 
 
-def validate_local_tools(functions):
+def validate_local_tools(functions, tool_results=None):
     for index, function in enumerate(functions):
         rule = getattr(function, "__direct_tool__", None)
-        if rule is not None and not callable(rule.public_result):
+        if (rule is not None and not callable(rule.public_result)
+                and not (tool_results is not None and tool_results.has_local(function))):
             raise ValueError(f"{function.__name__} requires a callable public_result")
         try:
             schema = local_tool(function).input_schema
@@ -74,7 +99,7 @@ class RunToolkit(Toolkit):
     def __init__(self, run, attempt=None):
         self.direct_names = frozenset(name for name, fn in run.local_tools.items() if hasattr(fn, "__direct_tool__"))
         local = {name: local_tool(fn, attempt) for name, fn in run.local_tools.items()}
-        remote = [ModelTool(run, target) for target in run.model_targets.values()]
+        remote = [ModelTool(run, target, attempt) for target in run.model_targets.values()]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
@@ -138,8 +163,12 @@ class RunToolkit(Toolkit):
         if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
             if invocation is not None:
                 invocation.dispatched = True
-            async for item in super().call_tool(tool_call, state):
-                yield item
+            token = current_invocation.set(invocation)
+            try:
+                async for item in super().call_tool(tool_call, state):
+                    yield item
+            finally:
+                current_invocation.reset(token)
             return
         try:
             arguments = json.loads(tool_call.input)
