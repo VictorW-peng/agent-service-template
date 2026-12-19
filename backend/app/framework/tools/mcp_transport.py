@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
@@ -149,7 +150,8 @@ class MCPTransport:
             client = httpx2.AsyncClient(
                 headers=endpoint.headers, event_hooks={"request": [check_origin]},
                 timeout=timeout or httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
-                limits=httpx2.Limits(max_keepalive_connections=2, keepalive_expiry=60),
+                # Windows Proactor can raise WinError 10054 when closing a stale idle socket.
+                limits=httpx2.Limits(max_keepalive_connections=0 if sys.platform == "win32" else 2, keepalive_expiry=60),
             )
         try:
             yield client
