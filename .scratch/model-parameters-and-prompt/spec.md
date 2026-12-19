@@ -1,6 +1,6 @@
 # MVP 任务 03 · 模型参数与分层 Prompt
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -116,3 +116,15 @@ Status: ready-for-agent
 ## Further Notes
 
 本规格仅覆盖 MVP 任务 03 的 M04-09「生成参数与模型扩展参数」和 M06-03「分层组合系统提示词」。沿用 ADR 0004、0005、0012、0013。样品场景只用于离线验证。真实模型联调和前端测试不作为本任务的验收条件。
+
+## 合入与关闭
+
+2026-12-19，[PR #16](https://github.com/VictorW-peng/agent-service-template/pull/16) 已压缩合入 `main`（`4e0e328`），文件树与 `15e41a2` 一致。对照[正式评审](review.md)通过的 `e80cc3c`，合并任务 02 时保留了两项任务的实现和测试，任务 03 的逻辑未变。R01–R03 均已通过复验。规格中的 9 项验收全部通过。[模型参数与调试](issues/01-model-parameters-and-debug.md)、[分层提示词](issues/02-layered-prompt.md)两张工单的 11 项检查也已全部通过。用户已确认功能验证完成。
+
+在 `backend/` 复用锁定的依赖环境，隔离本机配置，使用模拟模型离线验证。
+
+- 合入前在 `b97b426` 执行 `uv run --locked python -m unittest discover -s tests`，共 300 项，294 项通过，6 项因未配置专用 PostgreSQL 测试库跳过。之后仅同步任务 02 的收尾文档。
+- 合入后在 `4e0e328` 执行 `uv run --locked python -m unittest discover -s tests -k debug_redacts -k test_generation -k test_extensions -k test_business_context -k test_static_drift -k test_model_sees_only_projected_results -k test_default_prompt_describes_actual_scope -k test_tool_choice_and_middleware`，34 项全部通过。
+- 合入前后均通过运行 API 在同一轮调用静态 MCP 和直连工具。两次模型请求中的参数、提示词与工具列表符合预期，临时要求和数据未写入历史，调试输出已遮盖模拟凭据。
+
+已同步[现行文档索引](../../docs/current/README.md)和[模型参数与分层提示词](../../docs/current/agent-service.md#模型参数与分层提示词)。本次未改动页面交互，沿用已有原型。按验收范围未执行真实模型联调、前端测试和 Compose 部署。
