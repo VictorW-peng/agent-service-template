@@ -102,13 +102,14 @@ def poll_run(client, rid, *, deadline=None):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"/api/sessions/{sid}/events"
+        query = ("live=1&" if live else "") + "after=" + (after or f"{sid}:0")
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
                  "http_version": "1.1", "scheme": "http", "method": "GET", "path": path,
-                 "raw_path": path.encode(), "query_string": ("after=" + (after or f"{sid}:0")).encode(),
+                 "raw_path": path.encode(), "query_string": query.encode(),
                  "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
                  "client": ("testclient", 1), "server": ("testserver", 80)}
         done = asyncio.Event()
@@ -117,18 +118,23 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
         async def send(message):
             if message["type"] == "http.response.start":
                 assert message["status"] == 200
-                if opened:
+                if opened and not live:
                     opened.set()
                 return
             lines = message.get("body", b"").decode().splitlines()
             if not lines or lines[0].startswith(":"):
                 return
-            key, name, data = lines[:3]
+            name, data = lines[-3:-1]
             item = json.loads(data.removeprefix("data: "))
             assert name == "event: " + item["type"]
-            assert key.startswith(f"id: {sid}:")
-            if cursors is not None:
-                cursors.append(key.removeprefix("id: "))
+            if live and item["type"] in {"stream.ready", "answer.preview"}:
+                assert lines[0] == name
+                if opened and item["type"] == "stream.ready":
+                    opened.set()
+            else:
+                assert lines[0].startswith(f"id: {sid}:")
+                if cursors is not None:
+                    cursors.append(lines[0].removeprefix("id: "))
             events.append(item)
             if item["type"] in ("run.ended", "reset", "session.deleted"):
                 done.set()

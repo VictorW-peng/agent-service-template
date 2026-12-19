@@ -13,7 +13,7 @@ from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
-from ..config.settings import TimeoutSettings, service_identity
+from ..config.settings import TimeoutSettings, resolve_window, service_identity
 from ..runtime.contracts import AcceptedRun
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
@@ -104,11 +104,15 @@ class AgentService(SessionStorage):
                 raise
         return [RunToolBinding(attempt)]
 
-    async def initialize(self, business):
+    async def initialize(self, business, window):
         self.business = business
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
-        data.chat_config.context_config.compression_tool_enabled = False
+        config = data.chat_config.context_config
+        self.window = window or resolve_window(os.environ, self.generation, config)
+        config.trigger_ratio = float(self.window.trigger_ratio)
+        config.compression_tool_enabled = False
+        config.compression_fallback_to_truncation = False
         await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
@@ -118,6 +122,7 @@ class AgentService(SessionStorage):
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets)
         attempt.direct_clients = self.direct_clients
+        attempt.window = self.window
         declaration = None
         if accepted.output_type is not None:
             declaration = self.output_types.get(accepted.output_type)
@@ -300,7 +305,7 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None):
+                             tool_results=None, window=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(str(workspace_directory()))
@@ -314,5 +319,5 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service
-        await service.initialize(business)
+        await service.initialize(business, window)
         yield service

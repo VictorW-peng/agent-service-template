@@ -9,7 +9,7 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
-from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings, resolve_window
 from .framework.config.paths import site_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
@@ -108,6 +108,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     @asynccontextmanager
     async def lifespan(app):
         generation = resolve_generation(business, os.environ)
+        window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         timeouts = TimeoutSettings()
@@ -129,7 +130,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types))
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
-                                          timeouts=timeouts, generation=generation,
+                                          timeouts=timeouts, generation=generation, window=window,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results) as service:
                 store = Store(engine, service.agent_id)
