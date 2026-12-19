@@ -1,6 +1,6 @@
 # MVP 任务 02 · 静态 MCP 与 HTTP／SDK 直连
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -145,3 +145,13 @@ Status: ready-for-agent
 ## Further Notes
 
 本规格仅覆盖 MVP 任务 02 的 M07-04「企业工具发现与版本绑定」和 M12-03「委托接口与专用服务接入」。随功能提供可替换的静态 MCP 配置及 HTTP、SDK 最小接入示例，说明配置文件启用、只读挂载和重启方式。默认助手不预装示例工具。
+
+## 合入与关闭
+
+2026-12-19，[PR #14](https://github.com/VictorW-peng/agent-service-template/pull/14) 已压缩合入 `main`（`b502d16`）。合入后的文件树与 `92d6796` 一致。[正式评审](review.md)通过，11 项规格验收以及[静态 MCP](issues/01-static-mcp.md)和[HTTP／SDK 直连](issues/02-http-sdk.md)两张工单的 16 项检查全部通过。
+
+合入前在 `92d6796` 的独立副本中隔离本机配置，复用已安装的锁定环境。在 `backend/` 执行 `uv lock --check --offline` 和 `uv run --no-sync python -B -m unittest discover -s tests -v`，共 280 项，274 项通过，6 项因未配置专用 PostgreSQL 测试库跳过。合入后在 `b502d16` 上复核依赖锁，执行 `uv run --no-sync python -B -m unittest discover -s tests -k test_mcp_transport -k test_mcp_acceptance -k test_direct`，43 项全部通过。
+
+Windows 回收空闲 MCP 连接时曾触发 `WinError 10054`。从 `92d6796` 起，Windows 上的 MCP 客户端继续复用，但不再保留空闲 HTTP 连接。空闲 142 秒后查询工具列表返回 200，事件循环未报错，四种工具调用均成功。Linux 配置及连接复用经模拟验证，未实际部署。
+
+已同步[现行文档索引](../../docs/current/README.md)和[工具接入与结果展示](../../docs/current/agent-service.md#工具接入与结果展示)。页面交互及对外 API 未变，沿用已有原型。
