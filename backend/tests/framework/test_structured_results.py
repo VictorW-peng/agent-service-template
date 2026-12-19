@@ -3,7 +3,7 @@ import json
 import asyncio
 from dataclasses import FrozenInstanceError, replace
 from threading import Event
-from typing import Annotated
+from typing import Annotated, TypedDict
 from unittest import IsolatedAsyncioTestCase, TestCase
 
 import httpx2 as httpx
@@ -185,6 +185,42 @@ ANALYSIS = OutputType(name="analysis", description="风险分析", schema=Analys
 
 
 class StrictValidationTests(TestCase):
+    def test_typed_dict_corrects_bad_inputs_before_archiving_valid_defaults(self):
+        type Quantity = Annotated[int, Field(ge=0)]
+
+        class Row(TypedDict):
+            count: Quantity
+            available: Annotated[Quantity, Field(default=0)]
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            row: Row
+
+        rows = iter([{"count": "12"}, {"count": 12, "untrusted": 7},
+                     {"count": 12, "available": -1}, {"count": 12}])
+        requests, archived = [], []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [
+                structured_call({"row": next(rows)})]}, "tool_calls")
+
+        async def archive(result):
+            archived.append(result.structured_output)
+
+        output = OutputType(name="stock", description="库存", schema=Report)
+        business = replace(application, output_types=(output,), bind=lambda run: RunHooks(after_result=archive))
+        with with_model(respond, business=business) as client:
+            ids = client.post("/api/runs", json={"input": "counts", "output_type": "stock"}).json()
+            run = wait_run(client, ids["run_id"])
+            history = client.get(f"/api/sessions/{ids['session_id']}").json()
+        expected = {"row": {"count": 12, "available": 0}}
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(run["structured_output"], expected)
+        self.assertEqual(history["runs"][0]["structured_output"], expected)
+        self.assertEqual(archived, [expected])
+
     def test_original_arguments_skip_sdk_repair_and_the_same_reply_corrects(self):
         requests = []
         raw = [
@@ -1460,6 +1496,41 @@ class AttributionTests(TestCase):
 
 
 class DynamicDefaultTests(TestCase):
+    def test_zero_argument_factory_is_validated_on_every_run(self):
+        available = 1
+        requests, archived = [], []
+
+        class Stock(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            available: int = Field(ge=0, default_factory=lambda: available, validate_default=True)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"role": "assistant", "tool_calls": [structured_call({})]}, "tool_calls")
+
+        async def archive(result):
+            archived.append(result.structured_output)
+
+        output = OutputType(name="stock", description="库存", schema=Stock)
+        business = react_limited(replace(application, output_types=(output,),
+                                         bind=lambda run: RunHooks(after_result=archive)))
+        with with_model(respond, business=business) as client:
+            payload = {"input": "counts", "output_type": "stock"}
+            first = client.post("/api/runs", json=payload).json()
+            session = first["session_id"]
+            success = wait_run(client, first["run_id"])
+            self.assertEqual(success["structured_output"], {"available": 1})
+            available = -1
+            second = client.post("/api/runs", json={**payload, "session_id": session}).json()
+            failure = wait_run(client, second["run_id"])
+            history = client.get(f"/api/sessions/{session}").json()
+        self.assertEqual(failure["status"], "failed")
+        self.assertIsNone(failure["structured_output"])
+        self.assertIn("available: Input should be greater than or equal to 0", text(requests[-1]["messages"]))
+        self.assertEqual(archived, [{"available": 1}])
+        self.assertEqual(history["context_head_run_id"], first["run_id"])
+        self.assertIsNone(history["runs"][-1]["structured_output"])
+
     def test_valid_dynamic_default_is_delivered(self):
         requests, archived = [], []
 

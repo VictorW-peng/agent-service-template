@@ -2,27 +2,44 @@
 
 ## 评审摘要
 
-- **评审未通过，暂缓合入。** 本次为任务 04 首次正式评审，第 1 / 3 轮。适用版本为 `feature/structured-output-and-tool-results` 的 `8fc2a79`，目标分支为 `main`。
-- **未解决阻塞项共 6 项**，R01–R06 均为 P1，待修复。待复验 0 项。非阻塞建议 2 项，R07、R08。
-- **必要验收**　按规格 22 项和设计 5 项去重计数。17 项保留通过结论，9 项受复现问题影响，1 项缺少完整证据（I04）。明确取消 0 项。各项对应关系见下方验收核对。
-- **下一步**　由实施方逐项修复 R01–R06，补回归测试及 I04 证据。在本文件按编号追加修复版本、实际命令、结果及待复验状态，再交设计方增量复审。无需为本轮评审另行接入真实模型。
-- **交接范围**　用户确认按合入前评审处理。本次只更新本文件，保留规格和工单的现有状态。此前“已通过”指实施方对自身修复的核对，原记录保留在文末。
+- **正式评审通过。** 常规评审 3 / 3 轮，按用户要求直接修复并[限定复验 1 次](#r03r04-修复与限定复验)，仅涉及 R03、R04。结论适用于 `feature/structured-output-and-tool-results` 上的 `82ee9cd` 加本次工作区改动。
+- **未解决阻塞项 0 项，待复验 0 项。** R01–R06、R09 已通过。两项 P2 建议 R07、R08 已采纳。
+- **必要验收**　27 / 27 项通过。A01、A05、I01 本次通过，其余 24 项保留上轮结论。失败、缺少证据和明确取消均为 0 项。
+- **规格已关闭。** 2026-12-19 按用户要求在合入前确认关闭。[真实模型补充验证](spec.md#验证记录)已完成。保留下文各轮原始结论，合入验证另记在 PR。
 
 ## 问题记录
 
 | 编号 | 等级 | 状态 | 依据与触发条件 | 影响 | 验证方法 |
 |---|---|---|---|---|---|
-| R01 | P1 | 待修复 | C01、C03、I03，[设计第 6.1 节](design.md#61-绑定与执行适配) 与 [ADR 0016](../../docs/adr/0016-tool-result-visibility.md)。[事件处理](../../backend/app/framework/agentscope/events.py#L155)按原调用名称选择公开规则，[工具分派](../../backend/app/framework/agentscope/tools.py#L204)按原生 `on_acting` 传来的名称执行。中间件保留调用 ID，将普通本地工具改为只配置模型侧的另一已注册工具时，两处使用了不同的工具身份。 | 实测模型专用标记出现在 `tool.output`、运行详情和会话历史，且记在旧工具名下。直接调用新工具时为 `hidden`，公开结果为空。 | 用两个已注册函数做直调和改名对照，保留同一调用 ID。身份不符时应在执行前拒绝，或确保同一次调用从授权、执行到回放使用同一已确认的目标。核对下游调用次数、模型输入、实时事件、补读和两处查询，模型专用标记不得进入公开工具结果。 |
-| R02 | P1 | 待修复 | A04、A06、I01，[设计第 5.1 节](design.md#51-类型回调和可信工具)。[绑定时](../../backend/app/framework/agentscope/structured.py#L87)检查内置实例，但[执行时](../../backend/app/framework/agentscope/tools.py#L252)直接调用当前的 `run.tool.call`。在 `on_model_call` 中取得已绑定的实例并替换其 `call`，保持名称和结构定义不变。 | 模拟替换方法写入 `{"unexpected":false}` 并返回成功。即使声明要求 `device_id`，运行仍为 `completed`，查询和 `after_result` 都拿到这个未经原生校验的对象。 | 增加绑定后替换执行方法的用例，保留既有同名假工具和替换 Schema 测试。确认只允许原生实现产生成功回执，替换方法不能执行，不能交付或归档，追问起点不变。合法的原生纠错仍须通过。 |
-| R03 | P1 | 待修复 | 工单 01 的 A01、规格 A05、I01，[设计第 5.2 节](design.md#52-严格校验及-sdk-版本适配)。[嵌套声明检查](../../backend/app/framework/outputs.py#L96)没有展开 Python 命名类型别名。以 `type Rows = list[Row]` 引用未启用严格校验和禁止额外字段的模型，根模型严格，应用仍能启动。 | 首次传入 `{"rows":[{"count":"12","untrusted":7}]}` 后，无纠错便成功交付 `{"rows":[{"count":12}]}`。经别名引用含 `Field(strict=False)` 的模型也能复现。 | 分别用直接引用、类型别名、容器及递归别名声明同一个模型。不合规的嵌套声明要在启动时定位到字段，保留合法声明。错误实参不得经转换或丢字段后直接成功。 |
-| R04 | P1 | 待修复 | A05、I01，[默认值检查](../../backend/app/framework/outputs.py#L72)跳过依赖已验证数据的 `default_factory`。未启用 Pydantic 默认值校验时，运行期也未检查这个工厂返回的值。 | 声明 `available` 为非负整数，默认取 `total - 1`。输入 `total=0` 并省略该字段后，运行成功，查询和归档均收到 `available=-1`。另一用例将字符串交付给整数字段，后续追问也读到了错误值。 | 使用依赖前序字段的工厂，覆盖合法值、错误类型和越界值。通过原生校验保证动态默认值符合声明，或在注册时拒绝无法保证该约束的声明。无效对象不得进入保存后回调或成功快照。 |
-| R05 | P1 | 待修复 | A02，[设计第 5.1 节 第 4 条](design.md#51-类型回调和可信工具)。应用未注册输出类型，原有业务工具名为 `GenerateStructuredOutput`。[可用性检查](../../backend/app/framework/agentscope/tools.py#L168)无条件将该名称按内置工具处理。 | 同一测试在 `main` 执行业务工具 1 次并成功。在本版中模型仍能看到该工具，实际执行 0 次，返回 `ToolNotFoundError`。现有测试只检查应用能构建及目录内容。 | 分别用本地函数及 MCP 验证空注册应用的发现、实际调用和历史。启用输出类型后再验证保留名称、同名冲突、普通文本与结构化运行的隔离。 |
-| R06 | P1 | 待修复 | A06、I01，[设计第 5.1 节 第 4 条](design.md#51-类型回调和可信工具)。[发送前检查](../../backend/app/framework/agentscope/tools.py#L123)逐条比对内置工具定义，未检查同名定义出现次数。原生 `on_model_call` 拼装工具列表时重复附加同一份合法定义即可触发。 | 模拟模型实际收到两份同名的 `GenerateStructuredOutput` 定义，重复项未被拦截。未推定真实模型端点的处理方式。 | 捕获模型请求，确认重复项在发送前被拒绝或消除，只有一个可信定义。保留中间件收窄范围、原生强制选择及替换定义被拒的用例。 |
+| R01 | P1 | 已通过 | C01、C03、I03，[设计第 6.1 节](design.md#61-绑定与执行适配) 与 [ADR 0016](../../docs/adr/0016-tool-result-visibility.md)。[事件处理](../../backend/app/framework/agentscope/events.py#L155)按原调用名称选择公开规则，[工具分派](../../backend/app/framework/agentscope/tools.py#L224)按原生 `on_acting` 传来的名称执行。中间件保留调用 ID，将普通本地工具改为只配置模型侧的另一已注册工具时，两处使用了不同的工具身份。 | 实测模型专用标记出现在 `tool.output`、运行详情和会话历史，且记在旧工具名下。直接调用新工具时为 `hidden`，公开结果为空。 | 用两个已注册函数做直调和改名对照，保留同一调用 ID。身份不符时应在执行前拒绝，或确保同一次调用从授权、执行到回放使用同一已确认的目标。核对下游调用次数、模型输入、实时事件、补读和两处查询，模型专用标记不得进入公开工具结果。 **第 2 轮**　单次改名已拦截。同批调用互用 ID 时仍能公开模型专用结果。 **第 3 轮**　两种改写方式均被拒绝，合法工具只执行一次，私有标记未公开。 |
+| R02 | P1 | 已通过 | A04、A06、I01，[设计第 5.1 节](design.md#51-类型回调和可信工具)。[绑定时](../../backend/app/framework/agentscope/structured.py#L88)检查内置实例，但[执行时](../../backend/app/framework/agentscope/tools.py#L279)直接调用当前的 `run.tool.call`。在 `on_model_call` 中取得已绑定的实例并替换其 `call`，保持名称和结构定义不变。 | 模拟替换方法写入 `{"unexpected":false}` 并返回成功。即使声明要求 `device_id`，运行仍为 `completed`，查询和 `after_result` 都拿到这个未经原生校验的对象。 | 增加绑定后替换执行方法的用例，保留既有同名假工具和替换 Schema 测试。确认只允许原生实现产生成功回执，替换方法不能执行，不能交付或归档，追问起点不变。合法的原生纠错仍须通过。 **第 2 轮**　替换在模型请求前被拒，伪方法和回调均未执行。 |
+| R03 | P1 | 已通过 | 工单 01 的 A01、规格 A05、I01，[设计第 5.2 节](design.md#52-严格校验及-sdk-版本适配)。[嵌套声明检查](../../backend/app/framework/outputs.py#L108)没有展开 Python 命名类型别名。以 `type Rows = list[Row]` 引用未启用严格校验和禁止额外字段的模型，根模型严格，应用仍能启动。 | 首次传入 `{"rows":[{"count":"12","untrusted":7}]}` 后，无纠错便成功交付 `{"rows":[{"count":12}]}`。经别名引用含 `Field(strict=False)` 的模型也能复现。 | 分别用直接引用、类型别名、容器及递归别名声明同一个模型。不合规的嵌套声明要在启动时定位到字段，保留合法声明。错误实参不得经转换或丢字段后直接成功。 **第 2 轮**　普通别名已拦截，跨模块前向引用和别名内字段约束仍漏检。 **第 3 轮**　别名反例已修复。独立配置的嵌套 `TypedDict` 仍会转型或丢字段，见[第三轮反例](#两项仍受阻的嵌套声明)。 **限定复验**　宽松配置启动即拒绝，继承和显式严格配置均通过。 |
+| R04 | P1 | 已通过 | A05、I01，[默认值检查](../../backend/app/framework/outputs.py#L74)跳过依赖已验证数据的 `default_factory`。未启用 Pydantic 默认值校验时，运行期也未检查这个工厂返回的值。 | 声明 `available` 为非负整数，默认取 `total - 1`。输入 `total=0` 并省略该字段后，运行成功，查询和归档均收到 `available=-1`。另一用例将字符串交付给整数字段，后续追问也读到了错误值。 | 使用依赖前序字段的工厂，覆盖合法值、错误类型和越界值。通过原生校验保证动态默认值符合声明，或在注册时拒绝无法保证该约束的声明。无效对象不得进入保存后回调或成功快照。 **第 2 轮**　依赖前序字段的工厂已受控，无参工厂运行时返回的越界值仍可交付。 **第 3 轮**　两类工厂均已受控，嵌套 `TypedDict` 的静态默认值仍可越界交付，见[第三轮反例](#两项仍受阻的嵌套声明)。 **限定复验**　越界静态默认值启动即拒绝，合法默认值按声明交付。 |
+| R05 | P1 | 已通过 | A02，[设计第 5.1 节 第 4 条](design.md#51-类型回调和可信工具)。应用未注册输出类型，原有业务工具名为 `GenerateStructuredOutput`。[可用性检查](../../backend/app/framework/agentscope/tools.py#L176)无条件将该名称按内置工具处理。 | 同一测试在 `main` 执行业务工具 1 次并成功。在本版中模型仍能看到该工具，实际执行 0 次，返回 `ToolNotFoundError`。现有测试只检查应用能构建及目录内容。 | 分别用本地函数及 MCP 验证空注册应用的发现、实际调用和历史。启用输出类型后再验证保留名称、同名冲突、普通文本与结构化运行的隔离。 **第 2 轮**　空注册应用中的同名本地和 MCP 工具恢复正常。 |
+| R06 | P1 | 已通过 | A06、I01，[设计第 5.1 节 第 4 条](design.md#51-类型回调和可信工具)。[发送前检查](../../backend/app/framework/agentscope/tools.py#L123)逐条比对内置工具定义，未检查同名定义出现次数。原生 `on_model_call` 拼装工具列表时重复附加同一份合法定义即可触发。 | 模拟模型实际收到两份同名的 `GenerateStructuredOutput` 定义，重复项未被拦截。未推定真实模型端点的处理方式。 | 捕获模型请求，确认重复项在发送前被拒绝或消除，只有一个可信定义。保留中间件收窄范围、原生强制选择及替换定义被拒的用例。 **第 2 轮**　重复定义被拦截，模型请求数为零。 |
+| R09 | P1 | 已通过 | 工单 01 A01、设计第 5.2 节。[遍历泛型参数](../../backend/app/framework/outputs.py#L145)将 `Literal` 的字符串取值传给[前向引用解析](../../backend/app/framework/outputs.py#L161)，将普通业务值当作 Python 表达式。 | `8fc2a79` 能接受的 `Literal["in progress", "done"]` 在 `82ee9cd` 令 `create_app` 抛出 `SyntaxError`。若同一模块有本地工具 `lookup`，枚举值 `"lookup()"` 使仅创建应用也会调用该函数。 | 只把真正的类型引用交给类型解析器。覆盖带空格的枚举、空字符串和与函数调用形式相同的字符串，验证应用可启动、函数调用数为零，并保留真实前向引用和递归别名测试。 **第 3 轮**　合法枚举均可启动，`lookup()` 未被调用。 |
 
 ### 非阻塞建议
 
-- **R07 · P2 · 说明输入字段与交付字段的对应关系。** [原生适配](../../backend/app/framework/agentscope/tools.py#L252)沿用 SDK 的序列化结果。实测字段 `value` 声明 `alias="valuePid"` 时，模型传入 `valuePid`，回调和查询收到 `value`。`Field(exclude=True)` 还会移除必填字段。建议在[业务指南](../../docs/business-agent.md#结构化终稿)说明哪些声明可保证输入和交付字段一致，提醒业务方核对序列化契约。设计第 5.2 节 已将自定义序列化的正确性归给业务方。
-- **R08 · P2 · 同步使用说明。** [回调迁移说明](../../docs/business-agent.md#L549)将提交确认丢失后的重试写成会重新进入回调，容易与用户主动重试混淆。按设计第 5.3 节，重试同一次幂等提交不重放业务回调。另请将 [README 的恢复检查](../../README.md#L225)从 5 个窗口更新为 8 个，并清理[设计末尾](design.md#L301)与首页相矛盾的待评审说明。
+- **R07 · P2 · 已采纳 · 说明输入字段与交付字段的对应关系。** [原生适配](../../backend/app/framework/agentscope/tools.py#L279)沿用 SDK 的序列化结果。实测字段 `value` 声明 `alias="valuePid"` 时，模型传入 `valuePid`，回调和查询收到 `value`。`Field(exclude=True)` 还会移除必填字段。建议在[业务指南](../../docs/business-agent.md#结构化终稿)说明哪些声明可保证输入和交付字段一致，提醒业务方核对序列化契约。设计第 5.2 节 已将自定义序列化的正确性归给业务方。
+- **R08 · P2 · 已采纳 · 同步使用说明。** [回调迁移说明](../../docs/business-agent.md#L551)将提交确认丢失后的重试写成会重新进入回调，容易与用户主动重试混淆。按设计第 5.3 节，重试同一次幂等提交不重放业务回调。另请将 [README 的恢复检查](../../README.md#L225)从 5 个窗口更新为 8 个，并清理[设计末尾](design.md#L301)与首页相矛盾的待评审说明。
+
+## 第 3 轮复验交接
+
+实施方于 2026-12-19 修复第 2 轮发现，版本为 `feature/structured-output-and-tool-results` 上 `82ee9cd` 加本次工作区改动，含新增的 [跨模块别名测试声明](../../backend/tests/support/output_aliases.py)。以下均为待复验项，保留第 2 轮正式评审结论。
+
+- **R01 · 待复验**　[执行前绑定](../../backend/app/framework/agentscope/tools.py#L99)在业务中间件前保存回复 ID、调用 ID 和工具名，仅传递调用副本。分派时按原调用核对，拒绝冒用同批另一条调用。[回归用例](../../backend/tests/framework/test_tool_results.py#L1333)覆盖替换对象和原地修改。修复前两种方式均让私有工具执行两次。修复后原调用被拒，合法调用只执行一次。模型按原 ID 收到拒绝或私有结果，实时 SSE、补读、详情和历史均无私有标记。
+- **R03 · 待复验**　沿 [Pydantic 校验结构](../../backend/app/framework/outputs.py#L57)检查已解析的嵌套模型和递归引用，同时核对字段显式约束。[跨模块及容器用例](../../backend/tests/framework/test_output_types.py#L441)要求拒绝宽松模型和别名中的 `Field(strict=False)`，错误定位到对应字段。自审中复现并修复了判别联合被误拒及跨模块字典别名漏检，保留合法 `Mapping`、判别联合和递归声明。
+- **R04 · 待复验**　[启动校验](../../backend/tests/framework/test_output_types.py#L523)要求每个默认工厂启用 `validate_default=True`，字段设置优先。覆盖无参、依赖前序数据和自审发现的嵌套 `TypedDict` 工厂。[连续两次运行](../../backend/tests/framework/test_structured_results.py#L1463)先交付并归档 1，再对同一工厂生成的 -1 触发原生纠错。耗尽轮次后无对象、无新增归档，追问起点仍指向首次成功运行。迁移说明见[业务指南](../../docs/business-agent.md#结构化终稿)。
+- **R09 · 待复验**　移除对字符串的表达式求值，跳过 `Literal` 的业务值。[注册用例](../../backend/tests/framework/test_output_types.py#L506)覆盖带空格和空字符串的枚举及 `"lookup()"`，应用可启动，已注册函数执行次数为零。
+
+### 本次修复验证
+
+Windows，Python 3.13.9，AgentScope 2.0.12，Pydantic 2.14.4。在 `backend/` 设置 `PYTHONPATH=tests`、`PYTHONDONTWRITEBYTECODE=1`、`PYTHONUTF8=1`，使用模拟模型和隔离 SQLite，未设置 `STORE_TEST_POSTGRESQL_URL`。
+
+- [x] 自审补改前启动的全量回归 `uv run --locked python -m unittest discover -s tests` 共 436 项，430 项通过，6 项因未配置 PostgreSQL 测试库跳过，耗时 398.315 秒。
+- [x] 最终工作区定向回归 `uv run --locked python -m unittest framework.test_output_types framework.test_structured_results framework.test_tool_results framework.test_mcp_acceptance framework.test_tool_boundary framework.test_integrated_results -q` 共 156 项全部通过，耗时 169.731 秒。覆盖自审后补充的判别联合、跨模块字典别名和嵌套工厂场景。补改后未重跑其余模块。
+- [x] 仓库根目录执行 `git diff --check 82ee9cd` 通过。未进行真实模型联调，本轮未改前端、存储及迁移。
 
 ## 评审历史
 
@@ -51,6 +68,61 @@
 I04 可先补交已执行的版本、命令及结果。若无该证据，在获准的专用 PostgreSQL 测试库用有旧数据的基线验证升级，核对文本、工具详情、重试链和事件游标在升级及重启后仍可读，并核实 SDK 修订未变。当前 `STORE_TEST_POSTGRESQL_URL` 未设置，本轮未连接或变更外部数据库。
 
 **结论**　评审未通过。R01–R06 尚未解决。I04 单独跟踪验收证据，R07、R08 不阻塞交付。
+
+### 第 2 轮增量复审
+
+2026-12-19，**评审未通过**。原比较基准 `main` 与共同祖先均为 `163d601`。上轮 `8fc2a79`，本轮 `82ee9cd`。实施方交接正文写于提交前，实际复审使用已提交版本。`git diff 8fc2a79 HEAD` 显示 12 个文件变化，包括 3 个实现文件、4 个测试文件和验收与文档变更。复审前 `git status --short --untracked-files=all` 与 `git diff HEAD` 均为空，`git diff --check 8fc2a79 HEAD` 通过。
+
+#### 仍需修复的情形
+
+- **R01 重新打开。** [单次改名和正常隐藏](../../backend/tests/framework/test_tool_results.py#L1251)均通过。补充用例让一次模型回复同时调用普通工具 `lookup_old` 和仅配置模型侧的 `lookup_new`。`on_acting` 将前者的名称和 ID 一起换成后者的名称和 ID。[分派入口](../../backend/app/framework/agentscope/tools.py#L224)用修改后的 ID 查找另一条活动调用，再比较名称，无法识别调用已串用。连续 3 次都观察到 `lookup_new` 执行两次，`lookup_old` 的 `tool.output`、运行详情和会话历史出现 `model-marker`。应在进入业务中间件前保留此次调用的原始身份，执行时核对归属。复验要确认被替换的调用未执行，另一条正常调用只执行一次，公开侧无模型专用标记。
+- **R03 重新打开。** [同模块别名及递归用例](../../backend/tests/framework/test_output_types.py#L429)通过，原有直接别名反例已拒绝。另有两种声明仍漏检。其一，在独立模块声明 `type SharedRows = list["SourceRow"]`，`SourceRow` 为宽松模型，调用方仅导入 `SharedRows`。[解析器](../../backend/app/framework/outputs.py#L161)在引用方模块查找，未解析时跳过检查。实测 Pydantic 能生成嵌套 Schema，应用仍能启动，输入 `{"count":"12","untrusted":7}` 的行被一次性转换为 `{"count":12}` 并交付。其二，`type LooseCount = Annotated[int, Field(strict=False)]` 中的 [Field 元数据](../../backend/app/framework/outputs.py#L184)未被识别，数字字符串也直接交付为整数。复验须使这两类不合规声明在启动时报出字段，另保留严格的跨模块引用和合法递归声明。
+- **R04 重新打开。** 依赖前序字段的工厂已按 `validate_default` 校验，[合法交付、越界纠正、类型错误耗尽轮次](../../backend/tests/framework/test_structured_results.py#L1463)均通过。漏检的是[无参工厂](../../backend/app/framework/outputs.py#L88)。为非负整数字段 `available` 配置无参工厂，启动时返回 1，运行时返回 -1，模型省略该字段。运行仍为 `completed`，查询和 `after_result` 都读到 -1。启动时抽查一次无法保证以后生成的默认值合规。复验要覆盖合法及越界两次取值，保证本次实际生成的值受原生校验，违规值不得归档或推进追问起点。
+- **R09 新增。** 对同一个合法 `Literal` 声明分别运行上轮与本轮的注册检查，只有本轮将字符串值当成前向引用。除带空格和空字符串的启动错误外，单独用计数函数注册 `local_tools=(lookup,)`，设置枚举值为 `"lookup()"`，仅执行一次 `create_app` 即观察到 1 次调用。此过程没有发出对话请求。复验要求见问题表。
+
+#### 已通过及证据核对
+
+- **R02、R06 已通过。** [执行方法替换](../../backend/tests/framework/test_structured_results.py#L473)和[重复定义](../../backend/tests/framework/test_structured_results.py#L517)均在模型请求前失败。复现原场景时模型请求数为零，无终稿、无归档。[执行前](../../backend/app/framework/agentscope/tools.py#L277)还会重验绑定实例并调用保存的原生方法。既有纠错、强制选择、授权和收窄用例通过。
+- **R05 已通过。** 未注册输出类型的应用中，原同名本地工具恢复执行 1 次，返回 `legacy-ok`。[本地函数](../../backend/tests/framework/test_structured_results.py#L1376)及 [MCP](../../backend/tests/framework/test_mcp_acceptance.py#L532) 的发现、调用与历史回归均通过。启用类型时原有保留名称规则仍有效。
+- **R07、R08 已采纳。** 已核对[字段序列化](../../docs/business-agent.md#L530)、[回调与重试说明](../../docs/business-agent.md#L551)、[八个恢复窗口](../../README.md#L225)和[设计状态](design.md#L301)。
+- **I04 证据通过。** [工单 01](issues/01-output-types-and-history.md#L55)补录了 PostgreSQL 15.17 上从含旧记录的 `0003_run_context` 升至 `0004_run_results`、释放并重建引擎后读回旧文本、工具公开结果、重试链和事件游标的对照，两列可空、旧值为 NULL、SDK 修订未变。结合已有 B04 进程重启记录，原缺口已补齐。本轮核对实施方证据，未连接或降级外部数据库。
+
+#### 本轮验证与结论
+
+- 在 `backend/` 的锁定环境中将 `PYTHONPATH` 指向 `tests/`，运行 `uv run --locked python -m unittest framework.test_output_types framework.test_structured_results framework.test_tool_results framework.test_mcp_acceptance framework.test_tool_boundary framework.test_integrated_results -q`，147 项通过，耗时 140.325 秒。实施方另记录全量 429 项中跳过 6 项 PostgreSQL 条件测试，本轮未重复跑全量。
+- 以 `.venv\Scripts\python.exe -B -X utf8 -` 运行内存对照用例，使用项目 `create_app`、`with_model`、`wait_run`、`replay`、真实 AgentScope 流程、模拟模型和隔离 SQLite。用 `git show 8fc2a79:backend/app/framework/outputs.py` 读取上轮实现对照 R09。真实模型联调仍为补充项。
+- 保留上轮通过的 17 项，A02、A04、A06 和 I04 本轮通过，共 21 / 27 项。受阻的 6 项为 A01、A05、C01、C03、I01、I03。请按 R01、R03、R04、R09 交接修复和复验证据。
+
+### 第 3 轮增量复审
+
+2026-12-19，**评审暂停，待人工决策**。目标分支 `main` 和共同祖先仍为 `163d601`。`git diff 82ee9cd HEAD` 为空。本次检查 `git diff HEAD` 的 9 个文件和 `git status --short --untracked-files=all` 列出的未跟踪文件 [output_aliases.py](../../backend/tests/support/output_aliases.py)。该文件由 [test_output_types.py](../../backend/tests/framework/test_output_types.py#L13) 直接导入，交付时需一并纳入版本控制。复审范围为[实施方交接](#第-3-轮复验交接)的四项修复、设计与业务指南差异及受影响的回归路径。
+
+#### 两项仍受阻的嵌套声明
+
+下列两个反例在 `82ee9cd` 和本轮工作区均能注册，属于前轮漏检。工作区实测均只调用模型 1 次就返回 `completed`，运行详情、会话历史和 `after_result` 收到相同的错误对象，追问起点也推进到该运行。依据为[规格的首次校验与交付要求](spec.md#原生生成纠正与结果提取)、[工单 01 A01](issues/01-output-types-and-history.md#L23) 和[设计第 5.2 节](design.md#52-严格校验及-sdk-版本适配)。两个用例的根模型都声明 `ConfigDict(strict=True, extra="forbid")`，字段为 `row: Row`。
+
+- **R03 · P1 · 重新打开。** 跨模块前向引用、递归别名、`Field(strict=False)` 和 `Strict(False)` 的原反例已在启动时拒绝。合法的严格别名、映射和判别联合通过。[注册检查](../../backend/app/framework/outputs.py#L64)只对 `model` 节点核对模型配置，遗漏了有独立配置的 `typed-dict`。给只有 `count: int` 的 `Row(TypedDict)` 加 `@with_config(ConfigDict(title="RowBusiness"))` 即可复现。此时嵌套节点的配置只有标题。分别输入 `{"row":{"count":"12"}}` 和 `{"row":{"count":12,"untrusted":7}}`，前者自动转型，后者丢掉额外字段，均直接交付 `{"row":{"count":12}}`。显式配置 `strict=False, extra="ignore"` 也能复现。
+  - **复验方法**　检查嵌套对象实际生效的严格校验和额外字段策略，不合规的声明应在启动时定位到 `schema.row`。保留继承严格配置和显式严格配置的合法声明。两组错误输入分开测试。实测对照组持续返回错误时均在两次模型请求后失败，无对象、无归档，追问起点未推进。
+- **R04 · P1 · 重新打开。** 无参和依赖前序数据的工厂均已受控，未开启默认值校验的工厂被拒绝。开启后，运行时生成的越界值会触发原生纠错。[默认值节点](../../backend/app/framework/outputs.py#L77)只检查工厂，[静态默认值检查](../../backend/app/framework/outputs.py#L147)只遍历 `BaseModel.model_fields`。在 `Row(TypedDict)` 声明 `available: Annotated[int, Field(ge=0, default=-1)]`，输入 `{"row":{}}` 即交付并归档 `{"row":{"available":-1}}`。显式传入相同的 -1 会触发纠错，传入 0 正常成功。
+  - **复验方法**　用同一约束对照嵌套模型和 `TypedDict` 的静态默认值。保证非法默认值在注册时被定位，或在首次原生校验时触发纠错。实测改用嵌套 `BaseModel` 后在启动时报错，给 `TypedDict` 字段加 `validate_default=True` 后，模型补回 5 才归档，持续省略时无对象、无归档、追问起点不变。
+
+#### 已通过及验证结果
+
+- **R01 已通过。** [绑定中间件](../../backend/app/framework/agentscope/tools.py#L99)保留原始调用身份，[分派](../../backend/app/framework/agentscope/tools.py#L236)按原身份核对。复跑同批调用，分别替换对象和原地改写名称、ID，两次均拒绝错误调用，合法工具各执行 1 次。模型按原 ID 分别收到拒绝和私有标记，实时 SSE、补读、详情及历史均无私有标记。原有改名、合法并发、工具筛选及结构化调用回归通过。
+- **R09 已通过。** [字符串枚举检查](../../backend/app/framework/outputs.py#L127)保留 `Literal` 业务值。带空格、空字符串、`"lookup()"` 均可启动。对照 `git show 82ee9cd:backend/app/framework/outputs.py`，注册时 `lookup` 执行次数从 1 降到 0，真实前向引用仍受检查。
+- Windows，Python 3.13.9，AgentScope 2.0.12，Pydantic 2.14.4。在 `backend/` 将 `PYTHONPATH` 指向 `tests/`，执行 `uv run --locked python -m unittest framework.test_output_types framework.test_structured_results framework.test_tool_results framework.test_mcp_acceptance framework.test_tool_boundary framework.test_integrated_results -q`，156 项全部通过，耗时 123.653 秒。`git diff --check HEAD` 通过。上述两个失败用例为另行补测，未包含在 156 项内。
+- 另用 `.venv\Scripts\python.exe -B -X utf8 -` 运行内存用例，经 `create_app`、`support.runs.with_model`、HTTP、真实 AgentScope、模拟模型、隔离 SQLite 和回调验证。未改存储、迁移或前端，沿用上轮 I04 等证据。本轮未重跑全量、PostgreSQL 或真实模型联调，真实模型为补充项。
+- **验收与决定**　保留上轮通过的 21 项，C01、C03、I03 本轮通过。A01、A05、I01 仍受阻。常规 3 轮已用完，建议仅针对 R03、R04 修复后追加一次复审。用户也可调整嵌套声明的支持范围、明确接受具体风险或暂停交付。尚无追加授权或风险接受决定。
+
+### R03、R04 修复与限定复验
+
+2026-12-19。用户要求直接修复剩余两项并判断能否关闭规格，限定在原审核范围。常规 3 轮之外单列本次复验，未重开其他问题。目标分支 `main` 仍为 `163d601`。在第 3 轮工作区基础上修改 [输出类型注册](../../backend/app/framework/outputs.py#L95) 和两份相关测试，未改业务示例或 AgentScope 执行流程。
+
+- [x] **R03**　核对 Pydantic 解析出的 `TypedDict` 实际配置。只有标题、允许转型或忽略额外字段时，启动定位到 `schema.row`。继承和显式声明严格配置均通过。[注册测试](../../backend/tests/framework/test_output_types.py#L537)覆盖这些情况。
+- [x] **R04**　用 Pydantic 原生字段校验器检查静态默认值，保留共享类型引用。[越界默认值](../../backend/tests/framework/test_output_types.py#L571)在启动时定位到 `schema.row.available`。[运行验证](../../backend/tests/framework/test_structured_results.py#L188)依次输入数字字符串、额外字段、负数和合法值，前三次均触发纠正，最后一次按声明补入 0。运行详情和历史一致，归档仅一次。
+- [x] **A01、A05、I01**　Windows，Python 3.13.9，AgentScope 2.0.12，Pydantic 2.14.4。在 `backend/` 设置 `PYTHONPATH=tests`。修复前执行 `uv run --locked python -m unittest framework.test_output_types.OutputTypeDiscoveryTests -k typed_dict -q`，复现 4 处漏检。修复后执行 `uv run --locked python -m unittest framework.test_output_types.OutputTypeDiscoveryTests framework.test_structured_results.StrictValidationTests framework.test_structured_results.DynamicDefaultTests -q`，34 项全部通过，耗时 8.557 秒。根目录 `git diff --check HEAD` 通过。
+- [x] **原反例对照**　用 `.venv\Scripts\python.exe -B -X utf8 -` 重跑第 3 轮的隔离用例。原宽松声明和越界默认值均被注册检查拦截。对有效声明，分别让模拟模型持续传入数字字符串、额外字段和负数，真实 AgentScope 每组请求两次后失败，SQLite 运行详情与历史均无终稿，归档为空，追问起点未推进。省略合法默认字段时一次成功并归档 0。
+- **结论**　限定复验通过，无剩余阻塞。复用其余 24 项已核对的证据，本次未重跑全量、PostgreSQL 或真实模型联调。当前工作区满足合入前的评审和验收要求，合入后验证与文档同步尚未完成。
 
 ---
 

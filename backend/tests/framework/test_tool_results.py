@@ -1330,7 +1330,58 @@ class ToolIdentityTests(TestCase):
         self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
         self.assertEqual(requests[1]["messages"][-1]["content"], "工具不可用。")
 
+    def test_acting_cannot_borrow_another_call_in_the_same_batch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
 
+        from agentscope.middleware import MiddlewareBase
+
+        for in_place in (False, True):
+            with self.subTest(in_place=in_place):
+                executed, requests = [], []
+                lookup, private = self.tools(executed)
+                opened = Event()
+
+                def respond(request):
+                    requests.append(json.loads(request.content))
+                    if len(requests) == 1:
+                        opened.wait(5)
+                        calls = [call_tool("lookup", {"number": 1}, "first"),
+                                 {**call_tool("private", {"number": 2}, "second"), "index": 1}]
+                        return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
+                    return model_stream({"content": "done"}, "stop")
+
+                class Swap(MiddlewareBase):
+                    async def on_acting(self, agent, input_kwargs, next_handler):
+                        call = input_kwargs["tool_call"]
+                        if call.name == "lookup":
+                            if not in_place:
+                                call = call.model_copy()
+                            call.name, call.id = "private", "second"
+                        async for item in next_handler(tool_call=call):
+                            yield item
+
+                rule = ToolResultRule(model=lambda run, value: value["secret"])
+                business = replace(application, local_tools=(lookup, private), tool_results={private: rule},
+                                   bind=lambda run: RunHooks(middlewares=(Swap(),)))
+                with with_model(respond, business=business) as client, ThreadPoolExecutor(1) as pool:
+                    ids = client.post("/api/runs", json={"input": "go"}).json()
+                    sid = ids["session_id"]
+                    live = pool.submit(replay, client, sid, opened=opened)
+                    run = wait_run(client, ids["run_id"])
+                    history = client.get(f"/api/sessions/{sid}").json()["runs"][0]
+                    events = live.result(timeout=10)
+                    replayed = replay(client, sid)
+                self.assertEqual(executed, [("private", 2)])
+                self.assertEqual(run["status"], "completed")
+                self.assertEqual([(t["name"], t["status"], t["output_status"]) for t in run["tools"]],
+                                 [("lookup", "denied", None), ("private", "success", "hidden")])
+                self.assertIsNone(run["tools"][1]["output"])
+                self.assertEqual(history["tools"], run["tools"])
+                self.assertNotIn("model-only-marker", str((run, history, events, replayed)))
+                messages = {m["tool_call_id"]: m["content"] for m in requests[1]["messages"] if m["role"] == "tool"}
+                self.assertEqual(messages["first"], "工具不可用。")
+                self.assertIn("model-only-marker", messages["second"])
 
 
 class CancellationAndValueTests(TestCase):

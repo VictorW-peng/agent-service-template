@@ -1,8 +1,10 @@
 import json
+from contextvars import ContextVar
 from inspect import signature
 
 from agentscope.exception import ToolNotFoundError
 from agentscope.message import TextBlock, ToolResultState
+from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
@@ -90,11 +92,33 @@ def validate_local_tools(functions, tool_results=None):
             ) from error
 
 
+def _call_identity(state, call):
+    return state.reply_id, call.id, call.name
+
+
+class ToolCallBinding(MiddlewareBase):
+    """Pin the SDK result owner before business on_acting hooks can edit the call."""
+
+    def __init__(self):
+        self.identity = ContextVar("model_tool_identity")
+
+    async def on_acting(self, agent, input_kwargs, next_handler):
+        call = input_kwargs["tool_call"]
+        token = self.identity.set(_call_identity(agent.state, call))
+        try:
+            # The SDK uses the original block again to publish and save the result.
+            async for item in next_handler(tool_call=call.model_copy(deep=True)):
+                yield item
+        finally:
+            self.identity.reset(token)
+
+
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
     def __init__(self, run, attempt=None, *, structured_enabled=None):
         self.attempt = attempt
+        self.call_binding = ToolCallBinding()
         if structured_enabled is None:
             structured_enabled = bool(getattr(attempt, "structured_enabled", False))
         self.structured_enabled = bool(structured_enabled)
@@ -210,19 +234,22 @@ class RunToolkit(Toolkit):
             await super().remove_tool(names)
 
     async def call_tool(self, tool_call, state):
+        identity = _call_identity(state, tool_call)
+        original = self.call_binding.identity.get() if self.attempt is not None else identity
+        reply, call_id, name = original
         run = self.structured_run
-        internal_call = run is not None and run.is_internal(state.reply_id, tool_call.id)
+        internal_call = run is not None and run.is_internal(reply, call_id)
         internal_name = (self.structured_tool() is not None
                          and tool_call.name == structured.INTERNAL_TOOL_NAME)
-        if internal_call and internal_name:
+        if internal_call and internal_name and identity == original:
             async for item in self._call_structured(tool_call, state):
                 yield item
             return
         if internal_call:
-            # The model chose the internal tool, but the executed name changed.
+            # An altered internal call must never reach business dispatch.
             raise RuntimeError("Tool call identity changed")
-        invocation = self.run.active_model_call(state.reply_id, tool_call.id)
-        if internal_name or (invocation is not None and invocation.name != tool_call.name):
+        invocation = self.run.active_model_call(reply, call_id)
+        if identity != original or internal_name or (invocation is not None and invocation.name != name):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
                 raise RuntimeError("Tool call identity changed")
@@ -231,7 +258,7 @@ class RunToolkit(Toolkit):
                 record_outcome(self.attempt, invocation, "denied")
             chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.DENIED)
             yield chunk
-            yield ToolResponse(id=tool_call.id).append_chunk(chunk)
+            yield ToolResponse(id=call_id).append_chunk(chunk)
             return
         tool = self.approved_tool(tool_call.name)
         if tool is None:

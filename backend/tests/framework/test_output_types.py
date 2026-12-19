@@ -1,15 +1,16 @@
 """Output type discovery and startup validation (ticket 01: A01, A10)."""
 from dataclasses import replace
-from typing import Annotated
+from typing import Annotated, Literal, Mapping, NamedTuple, TypedDict
 from unittest import TestCase
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, with_config
 
 from fastapi.testclient import TestClient
 
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.main import create_app
+from support.output_aliases import SharedMaps, SharedRows, StrictSharedRows
 from support.runs import model_environment, model_stream, replay, wait_run, with_model
 
 
@@ -232,7 +233,7 @@ class ValidDefaults(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     count: int = 0
     note: str | None = None
-    tags: list[str] = Field(default_factory=lambda: ["ok"])
+    tags: list[str] = Field(default_factory=lambda: ["ok"], validate_default=True)
 
 
 class AliasLeaf(BaseModel):
@@ -436,6 +437,158 @@ class OutputTypeDiscoveryTests(TestCase):
     def test_valid_named_and_recursive_aliases_are_accepted(self):
         create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidAliasReference)))
         create_app(business=business_with(OutputType(name="risk", description="风险", schema=ValidRecursiveAliasReference)))
+
+    def test_forward_references_use_the_alias_module(self):
+        class LooseReport(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            rows: SharedRows
+
+        class StrictReport(LooseReport):
+            rows: StrictSharedRows
+
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.rows.*SourceRow"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=LooseReport)))
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=StrictReport)))
+
+    def test_field_strictness_inside_a_named_alias_is_checked(self):
+        type LooseCount = Annotated[int, Field(strict=False)]
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            count: LooseCount
+
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.count.*strict"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=Report)))
+
+    def test_mapping_defaults_are_distinct_from_explicit_relaxation(self):
+        class Pair(NamedTuple):
+            key: str
+            value: int
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            rows: Mapping[str, Pair]
+
+        type LooseMap = Annotated[dict[str, int], Field(strict=False)]
+
+        class LooseReport(Report):
+            rows: list[LooseMap]
+
+        class SharedReport(Report):
+            rows: SharedMaps
+
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=Report)))
+        for schema in (LooseReport, SharedReport):
+            with self.subTest(schema=schema), self.assertRaisesRegex(
+                    ValueError, r"output_types\[0\]\.schema\.rows.*strict"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_discriminated_union_checks_its_branches(self):
+        class Ready(AliasLeaf):
+            kind: Literal["ready"]
+
+        class Pending(AliasLeaf):
+            kind: Literal["pending"]
+
+        class LoosePending(BaseModel):
+            kind: Literal["pending"]
+
+        class Report(AliasLeaf):
+            row: Ready | Pending = Field(discriminator="kind")
+
+        class LooseReport(AliasLeaf):
+            row: Ready | LoosePending = Field(discriminator="kind")
+
+        create_app(business=business_with(OutputType(name="risk", description="风险", schema=Report)))
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.row.*LoosePending"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=LooseReport)))
+
+    def test_literal_values_are_never_evaluated_as_type_references(self):
+        called = []
+
+        def lookup() -> str:
+            """Look up a record."""
+            called.append(True)
+            return "done"
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            action: Literal["lookup()"]
+            status: Literal["in progress", "done", ""]
+
+        business = business_with(OutputType(name="risk", description="风险", schema=Report))
+        create_app(business=replace(business, local_tools=(lookup,)))
+        self.assertEqual(called, [])
+
+    def test_zero_argument_factories_also_require_runtime_validation(self):
+        class Unchecked(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            available: int = Field(ge=0, default_factory=lambda: 1)
+
+        class Disabled(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+            available: int = Field(ge=0, default_factory=lambda: 1, validate_default=False)
+
+        for schema in (Unchecked, Disabled):
+            with self.subTest(schema=schema), self.assertRaisesRegex(
+                    ValueError, r"output_types\[0\]\.schema\.available.*validate_default"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_nested_typed_dict_requires_effective_strict_and_forbid(self):
+        class Row(TypedDict):
+            count: int
+
+        @with_config(ConfigDict(title="RowBusiness"))
+        class TitledRow(Row):
+            pass
+
+        @with_config(ConfigDict(strict=False, extra="forbid"))
+        class CoercingRow(Row):
+            pass
+
+        @with_config(ConfigDict(strict=True, extra="ignore"))
+        class DroppingRow(Row):
+            pass
+
+        @with_config(ConfigDict(strict=True, extra="forbid"))
+        class StrictRow(Row):
+            pass
+
+        def register(row_type):
+            class Report(BaseModel):
+                model_config = ConfigDict(strict=True, extra="forbid")
+                row: row_type
+
+            create_app(business=business_with(OutputType(name="rows", description="行", schema=Report)))
+
+        for row_type in (TitledRow, CoercingRow, DroppingRow):
+            with self.subTest(row_type=row_type), self.assertRaisesRegex(
+                    ValueError, r"output_types\[0\]\.schema\.row.*(strict|extra)"):
+                register(row_type)
+        register(Row)
+        register(StrictRow)
+
+    def test_nested_typed_dict_static_defaults_respect_constraints(self):
+        class Row(TypedDict):
+            available: Annotated[int, Field(ge=0, default=-1)]
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            row: Row
+
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.row\.available.*default"):
+            create_app(business=business_with(OutputType(name="stock", description="库存", schema=Report)))
+
+    def test_nested_typed_dict_factory_requires_runtime_validation(self):
+        class Row(TypedDict):
+            available: Annotated[int, Field(ge=0, default_factory=lambda: -1)]
+
+        class Report(BaseModel):
+            model_config = ConfigDict(strict=True, extra="forbid")
+            row: Row
+
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.row\.available.*validate_default"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=Report)))
 
     def test_validated_data_default_factories_require_default_validation(self):
         with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema\.available.*validate_default"):

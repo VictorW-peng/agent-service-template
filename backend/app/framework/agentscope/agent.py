@@ -57,7 +57,7 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             middlewares.remove(binding)
             attempt = binding.attempt
             kwargs["toolkit"] = binding.toolkit
-            middlewares.insert(0, base)
+            middlewares[:0] = [base, binding.toolkit.call_binding]
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
             middlewares.append(binding)
