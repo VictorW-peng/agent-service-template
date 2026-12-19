@@ -28,10 +28,12 @@
 | 0008 | [正文增量只用于短期回放](../adr/0008-answer-replay-window.md) | 已决策，待存储治理阶段启用定时回收 |
 | 0009 | [统一启动入口，按 PostgreSQL 配置选择 Agent 存储](../adr/0009-agent-storage-selection.md) | 现行 |
 | 0010 | [按服务选择 Nacos 发现或静态 MCP 绑定](../adr/0010-mcp-service-sources.md) | 现行，取代 0002 的单一来源约定 |
-| 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 现行 |
+| 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 现行，工具结果的可见范围见 0016 |
 | 0012 | [模板组合系统提示词，业务团队维护角色和本次要求](../adr/0012-system-prompt-ownership.md) | 现行 |
 | 0013 | [业务推理与历史压缩共用模型，分别确定生成参数](../adr/0013-model-generation-parameters.md) | 现行 |
 | 0014 | [同一业务版本交付前后端两份镜像](../adr/0014-frontend-backend-images.md) | 现行，取代 0001 的单镜像约定 |
+| 0015 | [业务应用按运行声明结构化终稿](../adr/0015-structured-run-results.md) | 已决策，待任务 04 实施 |
+| 0016 | [业务应用分别决定模型和用户能看到的工具结果](../adr/0016-tool-result-visibility.md) | 已决策，待任务 04 实施，补充 0011 |
 
 ## 模块文档模板
 
