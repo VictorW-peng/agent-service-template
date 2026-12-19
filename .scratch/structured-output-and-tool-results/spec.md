@@ -1,6 +1,8 @@
 # MVP 任务 04 · 结构化输出与工具结果处理
 
-Status: ready-for-agent
+Status: done
+
+2026-12-19 关闭。四张工单均已完成，22 项规格验收与 5 项设计检查全部通过，[正式评审](review.md#评审摘要)无未解决的阻塞项。按用户要求先关闭规格，合入 `main` 后的验证结果另记在 PR。
 
 ## Problem Statement
 
@@ -178,38 +180,81 @@ SQLite 和 PostgreSQL 均须实际验证保存与重启恢复。真实模型联�
 
 ### 验收清单
 
-以下各项当前均未执行，原因是本阶段仅编写规格。实施时按编号逐项记录验证版本、实际命令、环境、结果与未通过或跳过原因，验证通过后再勾选。
+以下各项已按工单 04 的验收记录逐项核对；逐项证据见文末「验证记录」。仅勾选有实际测试或命令证据的项。
 
 #### 输出类型、生成与交付
 
-- [ ] **A01 类型发现与受理。** 分别加载未注册类型和注册两种类型的应用，核对 `output_types`。对同一问题切换类型，核对业务预查、模型请求和返回字段。未知类型和外部 Schema 被拒绝，模型与下游均未调用。
-- [ ] **A02 普通文本兼容。** 不传类型，核对原有流式正文、工具调用、文本回调和成功终态。只有空白或工具前引导语时不能成功或归档。查询中的 `output_type` 和 `structured_output` 均为 `null`。
-- [ ] **A03 纯对象及混合回答。** 通过正常流式服务分别生成纯对象、文字加对象，核对正文为空字符串或真实说明文字，运行和会话查询均返回同一合法对象，无 SDK 占位文字。
-- [ ] **A04 终稿归属。** 在已有成功对象的会话中依次提供正文 JSON、业务工具 JSON 和缺少本次对象的回复。缺少原生有效结果的结构化运行均不能成功，不复用上一次的对象。
-- [ ] **A05 严格校验与纠正。** 模拟缺必填项、嵌套额外字段、数字字符串冒充整数，再返回合法结果。核对模型收到校验反馈、默认值生效、同一次运行成功，预查和归档无重复。持续不合格直到限额耗尽时不交付。
-- [ ] **A06 工具授权与内部过程。** 对照结构化、文本及跨会话请求，确认只允许本次可信内置工具。同名替换或未授权工具不能执行。公开工具列表、实时事件、补读和历史均看不到内置工具调用及纠错内容。
-- [ ] **A07 回调兼容。** 按回调表覆盖两种运行的四种绑定方式。不兼容或冲突时模型调用为零。有效回调只执行一次，读取的值与查询一致，尝试改写对象不能改变归档前已保存的结果和追问内容。
-- [ ] **A08 交付时点。** 暂停必要归档，确认文字可见而对象未公开。分别让归档成功和失败，核对 `run.ended` 后的查询结果及追问起点，仅成功时交付并推进。可选步骤失败且业务已处理时允许完成。
-- [ ] **A09 不完整运行。** 分别模拟模型流截断、超时、回复或状态保存失败、终稿保存失败、停止及进程中断。核对无误报成功、无对象泄露、追问起点不变。无有效结果或前置保存未成功时不执行保存后回调。
-- [ ] **A10 默认模板与示例隔离。** 沿用项目导入边界检查，核对通用代码和默认助手不依赖示例。使用默认助手启动，确认 `GET /api/app` 的 `output_types` 为空、无示例工具，普通对话及历史可用，未创建示例业务表或写入示例数据。仅在测试应用注册自定义类型、工具和回调，验证其生效且不影响默认助手。
+- [x] **A01 类型发现与受理。** 分别加载未注册类型和注册两种类型的应用，核对 `output_types`。对同一问题切换类型，核对业务预查、模型请求和返回字段。未知类型和外部 Schema 被拒绝，模型与下游均未调用。
+- [x] **A02 普通文本兼容。** 不传类型，核对原有流式正文、工具调用、文本回调和成功终态。只有空白或工具前引导语时不能成功或归档。查询中的 `output_type` 和 `structured_output` 均为 `null`。
+- [x] **A03 纯对象及混合回答。** 通过正常流式服务分别生成纯对象、文字加对象，核对正文为空字符串或真实说明文字，运行和会话查询均返回同一合法对象，无 SDK 占位文字。
+- [x] **A04 终稿归属。** 在已有成功对象的会话中依次提供正文 JSON、业务工具 JSON 和缺少本次对象的回复。缺少原生有效结果的结构化运行均不能成功，不复用上一次的对象。
+- [x] **A05 严格校验与纠正。** 模拟缺必填项、嵌套额外字段、数字字符串冒充整数，再返回合法结果。核对模型收到校验反馈、默认值生效、同一次运行成功，预查和归档无重复。持续不合格直到限额耗尽时不交付。
+- [x] **A06 工具授权与内部过程。** 对照结构化、文本及跨会话请求，确认只允许本次可信内置工具。同名替换或未授权工具不能执行。公开工具列表、实时事件、补读和历史均看不到内置工具调用及纠错内容。
+- [x] **A07 回调兼容。** 按回调表覆盖两种运行的四种绑定方式。不兼容或冲突时模型调用为零。有效回调只执行一次，读取的值与查询一致，尝试改写对象不能改变归档前已保存的结果和追问内容。
+- [x] **A08 交付时点。** 暂停必要归档，确认文字可见而对象未公开。分别让归档成功和失败，核对 `run.ended` 后的查询结果及追问起点，仅成功时交付并推进。可选步骤失败且业务已处理时允许完成。
+- [x] **A09 不完整运行。** 分别模拟模型流截断、超时、回复或状态保存失败、终稿保存失败、停止及进程中断。核对无误报成功、无对象泄露、追问起点不变。无有效结果或前置保存未成功时不执行保存后回调。
+- [x] **A10 默认模板与示例隔离。** 沿用项目导入边界检查，核对通用代码和默认助手不依赖示例。使用默认助手启动，确认 `GET /api/app` 的 `output_types` 为空、无示例工具，普通对话及历史可用，未创建示例业务表或写入示例数据。仅在测试应用注册自定义类型、工具和回调，验证其生效且不影响默认助手。
 
 #### 历史与恢复
 
-- [ ] **B01 连续追问。** 先返回包含两个条目的纯对象，再省略类型追问第二项。核对模型请求包含正确的历史内容，当前按文本回答。插入一次失败运行后追问仍从最近成功处继续。
-- [ ] **B02 变更与重试。** 修改同名类型的字段和业务规则后查询、重试旧运行。旧对象原样保留，新运行使用原对话起点、原类型名和当前结构，重新授权与预查。下线该类型后仍可查历史，重试被拒且不调用模型。
-- [ ] **B03 SQLite 恢复。** 使用同一工作区与应用身份，保存不同的文本、结构化结果和两侧工具结果后重启。逐次核对详情、会话、事件补读和追问输入。未确认结束的运行标记中断，无自动重放业务操作。
-- [ ] **B04 PostgreSQL 恢复。** 使用已获准的 PostgreSQL 测试库独立执行 B03 的保存、重启、历史、追问和中断场景，核对与 SQLite 一致。仅运行 SQLite 用例不能勾选本项。
+- [x] **B01 连续追问。** 先返回包含两个条目的纯对象，再省略类型追问第二项。核对模型请求包含正确的历史内容，当前按文本回答。插入一次失败运行后追问仍从最近成功处继续。
+- [x] **B02 变更与重试。** 修改同名类型的字段和业务规则后查询、重试旧运行。旧对象原样保留，新运行使用原对话起点、原类型名和当前结构，重新授权与预查。下线该类型后仍可查历史，重试被拒且不调用模型。
+- [x] **B03 SQLite 恢复。** 使用同一工作区与应用身份，保存不同的文本、结构化结果和两侧工具结果后重启。逐次核对详情、会话、事件补读和追问输入。未确认结束的运行标记中断，无自动重放业务操作。
+- [x] **B04 PostgreSQL 恢复。** 使用已获准的 PostgreSQL 测试库独立执行 B03 的保存、重启、历史、追问和中断场景，核对与 SQLite 一致。仅运行 SQLite 用例不能勾选本项。
 
 #### 工具结果筛选与展示
 
-- [ ] **C01 四类工具。** 让模型分别调用普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 工具。对照模型请求、公开工具结果和追问，验证只提供模型结果、分开提供、显式共用三种配置。仅配置公开侧时不能把原值交给模型。
-- [ ] **C02 兼容与预查。** 未启用新规则时，验证原有工具流式行为与直连 `public_result`。业务预查能取得获准的完整结果，默认隐藏调用，显式配置 `summarize` 后仅展示公开摘要。
-- [ ] **C03 分段和回放。** 在第一段及元数据放入私有标记，暂停最后一段。状态实时可见，结果收齐并筛选后才展示一次。核对模型输入、实时事件、补读、运行详情和历史各自的可见范围。检查可恢复的运行数据及超长结果文件中没有私有标记。变更规则后重查旧记录，内容不变且下游无新增调用。
-- [ ] **C04 MCP 双重返回。** 让 `content` 和 `structuredContent` 同时包含重复字段、补充文字及私有标记。核对筛选逻辑能读取两者，两侧只收到选定内容，无自动重复拼接或原文透传。
-- [ ] **C05 长度与完整性。** 设置不同的两侧限制，分别验证摘要后合规、文本仍超限和 JSON 仍超限。核对接收方能识别不完整文本或过大对象，模型请求和公开记录均无残缺 JSON。
-- [ ] **C06 转换失败。** 依次令模型侧、公开侧、两侧转换抛错。核对成功侧可用，失败侧只获安全提示，调用状态可追溯，无原值、原始异常或自动重复调用。
-- [ ] **C07 空结果与不可用。** 用空数组、含空数组的对象、拒绝访问、调用失败、超时及隐藏结果对照查询。核对 `status` 与 `output_status` 分别表达执行与展示，结合 C05、C06 覆盖全部五种展示状态，只有明确查到零条时可据此报告无记录。
-- [ ] **C08 两项能力联用。** 在隔离的测试应用中，让工具返回已知总数的测试记录。模型侧取全量统计值，公开侧仅取部分明细。核对模型请求中的统计值覆盖全部记录，工具详情只显示选定明细，调用方取得的结构化终稿与两侧工具结果分别可辨。
+- [x] **C01 四类工具。** 让模型分别调用普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 工具。对照模型请求、公开工具结果和追问，验证只提供模型结果、分开提供、显式共用三种配置。仅配置公开侧时不能把原值交给模型。
+- [x] **C02 兼容与预查。** 未启用新规则时，验证原有工具流式行为与直连 `public_result`。业务预查能取得获准的完整结果，默认隐藏调用，显式配置 `summarize` 后仅展示公开摘要。
+- [x] **C03 分段和回放。** 在第一段及元数据放入私有标记，暂停最后一段。状态实时可见，结果收齐并筛选后才展示一次。核对模型输入、实时事件、补读、运行详情和历史各自的可见范围。检查可恢复的运行数据及超长结果文件中没有私有标记。变更规则后重查旧记录，内容不变且下游无新增调用。
+- [x] **C04 MCP 双重返回。** 让 `content` 和 `structuredContent` 同时包含重复字段、补充文字及私有标记。核对筛选逻辑能读取两者，两侧只收到选定内容，无自动重复拼接或原文透传。
+- [x] **C05 长度与完整性。** 设置不同的两侧限制，分别验证摘要后合规、文本仍超限和 JSON 仍超限。核对接收方能识别不完整文本或过大对象，模型请求和公开记录均无残缺 JSON。
+- [x] **C06 转换失败。** 依次令模型侧、公开侧、两侧转换抛错。核对成功侧可用，失败侧只获安全提示，调用状态可追溯，无原值、原始异常或自动重复调用。
+- [x] **C07 空结果与不可用。** 用空数组、含空数组的对象、拒绝访问、调用失败、超时及隐藏结果对照查询。核对 `status` 与 `output_status` 分别表达执行与展示，结合 C05、C06 覆盖全部五种展示状态，只有明确查到零条时可据此报告无记录。
+- [x] **C08 两项能力联用。** 在隔离的测试应用中，让工具返回已知总数的测试记录。模型侧取全量统计值，公开侧仅取部分明细。核对模型请求中的统计值覆盖全部记录，工具详情只显示选定明细，调用方取得的结构化终稿与两侧工具结果分别可辨。
+
+### 验证记录
+
+验收日期：2026-12-19（工单 04，impl-04；分支 `ticket/04-integrated-results-and-recovery`，基线 `d2a32b5`）。环境：Windows；Python 3.13.9；uv 0.9.26；`uv.lock` 锁定 AgentScope 2.0.12、Pydantic 2.14.4；SQLite 文件存储格式 2；PostgreSQL 15.0.17 专用测试库（连接串与凭据不记录）。
+
+实际命令与结果（在 `backend/`）：
+
+- `uv run --locked python -m unittest discover -s tests` → `Ran 413 tests in 314.299s`，`OK (skipped=6)`（未设置 `STORE_TEST_POSTGRESQL_URL`，仅既有 PostgreSQL 条件用例跳过）。
+- `uv run --locked python -m unittest discover -s tests -p test_integrated_results.py` → `Ran 2 tests`，`OK`（C08：本地 + Nacos MCP、直连 + 静态 MCP）。
+- `uv run --locked python tests/check_restart.py`（不设置 `STORE_TEST_POSTGRESQL_URL`）→ 8 窗口均输出 `sqlite` 并 `PASS`：原 5 窗口 `accepted`、`partial`、`preview`、`sdk-saved`、`committed`，新增 `delivered`、`candidate`、`filtered`。
+- B04（设置 `STORE_TEST_POSTGRESQL_URL` 为专用测试库地址，不记录凭据）：`uv run --locked python -m app.migrate` → 退出 0；随后查询 `agent_app.alembic_version = 0004_run_results`、`agentscope.alembic_version = 0005_voice_profiles`、`server_version_num=150017`，`agent_app.t_run` 的 `output_type text` 与 `structured_output jsonb` 均可空。`test_store_postgres.py` → 4 tests OK（69.640s）；`test_storage_startup.py` → 8 tests OK（76.009s）；`test_business_database.py` → 6 tests OK（17.672s，含临时 PostgreSQL 业务 schema 迁移）；`python tests/check_restart.py`（同一 `STORE_TEST_POSTGRESQL_URL`）→ 8 窗口均输出 `postgresql` 并 `PASS`。
+- 补充验证使用真实模型 `deepseek-flash` 和独立 SQLite。基于 `82ee9cd` 加[限定复验](review.md#r03r04-修复与限定复验)的工作区，在临时业务应用通过 `POST /api/runs` 发起两次 `report` 和一次普通文本请求，用运行详情及会话历史核对。三次均为 `completed`。两份报告均返回总数 12、高风险 4，普通文本运行的 `structured_output` 为 `null`。三次 `records` 工具调用均成功，公开记录仅包含 ID 11、12。临时服务与测试数据已清理。
+- 评审修复合并 `7f55dec` 后复验（lead，2026-12-19）：合并树与修复提交 `f20aba2` 一致；全量 `uv run --locked python -m unittest discover -s tests` → `Ran 417 tests in 299.576s`，`OK (skipped=6)`；设置 `STORE_TEST_POSTGRESQL_URL` 后 `test_store_postgres.py` → 4 tests OK（101.779s），`tests/check_restart.py` 8 窗口逐一输出 `postgresql` 并 PASS（并发负载下 partial/committed 首次超时，降低并发后重跑通过，未改测试）；既有迁移与版本核查结果保持有效。
+- 前置工单专项证据见 [01](issues/01-output-types-and-history.md)、[02](issues/02-structured-run-results.md)、[03](issues/03-tool-result-visibility.md)、[04](issues/04-integrated-results-and-recovery.md)。
+
+逐项证据（测试路径相对 `backend/tests/framework/`，另有注明除外）：
+
+| 验收项 | 证据与结果 |
+| --- | --- |
+| A01 | `test_output_types.OutputTypeHttpTests`、`OutputTypeDiscoveryTests`（列表/说明/隔离/启动校验/未知类型与外部 Schema 拒绝且模型零调用）；`test_structured_results.RequestSelectionTests.test_switching_types_in_one_session_changes_schema_prompt_precheck_and_result`。通过。 |
+| A02 | `test_output_types.OutputTypeHttpTests.test_plain_text_follow_up_keeps_null_type_fields`；`test_archive` 的空白/引导语规则与 `test_runs`、`test_live_stream` 回归。通过。 |
+| A03 | `test_structured_results.StructuredResultTests.test_pure_object_reply_completes_without_public_text`、`AnswerShapeTests.test_text_and_object_share_one_validated_result`、`...test_empty_object_is_a_successful_structured_result`。通过。 |
+| A04 | `test_structured_results.AnswerShapeTests.test_text_json_tool_json_and_old_object_cannot_replace_a_receipt`、`AttributionTests.test_two_different_successful_candidates_in_one_reply_are_ambiguous`。通过。 |
+| A05 | `test_structured_results.StrictValidationTests` 4 项（数字字符串绕过 SDK 参数修复、嵌套额外字段、截断 JSON、限额耗尽）。通过。 |
+| A06 | `test_structured_results.TrustedToolTests` 7 项与 `RequestSelectionTests` 的保留名/同名 MCP 用例；`test_integrated_results` 与 `check_restart` 的 `delivered` 验证公开工具、事件、详情、历史均无 `GenerateStructuredOutput`。通过。 |
+| A07 | `test_structured_results.CallbackTests` 5 项（双绑定冲突、结构化 + after_saved 不兼容、只执行一次、冻结快照、文本继续 after_saved）。通过。 |
+| A08 | `test_structured_results.DeliveryTests` 3 项；`check_restart candidate` 验证候选已保存、回调未完成时进程中断后不交付且追问起点不前进。通过。 |
+| A09 | `test_structured_results.IncompleteRunTests` 5 项、`AttributionTests.test_reply_save_failure_skips_the_callback_and_delivery`、`CandidateTransactionTests` 8 项；`check_restart candidate` / `filtered` 真实进程中断。通过。 |
+| A10 | `test_imports.py` 4 项；`test_output_types.OutputTypeDiscoveryTests.test_default_application_and_independent_registries_do_not_leak`；默认助手回归在全量测试通过，未改 `app/business`、示例或依赖。通过。 |
+| B01 | `test_structured_results.FollowUpTests` 2 项；`check_restart delivered` 重启后追问模型输入含一份“上一轮结构化结果”且不含内部工具，`candidate` / `filtered` 回到此前成功的文本。通过。 |
+| B02 | `test_structured_results.RetryTests.test_retry_uses_the_current_same_named_schema_and_keeps_the_old_object`；`test_output_types.OutputTypeHttpTests.test_retry_rejects_a_retired_output_type_without_creating_a_run`；`check_restart` 各窗口重试沿用原类型名。通过。 |
+| B03 | `tests/check_restart.py`（SQLite，8 窗口）逐次通过详情、会话、事件回读、追问与调用次数的重启核对；`test_sqlite_storage.py` 7 项（格式 2 创建、同格式重启、旧格式保护）。通过。 |
+| B04 | 专用 PostgreSQL：`app.migrate` 退出 0，版本/列校验通过；`test_store_postgres` 4 OK、`test_storage_startup` 8 OK、`test_business_database` 6 OK；`tests/check_restart.py` 8 窗口 `postgresql` PASS。通过。 |
+| C01 | `test_tool_results` 的 `RuleValidationTests`、`LocalToolResultTests`、`DirectToolResultTests`、`McpToolResultTests`（四类适配、三模式、启动校验、应用隔离）；`test_integrated_results` 在结构化运行中再次覆盖本地、直连、静态 MCP、Nacos MCP。通过。 |
+| C02 | `test_tool_results.DirectToolResultTests.test_direct_without_rule_keeps_existing_public_result_behavior`、`...test_business_precheck_returns_full_value_hides_by_default_and_summarizes` 及既有流式回归。通过。 |
+| C03 | `test_tool_results.VisibilityAndReplayTests`（`test_markers_are_confined...`、`...test_blocked_generator...`、`...test_rule_change...`、`...test_concurrent...`、`...test_begin_only...`）与 `test_live_stream.test_only_public_fields_cross_sse_boundary`。通过。 |
+| C04 | `test_tool_results.McpToolResultTests.test_nacos_mcp_structured_and_content_are_available_without_auto_concatenation`、`...test_static_mcp_reads_content_when_structured_is_absent_and_same_mode`、定义变化/同名冲突/撤权用例。通过。 |
+| C05 | `test_tool_results.LengthAndFailureTests`（双向字符限长、JSON 超限整份不发、SDK 令牌预算与安全提示、无泄漏）。通过。 |
+| C06 | `test_tool_results.LengthAndFailureTests.test_conversion_failures_are_isolated_and_keep_call_success`、`CancellationAndValueTests.test_shared_conversion_failure_marks_both_sides_failed`、`...test_invalid_selector_return_types_are_conversion_failures`。通过。 |
+| C07 | `test_tool_results.LengthAndFailureTests.test_empty_results_are_available_and_failures_have_null_display_fields`、`DirectToolResultTests.test_direct_rule_failure_statuses_are_safe`、`McpToolResultTests.test_model_then_revocation_blocks_filtered_mcp_call`、`VisibilityAndReplayTests.test_local_preflight_invalid_arguments_is_safe_for_filtered_tools`；五种 `output_status` 均有查询证据。通过。 |
+| C08 | `test_integrated_results.StructuredToolIntegrationTests` 2 项：同一次结构化运行组合本地 + Nacos MCP（另组：直连 + 静态 MCP）；已知 12 条记录，模型请求含全量统计 `total:12`/`high:4`/`checksum:78`，公开工具结果仅含 id 11/12（或 12），回调/运行详情/会话终稿一致，内部输出工具不公开；`check_restart delivered` 验证重启后终稿可读且工具公开结果保持。通过。 |
+
+验收无遗留项。B04 已在获准的专用 PostgreSQL 测试库验证，真实模型联调已作为补充项完成。
 
 ## Out of Scope
 

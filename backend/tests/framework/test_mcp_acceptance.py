@@ -529,6 +529,31 @@ class AcceptanceTests(TestCase):
             self.assertEqual((calls["format_id"]["source"], calls["format_id"]["output"]), ("local", "T-7"))
             finished = [e for e in replay(client, ids["session_id"]) if e["type"] == "tool.finished"]
             self.assertEqual(next(e for e in finished if e["name"] == "status")["output"], self.structured_result)
+    def test_same_named_mcp_tool_works_without_declared_output_types(self):
+        self.endpoints["equipment/1.2"][0].schemas["GenerateStructuredOutput"] = SCHEMA
+        self.listed["equipment/1.2"]["GenerateStructuredOutput"] = SCHEMA
+        requests = []
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            return self.model_response(request)
+
+        with self.agent("general", respond=capture) as client:
+            info = client.get("/api/app").json()
+            self.requested_tools = ["GenerateStructuredOutput"]
+            ids = client.post("/api/runs", json={"input": "go"}).json()
+            run = wait_run(client, ids["run_id"])
+            history = client.get(f"/api/sessions/{ids['session_id']}").json()["runs"][0]
+            events = replay(client, ids["session_id"])
+        self.assertIn("GenerateStructuredOutput", [tool["name"] for tool in info["tools"]])
+        self.assertIn("GenerateStructuredOutput",
+                      [t["function"]["name"] for t in requests[0]["tools"]])
+        self.assertEqual(self.calls, [("equipment/1.2", "GenerateStructuredOutput", {"id": 7})])
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["tools"][0]["name"], "GenerateStructuredOutput")
+        self.assertEqual(run["tools"][0]["status"], "success")
+        self.assertEqual(history["tools"], run["tools"])
+        self.assertTrue(any(e["type"] == "tool.finished" for e in events))
 
     def test_unregistered_call_and_local_execution_have_distinct_audits(self):
         def lookup(id: int) -> str:

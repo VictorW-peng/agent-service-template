@@ -44,15 +44,15 @@ class Runs:
     def subscribe(self, sid, seq, *, live=False):
         return self.events.subscribe(sid, seq, live=live)
 
-    async def accept(self, question, sid=None, saved=None, context=None):
-        ids = await self.recovery.admit(self.store.accept(question, sid, saved))
+    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None):
+        ids = await self.recovery.admit(self.store.accept(question, sid, saved, output_type=output_type))
         return self.dispatch(ids, context)
 
-    async def retry_context(self, rid):
-        return await self.store.retry_context(rid)
+    async def retry_input(self, rid):
+        return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None):
-        ids = await self.recovery.admit(self.store.retry(rid, saved))
+    async def retry(self, rid, saved=None, context=None, *, output_type=None):
+        ids = await self.recovery.admit(self.store.retry(rid, saved, output_type=output_type))
         return self.dispatch(ids, context)
 
     def begin_shutdown(self):
@@ -140,7 +140,8 @@ class Runs:
                 raise AgentStopped()
             if info["context"] != (self.dump_context(context) if context is not None else None):
                 raise ValueError("Persisted reference differs from authorized context")
-            accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context)
+            accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
+                                   info["output_type"])
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],

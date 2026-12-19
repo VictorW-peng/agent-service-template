@@ -2,10 +2,13 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
+import sqlalchemy as sa
+
 from app.framework.db.store import Store
 from app.framework.runtime.contracts import Executor, ReplyReader
 from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
+from support.run_tasks import active_task
 from support.store_fixture import make_store_engine
 
 
@@ -15,6 +18,27 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.store = Store(self.engine, "test")
         self.history = Sessions(self.store)
+
+    async def _write_accepted(self, rid, change):
+        from app.framework.db.schema import events as event_table, runs as run_table
+        async with self.engine.begin() as conn:
+            run_id = await conn.scalar(sa.select(run_table.c.id).where(run_table.c.run_no == rid))
+            rows = (await conn.execute(sa.select(event_table.c.id, event_table.c.payload).where(
+                event_table.c.run_id == run_id, event_table.c.event_type == "run.accepted"))).all()
+            for row in rows:
+                await conn.execute(event_table.update().where(event_table.c.id == row.id)
+                                   .values(payload=change(dict(row.payload))))
+
+    async def _make_legacy(self, rid):
+        await self._write_accepted(rid, lambda payload: {
+            key: value for key, value in payload.items() if key != "require_tool_start"})
+
+    async def _delete_accepted(self, rid):
+        from app.framework.db.schema import events as event_table, runs as run_table
+        async with self.engine.begin() as conn:
+            run_id = await conn.scalar(sa.select(run_table.c.id).where(run_table.c.run_no == rid))
+            await conn.execute(event_table.delete().where(
+                event_table.c.run_id == run_id, event_table.c.event_type == "run.accepted"))
 
     async def test_batch_receipt_identifies_the_original_commit_after_a_lost_ack(self):
         from app.framework.runtime.errors import StorageError
@@ -64,7 +88,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         ids = await runs.accept("first")
         sid, rid = ids["session_id"], ids["run_id"]
         with self.assertRaises(asyncio.CancelledError):
-            await runs.active[rid][2]
+            await active_task(runs, rid)
         view = await self.history.session(sid)
         self.assertIsNone(view["active_run_id"])
         self.assertEqual(view["runs"][0]["status"], "interrupted")
@@ -91,7 +115,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         ids = await runs.accept("cancel me")
         sid, rid = ids["session_id"], ids["run_id"]
         await asyncio.wait_for(started.wait(), 1)
-        task = runs.active[rid][2]
+        task = active_task(runs, rid)
         self.assertEqual(await runs.stop(rid), "stopping")
         with self.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(task, 1)
@@ -240,6 +264,160 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await history.run(second))["base_run_id"], first["run_id"])
         read.assert_awaited_once_with(sid, ["new"])
 
+
+    async def test_new_runs_record_the_acceptance_marker_once(self):
+        ids = await self.store.accept("first")
+        events = await self.store.events(ids["session_id"], 0)
+        self.assertEqual(events[0]["type"], "run.accepted")
+        self.assertIs(events[0]["require_tool_start"], True)
+        self.assertEqual(sum(event["type"] == "run.accepted" for event in events), 1)
+
+    async def test_output_type_is_saved_on_accept_and_exposed_in_execution_and_history(self):
+        ids = await self.store.accept("report", output_type="risk")
+        rid, sid = ids["run_id"], ids["session_id"]
+        execution = await self.store.execution(rid)
+        self.assertEqual(execution["output_type"], "risk")
+        view = await self.history.run(rid)
+        self.assertEqual((view["output_type"], view["structured_output"]), ("risk", None))
+        session = await self.history.session(sid)
+        self.assertEqual((session["runs"][0]["output_type"], session["runs"][0]["structured_output"]),
+                         ("risk", None))
+        await self.store.finish(rid, "completed", state={})
+        self.assertIsNone((await self.history.run(rid))["structured_output"])
+
+    async def test_plain_text_run_has_no_output_type_and_no_structured_output(self):
+        ids = await self.store.accept("plain")
+        view = await self.history.run(ids["run_id"])
+        self.assertIsNone(view["output_type"])
+        self.assertIsNone(view["structured_output"])
+
+    async def test_structured_output_is_public_only_for_completed_typed_runs(self):
+        from app.framework.db.schema import runs as run_table
+
+        async def store_value(rid, value):
+            async with self.engine.begin() as conn:
+                await conn.execute(run_table.update().where(run_table.c.run_no == rid)
+                                   .values(structured_output=value))
+
+        typed = await self.store.accept("typed", output_type="risk")
+        await store_value(typed["run_id"], {"level": "high"})
+        self.assertIsNone((await self.history.run(typed["run_id"]))["structured_output"])
+        await self.store.finish(typed["run_id"], "completed", state={})
+        self.assertEqual((await self.history.run(typed["run_id"]))["structured_output"], {"level": "high"})
+
+        empty = await self.store.accept("empty", output_type="risk")
+        await store_value(empty["run_id"], {})
+        await self.store.finish(empty["run_id"], "completed", state={})
+        self.assertEqual((await self.history.run(empty["run_id"]))["structured_output"], {})
+
+        text = await self.store.accept("text")
+        await store_value(text["run_id"], {"level": "high"})
+        await self.store.finish(text["run_id"], "completed", state={})
+        self.assertIsNone((await self.history.run(text["run_id"]))["structured_output"])
+
+        failed = await self.store.accept("failed", output_type="risk")
+        await store_value(failed["run_id"], {"level": "high"})
+        await self.store.finish(failed["run_id"], "failed")
+        self.assertIsNone((await self.history.run(failed["run_id"]))["structured_output"])
+        async with self.engine.connect() as conn:
+            self.assertIsNone(await conn.scalar(
+                sa.select(run_table.c.structured_output).where(run_table.c.run_no == failed["run_id"])))
+
+    async def test_retry_input_includes_output_type_and_mismatch_is_rejected(self):
+        from app.framework.runtime.contracts import RetryInput
+        from app.framework.runtime.errors import OutputTypeUnavailable
+
+        first = await self.store.accept("report", output_type="risk")
+        rid, sid = first["run_id"], first["session_id"]
+        await self.store.finish(rid, "completed", state={})
+        self.assertEqual(await self.store.retry_input(rid), RetryInput(None, "risk"))
+        retry = await self.store.retry(rid, output_type="risk")
+        self.assertEqual((await self.store.execution(retry["run_id"]))["output_type"], "risk")
+        await self.store.finish(retry["run_id"], "failed")
+        with self.assertRaises(OutputTypeUnavailable):
+            await self.store.retry(rid, output_type="other")
+        with self.assertRaises(OutputTypeUnavailable):
+            await self.store.retry(rid)
+        self.assertEqual(len((await self.history.session(sid))["runs"]), 2)
+        plain = await self.store.accept("plain")
+        await self.store.finish(plain["run_id"], "completed", state={})
+        self.assertEqual(await self.store.retry_input(plain["run_id"]), RetryInput(None, None))
+
+    async def test_tool_finished_projects_output_status_and_explicit_empty_values(self):
+        ids = await self.store.accept("tools")
+        rid = ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+
+        def model_start(call, invocation):
+            return {"reply_id": "A", "tool_call_id": call, "name": "lookup", "source": "local",
+                    "initiator": "model", "invocation_id": invocation, "result_source": "public_event"}
+
+        for call, invocation, output, status in (
+            ("c1", "i1", [], "available"), ("c2", "i2", None, "hidden"), ("c3", "i3", {"items": []}, "available"),
+        ):
+            started = model_start(call, invocation)
+            await self.store.append(rid, "tool.started", started)
+            await self.store.append(rid, "tool.finished", {**started, "status": "success",
+                                                          "output": output, "output_status": status})
+        await self.store.finish(rid, "completed", state={})
+        tools = {tool["tool_call_id"]: tool for tool in (await self.history.run(rid))["tools"]}
+        self.assertEqual((tools["c1"]["output_status"], tools["c1"]["output"]), ("available", []))
+        self.assertEqual((tools["c2"]["output_status"], tools["c2"]["output"]), ("hidden", None))
+        self.assertEqual((tools["c3"]["output_status"], tools["c3"]["output"]), ("available", {"items": []}))
+
+    async def test_new_run_merges_sdk_tool_block_only_for_unique_sdk_marked_model_start(self):
+        async def read(sid, replies):
+            return [dict(type="tool", reply_id="A", tool_call_id="call", status="success", output="sdk-final")]
+
+        history = Sessions(self.store, read_replies=read)
+        ids = await self.store.accept("history")
+        rid, sid = ids["run_id"], ids["session_id"]
+        await self.store.bind(rid, reply_id="A")
+        started = dict(reply_id="A", tool_call_id="call", name="lookup", source="local",
+                       initiator="model", invocation_id="invocation", result_source="sdk")
+        await self.store.append(rid, "tool.started", started)
+        await self.store.append(rid, "tool.finished", {**started, "status": "success",
+                                                      "output": "streamed", "output_status": "available"})
+        await self.store.finish(rid, "completed", state={})
+        tool, = (await history.run(rid))["tools"]
+        self.assertEqual((tool["output"], tool["status"], tool["output_status"], tool["invocation_id"]),
+                         ("sdk-final", "success", "available", "invocation"))
+        self.assertNotIn("result_source", tool)
+        self.assertEqual((await history.session(sid))["runs"][0]["tools"], [tool])
+
+    async def test_new_run_does_not_merge_sdk_tool_blocks_without_a_trusted_start(self):
+        async def read(sid, replies):
+            return [dict(type="tool", reply_id="A", tool_call_id="call", status="success", output="sdk-final")]
+
+        history = Sessions(self.store, read_replies=read)
+        start = dict(reply_id="A", tool_call_id="call", name="lookup", source="local",
+                     initiator="model", invocation_id="invocation")
+
+        async def run_case(start_payloads, *, change=None, delete_accepted=False):
+            ids = await self.store.accept("history")
+            rid = ids["run_id"]
+            await self.store.bind(rid, reply_id="A")
+            if delete_accepted:
+                await self._delete_accepted(rid)
+            if change is not None:
+                await self._write_accepted(rid, change)
+            for payload in start_payloads:
+                await self.store.append(rid, "tool.started", payload)
+            await self.store.finish(rid, "completed", state={})
+            return (await history.run(rid))["tools"]
+
+        self.assertEqual(await run_case([]), [])
+        self.assertNotIn("sdk-final", str(await run_case([start])))
+        self.assertNotIn("sdk-final", str(await run_case([{**start, "result_source": "public_event"}])))
+        self.assertNotIn("sdk-final", str(await run_case([
+            {**start, "result_source": "sdk"}, {**start, "invocation_id": "second", "result_source": "sdk"}])))
+        self.assertNotIn("sdk-final", str(await run_case([{**start, "result_source": "sdk"}],
+                                                         delete_accepted=True)))
+        self.assertNotIn("sdk-final", str(await run_case(
+            [{**start, "result_source": "sdk"}],
+            change=lambda payload: {**payload, "require_tool_start": False})))
+
+
     async def test_legacy_tool_events_merge_only_with_an_unambiguous_reply(self):
         async def read(sid, replies):
             return [dict(type="tool", reply_id=reply, tool_call_id=call, status="success", output=output)
@@ -249,6 +427,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         store = self.store
         history = Sessions(store, read_replies=read)
         rid = (await store.accept("history"))["run_id"]
+        await self._make_legacy(rid)
         for reply in ("A", "B"):
             await store.bind(rid, reply_id=reply)
         for call in ("unique", "reused"):

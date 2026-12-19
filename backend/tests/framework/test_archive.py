@@ -389,3 +389,16 @@ class ArchiveTests(TestCase):
             self.assertTrue(waiting.wait(8))
             self.assertEqual(client.post(f"/api/runs/{rid}/stop").status_code, 202)
             self.assertEqual(wait_run(client, rid)["status"], "stopped")
+
+    def test_after_saved_returning_no_awaitable_is_a_configuration_error(self):
+        from app.framework.runtime.errors import HookConfigurationError
+
+        def archive(answer):
+            return None
+
+        app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
+        with with_model(respond, business=app) as client:
+            rid = client.post("/api/runs", json={"input": "report"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual((run["status"], run["error"]),
+                             ("failed", HookConfigurationError.public_message))

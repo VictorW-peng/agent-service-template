@@ -238,8 +238,10 @@ backend/tests/
 │   └── migrations.py                   迁移链辅助函数
 ├── framework/
 │   ├── __init__.py
-│   ├── test_imports.py                 Python 静态依赖检查
-│   └── test_*.py                       所有通用回归，含业务扩展契约
+│   ├── fast/test_imports.py            Python 静态依赖检查
+│   ├── fast/test_runtime.py            运行生命周期
+│   ├── fast/test_generation_rules.py   生成参数规则
+│   └── test_*.py                       通用回归，含业务扩展契约
 └── business/                           可选，业务自有用例，带 __init__.py
 frontend/tests/
 ├── framework/
@@ -282,7 +284,7 @@ sequenceDiagram
         API-->>UI: 按游标确认正文或更新工具记录
     end
     S->>S: SDK 保存回复和状态
-    opt 注册了 after_saved
+    opt 注册了保存后回调 after_saved 或 after_result
         S->>R: 等待本轮正文保存确认
         R-->>S: 已确认
         S->>S: 执行必要的保存后处理
@@ -467,13 +469,45 @@ async def require_sample(run):
 
 业务代码拿到完整值，自行选择加入模型上下文的字段。省略 `summarize` 时只留脱敏调用日志。可选步骤可按 `error.kind` 区分 `denied`、`invalid_arguments`、`timeout`、`failed` 后继续。异步函数直接等待，同步函数在线程执行。默认单次 20 秒，装饰器的 `timeout` 可设为有限正秒数，仍受整轮时限约束。超时或停止后下游可能仍在执行，模板不会重试，重新操作前应先核实结果。
 
-要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`，返回可公开的非空文本或非空 JSON 字典。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
+要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者在 `BusinessApp.tool_results` 中为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
 
-让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
+未启用 `ToolResultRule` 时，让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
 
 **远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
 业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
+
+#### 分别设置模型和公开工具结果
+
+普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置规则时沿用原有结果行为。需要分别控制模型可见结果和公开工具结果时，在 `BusinessApp(tool_results={...})` 中声明 `ToolResultRule`。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。`app.extensions` 导出 `ToolResultRule`。
+
+```python
+from app.extensions import ToolResultRule
+
+rule = ToolResultRule(
+    model=lambda run, value: {"total": len(value)},
+    public=lambda run, value: value[-2:],
+    model_max_chars=800,
+    public_max_chars=200,
+)
+application = BusinessApp(..., local_tools=(records,), tool_results={records: rule})
+```
+
+- `model(run, value)` 必填，`public` 可为独立选择函数、`"same"` 或省略。省略（`None`）时公开结果隐藏；`"same"` 复用模型侧第一次转换的值，再分别按各自长度限制处理；独立函数分别调用一次。选择函数必须同步、接受 `run` 和原始结果两个参数、只做筛选或摘要，不做网络请求或业务写入；运行中返回非法类型按该侧转换失败处理。
+- 返回值须为非空文本，或只含字符串键、有限数值和合法 Unicode 的 JSON 对象／数组，允许 `[]` 和 `{}`。文本按 Unicode 码点计长，JSON 按紧凑序列化文本计长。`model_max_chars` 和 `public_max_chars` 为正整数或 `None`（`None` 不限制）。模型侧文本仍超限时截取并明确告知内容不完整，JSON 仍超限时提示结果过大；模型侧还会检查 SDK 的上下文令牌预算，安全提示也放不下时终止运行。公开侧文本超限为 `truncated` 并保留前缀，JSON 超限为 `too_large` 且 `output` 为 `null`。
+- 一侧转换失败不影响另一侧：模型侧失败时模型收到安全工具错误，公开侧失败时调用状态仍为 `success` 并记录 `conversion_failed`。两侧都失败也不暴露原值或原始异常；模板不因转换失败自动重调工具。
+- 启用新规则后调用状态仍实时更新，结果收齐并筛选后，公开内容才一次性出现在 `tool.finished`、查询和历史中。未启用规则的工具保留原有流式展示。业务代码主动预查的 `run.call_direct`／`run.call_mcp` 不受影响：仍返回获准的完整结果，默认隐藏该次调用，只有显式 `summarize` 才展示摘要。
+- MCP 选择函数收到 `CallToolResult`，可读取 `content` 与 `structured_content`（协议字段 `structuredContent`）；模板不自动拼接两者，也不透传未经筛选的文本。
+
+工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态。查询成功时仍可能没有可展示内容；无权访问、调用失败或超时使用 `status` 和安全错误区分，不能当成成功的空集合。
+
+| `output_status` | 公开的 `output` | 含义 |
+| --- | --- | --- |
+| `available` | 筛选后的结果，可以是空数组或含空数组的对象 | 可展示；空集合可明确表示零条 |
+| `hidden` | `null` | 业务规则隐藏结果，仅保留调用信息 |
+| `truncated` | 已截取的非空文本 | 内容不完整 |
+| `too_large` | `null` | 结构化结果超限，无法完整展示 |
+| `conversion_failed` | `null` | 公开侧转换失败，无法展示 |
 
 ### 关联页面对象
 
@@ -485,10 +519,40 @@ async def require_sample(run):
 
 ### 保存结果与重试
 
-- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。
+- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
+ - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。`after_saved` 沿用既有兼容契约：接收正文字符串并返回 awaitable，可以是 `async def`，也可以是返回 Future 等 awaitable 的同步函数。结构化运行要改用下一节的 `after_result`；它必须是接收一个 `RunResult` 的 `async def`。
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。
 - **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
 - **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
+
+#### 结构化终稿
+
+在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型（含容器、联合、递归引用及 Python 命名类型别名展开后的模型）都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。声明的字段默认值必须满足字段类型和约束。所有使用 `default_factory` 的字段（包括无参工厂）都须在模型或字段上设置 `validate_default=True`，否则启动失败。字段设置优先于模型设置。Pydantic 会在每次生成默认值时校验实际结果。根字段不能使用 SDK 注入的 `_agent_state` 或 `self`。校验失败会指出类型与字段。模板不会新增、改写或补默认值到声明的模型。
+
+嵌套的 `TypedDict` 可继承外层模型的严格配置。如果用 `@with_config` 单独配置，即使只想设置标题，也要保留 `strict=True` 和 `extra="forbid"`。启动时会检查实际生效的配置和字段的静态默认值，错误会指出嵌套字段路径。
+
+交付对象沿用 SDK 原生 `model_validate` 后的 `model_dump(mode="json")` 结果，模板不会改写字段名或补回被排除的字段。使用 `alias` 时模型按别名传入，交付对象使用字段名（例如 `value: int = Field(alias="valuePid")` 的输入是 `valuePid`，回调与查询收到 `value`）；`Field(exclude=True)` 会从交付对象移除字段，自定义验证器或序列化器也会改变结果。要让输入字段与交付字段一致，请使用同名普通字段，不声明别名、`exclude` 或自定义序列化；其他用法须按 `model_dump(mode="json")` 的实际结果核对调用方契约。
+
+调用方在 `POST /api/runs` 中传可选的 `output_type`，每次提问单独选择；省略即普通文本。未知类型、空白或非字符串返回 422，且不创建运行。`GET /api/app` 的 `output_types` 只返回 `name` 和 `description`，调用方提交的 Schema 等未知字段会被拒绝。本次运行的 `Run.output_type` 可用于预查、提示词和保存后处理，选择类型不扩大工具或数据权限。
+
+结构化运行期间只允许 AgentScope 自带的 `GenerateStructuredOutput` 工具在本回复内按原始参数执行 Pydantic 严格校验并纠正。该工具不出现在 `GET /api/app` 的 `tools`、模型提示词的能力清单、公开工具事件、运行详情或会话历史中。成功时运行详情与会话查询都返回同一个 `structured_output`；只有对象的回答 `answer` 是空字符串，文字说明仍可实时阅读。正文中的 JSON、业务工具结果、上一轮对象和 SDK 占位文字都不能代替本次校验通过的对象。失败、停止或中断时 `structured_output` 为 `null`，追问起点不推进；`output_type` 保留本次选择，失败时仍可识别，`answer` 始终为字符串。
+
+业务代码可在 `bind(run)` 中按 `run.output_type` 预查并用 `run.update_prompt(...)` 提供本次要求或数据。省略类型的普通追问仍接续最近一次成功运行；模板在下一轮前把上一轮内部输出工具调用替换成标有“上一轮结构化结果”的助手文本，保留真实正文、业务工具结果和其他历史。重试沿用原问题、上下文和类型名，按当前同名结构、授权与预查重新执行；类型已下线时重试返回 409，旧记录仍可原样查看。
+
+#### 统一结果回调与 RunResult
+
+`RunHooks(after_result=archive)` 的回调接收只读的 `RunResult`：`output_type`、`answer` 与 `structured_output`（文本运行的对象为 `None`）。`structured_output` 来自独立 JSON 快照，每次读取都会返回新的原生字典副本；在回调里修改它不会改变已保存的对象、查询或追问内容。`app.extensions` 同时导出 `RunResult`。
+
+| 本次绑定 | 文本运行 | 结构化运行 |
+| --- | --- | --- |
+| 无回调 | 允许 | 允许 |
+| 仅 `after_saved` | 允许，收到正文字符串 | 配置不兼容，运行失败 |
+| 仅 `after_result` | 允许，`structured_output` 为 `None` | 允许 |
+| 两者都绑定 | 配置冲突，运行失败 | 配置冲突，运行失败 |
+
+模板在业务预查和模型调用前检查这四种绑定和回调接口。`after_result` 必须是可接收一个 `RunResult` 的 `async def`；`after_saved` 保留既有兼容契约，必须是可接收一个正文字符串并返回 awaitable 的可调用对象（`async def`，或返回 Future 等 awaitable 的同步函数）。`after_saved` 的返回值不是 awaitable 时，本次运行以 `callback_invalid` 失败；不会在模型调用前拒绝返回 Future 的同步回调。回复、Agent 状态和本次结果确认保存后才调用回调一次；必需步骤失败时运行结果为 `failed`，不交付对象也不推进追问起点。回调在整轮执行时限内运行，`run.transaction()` 和 `run.call_mcp()` 在到期或停止后拒绝新操作。
+
+**从 `after_saved` 切换到 `after_result`**：把 `async def archive(answer: str)` 改为 `async def archive(result: RunResult)`，原正文改读 `result.answer`，需要时再读 `result.output_type` 和 `result.structured_output`；把 `RunHooks(after_saved=archive)` 改为 `RunHooks(after_result=archive)`，不要同时保留两个（会冲突）。按上面的表格逐个核对 `bind(run)` 的返回分支，结构化运行不能返回 `after_saved`。业务写入仍需用 `original_run_id` 等标识保持幂等：提交确认丢失时，模板只对同一份幂等提交重试确认，不会重新进入业务回调；用户主动发起新的重试运行才会再执行并回调一次。模板不会替你重放或撤销已完成的写入。
 
 ### 增加业务接口和表
 
@@ -554,11 +618,12 @@ const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 
 ## 验证、交付与升级
 
-按改动选择检查项，在业务测试目录补充对应回归。先按[定制与验证](../README.md#定制与验证)准备浏览器或测试库，记录实际执行的命令和结果。
+按改动选择检查项，在业务测试目录补充对应回归。仅在向 `main` 创建非纯文档 PR 前须通过[完整离线测试](../README.md#完整离线测试)。临时集成、组合版本和文档改动沿用[验证范围和 PR 示例](contributing.md#验证范围)。按[专项验收](../README.md#专项验收)准备浏览器或测试库。
 
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
-| Agent、工具、运行规则 | `backend/` 下 `uv run --locked python -m unittest discover -s tests` | 导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
+| 业务 Agent | 在 `backend/tests/business/` 加入 `__init__.py` 和 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 新用例自动进入全量。模板没有业务用例时无需建目录。 |
+| 工具、运行规则 | 在 `backend/` [选择关联模块](../README.md#日常验证)，如 `uv run --locked pytest -q tests/framework/test_tool_boundary.py` | 按改动核对导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
 | 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 

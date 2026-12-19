@@ -14,6 +14,9 @@ from openai import DefaultAsyncHttpxClient
 
 from app.main import create_app
 from .http_fixture import sqlite_database
+from .run_tasks import active_task
+
+DEFAULT_WAIT_SECONDS = 15
 
 
 def model_stream(delta, finish):
@@ -71,15 +74,31 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
             yield client
 
 
-def wait_run(client, rid, *, timeout=15):
+def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
     deadline = time.monotonic() + timeout
+
+    async def wait_active():
+        task = active_task(client.app.state.runs, rid, required=False)
+        if task is not None:
+            # A waiter timing out must not cancel the run or consume its outcome.
+            await asyncio.wait({task}, timeout=deadline - time.monotonic())
+
+    client.portal.call(wait_active)
+    # A lost admission acknowledgement can leave reconciliation running without a task in active.
+    return poll_run(client, rid, deadline=deadline)
+
+
+def poll_run(client, rid, *, deadline=None):
+    """Observe the public terminal state even if the run task is still active."""
+    if deadline is None:
+        deadline = time.monotonic() + DEFAULT_WAIT_SECONDS
     while time.monotonic() < deadline:
         response = client.get(f"/api/runs/{rid}")
         response.raise_for_status()
         run = response.json()
         if run["status"] not in ("accepted", "running", "stopping"):
             return run
-        time.sleep(0.02)
+        time.sleep(min(0.02, max(0, deadline - time.monotonic())))
     raise AssertionError(f"Run {rid} did not terminate")
 
 
@@ -127,3 +146,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
 def read_marker() -> str:
     """Return a fixed marker for local tool calls."""
     return "sample-marker"
+
+
+def structured_call(arguments, call_id="structured-1"):
+    return {"index": 0, "id": call_id, "type": "function",
+            "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}

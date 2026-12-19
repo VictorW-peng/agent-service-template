@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from .errors import DatabaseStartupError
 from .schema import metadata
 
+FORMAT_VERSION = 2
+
 
 def _configure(connection, _):
     cursor = connection.cursor()
@@ -97,7 +99,7 @@ async def _initialize(engine, schemas, exists):
     async with engine.begin() as conn:
         if exists:
             version = (await conn.exec_driver_sql("PRAGMA user_version")).scalar_one()
-            if version != 1:
+            if version != FORMAT_VERSION:
                 raise _Incompatible(f"不支持格式号 {version}")
         else:
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -105,13 +107,13 @@ async def _initialize(engine, schemas, exists):
                 await conn.run_sync(schema.create_all)
         await conn.run_sync(_verify, schemas)
         if not exists:
-            await conn.exec_driver_sql("PRAGMA user_version=1")
+            await conn.exec_driver_sql(f"PRAGMA user_version={FORMAT_VERSION}")
 
     if exists:
         # Check both the file and journal directory without committing a change.
         async with engine.connect() as conn:
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            await conn.exec_driver_sql("PRAGMA user_version=1")
+            await conn.exec_driver_sql(f"PRAGMA user_version={FORMAT_VERSION}")
             await conn.rollback()
 
 

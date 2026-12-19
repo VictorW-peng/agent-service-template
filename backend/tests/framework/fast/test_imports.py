@@ -4,7 +4,7 @@ import unittest
 from importlib.util import resolve_name
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class ImportPolicy(unittest.TestCase):
@@ -21,6 +21,7 @@ class ImportPolicy(unittest.TestCase):
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import Run"),
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
+            ("tests/business/fast/test_agent.py", "from support.runs import replay"),
             ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
         ]:
             with self.subTest(file=file):
@@ -37,6 +38,7 @@ class ImportPolicy(unittest.TestCase):
             ("app/business/agent.py", "from ..framework import extensions"),
             ("tests/business/test_agent.py", "from framework import test_runs"),
             ("tests/business/test_agent.py", "from ..framework import test_runs"),
+            ("tests/business/fast/test_agent.py", "from ...framework.fast import test_runtime"),
             ("tests/framework/test_agent.py", "import examples.clock"),
         ]:
             with self.subTest(file=file, text=text):
@@ -62,6 +64,7 @@ class ImportPolicy(unittest.TestCase):
     def test_repository(self):
         errors = []
         for folder in ("app", "tests"):
+            self.assertTrue((ROOT / folder).is_dir(), ROOT / folder)
             for path in sorted((ROOT / folder).rglob("*.py")):
                 errors.extend(violations(path.relative_to(ROOT).as_posix(), path.read_text("utf-8-sig")))
         self.assertFalse(errors, "\n".join(errors))
@@ -142,6 +145,7 @@ DEPENDENCIES = {
     "agentscope": (*CONTRACTS, "extensions", "tools", "config"),
     "tools": ("config",),
     "db": (*CONTRACTS, "config"),
+    "outputs": ("runtime", "extensions"),
 }
 
 

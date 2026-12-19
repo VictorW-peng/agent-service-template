@@ -28,7 +28,8 @@ LIVE_FIELDS = {
     "answer.preview": ("n", "text"),
     "answer.delta": ("first", "through"),
 }
-TOOL_FIELDS = ("invocation_id", "initiator", "reply_id", "tool_call_id", "name", "source", "status", "output", "text")
+TOOL_FIELDS = ("invocation_id", "initiator", "reply_id", "tool_call_id", "name", "source", "status", "output",
+               "output_status", "text")
 
 
 def encode_event(event, *, live=False):

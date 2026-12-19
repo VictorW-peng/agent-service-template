@@ -34,6 +34,13 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                    tool_call_id="tool", output={"public": "yes"}, arguments="private")
         self.assertNotIn("private", encode_event(row, live=True))
         self.assertEqual(frame(row)["output"], {"public": "yes"})
+        row = dict(type="tool.finished", seq=11, run_id="r", session_id="s", reply_id="a",
+                   tool_call_id="tool", name="lookup", source="local", status="success", output=[],
+                   output_status="available", result_source="sdk", require_tool_start=True)
+        data = frame(row)
+        self.assertEqual((data["output_status"], data["output"]), ("available", []))
+        self.assertNotIn("result_source", data)
+        self.assertNotIn("require_tool_start", data)
 
     async def asyncSetUp(self):
         engine = await make_store_engine()

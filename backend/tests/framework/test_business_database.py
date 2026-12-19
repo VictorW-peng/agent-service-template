@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import Column, Integer, MetaData, Table
 
@@ -29,13 +31,20 @@ class DeclarationTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from app.framework.config.paths import APP
+
+        # ImportPolicy scans both trees while another worker may be writing revisions.
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.assertFalse(root.is_relative_to(APP) or root.is_relative_to(APP.parent / "tests"), root)
+        self.enterContext(patch("app.framework.db.declarations.BUSINESS_ROOT", root))
+        self.versions = root / "versions"
+        self.versions.mkdir()
+
     @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
     async def test_business_migration_preserves_agent_history(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
         from uuid import uuid4
         from sqlalchemy import text
-        from app.framework.config.paths import BUSINESS_ROOT
         from app.framework.db.connection import create_engine
         from app.framework.db.startup import runtime_database
         from app.framework.db.store import Store
@@ -43,8 +52,7 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         url = os.environ["STORE_TEST_POSTGRESQL_URL"]
         self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url))
         schema = "reports_" + uuid4().hex
-        versions = Path(self.enterContext(TemporaryDirectory(dir=BUSINESS_ROOT)))
-        (versions / "daily.py").write_text(f"""
+        (self.versions / "daily.py").write_text(f"""
 from alembic import op
 revision = "daily"
 down_revision = None
@@ -54,7 +62,7 @@ def upgrade():
 """)
         metadata = MetaData(schema=schema)
         daily = Table("daily", metadata, Column("number", Integer, primary_key=True))
-        business = BusinessSchema(schema, metadata, versions, {"daily": TableGrant(("SELECT", "INSERT"))})
+        business = BusinessSchema(schema, metadata, self.versions, {"daily": TableGrant(("SELECT", "INSERT"))})
         engine = create_engine(url)
         self.addAsyncCleanup(engine.dispose)
         async with engine.begin() as conn:
@@ -80,17 +88,14 @@ def upgrade():
                 self.assertEqual(await conn.scalar(daily.select()), 42)
 
     async def test_missing_business_table_or_sequence_permission_blocks_startup(self):
-        from tempfile import TemporaryDirectory
         from unittest.mock import AsyncMock, MagicMock
         from sqlalchemy.dialects import postgresql
-        from app.framework.config.paths import BUSINESS_ROOT
         from app.framework.db.errors import DatabaseStartupError
         from app.framework.db.permissions import verify_runtime_privileges
 
-        versions = Path(self.enterContext(TemporaryDirectory(dir=BUSINESS_ROOT)))
         metadata = MetaData(schema="reports")
         Table("daily", metadata, Column("number", Integer, primary_key=True))
-        business = BusinessSchema("reports", metadata, versions, {"daily": TableGrant(("INSERT",), ("number",))})
+        business = BusinessSchema("reports", metadata, self.versions, {"daily": TableGrant(("INSERT",), ("number",))})
         conn = AsyncMock()
         conn.dialect = postgresql.dialect()
 
@@ -112,23 +117,20 @@ def upgrade():
             await verify_runtime_privileges(conn, business)
 
     async def test_multiple_heads_abort_before_schema_creation(self):
-        from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import MagicMock
-        from app.framework.config.paths import BUSINESS_ROOT
         from app.framework.db.migrations import upgrade
 
-        with TemporaryDirectory(dir=BUSINESS_ROOT) as revisions:
-            for name in ("first", "second"):
-                (Path(revisions) / f"{name}.py").write_text(f"revision = '{name}'\ndown_revision = None\n")
-            domain = BusinessSchema("reports", MetaData(), Path(revisions), {})
-            engine = MagicMock()
-            conn = engine.begin.return_value.__aenter__.return_value
-            conn.execute.return_value = MagicMock()
-            conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
-            with self.assertRaisesRegex(RuntimeError, "reports.*head"):
-                await upgrade(engine, sdk_schema(), business=domain)
-            conn.run_sync.assert_not_awaited()
+        for name in ("first", "second"):
+            (self.versions / f"{name}.py").write_text(f"revision = '{name}'\ndown_revision = None\n")
+        domain = BusinessSchema("reports", MetaData(), self.versions, {})
+        engine = MagicMock()
+        conn = engine.begin.return_value.__aenter__.return_value
+        conn.execute.return_value = MagicMock()
+        conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
+        with self.assertRaisesRegex(RuntimeError, "reports.*head"):
+            await upgrade(engine, sdk_schema(), business=domain)
+        conn.run_sync.assert_not_awaited()
 
 
 class TransactionTests(unittest.TestCase):

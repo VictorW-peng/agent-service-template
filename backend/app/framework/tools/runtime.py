@@ -147,7 +147,7 @@ class RunTools:
             if (target is None or not authorized(self.catalog, target, initiator)
                     or initiator == "model" and name not in self.remote_model_names):
                 status = "denied"
-                raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。")
+                raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
 
         def before_send():
             nonlocal status
@@ -160,7 +160,7 @@ class RunTools:
             check_access()
             status = "invalid_arguments"
             if not valid_arguments(target, arguments):
-                raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。")
+                raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。", kind="invalid_arguments")
             status = "failed"
             if state.static_endpoint is None:
                 await self.catalog.verify_policy()
@@ -185,10 +185,11 @@ class RunTools:
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
                 reason = "工具调用超时" if transport_timeout(exc) else "工具调用失败"
-                raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。") from None
+                raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
+                                    kind="timeout" if transport_timeout(exc) else "error") from None
             if result.is_error:
                 status = "failed"
-                raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。")
+                raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。", kind="error")
             status = "success"
             return result, invocation
         except asyncio.CancelledError:
