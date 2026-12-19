@@ -25,9 +25,9 @@ Blocked by: [10 按当前设备提问，按原设备重试](10-business-context.
 - [x] **对象与权限**　切到 B09 后重试 A08 的操作，确认仍复用 A08 的工单。撤销 A08 访问权后再次重试，不查询或写入该业务对象。
   - **结果**　同会话切换 B09 再重试，查询键仍是原始运行、W01、A08、repair，未重建工单。撤销 A08 后重试返回 403，工单表无访问。
 - [x] **区分新请求**　手动提交相同文字，核对产生新的原始运行和独立查重键。对照业务结果说明哪些已完成的操作会保留，以及无法确认时的核对或补偿方式。
-  - **结果**　同一会话手动再发相同问题，原始运行和工单号均变化。[工单核对说明](../../../examples/equipment/orders.md) 给出保留范围、核对查询和人工补偿方法。
+  - **结果**　同一会话手动再发相同问题，原始运行和工单号均变化。设备示例已移除，可在仓库根目录运行 `git show cff3dbc:examples/equipment/orders.md` 查阅当时的工单核对与补偿说明。
 
-在 `backend/` 运行以下命令，4 项通过。通过模块搜索路径加载示例，保持最小模板不变。示例入口与正式归档的装配由工单 16 验证。
+以下为当时在 `backend/` 运行的命令，4 项通过。该命令通过模块搜索路径加载设备示例，仅适用于保留该示例的历史版本。示例入口与正式归档的装配由工单 16 验证。
 
 ```powershell
 uv run --locked python -c "import sys,unittest;sys.path.insert(0,'../examples/equipment/backend');sys.path[:0]=['tests','../examples/equipment/backend/tests/business'];unittest.main(module=None,argv=['','test_orders','test_runs.RunTests.test_terminal_connection_loss_retries_commit_without_replaying_model','test_runs.RunTests.test_shutdown_cancels_finalization_during_database_outage'])"
