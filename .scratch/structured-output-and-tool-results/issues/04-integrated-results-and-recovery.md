@@ -1,6 +1,6 @@
 # 04: 跨工具联用与双库恢复
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02 结构化终稿全流程、03 四类工具结果统一筛选
 

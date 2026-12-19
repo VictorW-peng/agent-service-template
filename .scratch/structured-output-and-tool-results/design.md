@@ -1,8 +1,8 @@
 # MVP 任务 04 · 结构化输出与工具结果处理设计
 
-规格：[spec.md](spec.md)（已通过需求评审，`Status: ready-for-agent`）
+规格：[spec.md](spec.md)（已通过需求评审，`Status: done`）
 
-设计状态：待评审　评审人：待填　实施工时：待填
+设计状态：已确认并实施
 
 ## 模块与接口
 

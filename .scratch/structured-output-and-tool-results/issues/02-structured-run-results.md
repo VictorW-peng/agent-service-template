@@ -1,6 +1,6 @@
 # 02: 结构化终稿全流程
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 01 输出类型发现与历史兼容
 

@@ -1,6 +1,6 @@
 # 03: 四类工具结果统一筛选
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 01 输出类型发现与历史兼容
 

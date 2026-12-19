@@ -1,6 +1,6 @@
 # 01: 输出类型发现与历史兼容
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: None (can start immediately)
 
