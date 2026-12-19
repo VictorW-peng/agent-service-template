@@ -23,7 +23,10 @@ from .storage import SessionStorage
 
 
 class AgentService(SessionStorage):
-    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts):
+    def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None, debug_model_requests=False):
+        # Removed bindings can still have tool results in conversation history.
+        self.debug_secrets = set() if debug_model_requests else None
+        self.generation = generation or {}
         self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
@@ -53,11 +56,13 @@ class AgentService(SessionStorage):
                       *, accepted=None, expires_at=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
-        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at)
+        attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
+                          generation=self.generation, debug_secrets=self.debug_secrets)
         attempt.direct_clients = self.direct_clients
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, _check_active=attempt.check_active, _transaction=self.transaction,
+                          _update_prompt=attempt.update_prompt,
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
@@ -198,15 +203,17 @@ class AgentService(SessionStorage):
 
 
 @asynccontextmanager
-async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None):
+async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
+                             generation=None, debug_model_requests=False):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(str(workspace_directory()))
-    service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings())
+    service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
+                           generation, debug_model_requests)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=template_agent(business.agent_cls))
+                     custom_agent_cls=template_agent(business.agent_cls, business.agent.system_prompt))
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service

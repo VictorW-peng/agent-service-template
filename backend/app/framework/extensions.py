@@ -66,8 +66,23 @@ class Run[C]:
     _check_active: Callable[[], None] = field(repr=False, compare=False)
     _transaction: Callable[[], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
-
     _call_direct: Callable = field(repr=False, compare=False)
+    _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
+
+    def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
+        """Replace supplied fields for subsequent inference. Empty values clear them."""
+        self._check_active()
+        if requirements is not None and not isinstance(requirements, str):
+            raise TypeError("requirements must be text")
+        encoded = None
+        if data is not None:
+            if not isinstance(data, dict):
+                raise TypeError("data must be a dictionary")
+            try:
+                encoded = json.dumps(data, ensure_ascii=False, allow_nan=False) if data else ""
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError("Invalid JSON business data") from None
+        self._update_prompt(requirements, encoded)
 
     async def call_direct(self, fn, /, *, summarize=None, **arguments):
         self._check_active()
@@ -142,3 +157,5 @@ class BusinessApp[C]:
     bind: Callable[[Run[C]], RunHooks] | None = None
     router: APIRouter | None = None
     database: BusinessSchema | None = None
+    generation_defaults: dict[str, object] = field(default_factory=dict)
+    generation_extensions: dict[str, object] = field(default_factory=dict)

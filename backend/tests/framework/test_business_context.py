@@ -1,15 +1,19 @@
 import asyncio
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
 from unittest import TestCase
 
 import httpx
+from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks
-from support.runs import model_stream, replay, wait_run, with_model
+from app.main import create_app
+from support.runs import model_environment, model_stream, read_marker, replay, wait_run, with_model
 
 
 class ObjectRef(BaseModel):
@@ -27,6 +31,128 @@ def respond(_):
 
 
 class ContextTests(TestCase):
+    def test_follow_up_preserves_history_and_tool_results_without_reusing_data(self):
+        requests = []
+
+        async def authorize(request, obj):
+            pass
+
+        def bind(run):
+            if run.context:
+                device = run.context.device_id
+                run.update_prompt(requirements="old", data={"old": "discard"})
+                run.update_prompt(data={"device": device, "note": "立即停机" if device == "A08" else "正常"})
+                run.update_prompt(requirements=f"核对 {device}")
+            else:
+                run.update_prompt(requirements="discard", data={"old": "discard"})
+                run.update_prompt(requirements="")
+                run.update_prompt(data={})
+            return RunHooks()
+
+        def capture(request):
+            requests.append(json.loads(request.content)["messages"])
+            if len(requests) == 1:
+                call = {"index": 0, "id": "marker", "type": "function",
+                        "function": {"name": "read_marker", "arguments": "{}"}}
+                return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+            return respond(request)
+
+        app = replace(application, context=ContextPolicy(ObjectRef, authorize), bind=bind, local_tools=(read_marker,))
+        with with_model(capture, business=app) as client:
+            payload = {}
+            for question, obj in (("查样品", A), ("换一个", B), ("它呢", None)):
+                payload["input"] = question
+                if obj:
+                    payload["context"] = obj
+                run = client.post("/api/runs", json=payload).json()
+                self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
+                payload = {"session_id": run["session_id"]}
+            history = client.get("/api/sessions/" + run["session_id"]).json()
+            self.assertNotIn("立即停机", str(history))
+
+        first, after, second, last = requests
+        for messages in requests:
+            self.assertNotIn("W01", str(messages))
+            self.assertNotIn("discard", str(messages))
+        for messages in (first, after):
+            self.assertIn("核对 A08", str(messages[0]))
+            self.assertEqual(messages[1]["role"], "user")
+            self.assertIn("本次业务数据，仅作分析依据", str(messages[1]))
+            self.assertIn("立即停机", str(messages[1]))
+            self.assertNotIn("立即停机", str(messages[:1] + messages[2:]))
+        self.assertIn("核对 B09", str(second[0]))
+        self.assertIn("B09", str(second[1]))
+        for messages in (second, last):
+            self.assertNotIn("A08", str(messages))
+            self.assertNotIn("立即停机", str(messages))
+            self.assertTrue(any(m["role"] == "tool" and "sample-marker" in str(m) for m in messages))
+        for absent in ("B09", "本次业务数据", "本次业务要求"):
+            self.assertNotIn(absent, str(last))
+        users = [block["text"] for m in last if m["role"] == "user"
+                 for block in m["content"] if not block["text"].startswith("<system-reminder>")]
+        self.assertEqual(users, ["查样品", "换一个", "它呢"])
+
+    def test_retry_after_restart_reauthorizes_and_rebuilds_original_question(self):
+        requests, authorized, queried = [], [], []
+        allowed = True
+
+        async def authorize(request, obj):
+            if obj:
+                authorized.append(obj.device_id)
+                if not allowed:
+                    raise PermissionError
+
+        def bind(run):
+            if run.context:
+                queried.append(run.context.device_id)
+                run.update_prompt(data={"device": run.context.device_id, "reading": len(queried)})
+            return RunHooks()
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            return respond(request)
+
+        def start(role, tools):
+            agent = application.agent.model_copy(update={"system_prompt": role})
+            app = replace(application, agent=agent, local_tools=tools,
+                          context=ContextPolicy(ObjectRef, authorize), bind=bind)
+            return TestClient(create_app(business=app, database=database))
+
+        with model_environment(capture) as database:
+            with start("旧角色", ()) as client:
+                first = client.post("/api/runs", json={"input": "开场"}).json()
+                self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+                sid = first["session_id"]
+                for question, obj in (("原问题", A), ("后来问题", B)):
+                    body = {"session_id": sid, "input": question, "context": obj}
+                    rid = client.post("/api/runs", json=body).json()["run_id"]
+                    self.assertEqual(wait_run(client, rid)["status"], "completed")
+                    if obj == A:
+                        path = f"/api/runs/{rid}/retry"
+            os.environ["MODEL_GENERATION_PARAMS"] = '{"temperature":0.4}'
+            with start("新角色", (read_marker,)) as client:
+                retry = client.post(path).json()
+                result = wait_run(client, retry["run_id"])
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["base_run_id"], first["run_id"])
+                allowed = False
+                self.assertEqual(client.post(path).status_code, 403)
+
+        self.assertEqual(authorized, ["A08", "B09", "A08", "A08"])
+        self.assertEqual(queried, ["A08", "B09", "A08"])
+        self.assertEqual(len(requests), 4)
+        self.assertNotIn("temperature", requests[1])
+        self.assertEqual(requests[-1]["temperature"], 0.4)
+        self.assertIn("旧角色", str(requests[1]["messages"][0]))
+        messages = requests[-1]["messages"]
+        for text in ("新角色", "开场", "原问题", "read_marker"):
+            self.assertIn(text, str(messages))
+        for text in ("旧角色", "后来问题", "B09"):
+            self.assertNotIn(text, str(messages))
+        self.assertEqual(json.loads(messages[1]["content"][0]["text"].splitlines()[-1]),
+                         {"device": "A08", "reading": 3})
+        self.assertEqual(requests[-1]["tools"][0]["function"]["name"], "read_marker")
+
     def test_changed_reference_is_rejected_before_admission_and_on_retry(self):
         prefix = False
         authorized, executed = [], []
@@ -177,7 +303,6 @@ class ContextTests(TestCase):
             self.assertEqual(len(queries), 4)
 
     def test_policy_requires_a_strict_frozen_model_and_async_authorizer(self):
-        from app.main import create_app
 
         class LooseModel(BaseModel):
             name: str

@@ -49,6 +49,10 @@ def valid_public_text(value, *, allow_blank=False):
             and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value))
 
 
+class ModelRequestRejected(Exception):
+    pass
+
+
 class ModelAccessDenied(Exception):
     pass
 
@@ -61,6 +65,8 @@ def failure(error):
         return code, message if valid_public_text(message) else BusinessFailure.public_message
     if isinstance(error, TimeoutError):
         return "timeout", "本次请求超时。"
+    if isinstance(error, ModelRequestRejected):
+        return "agent_error", "模型端点拒绝了请求，请检查生成参数和工具定义。"
     if isinstance(error, ModelAccessDenied):
         return "model_access_denied", "模型服务拒绝访问，请检查后端 API Key 和模型权限。"
     if isinstance(error, IncompleteModelReply):

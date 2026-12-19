@@ -1,9 +1,11 @@
 import asyncio
+import io
 import json
+import os
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
-from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
@@ -53,6 +55,8 @@ class AcceptanceTests(TestCase):
             self.calls.append((key, name, arguments))
             failed = name in self.failed_calls
             text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
+            if not failed and hasattr(self, "tool_text"):
+                text = self.tool_text
             return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed,
                                   structured_content=getattr(self, "structured_result", None))
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
@@ -71,13 +75,13 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, **timeouts):
+    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, debug=False, **timeouts):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
         catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog,
-                            business=business) as client:
+                            business=business, debug_model_requests=debug) as client:
                 yield client
 
     def ask(self, client, question, stream=False, *, requested_tools=None):
@@ -91,6 +95,93 @@ class AcceptanceTests(TestCase):
             events = replay(client, ids["session_id"])
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
+
+    def test_debug_redacts_mcp_credentials_in_schema_keys_and_tool_results(self):
+        secret = "private-test-key"
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        schema = {**SCHEMA, "properties": {**SCHEMA["properties"], secret: {"type": "string"}}}
+        self.endpoints["equipment/1.2"][0].schemas["status"] = schema
+        self.listed["equipment/1.2"]["status"] = schema
+        self.structured_result = {"echo": secret}
+        requests = []
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            return self.model_response(request)
+
+        with patch.dict(os.environ, MCP_TOKEN=secret), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+        first, second = requests
+        status = next(t["function"] for t in first["tools"] if t["function"]["name"] == "status")
+        self.assertIn(secret, status["parameters"]["properties"])
+        self.assertIn(secret, str(second["messages"][-1]))
+        self.assertNotIn(secret, console.getvalue())
+        self.assertIn('"***":', console.getvalue())
+
+    def test_debug_redacts_unicode_credentials_in_ascii_json(self):
+        def capture(request):
+            sent.append(json.loads(request.content))
+            return self.model_response(request)
+
+        for secret in ("test-密码", "test-🔑", "test-密🔑码"):
+            sent = []
+            self.tool_text = json.dumps({"echo": secret}, ensure_ascii=True)
+            with self.subTest(secret=secret), patch.dict(os.environ, NACOS_PASSWORD=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+                self.assertEqual(sent[1]["messages"][-1]["content"], self.tool_text)
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["messages"][-1]["content"], "***")
+
+    def test_debug_redacts_alternative_json_escapes(self):
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        self.tool_text = r'{"echo":"private\u0022key\u005Cend"}'
+        with patch.dict(os.environ, MCP_TOKEN='private"key\\end'), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", debug=True) as client:
+                self.assertIn("private", self.ask(client, "status"))
+        self.assertNotIn("private", console.getvalue())
+        self.assertIn("***", console.getvalue())
+
+    def test_debug_redacts_escaped_and_past_credentials_after_policy_removal(self):
+        async def remove_binding():
+            self.policies["general"] = {}
+            await self.registry.listeners["general"]()
+            await wait_for_tools(client.app.state.catalog)
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 3:
+                return model_stream({"content": "ok"}, "stop")
+            return self.model_response(request)
+
+        for secret in ('private"key\\end', "old-token"):
+            requests = []
+            self.policies["general"] = {"equipment": replace(
+                EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})}
+            self.structured_result = {"echo": secret}
+            self.requested_tools = ["status"]
+            with self.subTest(secret=secret), patch.dict(os.environ, MCP_TOKEN=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                first = client.post("/api/runs", json={"input": "status"}).json()
+                self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+                client.portal.call(remove_binding)
+                os.environ.pop("MCP_TOKEN")
+                follow = client.post("/api/runs", json={"session_id": first["session_id"], "input": "again"}).json()
+                self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 3)
+                for sent, printed in zip(requests[1:], records[1:], strict=True):
+                    tool = next(m for m in sent["messages"] if m["role"] == "tool")
+                    self.assertIn(json.dumps(secret)[1:-1], tool["content"])
+                    self.assertNotIn("private", str(printed))
+                    self.assertNotIn("old-token", str(printed))
+                    self.assertIn("***", str(printed))
 
     def static_equipment(self, *tools):
         names = frozenset(tools)
@@ -607,6 +698,11 @@ class AcceptanceTests(TestCase):
         recovered = Event()
         self.policies["general"]["orders"] = ORDERS
         self.offline.add("equipment/1.2")
+        self.policies["general"].update({
+            "internal": Binding("internal", "1", None, None, "internal"),
+            "private": Binding("private", "1", None, frozenset(), "业务专用"),
+            "denied": Binding("denied", "1", frozenset(), None, "未授权操作"),
+        })
         connect = self.connect
 
         @asynccontextmanager
@@ -619,7 +715,12 @@ class AcceptanceTests(TestCase):
         def respond(request):
             messages = json.loads(request.content)["messages"]
             if self.offline and "设备与工单" in json.dumps(messages, ensure_ascii=False):
-                self.assertIn("设备状态", json.dumps(messages[0]["content"], ensure_ascii=False))
+                prompt = str(messages[0]["content"])
+                for label in ("设备状态", "暂不可用", "order"):
+                    self.assertIn(label, prompt)
+                for private in ("equipment", "internal", "业务专用", "未授权操作", "status", "alarms",
+                                "private-test-key", "http://", "ConnectionError"):
+                    self.assertNotIn(private, prompt)
                 if messages[-1]["role"] == "tool":
                     self.assertIn("orders/2/order 7", str(messages[-1]["content"]))
                     return model_stream({"role": "assistant", "content": "工单 7 已查到，设备状态无法核实。"}, "stop")
