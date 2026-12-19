@@ -37,7 +37,8 @@ Blocked by: 01 输出类型发现与历史兼容
 
 环境：Windows、Python 3.13、`uv sync --locked`、AgentScope 2.0.12、SQLite 测试夹具（`support.runs.with_model` 的真实 AgentScope 流式服务/存储/SSE）。
 
-- `cd backend && uv run --locked python -m unittest discover -s tests` → `Ran 367 tests in ... OK (skipped=6)`；6 项跳过均为既有 PostgreSQL 专项（未设置 `STORE_TEST_POSTGRESQL_URL`）。
+- `cd backend && uv run --locked python -m unittest discover -s tests` → `Ran 367 tests in 292.085s, OK (skipped=6)`（合并前，f5b4fad）；6 项跳过均为既有 PostgreSQL 专项（未设置 `STORE_TEST_POSTGRESQL_URL`）。
+- 合入集成分支 tip **e3c569e** 后重跑：`Ran 411 tests in 293.938s, OK (skipped=6)`；`framework.test_tool_results framework.test_structured_results` 82 OK，`test_imports` 4 OK。合并后首次全量 411 中仅有 `test_timeouts.TimeoutTests.test_interrupted_stream_drains_preview_before_ending_and_keeps_last_good_context` 的 `closed.wait(5)` 偶发超时一次；该用例单跑通过、`test_timeouts` 模块 16 OK、全量重跑 411 OK，未改该测试或相关 timeout 代码。
 - 新增 `tests/framework/test_tool_results.py`，单独运行 `python -m unittest discover -s tests -p test_tool_results.py` → 38 tests OK。`test_imports` 4 tests OK。
 - 所有证据通过 HTTP 运行/会话查询、SSE 回放（`support.runs.replay`）、可控模型请求中实际收到的 `messages` 以及下游调用计数比对；未新增调试 API。
 

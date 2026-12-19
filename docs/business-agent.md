@@ -282,7 +282,7 @@ sequenceDiagram
         API-->>UI: 按游标确认正文或更新工具记录
     end
     S->>S: SDK 保存回复和状态
-    opt 注册了 after_saved
+    opt 注册了保存后回调 after_saved 或 after_result
         S->>R: 等待本轮正文保存确认
         R-->>S: 已确认
         S->>S: 执行必要的保存后处理
@@ -485,10 +485,35 @@ async def require_sample(run):
 
 ### 保存结果与重试
 
-- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。
+- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。
 - **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
 - **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
+
+#### 结构化终稿
+
+在 `agent.py` 中用 `OutputType` 声明可选的输出类型，按声明顺序加入 `BusinessApp(output_types=(...,))`。`name`、`description` 须为非空文本，`name` 不能有首尾空白或重名。`schema` 是 Pydantic 模型类，根模型及所有嵌套模型都要设置 `model_config = ConfigDict(strict=True, extra="forbid")`；字段上用 `Field(strict=False)` 显式放宽也会在启动时报错。模板不会新增、改写或补默认值到声明的模型。
+
+调用方在 `POST /api/runs` 中传可选的 `output_type`，每次提问单独选择；省略即普通文本。`GET /api/app` 的 `output_types` 只返回 `name` 和 `description`，未知类型和调用方提交的 Schema 会被拒绝。本次运行的 `Run.output_type` 可用于预查、提示词和保存后处理，选择类型不扩大工具或数据权限。
+
+结构化运行期间只允许 AgentScope 自带的 `GenerateStructuredOutput` 工具在本回复内按原始参数执行 Pydantic 严格校验并纠正。该工具不出现在 `GET /api/app` 的 `tools`、模型提示词的能力清单、公开工具事件、运行详情或会话历史中。成功时运行详情与会话查询都返回同一个 `structured_output`；只有对象的回答 `answer` 是空字符串，文字说明仍可实时阅读。正文中的 JSON、业务工具结果、上一轮对象和 SDK 占位文字都不能代替本次校验通过的对象。失败、停止或中断时 `structured_output` 为 `null`，追问起点不推进。
+
+业务代码可在 `bind(run)` 中按 `run.output_type` 预查并用 `run.update_prompt(...)` 提供本次要求或数据。省略类型的普通追问仍接续最近一次成功运行；模板在下一轮前把上一轮内部输出工具调用替换成标有“上一轮结构化结果”的助手文本，保留真实正文、业务工具结果和其他历史。重试沿用原问题、上下文和类型名，按当前同名结构、授权与预查重新执行；类型已下线时重试返回 409，旧记录仍可原样查看。
+
+#### 统一结果回调与 RunResult
+
+`RunHooks(after_result=archive)` 的回调接收只读的 `RunResult`：`output_type`、`answer` 与 `structured_output`（文本运行的对象为 `None`）。`structured_output` 来自独立 JSON 快照，每次读取都会返回新的原生字典副本；在回调里修改它不会改变已保存的对象、查询或追问内容。`app.extensions` 同时导出 `RunResult`。
+
+| 本次绑定 | 文本运行 | 结构化运行 |
+| --- | --- | --- |
+| 无回调 | 允许 | 允许 |
+| 仅 `after_saved` | 允许，收到正文字符串 | 配置不兼容，运行失败 |
+| 仅 `after_result` | 允许，`structured_output` 为 `None` | 允许 |
+| 两者都绑定 | 配置冲突，运行失败 | 配置冲突，运行失败 |
+
+模板在业务预查和模型调用前检查这四种绑定，以及 `after_result` 是否为可接收一个结果的异步可调用。回复、Agent 状态和本次结果确认保存后才调用回调一次；必需步骤失败时运行结果为 `failed`，不交付对象也不推进追问起点。回调在整轮执行时限内运行，`run.transaction()` 和 `run.call_mcp()` 在到期或停止后拒绝新操作。
+
+**从 `after_saved` 切换到 `after_result`**：把 `async def archive(answer: str)` 改为 `async def archive(result: RunResult)`，原正文改读 `result.answer`，需要时再读 `result.output_type` 和 `result.structured_output`；把 `RunHooks(after_saved=archive)` 改为 `RunHooks(after_result=archive)`，不要同时保留两个（会冲突）。按上面的表格逐个核对 `bind(run)` 的返回分支，结构化运行不能返回 `after_saved`。业务写入仍需用 `original_run_id` 等标识保持幂等：重试和确认丢失的重试都会重新进入回调，模板不会替你重放或撤销已完成的写入。
 
 ### 增加业务接口和表
 
