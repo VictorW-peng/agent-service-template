@@ -149,12 +149,14 @@ class RunTests(unittest.TestCase):
             with with_model(None, business=business) as client:
                 self.assertEqual(client.get("/api/app").json(), {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
+                    "output_types": [],
                 })
                 health = client.get("/api/health").json()
             with with_model(None, business=business, AGENT_DISPLAY_NAME="新名称",
                             AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
                 self.assertEqual(client.get("/api/app").json(), {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
+                    "output_types": [],
                 })
                 self.assertEqual(client.get("/api/health").json(), health)
 
@@ -216,7 +218,8 @@ class RunTests(unittest.TestCase):
                 for reply, name, source in (("A", "lookup", "local"), ("B", "search", "mcp")):
                     await store.bind(rid, reply_id=reply)
                     await store.append(rid, "tool.started", dict(reply_id=reply, tool_call_id="call_1",
-                                                                  name=name, source=source))
+                                                                  name=name, source=source,
+                                                                  initiator="model", result_source="sdk"))
                 for reply, output in (("B", "second"), ("A", "first")):
                     # The previous SDK adapter stamped B's metadata onto A's later events.
                     await store.append(rid, "tool.output", dict(reply_id=reply, tool_call_id="call_1", output=output,
@@ -227,9 +230,9 @@ class RunTests(unittest.TestCase):
 
             client.portal.call(record_tools)
             first = dict(reply_id="A", tool_call_id="call_1", name="lookup", source="local",
-                         output="first", status="success")
+                         output="first", status="success", output_status=None, initiator="model")
             second = dict(reply_id="B", tool_call_id="call_1", name="search", source="mcp",
-                          output="second", status="error")
+                          output="second", status="error", output_status=None, initiator="model")
             self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
 
             async def finish():
@@ -276,6 +279,7 @@ class RunTests(unittest.TestCase):
             ids = response.json()
             result = wait_run(client, ids["run_id"])
             self.assertEqual((result["input"], result["answer"], result["status"]), ("hi", "hello", "completed"))
+            self.assertEqual((result["output_type"], result["structured_output"]), (None, None))
             session = client.get("/api/sessions/" + ids["session_id"]).json()
             self.assertEqual(session["runs"], [result])
             self.assertTrue(session["cursor"].startswith(ids["session_id"] + ":"))
@@ -337,6 +341,7 @@ class RunTests(unittest.TestCase):
             self.assertFalse(client.get("/api/health").json()["model_configured"])
             info = client.get("/api/app").json()
             self.assertEqual((info["name"], info["tools"], info["suggestions"]), ("研发助手", [], []))
+            self.assertEqual(info["output_types"], [])
             for body in ({}, {"input": " "}, {"input": 1}, {"input": "x" * 16001}, {"messages": []},
                          {"input": "x", "messages": []}, {"input": "x", "session_id": ""},
                          {"input": "x", "session_id": None}, {"input": "x", "model": "anything"}):

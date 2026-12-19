@@ -24,6 +24,13 @@ class Branding:
     suggestions: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class OutputType:
+    name: str
+    description: str
+    schema: type[BaseModel]
+
+
 @dataclass(frozen=True)
 class DirectTool:
     http: Callable | None
@@ -68,6 +75,8 @@ class Run[C]:
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
+    _: KW_ONLY
+    output_type: str | None = None
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
         """Replace supplied fields for subsequent inference. Empty values clear them."""
@@ -159,3 +168,4 @@ class BusinessApp[C]:
     database: BusinessSchema | None = None
     generation_defaults: dict[str, object] = field(default_factory=dict)
     generation_extensions: dict[str, object] = field(default_factory=dict)
+    output_types: tuple[OutputType, ...] = ()

@@ -142,6 +142,7 @@ DEPENDENCIES = {
     "agentscope": (*CONTRACTS, "extensions", "tools", "config"),
     "tools": ("config",),
     "db": (*CONTRACTS, "config"),
+    "outputs": ("runtime", "extensions"),
 }
 
 

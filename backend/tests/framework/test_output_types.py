@@ -1,0 +1,320 @@
+"""Output type discovery and startup validation (ticket 01: A01, A10)."""
+from dataclasses import replace
+from typing import Annotated
+from unittest import TestCase
+
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+from fastapi.testclient import TestClient
+
+from app.bootstrap import application
+from app.extensions import OutputType, RunHooks
+from app.main import create_app
+from support.runs import model_environment, model_stream, replay, wait_run, with_model
+
+
+class OutputTypeHttpTests(TestCase):
+    def setUp(self):
+        self.declared = (
+            OutputType(name="device_status", description="设备状态", schema=DeviceStatus),
+            OutputType(name="analysis", description="风险分析", schema=Analysis),
+        )
+
+    def test_registered_type_is_passed_to_the_run_and_kept_when_it_fails(self):
+        import json
+
+        requests, bound = [], []
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": "ok"}, "stop")
+
+        def bind(run):
+            bound.append(run.output_type)
+            if run.output_type is not None:
+                raise RuntimeError("stop before model")
+            return RunHooks()
+
+        business = replace(application, output_types=self.declared, bind=bind)
+        with with_model(respond, business=business) as client:
+            created = client.post("/api/runs", json={"input": "check", "output_type": "device_status"})
+            self.assertEqual(created.status_code, 202)
+            self.assertEqual(set(created.json()), {"session_id", "run_id"})
+            ids = created.json()
+            failed = wait_run(client, ids["run_id"])
+            self.assertEqual((failed["status"], failed["output_type"], failed["structured_output"]),
+                             ("failed", "device_status", None))
+            self.assertEqual(bound, ["device_status"])
+            self.assertEqual(requests, [])
+            self.assertEqual(client.get(f"/api/sessions/{ids['session_id']}").json()["runs"], [failed])
+
+            plain = client.post("/api/runs", json={"input": "hi", "session_id": ids["session_id"]}).json()
+            done = wait_run(client, plain["run_id"])
+            self.assertEqual((done["status"], done["output_type"], done["structured_output"]),
+                             ("completed", None, None))
+            self.assertEqual(bound, ["device_status", None])
+            self.assertEqual(len(requests), 1)
+
+            retry = client.post(f"/api/runs/{ids['run_id']}/retry")
+            self.assertEqual(retry.status_code, 202)
+            retried = wait_run(client, retry.json()["run_id"])
+            self.assertEqual((retried["output_type"], retried["status"]), ("device_status", "failed"))
+            self.assertEqual(bound[-1], "device_status")
+            events = replay(client, ids["session_id"])
+            self.assertTrue(all("require_tool_start" not in json.dumps(event) for event in events))
+
+    def test_invalid_output_type_requests_are_rejected_before_admission(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": "unexpected"}, "stop")
+
+        with with_model(respond, business=replace(application, output_types=self.declared)) as client:
+            invalid = (
+                {"input": "x", "output_type": "unknown"},
+                {"input": "x", "output_type": ""},
+                {"input": "x", "output_type": "   "},
+                {"input": "x", "output_type": None},
+                {"input": "x", "output_type": 1},
+                {"input": "x", "output_type": " device_status"},
+                {"input": "x", "output_type": "device_status "},
+                {"input": "x", "output_type": "device_status", "schema": {"type": "object"}},
+            )
+            for body in invalid:
+                with self.subTest(body=body):
+                    self.assertEqual(client.post("/api/runs", json=body).status_code, 422)
+            self.assertEqual(client.get("/api/sessions").json(), [])
+            self.assertEqual(requests, [])
+        with with_model(respond) as client:
+            self.assertEqual(client.post("/api/runs", json={"input": "x", "output_type": "device_status"})
+                             .status_code, 422)
+        self.assertEqual(requests, [])
+
+    def test_retry_rejects_a_retired_output_type_without_creating_a_run(self):
+        requests, bound = [], []
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": "ok"}, "stop")
+
+        def bind(run):
+            bound.append(run.output_type)
+            if run.output_type is not None:
+                raise RuntimeError("stop typed run before model")
+            return RunHooks()
+
+        declared = (OutputType(name="device_status", description="设备状态", schema=DeviceStatus),)
+        business = replace(application, output_types=declared, bind=bind)
+        with model_environment(respond) as database:
+            with TestClient(create_app(business=business, database=database)) as client:
+                ids = client.post("/api/runs", json={"input": "check", "output_type": "device_status"}).json()
+                wait_run(client, ids["run_id"])
+                retry = client.post(f"/api/runs/{ids['run_id']}/retry")
+                self.assertEqual(retry.status_code, 202)
+                retried = wait_run(client, retry.json()["run_id"])
+                self.assertEqual((retried["output_type"], retried["status"]), ("device_status", "failed"))
+                sid = ids["session_id"]
+                before = client.get(f"/api/sessions/{sid}").json()["runs"]
+                self.assertEqual(len(before), 2)
+            with TestClient(create_app(business=replace(application, bind=lambda run: RunHooks()),
+                                       database=database)) as client:
+                rejected = client.post(f"/api/runs/{ids['run_id']}/retry")
+                self.assertEqual(rejected.status_code, 409)
+                self.assertIn("输出类型", rejected.json()["detail"])
+                self.assertEqual(client.get(f"/api/sessions/{sid}").json()["runs"], before)
+                self.assertEqual(requests, [])
+
+    def test_plain_text_follow_up_keeps_null_type_fields(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": f"回答{len(requests)}"}, "stop")
+
+        with with_model(respond) as client:
+            first = client.post("/api/runs", json={"input": "第一问"}).json()
+            a = wait_run(client, first["run_id"])
+            second = client.post("/api/runs", json={"input": "追问", "session_id": first["session_id"]}).json()
+            b = wait_run(client, second["run_id"])
+            history = client.get(f"/api/sessions/{first['session_id']}").json()
+            self.assertEqual([run["answer"] for run in history["runs"]], ["回答1", "回答2"])
+            for run in (a, b, *history["runs"]):
+                self.assertIsNone(run["output_type"])
+                self.assertIsNone(run["structured_output"])
+            self.assertEqual(client.get(f"/api/runs/{first['run_id']}").json(), a)
+
+
+
+class DeviceStatus(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    device_id: str
+    alarm_count: int = 0
+
+
+class Reading(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    value: int
+
+
+class Analysis(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    readings: list[Reading]
+    note: str | None = None
+    tags: dict[str, Reading] = {}
+
+
+class Tree(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    value: int
+    children: list["Tree"] = []
+
+
+Tree.model_rebuild()
+
+
+class AnnotatedReading(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reading: Annotated[Reading, "note"]
+    readings: tuple[Reading | None, ...] = ()
+
+
+class LooseReading(BaseModel):
+    value: int
+
+
+class NoExtrasReading(BaseModel):
+    model_config = ConfigDict(strict=True)
+    value: int
+
+
+class LooseNested(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reading: list[LooseReading]
+
+
+class NoExtrasNested(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reading: NoExtrasReading | None = None
+
+
+class DeepLooseNested(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    readings: dict[str, Annotated[tuple[LooseReading, ...], "label"]] = {}
+
+
+class LoosenedField(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    value: int = Field(default=0, strict=False)
+
+
+class CustomValue:
+    pass
+
+
+class NonJsonField(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", arbitrary_types_allowed=True)
+    value: CustomValue
+
+
+class ListRoot(RootModel[list[int]]):
+    pass
+
+
+def business_with(*output_types):
+    return replace(application, output_types=output_types)
+
+
+class OutputTypeDiscoveryTests(TestCase):
+    def test_registered_types_are_listed_in_declaration_order_without_schemas(self):
+        declared = (
+            OutputType(name="device_status", description="设备状态", schema=DeviceStatus),
+            OutputType(name="analysis", description="风险分析", schema=Analysis),
+        )
+        with with_model(None, business=business_with(*declared)) as client:
+            info = client.get("/api/app").json()
+        self.assertEqual(info["output_types"], [
+            {"name": "device_status", "description": "设备状态"},
+            {"name": "analysis", "description": "风险分析"},
+        ])
+        self.assertEqual(set(info["output_types"][0]), {"name", "description"})
+        self.assertEqual(info["tools"], [])
+
+    def test_default_application_and_independent_registries_do_not_leak(self):
+        self.assertEqual(application.output_types, ())
+        with with_model(None) as client:
+            self.assertEqual(client.get("/api/app").json()["output_types"], [])
+        declared = (OutputType(name="risk", description="风险", schema=DeviceStatus),)
+        with with_model(None, business=business_with(*declared)) as client:
+            self.assertEqual([item["name"] for item in client.get("/api/app").json()["output_types"]],
+                             ["risk"])
+        with with_model(None) as client:
+            self.assertEqual(client.get("/api/app").json()["output_types"], [])
+
+    def test_strict_nested_and_recursive_models_are_accepted(self):
+        declared = (
+            OutputType(name="tree", description="树", schema=Tree),
+            OutputType(name="annotated", description="注解", schema=AnnotatedReading),
+        )
+        create_app(business=business_with(*declared))
+
+    def test_output_types_must_be_a_tuple_of_declarations(self):
+        for invalid in ((DeviceStatus,), [OutputType(name="x", description="x", schema=DeviceStatus)]):
+            with self.subTest(invalid=type(invalid).__name__), self.assertRaisesRegex(
+                ValueError, r"app\.business\.application\.output_types"
+            ):
+                create_app(business=replace(application, output_types=invalid))
+
+    def test_duplicate_and_bad_names_point_at_the_declaration_item(self):
+        duplicate = (
+            OutputType(name="risk", description="风险", schema=DeviceStatus),
+            OutputType(name="risk", description="再次", schema=Reading),
+        )
+        with self.assertRaisesRegex(ValueError, r"output_types\[1\]\.name"):
+            create_app(business=business_with(*duplicate))
+        for name in ("", "   ", " risk", "risk ", "risk\x00x"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, r"output_types\[0\]\.name"):
+                create_app(business=business_with(OutputType(name=name, description="说明", schema=DeviceStatus)))
+
+    def test_description_must_be_non_empty_text(self):
+        for description in ("", "   ", "bad\x00text", 3):
+            with self.subTest(description=description), self.assertRaisesRegex(
+                ValueError, r"output_types\[0\]\.description"
+            ):
+                create_app(business=business_with(OutputType(name="risk", description=description,
+                                                              schema=DeviceStatus)))
+
+    def test_schema_must_be_a_strict_object_model(self):
+        for schema in (dict, DeviceStatus.model_construct(), LooseReading, ListRoot, NonJsonField):
+            with self.subTest(schema=schema), self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema"):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_nested_models_must_also_be_strict_and_forbid_extras(self):
+        for schema, nested in ((LooseNested, "LooseReading"), (NoExtrasNested, "NoExtrasReading"),
+                               (DeepLooseNested, "LooseReading")):
+            with self.subTest(schema=schema.__name__), self.assertRaisesRegex(
+                ValueError, rf"output_types\[0\]\.schema.*{nested}"
+            ):
+                create_app(business=business_with(OutputType(name="risk", description="风险", schema=schema)))
+
+    def test_field_level_strict_relaxation_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema.*value"):
+            create_app(business=business_with(OutputType(name="risk", description="风险", schema=LoosenedField)))
+
+    def test_startup_validation_does_not_call_tools_or_model(self):
+        called = []
+
+        def tool() -> str:
+            """A tool that must not execute during validation."""
+            called.append("tool")
+            return "x"
+
+        async def respond(request):
+            called.append("model")
+
+        bad = replace(application, output_types=(OutputType(name="risk", description="风险", schema=LooseNested),),
+                      local_tools=(tool,))
+        with self.assertRaisesRegex(ValueError, r"output_types\[0\]\.schema"):
+            with with_model(respond, business=bad):
+                self.fail("Invalid output type passed startup validation")
+        self.assertEqual(called, [])

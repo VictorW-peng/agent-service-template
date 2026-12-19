@@ -62,6 +62,8 @@ runs = sa.Table(
     sa.Column("retry_of_run_id", row_id, comment="原尝试的运行行标识"),
     sa.Column("original_run_id", row_id, comment="原始运行行标识，空表示自身"),
     sa.Column("business_context", json_type, comment="业务上下文"),
+    sa.Column("output_type", sa.Text, comment="本次选择的输出类型名"),
+    sa.Column("structured_output", json_type, comment="成功交付的结构化终稿"),
     sa.Column("success_state", json_type, comment="成功确认时的完整 SDK 状态"),
     sa.Column("status", sa.SmallInteger, nullable=False, comment="运行状态编码"),
     sa.Column("error_code", sa.String(64), comment="公开错误分类"),

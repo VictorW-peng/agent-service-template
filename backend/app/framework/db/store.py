@@ -9,8 +9,11 @@ import sqlalchemy as sa
 from asyncpg import PostgresError
 
 from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.contracts import StreamHead, TERMINAL
-from ..runtime.errors import AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, StorageError
+from ..runtime.contracts import RetryInput, StreamHead, TERMINAL
+from ..runtime.errors import (
+    AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputTypeUnavailable,
+    StorageError,
+)
 
 STATUS = {
     name: i
@@ -89,7 +92,7 @@ class Store:
         )
         return seq
 
-    async def _create(self, conn, session, question, base_id, source=None, context=None):
+    async def _create(self, conn, session, question, base_id, source=None, context=None, *, output_type=None):
         current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
         if current:
             raise Busy(current)
@@ -103,6 +106,7 @@ class Store:
                 run_no=rid,
                 input=question,
                 business_context=context if context is not None else sa.null(),
+                output_type=output_type,
                 input_msg_id=uuid4().hex,
                 reply_ids=[],
                 base_run_id=base_id,
@@ -112,7 +116,8 @@ class Store:
             )
             .returning(r.c.id)
         )
-        await self._event(conn, session, row_id, "run.accepted", {"input": question})
+        await self._event(conn, session, row_id, "run.accepted",
+                          {"input": question, "require_tool_start": True})
         return {"session_id": session["session_no"], "run_id": rid}
 
     @asynccontextmanager
@@ -123,7 +128,7 @@ class Store:
                 await conn.exec_driver_sql("BEGIN IMMEDIATE")
             yield conn
 
-    async def _admit(self, *, question=None, sid=None, retry_of=None, context=None):
+    async def _admit(self, *, question=None, sid=None, retry_of=None, context=None, output_type=None):
         ids = None
         try:
             async with self._write() as conn:
@@ -131,21 +136,25 @@ class Store:
                     session, row = await self._locked_run(conn, retry_of)
                     if row["business_context"] != context:
                         raise ContextChanged
-                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row, context)
+                    if row["output_type"] != output_type:
+                        raise OutputTypeUnavailable(output_type)
+                    ids = await self._create(conn, session, row["input"], row["base_run_id"], row, context,
+                                             output_type=row["output_type"])
                 else:
                     if sid is None:
                         sid = uuid4().hex
                         await conn.execute(s.insert().values(**self._audit, session_no=sid))
                     session = await self._session(conn, sid, lock=True)
-                    ids = await self._create(conn, session, question, session["context_head_run_id"], context=context)
+                    ids = await self._create(conn, session, question, session["context_head_run_id"], context=context,
+                                             output_type=output_type)
             return ids
         except (OSError, PostgresError, sa.exc.SQLAlchemyError) as exc:
             if ids is not None:
                 raise AdmissionUnconfirmed(ids) from exc
             raise DatabaseUnavailable() from exc
 
-    async def accept(self, input, session_id=None, context=None):
-        return await self._admit(question=input, sid=session_id, context=context)
+    async def accept(self, input, session_id=None, context=None, *, output_type=None):
+        return await self._admit(question=input, sid=session_id, context=context, output_type=output_type)
 
     def _event_query(self, session, after=0):
         return (
@@ -269,6 +278,8 @@ class Store:
 
     @staticmethod
     def _run_view(sid, row, refs):
+        structured = (row["structured_output"] if row["status"] == STATUS["completed"]
+                      and row["output_type"] is not None else None)
         return dict(
             **Store._run_ids(row, refs),
             session_id=sid,
@@ -279,6 +290,8 @@ class Store:
             tools=[],
             error=row["error_message"],
             error_code=row["error_code"],
+            output_type=row["output_type"],
+            structured_output=structured,
             created_at=row["created_at"],
             finished_at=row["finished_at"],
         )
@@ -307,18 +320,18 @@ class Store:
         return session, row
 
     @storage_operation
-    async def retry_context(self, rid):
+    async def retry_input(self, rid):
         async with self.engine.connect() as conn:
             row = (await conn.execute(
-                sa.select(r.c.business_context).join_from(r, s, r.c.session_id == s.c.id)
+                sa.select(r.c.business_context, r.c.output_type).join_from(r, s, r.c.session_id == s.c.id)
                 .where(r.c.run_no == rid, s.c.created_by == self.app_id, s.c.is_deleted == 0)
             )).one_or_none()
             if row is None:
                 raise Missing(rid)
-            return row.business_context
+            return RetryInput(row.business_context, row.output_type)
 
-    async def retry(self, rid, context=None):
-        return await self._admit(retry_of=rid, context=context)
+    async def retry(self, rid, context=None, *, output_type=None):
+        return await self._admit(retry_of=rid, context=context, output_type=output_type)
 
     async def _references(self, conn, session_id, rows):
         links = {row[key] for row in rows for key in ("base_run_id", "retry_of_run_id", "original_run_id")
@@ -342,6 +355,7 @@ class Store:
                 input_msg_id=row["input_msg_id"],
                 context=row["business_context"],
                 base_state=state,
+                output_type=row["output_type"],
                 status=NAMES[row["status"]],
             )
 
@@ -373,6 +387,8 @@ class Store:
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
                 )
+            else:
+                changes["structured_output"] = sa.null()
             await conn.execute(r.update().where(r.c.id == row["id"]).values(**changes))
             await self._event(
                 conn,

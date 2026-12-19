@@ -13,7 +13,8 @@ from .framework.config.paths import site_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
-from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy
+from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
+from .framework.outputs import compile_output_types
 
 
 def postgres_database(business=None):
@@ -44,6 +45,9 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.local_tools must be a tuple of functions")
     if len({tool.__name__ for tool in tools}) != len(tools):
         raise ValueError("app.business.application.local_tools contains duplicate names")
+    output_types = business.output_types
+    if not isinstance(output_types, tuple) or not all(isinstance(item, OutputType) for item in output_types):
+        raise ValueError("app.business.application.output_types must be a tuple of OutputType")
     if not isinstance(business.agent_cls, type) or not issubclass(business.agent_cls, Agent):
         raise ValueError("app.business.application.agent_cls must be an Agent subclass")
     if (policy := business.context) is not None:
@@ -87,6 +91,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.tools.static_mcp import load_static
 
     validate_business(business)
+    output_types = compile_output_types(business.output_types)
     validate_local_tools(business.local_tools)
 
     @asynccontextmanager
@@ -114,7 +119,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.state.public_tools = lambda: public_tools(catalog)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=timeouts, generation=generation,
-                                          debug_model_requests=debug_model_requests) as service:
+                                          debug_model_requests=debug_model_requests,
+                                          output_types=output_types) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)
@@ -125,7 +131,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                     await runs.close()
 
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
-                     lifespan=lifespan, business=business, site=site_directory())
+                     lifespan=lifespan, business=business, site=site_directory(),
+                     output_types=tuple({"name": item.name, "description": item.description}
+                                        for item in output_types.values()),
+                     output_type_names=frozenset(output_types))
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app
