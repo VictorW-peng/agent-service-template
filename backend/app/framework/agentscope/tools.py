@@ -7,7 +7,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
 from ..tools.mcp_transport import ToolCallError
-from . import direct
+from . import direct, structured
 
 
 class ModelTool(ToolBase):
@@ -71,15 +71,28 @@ def validate_local_tools(functions):
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
-    def __init__(self, run, attempt=None):
+    def __init__(self, run, attempt=None, *, structured_enabled=None):
+        self.attempt = attempt
+        if structured_enabled is None:
+            structured_enabled = bool(getattr(attempt, "structured_enabled", False))
+        self.structured_enabled = bool(structured_enabled)
         self.direct_names = frozenset(name for name, fn in run.local_tools.items() if hasattr(fn, "__direct_tool__"))
         local = {name: local_tool(fn, attempt) for name, fn in run.local_tools.items()}
-        remote = [ModelTool(run, target) for target in run.model_targets.values()]
+        remote = [ModelTool(run, target) for name, target in run.model_targets.items()
+                  if not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
         self._approved = {**local, **self.remote}
         self.run = run
+
+    @property
+    def structured_run(self):
+        return getattr(self.attempt, "structured", None) if self.attempt is not None else None
+
+    def structured_tool(self):
+        run = self.structured_run
+        return run.tool if run is not None else None
 
     def approved_tool(self, name):
         tool = self._approved.get(name)
@@ -87,8 +100,15 @@ class RunToolkit(Toolkit):
 
     def model_input(self, schemas, choice):
         # Validate before narrowing so an injected tool cannot bypass the check.
+        internal = self.structured_tool()
+        expected = structured.tool_schema(internal) if internal is not None else None
         for schema in schemas or ():
-            if schema["type"] != "function" or self.approved_tool(schema["function"]["name"]) is None:
+            name = schema["function"]["name"]
+            if name == structured.INTERNAL_TOOL_NAME and internal is not None:
+                if schema != expected:
+                    raise RuntimeError("Unapproved model tool")
+                continue
+            if schema["type"] != "function" or self.approved_tool(name) is None:
                 raise RuntimeError("Unapproved model tool")
         mode = choice.mode if choice else "auto"
         if mode == "none":
@@ -102,7 +122,9 @@ class RunToolkit(Toolkit):
             name = schema["function"]["name"]
             if selected is not None and name not in selected:
                 continue
-            if self.run.model_available(name):
+            if name == structured.INTERNAL_TOOL_NAME and internal is not None:
+                tools.append(schema)
+            elif self.run.model_available(name):
                 tools.append(schema)
             else:
                 unavailable.append(name)
@@ -114,10 +136,20 @@ class RunToolkit(Toolkit):
     async def _get_available_tools(self, groups):
         # AgentScope 2.0.12 uses this lookup for schemas, permission checks and
         # local dispatch. Never take replacements from mutable SDK tool groups.
-        return {name: RegisteredTool(tool=tool, group="basic")
-                for name, tool in self._approved.items() if tool.name == name}
+        tools = {name: RegisteredTool(tool=tool, group="basic")
+                 for name, tool in self._approved.items() if tool.name == name}
+        internal = self.structured_tool()
+        if internal is not None:
+            tools[structured.INTERNAL_TOOL_NAME] = RegisteredTool(tool=internal, group="basic")
+        return tools
 
     async def check_tool_available(self, tool_name, activated_groups):
+        if tool_name == structured.INTERNAL_TOOL_NAME:
+            internal = self.structured_tool()
+            if internal is not None:
+                return internal
+            raise ToolNotFoundError(
+                f"ToolNotFoundError: The tool named '{tool_name}' doesn't exist.")
         try:
             return await super().check_tool_available(tool_name, activated_groups)
         except ToolNotFoundError:
@@ -126,7 +158,32 @@ class RunToolkit(Toolkit):
                 self.run.model_invocation(tool_name).audit("denied")
             raise
 
+    async def add_tool(self, tool, group_name="basic"):
+        items = tool if isinstance(tool, list) else [tool]
+        for item in items:
+            if getattr(item, "name", None) == structured.INTERNAL_TOOL_NAME:
+                run = self.structured_run
+                if run is None:
+                    raise RuntimeError("Structured output is not required for this reply")
+                run.bind(item)
+            else:
+                await super().add_tool(item, group_name=group_name)
+
+    async def remove_tool(self, tool_name):
+        names = [tool_name] if isinstance(tool_name, str) else list(tool_name)
+        if structured.INTERNAL_TOOL_NAME in names:
+            run = self.structured_run
+            if run is not None:
+                run.release()
+            names = [name for name in names if name != structured.INTERNAL_TOOL_NAME]
+        if names:
+            await super().remove_tool(names)
+
     async def call_tool(self, tool_call, state):
+        if tool_call.name == structured.INTERNAL_TOOL_NAME and self.structured_tool() is not None:
+            async for item in self._call_structured(tool_call, state):
+                yield item
+            return
         tool = self.approved_tool(tool_call.name)
         invocation = self.run.active_model_call(state.reply_id, tool_call.id)
         if tool is None:
@@ -152,8 +209,43 @@ class RunToolkit(Toolkit):
         yield chunk
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
+    async def _call_structured(self, tool_call, state):
+        run = self.structured_run
+        try:
+            if state.reply_context.structured_schema is not run.schema:
+                raise ValueError("structured schema")
+            arguments = structured.parse_arguments(tool_call.input)
+        except ValueError:
+            chunk = structured.error_chunk(
+                "ValidationError: Structured output arguments must be a JSON object matching the schema. "
+                "Please correct the arguments and call this tool again.")
+            yield chunk
+            yield ToolResponse(id=tool_call.id).append_chunk(chunk)
+            return
+        try:
+            chunk = await run.tool.call(_agent_state=state, **arguments)
+        except Exception:
+            # Custom validators may only fail through the SDK's error result;
+            # never leak an implementation message to the model or public log.
+            chunk = structured.error_chunk(
+                "ValidationError: Structured output validation failed. Please correct the arguments and call this tool again.")
+        if chunk.state == ToolResultState.SUCCESS:
+            value = state.reply_context.structured_output
+            try:
+                if not isinstance(value, dict):
+                    raise ValueError
+                structured.snapshot(value)
+            except (TypeError, ValueError):
+                chunk = structured.error_chunk(
+                    "ValidationError: Structured output is not JSON serializable. Please correct it and call this tool again.")
+            else:
+                run.record_success(state.reply_id, tool_call.id, value)
+        yield chunk
+        yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
-async def public_tools(catalog):
+
+async def public_tools(catalog, *, structured_enabled=False):
     run = await catalog.for_run("app-info")
+    toolkit = RunToolkit(run, structured_enabled=structured_enabled)
     return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
-            for item in await RunToolkit(run).get_tool_schemas()]
+            for item in await toolkit.get_tool_schemas()]

@@ -108,6 +108,9 @@ class RunOutput:
             while self.pending:
                 await self.wait_for_progress()
             if kind == "reply.saved":
+                if data:
+                    await commit_with_retry(self.store.stage_output, self.rid,
+                                            data["reply_id"], data["value"])
                 return
             if kind == "reply.bound":
                 await self.store.bind(self.rid, **data)

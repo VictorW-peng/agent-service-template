@@ -6,6 +6,7 @@ from uuid import uuid4
 from agentscope.app.message_bus import InMemoryMessageBus
 
 from ..runtime.errors import AgentStopped
+from .structured import INTERNAL_TOOL_NAME
 
 active_attempt = ContextVar("agent_service_attempt")
 
@@ -47,6 +48,9 @@ class Attempt:
         self._sdk_ids = defaultdict(set)
         self.failure = None
         self.closed = False
+        self.structured = None
+        self.structured_enabled = False
+        self.output_schema = None
 
         self.requirements = ""
         self.data_json = ""
@@ -117,7 +121,8 @@ class Attempt:
                 if self.stopping:
                     self.task.cancel()
             else:
-                self.failure = AgentStopped() if name == "chat_input_cancelled" else RuntimeError("SDK input failed")
+                if self.failure is None:
+                    self.failure = AgentStopped() if name == "chat_input_cancelled" else RuntimeError("SDK input failed")
                 if not self.started.done():
                     self.started.set_exception(self.failure)
         elif kind == "REPLY_START":
@@ -132,6 +137,12 @@ class Attempt:
                                              "text": event["delta"]})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
+            if kind == "TOOL_CALL_START":
+                if self.structured is not None and event.get("tool_call_name") == INTERNAL_TOOL_NAME:
+                    self.structured.mark_call(reply, call)
+                    return
+            elif self.structured is not None and self.structured.is_internal(reply, call):
+                return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",

@@ -6,6 +6,7 @@ from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
 from .prompt import BasePrompt, model_messages
+from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
 
 
@@ -21,6 +22,24 @@ class RunToolBinding(MiddlewareBase):
         tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+
+    async def on_reply(self, agent, input_kwargs, next_handler):
+        expected = self.attempt.output_schema
+        supplied = input_kwargs.get("structured_schema")
+        if supplied is not None and supplied is not expected:
+            raise RuntimeError("Business middleware cannot replace the selected structured schema")
+        run = self.attempt.structured
+        if run is None or run.schema is not expected:
+            run = StructuredRun(expected) if expected is not None else None
+            self.attempt.structured = run
+        kwargs = dict(input_kwargs)
+        kwargs["structured_schema"] = expected
+        try:
+            async for event in next_handler(**kwargs):
+                yield event
+        finally:
+            if run is not None:
+                run.release()
 
 
 def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
@@ -55,6 +74,12 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
 
         async def _handle_error_tool_call(self, tool_call, message, state):
             # SDK preflight can include raw input in its validation message.
+            if (tool_call.name == INTERNAL_TOOL_NAME
+                    and self.toolkit.structured_run is not None
+                    and self.toolkit.structured_run.schema is not None):
+                async for event in super()._handle_error_tool_call(tool_call, message, state):
+                    yield event
+                return
             target = self.toolkit.run.model_targets.get(tool_call.name)
             static_mcp = target is not None and target.binding.version is None
             if static_mcp or tool_call.name in self.toolkit.direct_names:

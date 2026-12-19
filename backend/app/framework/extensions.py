@@ -31,6 +31,27 @@ class OutputType:
     schema: type[BaseModel]
 
 
+@dataclass(frozen=True, init=False)
+class RunResult:
+    """Read-only values confirmed for one run before its post-save callback."""
+
+    output_type: str | None
+    answer: str
+    _snapshot: str | None = field(repr=False)
+
+    def __init__(self, *, output_type: str | None = None, answer: str = "",
+                 structured_output: dict | None = None):
+        object.__setattr__(self, "output_type", output_type)
+        object.__setattr__(self, "answer", answer)
+        encoded = None if structured_output is None else json.dumps(
+            structured_output, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+        object.__setattr__(self, "_snapshot", encoded)
+
+    @property
+    def structured_output(self) -> dict | None:
+        return None if self._snapshot is None else json.loads(self._snapshot)
+
+
 @dataclass(frozen=True)
 class DirectTool:
     http: Callable | None
@@ -129,6 +150,7 @@ def run_for(agent: Agent) -> Run:
 class RunHooks:
     middlewares: tuple[MiddlewareBase, ...] = ()
     after_saved: Callable[[str], Awaitable[None]] | None = None
+    after_result: Callable[[RunResult], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)

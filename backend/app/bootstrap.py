@@ -92,6 +92,13 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     validate_business(business)
     output_types = compile_output_types(business.output_types)
+    if output_types:
+        from .framework.agentscope.structured import INTERNAL_TOOL_NAME
+        for index, tool in enumerate(business.local_tools):
+            if getattr(tool, "__name__", None) == INTERNAL_TOOL_NAME:
+                raise ValueError(
+                    f"app.business.application.local_tools[{index}] ({tool.__name__}): "
+                    "name is reserved for structured output")
     validate_local_tools(business.local_tools)
 
     @asynccontextmanager
@@ -116,7 +123,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
-            app.state.public_tools = lambda: public_tools(catalog)
+            app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types))
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=timeouts, generation=generation,
                                           debug_model_requests=debug_model_requests,
