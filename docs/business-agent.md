@@ -83,7 +83,7 @@ backend/
 │   ├── business/                     受保护，初始只提供通用聊天助手
 │   │   ├── __init__.py               导出 application
 │   │   ├── agent.py                  AgentData、BusinessApp、展示配置
-│   │   ├── prompts/system.md         通用提示词
+│   │   ├── prompts/system.md         Agent 专属指令
 │   │   └── db/versions/              可选，派生项目的独立修订
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
@@ -311,6 +311,8 @@ sequenceDiagram
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
+| 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
+| 配置生成参数、切换兼容端点 | `agent.py`、根目录 `.env` | [生成参数与本地调试](#生成参数与本地调试) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | `App.tsx`、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -343,6 +345,53 @@ application = BusinessApp(
 
 `AgentData` 定义角色，`Branding` 控制页面展示。`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
 
+### 提供本次要求和业务数据
+
+角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。工具名称和用途随中间件与 `ToolChoice` 筛选后的范围变化。MCP 绑定的 `description` 可能用于告知模型哪些业务功能暂不可用，只填写可公开的功能说明。
+
+例如，已按[关联页面对象](#关联页面对象)声明 `sample_id` 时，在已有 `bind(run)` 中加入以下代码，保留原有的 `RunHooks` 返回值。
+
+```python
+if run.context is not None:
+    run.update_prompt(
+        requirements="列出已核实的事实和待核实事项。",
+        data={"sample_id": run.context.sample_id},
+    )
+```
+
+- `requirements` 只写业务指令。`data` 传可序列化为 JSON 的字典，只挑选允许模型看到的字段。量测值、员工备注等放在这里，框架将其标为仅供分析的临时用户消息。原先用 `on_system_prompt` 追加这些字段的应用应删除重复拼接。原生 `on_model_call` 调整消息时须保留唯一且位于首位的系统消息，否则本次推理会在发送前失败。
+- 每项独立替换，省略或传 `None` 保留原值。传 `requirements=""`、`data={}` 分别清空。工具返回后可调用 `run.update_prompt(requirements="根据回执核对结果。")`，从下一次推理起生效。
+- 临时要求和数据不追加到历史，历史回答与工具结果仍保留。追问时以当前授权的对象为准。重试从原问题的起点恢复原引用，按当前权限重新预查并使用最新角色。可连续传入两个不同对象再省略对象，核对模型请求中的临时数据随之切换和清除。
+
+### 生成参数与本地调试
+
+在 `BusinessApp` 上声明默认值和端点允许的扩展。下例沿用上面的 `prompt`。
+
+```python
+from typing import Annotated
+from pydantic import Field
+
+application = BusinessApp(
+    agent=AgentData(name="assistant", system_prompt=prompt),
+    branding=Branding(),
+    generation_defaults={"temperature": 0.3, "enable_thinking": False},
+    generation_extensions={"top_k": Annotated[int, Field(gt=0)], "enable_thinking": bool},
+)
+```
+
+标准参数为 `temperature`（0 到 2）、`top_p`（大于 0 且不超过 1）和 `max_tokens`（正整数）。扩展名使用端点实际接受的字段，嵌套对象和数组中的对象都要用 Pydantic 模型逐层声明字段。数组请用 `list[T]` 声明。启动时会拒绝延迟校验元素的 `Iterable[T]`（包括嵌套字段）、裸字典、未指定元素类型的列表和跳过中间对象校验的多级别名路径。只声明类型不会发送参数。模型、消息、工具、流式控制、认证和客户端配置等保留字段不能用作扩展。
+
+切换端点时在根目录 `.env` 修改连接配置，按需增加以下两行并重启。进程环境优先。
+
+```dotenv
+MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'
+MODEL_MAX_TOKENS_FIELD=max_tokens
+```
+
+此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
+
+临时核对请求时，在仓库根目录运行 `python scripts/dev.py backend --start --show-model-requests`。按运行标识和序号对照控制台中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，终端也可能留存输出。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
+
 ### 扩展原生执行过程
 
 **原生中间件适合处理推理前后的规则。** 例如，只在重试时提醒模型重新核实结论。把下面的定义放在 `agent.py` 的 `application` 之前，在已有的 `BusinessApp(...)` 中加入 `bind=bind`。
@@ -361,7 +410,7 @@ def bind(run: Run) -> RunHooks:
     return RunHooks(middlewares=(OutputPolicy(),))
 ```
 
-框架每次尝试调用一次同步的 `bind(run)`，重试会创建新的中间件实例。一次尝试可能多次调用模型。只做一次的预查放在 `on_reply` 委托前，将允许传给模型的字段缓存在本次实例上，`on_system_prompt` 仅读取缓存。
+框架每次尝试调用一次同步的 `bind(run)`，重试会创建新的中间件实例。一次尝试可能多次调用模型。只做一次的预查放在 `on_reply` 委托前，用 `run.update_prompt(data=...)` 提供获准字段。`on_system_prompt` 可能在估算上下文时反复执行，不在其中发起查询。
 
 <details>
 <summary>需要控制流式执行时，使用原生 Agent 子类</summary>
@@ -400,7 +449,28 @@ def count_characters(text: str) -> str:
 
 在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
 
-**远程 MCP 工具**按[环境配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。省略时继承 `tools`，设为 `[]` 时只允许业务代码调用。
+**HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。相同服务共用一个同步无参工厂，首次有效调用时创建客户端，应用退出时关闭。不同认证分别定义工厂。借用客户端期间请保留其认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
+
+在 `bind(run)` 返回的异步钩子中，按函数引用调用，无需注册。比如查询失败时终止必需步骤，成功后仅公开状态。
+
+```python
+from app.extensions import BusinessFailure, DirectCallError
+from .tools import public_status, query_sample
+
+async def require_sample(run):
+    try:
+        return await run.call_direct(query_sample, sample_id="S001", summarize=public_status)
+    except DirectCallError as error:
+        raise BusinessFailure("无法核实样品状态。") from error
+```
+
+业务代码拿到完整值，自行选择加入模型上下文的字段。省略 `summarize` 时只留脱敏调用日志。可选步骤可按 `error.kind` 区分 `denied`、`invalid_arguments`、`timeout`、`failed` 后继续。异步函数直接等待，同步函数在线程执行。默认单次 20 秒，装饰器的 `timeout` 可设为有限正秒数，仍受整轮时限约束。超时或停止后下游可能仍在执行，模板不会重试，重新操作前应先核实结果。
+
+要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`，返回可公开的非空文本或非空 JSON 字典。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
+
+让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
+
+**远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
 业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
 

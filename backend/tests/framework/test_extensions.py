@@ -6,6 +6,7 @@ from threading import Event
 from unittest import TestCase
 
 from agentscope.agent import Agent
+from agentscope.message import SystemMsg, UserMsg
 from agentscope.middleware import MiddlewareBase
 
 from app.bootstrap import application
@@ -14,9 +15,30 @@ from support.runs import model_stream, read_marker, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
+    def test_malformed_system_messages_fail_before_sending(self):
+        requests = []
+
+        class ChangeMessages(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                messages = input_kwargs["messages"]
+                return await next_handler(messages=messages[1:] if drop else [*messages, messages[0]])
+
+        def respond(request):
+            requests.append(request)
+            return model_stream({"content": "unexpected"}, "stop")
+
+        business = replace(application, bind=lambda run: RunHooks(middlewares=(ChangeMessages(),)))
+        with with_model(respond, business=business) as client:
+            for drop in (True, False):
+                with self.subTest(drop=drop):
+                    rid = client.post("/api/runs", json={"input": "user question"}).json()["run_id"]
+                    self.assertEqual(wait_run(client, rid)["status"], "failed")
+                    self.assertEqual(requests, [])
+
     def test_bound_middleware_is_reused_for_reasoning_only_within_one_attempt(self):
         bound, agents, requests = [], [], []
         waiting = Event()
+        lookups = []
 
         class Analysis(Agent):
             async def reply_stream(self, **kwargs):
@@ -30,6 +52,20 @@ class ExtensionTests(TestCase):
             bound.append(run)
 
             class Hint(MiddlewareBase):
+                async def on_reply(self, agent, input_kwargs, next_handler):
+                    lookups.append(run.run_id)
+                    data = {"value": run.run_id}
+                    run.update_prompt(requirements="before lookup", data=data)
+                    data.clear()
+                    async with aclosing(next_handler(**input_kwargs)) as stream:
+                        async for event in stream:
+                            yield event
+
+                async def on_model_call(self, agent, input_kwargs, next_handler):
+                    if input_kwargs["messages"][-1].has_content_blocks("tool_result"):
+                        run.update_prompt(requirements="after lookup")
+                    return await next_handler(**input_kwargs)
+
                 async def on_system_prompt(self, agent, current_prompt):
                     return f"{current_prompt}\nanalysis={run.run_id}"
 
@@ -67,6 +103,14 @@ class ExtensionTests(TestCase):
             self.assertEqual(wait_run(client, follow)["base_run_id"], retry)
 
         self.assertEqual([r.run_id for r in bound], [rid, other, retry, follow])
+        self.assertEqual(lookups, [rid, other, retry, follow])
+        for i, body in enumerate(requests):
+            prompt = body["messages"][0]["content"][0]["text"]
+            headings = ["通用约束", "Agent 专属指令", "analysis=", "本次业务要求", "运行环境", "可用能力"]
+            offsets = [prompt.index(h) for h in headings]
+            self.assertEqual(offsets, sorted(offsets))
+            self.assertIn("after lookup" if i == 1 else "before lookup", prompt)
+            self.assertNotIn("before lookup" if i == 1 else "after lookup", prompt)
         retried = bound[2]
         self.assertEqual((retried.input, retried.session_id, retried.retry_of_run_id, retried.original_run_id),
                          ("inspect", sid, rid, rid))
@@ -75,11 +119,36 @@ class ExtensionTests(TestCase):
             with self.assertRaises(RuntimeError):
                 run_for(agent)
         for body, marker in zip(requests, [rid, rid, other, retry, follow], strict=True):
+            self.assertIn(marker, str(body["messages"][1]))
             messages = str(body["messages"])
             self.assertIn(f"analysis={marker}", messages)
             self.assertEqual(messages.count("analysis="), 1)
             self.assertEqual([t["function"]["name"] for t in body["tools"]], ["read_marker"])
         self.assertIn("inspect", str(requests[-1]["messages"]))
+
+    def test_token_budget_includes_temporary_data_only_for_complete_input(self):
+        counts = []
+
+        class Estimate(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                question = UserMsg("user", "hello")
+                messages = [SystemMsg("system", "role"), question]
+                for data in ({}, {"note": "a" * 8000}, {}):
+                    run_for(agent).update_prompt(data=data)
+                    counts.append((await agent.model.count_tokens(messages, []),
+                                   await agent.model.count_tokens([question], [])))
+                async with aclosing(next_handler(**input_kwargs)) as stream:
+                    async for event in stream:
+                        yield event
+
+        app = replace(application, bind=lambda run: RunHooks(middlewares=(Estimate(),)))
+        with with_model(lambda _: model_stream({"content": "ok"}, "stop"), business=app) as client:
+            rid = client.post("/api/runs", json={"input": "hi"}).json()["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+        before, loaded, cleared = counts
+        self.assertGreater(loaded[0], before[0] + 1000)
+        self.assertEqual(before[1], loaded[1])
+        self.assertEqual(before, cleared)
 
     def test_exception_after_reply_end_keeps_answer_but_fails_the_run(self):
         class Reject(MiddlewareBase):

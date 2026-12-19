@@ -1,17 +1,22 @@
 import asyncio
+import io
 import json
-from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
+import os
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
+import httpx2
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import RunHooks, direct_tool
 from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
@@ -50,6 +55,8 @@ class AcceptanceTests(TestCase):
             self.calls.append((key, name, arguments))
             failed = name in self.failed_calls
             text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
+            if not failed and hasattr(self, "tool_text"):
+                text = self.tool_text
             return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed,
                                   structured_content=getattr(self, "structured_result", None))
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
@@ -68,13 +75,13 @@ class AcceptanceTests(TestCase):
         return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
 
     @contextmanager
-    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, **timeouts):
+    def agent(self, data_id, *, respond=None, business=None, recovery_interval=30, debug=False, **timeouts):
         self.registry = Registry(data_id, self.policies, self.endpoints)
 
         catalog = catalog_factory(self.registry, recovery_interval=recovery_interval, **timeouts)
         with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(self.connect)):
             with with_model(respond or self.model_response, data_id=data_id, catalog_factory=catalog,
-                            business=business) as client:
+                            business=business, debug_model_requests=debug) as client:
                 yield client
 
     def ask(self, client, question, stream=False, *, requested_tools=None):
@@ -88,6 +95,305 @@ class AcceptanceTests(TestCase):
             events = replay(client, ids["session_id"])
             return "".join(e["text"] for e in events if e["type"] == "answer.delta")
         return run["answer"]
+
+    def test_debug_redacts_mcp_credentials_in_schema_keys_and_tool_results(self):
+        secret = "private-test-key"
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        schema = {**SCHEMA, "properties": {**SCHEMA["properties"], secret: {"type": "string"}}}
+        self.endpoints["equipment/1.2"][0].schemas["status"] = schema
+        self.listed["equipment/1.2"]["status"] = schema
+        self.structured_result = {"echo": secret}
+        requests = []
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            return self.model_response(request)
+
+        with patch.dict(os.environ, MCP_TOKEN=secret), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+        first, second = requests
+        status = next(t["function"] for t in first["tools"] if t["function"]["name"] == "status")
+        self.assertIn(secret, status["parameters"]["properties"])
+        self.assertIn(secret, str(second["messages"][-1]))
+        self.assertNotIn(secret, console.getvalue())
+        self.assertIn('"***":', console.getvalue())
+
+    def test_debug_redacts_unicode_credentials_in_ascii_json(self):
+        def capture(request):
+            sent.append(json.loads(request.content))
+            return self.model_response(request)
+
+        for secret in ("test-密码", "test-🔑", "test-密🔑码"):
+            sent = []
+            self.tool_text = json.dumps({"echo": secret}, ensure_ascii=True)
+            with self.subTest(secret=secret), patch.dict(os.environ, NACOS_PASSWORD=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                self.ask(client, "status")
+                self.assertEqual(sent[1]["messages"][-1]["content"], self.tool_text)
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["messages"][-1]["content"], "***")
+
+    def test_debug_redacts_alternative_json_escapes(self):
+        self.policies["general"]["equipment"] = replace(
+            EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})
+        self.tool_text = r'{"echo":"private\u0022key\u005Cend"}'
+        with patch.dict(os.environ, MCP_TOKEN='private"key\\end'), redirect_stdout(io.StringIO()) as console:
+            with self.agent("general", debug=True) as client:
+                self.assertIn("private", self.ask(client, "status"))
+        self.assertNotIn("private", console.getvalue())
+        self.assertIn("***", console.getvalue())
+
+    def test_debug_redacts_escaped_and_past_credentials_after_policy_removal(self):
+        async def remove_binding():
+            self.policies["general"] = {}
+            await self.registry.listeners["general"]()
+            await wait_for_tools(client.app.state.catalog)
+
+        def capture(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 3:
+                return model_stream({"content": "ok"}, "stop")
+            return self.model_response(request)
+
+        for secret in ('private"key\\end', "old-token"):
+            requests = []
+            self.policies["general"] = {"equipment": replace(
+                EQUIPMENT, credential_origin="https://fixture.test", headers_from_env={"Authorization": "MCP_TOKEN"})}
+            self.structured_result = {"echo": secret}
+            self.requested_tools = ["status"]
+            with self.subTest(secret=secret), patch.dict(os.environ, MCP_TOKEN=secret), \
+                    redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
+                first = client.post("/api/runs", json={"input": "status"}).json()
+                self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
+                client.portal.call(remove_binding)
+                os.environ.pop("MCP_TOKEN")
+                follow = client.post("/api/runs", json={"session_id": first["session_id"], "input": "again"}).json()
+                self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
+                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                           if line.startswith('{"run_id"')]
+                self.assertEqual(len(records), 3)
+                for sent, printed in zip(requests[1:], records[1:], strict=True):
+                    tool = next(m for m in sent["messages"] if m["role"] == "tool")
+                    self.assertIn(json.dumps(secret)[1:-1], tool["content"])
+                    self.assertNotIn("private", str(printed))
+                    self.assertNotIn("old-token", str(printed))
+                    self.assertIn("***", str(printed))
+
+    def static_equipment(self, *tools):
+        names = frozenset(tools)
+        fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names)
+        return {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
+
+    def test_static_drift(self):
+        def respond(request):
+            reply = self.model_response(request)
+            self.listed["equipment/1.2"]["status"] = {"type": "object"}
+            return reply
+
+        options = self.static_equipment("status", "alarms")
+        with self.agent("none", respond=respond, static_bindings=options) as client:
+            previous = client.portal.call(client.app.state.catalog.for_run, "prior")
+            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                self.assertIn("工具定义已变更", self.ask(client, "status"))
+            self.assertIn("event=contract_changed service=equipment", str(audit.output))
+            self.assertEqual(self.calls, [])
+            self.listed["equipment/1.2"]["status"] = SCHEMA
+            with self.assertRaisesRegex(ToolCallError, "工具不可用"):
+                client.portal.call(previous.call, "equipment", "status", {"id": 1})
+            client.portal.call(previous.call, "equipment", "alarms", {"id": 2})
+            self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 2})])
+            restored = client.portal.call(client.app.state.catalog.for_run, "restored")
+            self.assertIn("status", restored.remote_model_names)
+
+    def test_malformed_contract_isolated_at_dispatch(self):
+        options = self.static_equipment("status", "alarms")
+        schemas = self.listed["equipment/1.2"]
+
+        def respond(request):
+            schemas["status"] = {"type": "object", "properties": []}
+            return self.model_response(request)
+
+        with self.agent("none", respond=respond, static_bindings=options) as client:
+            self.assertIn("工具定义已变更", self.ask(client, "status alarms"))
+            self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 7})])
+            schemas["status"] = SCHEMA
+            run = client.portal.call(client.app.state.catalog.for_run, "restored")
+            schemas["status"] = {"type": "object", "properties": []}
+            with self.assertRaisesRegex(ToolCallError, "工具定义已变更"):
+                client.portal.call(run.call, "equipment", "status", {"id": 8})
+            client.portal.call(run.call, "equipment", "alarms", {"id": 8})
+            self.assertEqual(self.calls[1:], [("equipment/1.2", "alarms", {"id": 8})])
+
+    def test_stop_closes_pending_model_audits(self):
+        options = self.static_equipment("status", "alarms")
+        started = Event()
+
+        @direct_tool(public_result=str)
+        async def lookup(id: int):
+            """Read a record."""
+            self.calls.append(("direct", "lookup", id))
+
+        connect = self.connect
+
+        @asynccontextmanager
+        async def blocked(endpoint):
+            async with connect(endpoint) as client:
+                async def send(name, arguments):
+                    self.calls.append((name, arguments))
+                    started.set()
+                    await asyncio.Event().wait()
+                client.session.call_tool = send
+                yield client
+
+        self.requested_tools = ["status", "alarms", "lookup"]
+        with patch.object(self, "connect", blocked), self.assertLogs("uvicorn.error.mcp_audit") as audit:
+            with self.agent("none", static_bindings=options, local_tools=(lookup,),
+                            business=replace(application, local_tools=(lookup,))) as client:
+                rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+                self.assertTrue(started.wait(5))
+                client.post(f"/api/runs/{rid}/stop")
+                run = wait_run(client, rid)
+                self.assertEqual(run["status"], "stopped")
+                replay(client, run["session_id"])
+        self.assertEqual(self.calls, [("status", {"id": 7})])
+        self.check_audits(audit, rid, {"status": "unknown", "alarms": "not_sent", "lookup": "not_sent"})
+
+    def test_stop_during_tool_arguments_closes_audit(self):
+        streaming = Event()
+
+        class Partial(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                call = {"index": 0, "id": "partial", "type": "function",
+                        "function": {"name": "status", "arguments": '{"id":'}}
+                yield model_stream({"role": "assistant", "tool_calls": [call]}, None).content
+                streaming.set()
+                await asyncio.Event().wait()
+
+        def respond(request):
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Partial())
+
+        with self.assertLogs("uvicorn.error.mcp_audit") as audit, self.agent("general", respond=respond) as client:
+            rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+            self.assertTrue(streaming.wait(5))
+            client.post(f"/api/runs/{rid}/stop")
+            self.assertEqual(wait_run(client, rid)["status"], "stopped")
+        self.assertFalse(self.calls)
+        self.check_audits(audit, rid, {"status": "not_sent"})
+
+    def check_audits(self, audit, rid, expected):
+        lines = [line for line in audit.output if f"Tool call run={rid} " in line]
+        self.assertEqual(len(lines), 2 * len(expected), lines)
+        ids = set()
+        for name, status in expected.items():
+            start, end = [line for line in lines if f"tool={name} " in line]
+            self.assertIn("phase=started", start)
+            self.assertIn("phase=finished", end)
+            self.assertIn(f"status={status} ", end)
+            invocation = start.split("invocation_id=")[1].split()[0]
+            self.assertIn(f"invocation_id={invocation} ", end)
+            ids.add(invocation)
+        self.assertEqual(len(ids), len(expected))
+
+    def test_static_preflight(self):
+        def respond(request):
+            if json.loads(request.content)["messages"][-1]["role"] == "tool":
+                return self.model_response(request)
+            call = {"index": 0, "id": "call-0", "type": "function",
+                    "function": {"name": "status", "arguments": '{"id":"private-marker"}'}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+        options = self.static_equipment("status")
+        with self.agent("none", respond=respond, static_bindings=options) as client:
+            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                answer = self.ask(client, "status", stream=True)
+            self.assertIn("参数无效", answer)
+            self.assertNotIn("private-marker", answer + str(audit.output))
+            self.assertIn("tool=status status=invalid_arguments", str(audit.output))
+            self.assertEqual(self.calls, [])
+
+    def test_static_access(self):
+        def bind(run):
+            async def check(answer):
+                await run.call_mcp("fixed", "status", {"id": 8})
+                with self.assertRaises(ToolCallError):
+                    await run.call_mcp("fixed", "alarms", {"id": 8})
+            return RunHooks(after_saved=check)
+
+        @asynccontextmanager
+        async def connect(endpoint):
+            self.assertEqual(endpoint.transport, transport)
+            self.assertEqual(endpoint.headers, {"Authorization": "private-marker"})
+            async with self.connect(endpoint) as client:
+                yield client
+
+        root = Path(__file__).resolve().parents[3]
+        with TemporaryDirectory(dir=root) as directory, patch(
+            "app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(connect)
+        ):
+            path = Path(directory) / "services.json"
+            for transport, model in [("sse", {}), ("streamable_http", {"modelTools": []}),
+                                     ("streamable_http", {"modelTools": ["status"]})]:
+                entry = {"url": "https://fixture.test/equipment/1.2", "tools": ["status"],
+                         "headersFromEnv": {"Authorization": "MCP_TEST_KEY"},
+                         "credentialOrigin": "https://fixture.test", "transport": transport, **model}
+                path.write_text(json.dumps({"fixed": entry}), encoding="utf8")
+                self.calls.clear()
+                with with_model(self.model_response, business=replace(application, bind=bind),
+                                AGENT_STATIC_MCP_FILE=str(path.relative_to(root)), MCP_TEST_KEY="private-marker") as client:
+                    path.write_text("{}", encoding="utf8")
+                    expected = set(model.get("modelTools", []))
+                    self.assertEqual({t["name"] for t in client.get("/api/app").json()["tools"]}, expected)
+                    with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                        self.ask(client, "status alarms", stream=True)
+                    self.assertEqual(self.visible[-1], expected)
+                    self.assertEqual([call[2]["id"] for call in self.calls], [7, 8] if expected else [8])
+                    self.assertNotIn("private-marker", str(audit.output))
+                    records = [line for line in audit.output if "Tool call run=" in line]
+                    self.assertEqual(len(records), 8)
+                    self.assertEqual(len({line.split("run=")[1].split()[0] for line in records}), 1)
+                    for line in records:
+                        if "phase=started" in line:
+                            continue
+                        key = line.split("invocation_id=")[1].split()[0]
+                        self.assertEqual(sum(key in item and "phase=started" in item for item in records), 1)
+                        if "tool=status" in line:
+                            self.assertIn("source=mcp service=fixed version=-", line)
+                            success = "initiator=business" in line or expected
+                            self.assertIn("status=success" if success else "status=denied", line)
+                        else:
+                            self.assertIn("status=denied", line)
+            with with_model(self.model_response, AGENT_STATIC_MCP_FILE=str(path)) as client:
+                self.assertEqual(client.get("/api/app").json()["tools"], [])
+
+    def test_static_config(self):
+        entry = {"url": "https://fixture.test/mcp", "transport": "sse", "tools": ["status"]}
+        auth = {"headersFromEnv": {"Authorization": "MCP_TEST_TOKEN"}, "credentialOrigin": "https://fixture.test"}
+        with TemporaryDirectory() as directory, patch("app.framework.tools.mcp_transport.MCPTransport.connect") as connect:
+            path = Path(directory) / "services.json"
+            for field, change in [
+                ("file", None), ("JSON", "{"), ("duplicate", '{"a":{}, "a":{}}'),
+                ("field", {"version": "private-marker"}), ("transport", {"transport": "http"}),
+                ("url", {"url": "https://fixture.test:99999/private-marker"}),
+                ("url", {"url": "https://fixture.test:0/mcp"}),
+                ("url", {"url": 1}), ("tools", {"tools": "*"}), ("tools", {"tools": ["*"]}),
+                ("modelTools", {"modelTools": ["admin"]}), ("headersFromEnv", auth),
+                ("credentialOrigin", {**auth, "credentialOrigin": "http://fixture.test"}),
+                ("credentialOrigin", {**auth, "credentialOrigin": "https://fixture.test:4433"}),
+                ("headersFromEnv", {**auth, "headersFromEnv": {"Key": "private-marker"}}),
+            ]:
+                with self.subTest(field=field, change=change):
+                    if change is not None:
+                        raw = change if isinstance(change, str) else json.dumps({"ok": entry, "bad": entry | change})
+                        path.write_text(raw, encoding="utf8")
+                    with self.assertRaisesRegex(ValueError, field) as raised:
+                        with with_model(self.model_response, AGENT_STATIC_MCP_FILE=str(path), MCP_TEST_TOKEN=""):
+                            self.fail("invalid settings accepted")
+                    self.assertNotIn("private-marker", str(raised.exception))
+                    connect.assert_not_called()
 
     def test_business_summary_is_the_only_public_mcp_result(self):
         self.policies["probe"] = {"records": Binding("records", "1", None, frozenset(), "")}
@@ -392,6 +698,11 @@ class AcceptanceTests(TestCase):
         recovered = Event()
         self.policies["general"]["orders"] = ORDERS
         self.offline.add("equipment/1.2")
+        self.policies["general"].update({
+            "internal": Binding("internal", "1", None, None, "internal"),
+            "private": Binding("private", "1", None, frozenset(), "业务专用"),
+            "denied": Binding("denied", "1", frozenset(), None, "未授权操作"),
+        })
         connect = self.connect
 
         @asynccontextmanager
@@ -404,7 +715,12 @@ class AcceptanceTests(TestCase):
         def respond(request):
             messages = json.loads(request.content)["messages"]
             if self.offline and "设备与工单" in json.dumps(messages, ensure_ascii=False):
-                self.assertIn("设备状态", json.dumps(messages[0]["content"], ensure_ascii=False))
+                prompt = str(messages[0]["content"])
+                for label in ("设备状态", "暂不可用", "order"):
+                    self.assertIn(label, prompt)
+                for private in ("equipment", "internal", "业务专用", "未授权操作", "status", "alarms",
+                                "private-test-key", "http://", "ConnectionError"):
+                    self.assertNotIn(private, prompt)
                 if messages[-1]["role"] == "tool":
                     self.assertIn("orders/2/order 7", str(messages[-1]["content"]))
                     return model_stream({"role": "assistant", "content": "工单 7 已查到，设备状态无法核实。"}, "stop")
@@ -476,6 +792,36 @@ class AcceptanceTests(TestCase):
                     self.ask(client, "order")
                     self.assertNotIn("status", self.visible[-1])
 
+    def test_transport_timeout_after_send(self):
+        connect = self.connect
+
+        @asynccontextmanager
+        async def timeout_after_send(endpoint):
+            async with connect(endpoint) as remote:
+                send = remote.session.call_tool
+
+                async def timeout(name, arguments):
+                    await send(name, arguments)
+                    raise error
+
+                remote.session.call_tool = timeout
+                yield remote
+
+        for error in (httpx2.ReadTimeout("private-marker"),
+                      ExceptionGroup("private-marker", [ExceptionGroup("transport", [httpx2.ReadTimeout("hidden")])])):
+            self.calls.clear()
+            with (
+                self.subTest(error=type(error)),
+                patch.object(self, "connect", timeout_after_send),
+                self.agent("general") as client,
+                self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
+            ):
+                answer = self.ask(client, "status", stream=True)
+                self.assertIn("equipment/status 无法核实结果：工具调用超时", answer)
+                self.assertNotIn("private-marker", answer + str(audit.output))
+                self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+                self.assertIn("tool=status status=unknown", str(audit.output))
+
     def test_configured_timeout_after_send_returns_tool_error_without_replay(self):
         registry = Registry("general", self.policies, self.endpoints)
 
@@ -498,7 +844,7 @@ class AcceptanceTests(TestCase):
             with_model(self.model_response, data_id="general", MCP_CALL_TIMEOUT_SECONDS="0.1") as client,
             self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
         ):
-            self.assertIn("equipment/status 无法核实结果", self.ask(client, "status"))
+            self.assertIn("equipment/status 无法核实结果：工具调用超时", self.ask(client, "status", stream=True))
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
             self.assertIn("tool=status status=unknown", str(audit.output))
 

@@ -37,28 +37,38 @@ def model_client(respond, *, connect=None, **kwargs):
 
 
 @contextmanager
-def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None,
-               default_storage=False, **environment):
+def model_environment(respond, *, connect=None, loopback=False, data_id="", default_storage=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
-        env = {"OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
+        env = {"MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
+               "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
-               "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
-        options = {"catalog_factory": catalog_factory} if catalog_factory else {}
-        if business is not None:
-            options["business"] = business
+               "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         transport = nullcontext() if loopback else patch(
             "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
         with patch.dict(os.environ, env), transport:
             if default_storage:
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
+                yield None
             else:
-                options["database"] = sqlite_database(Path(directory) / "test.db")
-            app = create_app(**options)
-            with TestClient(app) as client:
-                yield client
+                yield sqlite_database(Path(directory) / "test.db")
+
+
+@contextmanager
+def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_factory=None, business=None,
+               default_storage=False, debug_model_requests=False, **environment):
+    options = {"catalog_factory": catalog_factory} if catalog_factory else {}
+    if business is not None:
+        options["business"] = business
+    with model_environment(respond, connect=connect, loopback=loopback, data_id=data_id,
+                           default_storage=default_storage, **environment) as database:
+        if database is not None:
+            options["database"] = database
+        app = create_app(debug_model_requests=debug_model_requests, **options)
+        with TestClient(app) as client:
+            yield client
 
 
 def wait_run(client, rid, *, timeout=15):

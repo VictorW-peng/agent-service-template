@@ -1,40 +1,39 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent
+from agentscope.message import ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
+from .prompt import BasePrompt, model_messages
 from .tools import RunToolkit
 
 
 class RunToolBinding(MiddlewareBase):
     def __init__(self, attempt):
         self.attempt = attempt
-        self.toolkit = RunToolkit(attempt.tools)
+        self.toolkit = RunToolkit(attempt.tools, attempt)
 
     async def list_tools(self):
         return []
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
-        # Business middleware may narrow the list but cannot add new names.
-        toolkit = self.toolkit
-        for schema in input_kwargs["tools"] or ():
-            if schema["type"] != "function" or toolkit.approved_tool(schema["function"]["name"]) is None:
-                raise RuntimeError("Unapproved model tool")
-        return await next_handler(**input_kwargs)
+        tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
+        messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
+        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
 
-def template_agent(agent_cls: type[Agent]) -> type[Agent]:
+def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
+    base = BasePrompt(role)
+
     class TemplateAgent(agent_cls):
         def __init__(self, **kwargs):
             middlewares = kwargs["middlewares"]
             binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
             middlewares.remove(binding)
             attempt = binding.attempt
-            tools = attempt.tools
             kwargs["toolkit"] = binding.toolkit
-            if tools.unavailable:
-                kwargs["system_prompt"] += "\nUnavailable capabilities:\n" + "\n".join(tools.unavailable)
+            middlewares.insert(0, base)
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
             middlewares.append(binding)
@@ -53,6 +52,19 @@ def template_agent(agent_cls: type[Agent]) -> type[Agent]:
                 if list(map(id, actual)) != list(map(id, expected)):
                     raise RuntimeError(f"Business Agent replaced service {hook} middleware")
             self._business_run = attempt.run
+
+        async def _handle_error_tool_call(self, tool_call, message, state):
+            # SDK preflight can include raw input in its validation message.
+            target = self.toolkit.run.model_targets.get(tool_call.name)
+            static_mcp = target is not None and target.binding.version is None
+            if static_mcp or tool_call.name in self.toolkit.direct_names:
+                status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
+                invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
+                if invocation:
+                    invocation.audit(status)
+                message = "工具不可用。" if status == "denied" else "参数无效。"
+            async for event in super()._handle_error_tool_call(tool_call, message, state):
+                yield event
 
         async def reply_stream(self, *args, **kwargs):
             try:

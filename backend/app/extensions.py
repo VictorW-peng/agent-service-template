@@ -2,10 +2,10 @@
 
 from .framework.extensions import (
     Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
-    Run, RunHooks, Summarizer, TableGrant, business_transaction, run_for,
+    DirectCallError, direct_tool, Run, RunHooks, Summarizer, TableGrant, business_transaction, run_for,
 )
 
 __all__ = [
     "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",
-    "Run", "RunHooks", "Summarizer", "TableGrant", "business_transaction", "run_for",
+    "DirectCallError", "direct_tool", "Run", "RunHooks", "Summarizer", "TableGrant", "business_transaction", "run_for",
 ]

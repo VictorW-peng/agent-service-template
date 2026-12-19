@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
 from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings
-from .framework.config.paths import site_directory
+from .framework.config.paths import site_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -73,7 +73,9 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.database must be BusinessSchema")
 
 
-def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None):
+def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
+               debug_model_requests=False):
+    from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.service import open_agent_service
     from sqlalchemy.exc import SQLAlchemyError
     from .framework.api.app import build_app
@@ -82,12 +84,16 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.runtime.runs import Runs
     from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
+    from .framework.tools.static_mcp import load_static
 
     validate_business(business)
     validate_local_tools(business.local_tools)
 
     @asynccontextmanager
     async def lifespan(app):
+        generation = resolve_generation(business, os.environ)
+        if debug_model_requests:
+            print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         timeouts = TimeoutSettings()
         app.state.missing = missing_settings()
         branding = business.branding
@@ -99,14 +105,16 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                             if suggestions is not None else branding.suggestions),
         }
         tools = catalog_factory() if catalog_factory else open_catalog(
-            local_tools=business.local_tools, call_timeout=timeouts.mcp_call)
+            local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
+            static_bindings=load_static(static_mcp_file()))
         db = database() if database else runtime_database(sdk_schema(), business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
-                                          timeouts=timeouts) as service:
+                                          timeouts=timeouts, generation=generation,
+                                          debug_model_requests=debug_model_requests) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)
@@ -121,3 +129,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app
+
+
+def create_debug_app():
+    return create_app(debug_model_requests=True)

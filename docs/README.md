@@ -21,7 +21,7 @@
 
 ## 4. 现行规格、架构决策与协作
 
-- [现行文档与 ADR 索引](current/README.md)：按模块汇总已接受的需求、代码范围与全部 ADR（0001–0009）。
+- [现行文档与 ADR 索引](current/README.md)按模块列出已接受的需求、代码范围和架构决策的取代关系。
 - [Agent 服务与运行](current/agent-service.md)：会话、运行、选库规则、SSE 正文订阅与恢复、超时与数据流。
 - [网页对话](current/web-chat.md)：完整页、侧栏和内嵌面板的交互规则与原型说明。
 - [协作说明](contributing.md) · [SDD 开发流程](sdd-workflow.md) · [仓库协作契约](../AGENTS.md)。

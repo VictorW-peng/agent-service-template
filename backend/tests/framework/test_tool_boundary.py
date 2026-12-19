@@ -4,13 +4,66 @@ from dataclasses import replace
 from unittest import TestCase
 
 from agentscope.agent import Agent
-from agentscope.tool import FunctionTool
+from agentscope.middleware import MiddlewareBase
+from agentscope.tool import FunctionTool, ToolChoice
 
 from app.bootstrap import application
-from support.runs import model_stream, wait_run, with_model
+from app.extensions import RunHooks
+from support.runs import read_marker, model_stream, wait_run, with_model
 
 
 class ToolBoundaryTests(TestCase):
+    def test_tool_choice_and_middleware_limit_both_prompt_and_schemas(self):
+        requests = []
+
+        def other_tool() -> str:
+            """Another operation."""
+            return "ok"
+
+        class Narrow(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                if hide:
+                    input_kwargs["tools"] = [t for t in input_kwargs["tools"]
+                                             if t["function"]["name"] != "other_tool"]
+                input_kwargs["tool_choice"] = choice
+                return await next_handler(**input_kwargs)
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return model_stream({"content": "done"}, "stop")
+
+        app = replace(application, local_tools=(read_marker, other_tool),
+                      bind=lambda run: RunHooks(middlewares=(Narrow(),)))
+        with with_model(respond, business=app) as client:
+            for hide, choice, expected in (
+                (False, ToolChoice(mode="auto", tools=["read_marker"]), ["read_marker"]),
+                (True, ToolChoice(mode="required", tools=["read_marker", "other_tool"]), ["read_marker"]),
+                (False, ToolChoice(mode="read_marker"), ["read_marker"]),
+                (False, ToolChoice(mode="none"), []),
+                (True, ToolChoice(mode="other_tool"), None),
+            ):
+                before = len(requests)
+                rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+                result = wait_run(client, rid)
+                if expected is None:
+                    self.assertEqual(result["status"], "failed")
+                    self.assertEqual(len(requests), before)
+                    continue
+                self.assertEqual(result["status"], "completed", result)
+                body = requests[-1]
+                prompt = str(body["messages"][0])
+                self.assertNotIn("other_tool", prompt)
+                self.assertEqual([t["function"]["name"] for t in body.get("tools", [])], expected)
+                if expected:
+                    self.assertIn("read_marker", prompt)
+                    self.assertIn("fixed marker", prompt)
+                    if choice.mode == "read_marker":
+                        self.assertEqual(body["tool_choice"]["function"]["name"], "read_marker")
+                else:
+                    self.assertIn("无可用工具", prompt)
+                    self.assertNotIn("tools", body)
+                    self.assertNotIn("tool_choice", body)
+
     def test_subclass_cannot_append_model_schemas(self):
         class Unsafe(Agent):
             async def _call_model(self, messages, tools, tool_choice=None):
