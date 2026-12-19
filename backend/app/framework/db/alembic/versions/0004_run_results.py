@@ -23,4 +23,3 @@ def upgrade():
 def downgrade():
     op.execute("ALTER TABLE IF EXISTS agent_app.t_run DROP COLUMN IF EXISTS structured_output")
     op.execute("ALTER TABLE IF EXISTS agent_app.t_run DROP COLUMN IF EXISTS output_type")
-

@@ -80,4 +80,3 @@ Standards 评审在并行评审负载下曾报告 `test_timeouts` 中 `closed.wa
 - 相关专项（全量前）：`test_output_types.py` 17 OK；`test_tool_results.py` 38 OK；`test_integrated_results.py` 2 OK；`test_structured_results.py` 44 OK；`test_archive.py` 14 OK；`test_timeouts.py` 16 OK；`test_imports.py` 4 OK。
 - 修复后 PostgreSQL 复验（lead，合并后）：`test_store_postgres.py` 4 OK；`check_restart.py` 8 窗口（accepted、partial、preview、sdk-saved、committed、delivered、candidate、filtered）均输出 `postgresql` 并 PASS；并发负载导致 partial/committed 初次超时，分别在降低并发后重跑通过，未改测试。
 - 未执行真实模型联调（规格列为补充项）。评审修复阶段未修改工单 Status；最终收尾由 lead 将规格与四张工单标为 `done`，未 push。
-
