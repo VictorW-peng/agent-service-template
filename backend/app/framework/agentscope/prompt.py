@@ -3,6 +3,8 @@ from pathlib import Path
 from agentscope.message import SystemMsg, UserMsg
 from agentscope.middleware import MiddlewareBase
 
+from .structured import INTERNAL_TOOL_NAME
+
 
 class BasePrompt(MiddlewareBase):
     def __init__(self, role):
@@ -21,7 +23,8 @@ def model_messages(attempt, messages, tools, missing):
         sections.append("## 本次业务要求\n" + attempt.requirements)
     sections.append("## 运行环境\n仅可通过本次列出的工具操作外部系统。")
     capabilities = [f"- {f['name']}：{f.get('description') or f['name']}"
-                    for f in (tool["function"] for tool in tools or ())]
+                    for f in (tool["function"] for tool in tools or ())
+                    if not (attempt.output_schema is not None and f["name"] == INTERNAL_TOOL_NAME)]
     if not capabilities:
         capabilities.append("当前无可用工具。")
     capabilities.extend(f"- {label}暂不可用。" for label in missing)

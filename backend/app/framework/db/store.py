@@ -1,5 +1,6 @@
 """Persistent session commands and snapshots. Serialize mutations by session on PostgreSQL and by file on SQLite."""
 
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from functools import wraps
@@ -11,8 +12,8 @@ from asyncpg import PostgresError
 from .schema import sessions as s, runs as r, events as e, active
 from ..runtime.contracts import RetryInput, StreamHead, TERMINAL
 from ..runtime.errors import (
-    AdmissionUnconfirmed, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputTypeUnavailable,
-    StorageError,
+    AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
+    OutputTypeUnavailable, StorageError,
 )
 
 STATUS = {
@@ -23,6 +24,14 @@ STATUS = {
 }
 NAMES = {v: k for k, v in STATUS.items()}
 PURGE_BATCH_SIZE = 1000
+
+
+def canonical_json(value):
+    """A type-preserving JSON spelling; invalid values cannot be compared."""
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return None
 
 
 async def lock_admission(conn, rid):
@@ -375,6 +384,17 @@ class Store:
             if row["status"] == STATUS["stopping"] and not (recovery and status == "interrupted"):
                 status = "stopped"
                 error_code = error_message = None
+            # Terminal repeats and committed stops are settled before success is judged.
+            if status == "completed":
+                if row["output_type"] is None:
+                    if row["structured_output"] is not None:
+                        status = "failed"
+                        error_code = "agent_error"
+                        error_message = "Agent 运行失败，请检查模型端点、凭据及工具支持。"
+                elif not isinstance(row["structured_output"], dict):
+                    status = "failed"
+                    error_code = "incomplete_reply"
+                    error_message = "模型回答未完整结束，请重新提问。"
             changes = dict(
                 status=STATUS[status],
                 finished_at=sa.func.now(),
@@ -427,6 +447,28 @@ class Store:
                 await conn.execute(
                     r.update().where(r.c.id == row["id"]).values(**changes, updated_at=sa.func.now())
                 )
+
+    @storage_operation
+    async def stage_output(self, rid, reply_id, value):
+        if not isinstance(value, dict):
+            raise ValueError("Structured output must be a JSON object")
+        async with self._write() as conn:
+            session, row = await self._locked_run(conn, rid)
+            if row["status"] >= STATUS["stopping"]:
+                raise AgentStopped()
+            if row["output_type"] is None:
+                raise ValueError("Text runs cannot stage a structured result")
+            if not row["reply_ids"] or row["reply_ids"][-1] != reply_id:
+                raise ValueError("Structured result does not belong to the last bound reply")
+            current = row["structured_output"]
+            if current is not None:
+                if canonical_json(current) is None or canonical_json(current) != canonical_json(value):
+                    raise OutputConflict("Conflicting structured result")
+                return
+            await conn.execute(
+                r.update().where(r.c.id == row["id"]).values(
+                    structured_output=value, updated_at=sa.func.now())
+            )
 
     @storage_operation
     async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None):

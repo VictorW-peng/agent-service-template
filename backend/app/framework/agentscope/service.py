@@ -1,6 +1,7 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from inspect import iscoroutinefunction, signature
 
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
@@ -10,16 +11,64 @@ from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
-from ..extensions import Run, RunHooks
+from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, service_identity
 from ..runtime.contracts import AcceptedRun
-from ..runtime.errors import AgentStopped, IncompleteModelReply
+from ..runtime.errors import (
+    AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
+    OutputTypeUnavailable,
+)
 from .direct import DirectClients, call_direct
 from .agent import RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .model import EnvironmentCredential, raise_model_error
 from .storage import SessionStorage
+from .structured import prepare_follow_up, same_json, snapshot
+
+
+def validate_run_hooks(hooks, output_type):
+    """Reject an incompatible, conflicting or malformed post-save binding before a model call."""
+    if not isinstance(hooks, RunHooks):
+        raise TypeError("app.business.application.bind must return RunHooks")
+    if hooks.after_saved is not None and hooks.after_result is not None:
+        raise HookConflict()
+    if output_type is not None and hooks.after_saved is not None:
+        raise HookIncompatible()
+    for callback in (hooks.after_saved, hooks.after_result):
+        if callback is None:
+            continue
+        if not callable(callback):
+            raise HookConfigurationError()
+        try:
+            signature(callback).bind(object())
+        except (TypeError, ValueError):
+            raise HookConfigurationError() from None
+    if hooks.after_result is not None and not iscoroutinefunction(hooks.after_result):
+        raise HookConfigurationError()
+
+
+def verified_structured(record, session_id, attempt):
+    """Confirm that the saved last reply carries the one receipted object of this run."""
+    state = record.state
+    reply_id = attempt.reply_ids[-1]
+    if state.session_id != session_id:
+        raise IncompleteModelReply("Stored session state does not belong to this session")
+    context = state.reply_context
+    if context.reply_id != reply_id:
+        raise IncompleteModelReply("Stored structured result belongs to another reply")
+    value = context.structured_output
+    if not isinstance(value, dict):
+        raise IncompleteModelReply("Model did not produce a validated structured result")
+    if attempt.structured is None:
+        raise IncompleteModelReply("Model did not produce a validated structured result")
+    candidate = attempt.structured.candidate(reply_id)
+    if not same_json(value, candidate):
+        raise IncompleteModelReply("Stored structured result does not match the validated receipt")
+    try:
+        return snapshot(value)
+    except (TypeError, ValueError):
+        raise IncompleteModelReply("Structured result cannot be saved") from None
 
 
 class AgentService(SessionStorage):
@@ -41,10 +90,15 @@ class AgentService(SessionStorage):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
         active_attempt.set(attempt)
         if attempt.tools is None:
-            attempt.tools = await self.catalog.for_run(attempt.run_id)
-            attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
-            if not isinstance(attempt.hooks, RunHooks):
-                raise TypeError("app.business.application.bind must return RunHooks")
+            try:
+                attempt.tools = await self.catalog.for_run(attempt.run_id)
+                attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
+                validate_run_hooks(attempt.hooks, attempt.run.output_type)
+            except Exception as exc:
+                # The SDK's chat_input_failed notice must not hide this binding error.
+                if attempt.failure is None:
+                    attempt.failure = exc
+                raise
         return [RunToolBinding(attempt)]
 
     async def initialize(self, business):
@@ -61,6 +115,13 @@ class AgentService(SessionStorage):
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets)
         attempt.direct_clients = self.direct_clients
+        declaration = None
+        if accepted.output_type is not None:
+            declaration = self.output_types.get(accepted.output_type)
+            if declaration is None:
+                raise OutputTypeUnavailable(accepted.output_type)
+            attempt.output_schema = declaration.schema
+        attempt.structured_enabled = bool(self.output_types)
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, output_type=accepted.output_type,
@@ -80,6 +141,8 @@ class AgentService(SessionStorage):
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
             state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
+            if base_state is not None:
+                prepare_follow_up(state, self.business.agent.name)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
                 raise AgentStopped()
@@ -143,19 +206,42 @@ class AgentService(SessionStorage):
                     elif block.type == "text":
                         texts.append(block.text)
             answer = "".join(texts)
-            if not any(text.strip() for text in texts[final_start:]):
-                raise IncompleteModelReply("Model returned no answer")
             record = await self.storage.get_session(self.user, self.agent_id, session_id)
+            structured_value = None
+            if attempt.output_schema is not None:
+                structured_value = verified_structured(record, session_id, attempt)
+            elif not any(text.strip() for text in texts[final_start:]):
+                raise IncompleteModelReply("Model returned no answer")
             state = record.state.model_dump(mode="json")
-            if attempt.hooks.after_saved is not None:
-                # The hook can outlive the reply. Its caller must be able to read the saved answer.
-                await emit("reply.saved", {})
-
+            callback = None
+            argument = None
+            if attempt.output_schema is not None:
+                if attempt.stopping or (stop_requested and stop_requested()):
+                    raise AgentStopped()
+                # Internal save signal: RunOutput seals the committed text, then stages
+                # this object. It never becomes a stored or streamed event.
+                await emit("reply.saved", {"reply_id": attempt.reply_ids[-1], "value": structured_value})
+                attempt.check_active()
+                if attempt.hooks.after_result is not None:
+                    callback = attempt.hooks.after_result
+                    argument = RunResult(output_type=attempt.run.output_type, answer=answer,
+                                         structured_output=structured_value)
+            else:
+                if attempt.hooks.after_result is not None:
+                    callback = attempt.hooks.after_result
+                    argument = RunResult(output_type=None, answer=answer, structured_output=None)
+                elif attempt.hooks.after_saved is not None:
+                    callback = attempt.hooks.after_saved
+                    argument = answer
+                if callback is not None:
+                    # The hook can outlive the reply. Its caller must be able to read the saved answer.
+                    await emit("reply.saved", {})
+            if callback is not None:
                 async def after_saved():
                     if attempt.stopping or (stop_requested and stop_requested()):
                         raise AgentStopped()
                     attempt.check_active()
-                    await attempt.hooks.after_saved(answer)
+                    await callback(argument)
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())
