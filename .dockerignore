@@ -20,6 +20,7 @@ frontend/**
 !frontend/.npmrc
 !frontend/tsconfig.json
 !frontend/vite.config.ts
+!frontend/nginx.conf
 !frontend/index.html
 !frontend/scripts/
 frontend/scripts/**

@@ -21,9 +21,15 @@ def main():
     if args.component == "backend":
         subprocess.run(["uv", "sync", "--locked"], cwd=directory, check=True)
         if args.start:
-            target = ["--factory", "app.bootstrap:create_debug_app"] if args.show_model_requests else ["app.main:app"]
-            subprocess.run(["uv", "run", "--no-sync", "uvicorn", *target, "--port", "8000"],
-                           cwd=directory, check=True)
+            command = ["uv", "run", "--no-sync", "python", "-m", "app.serve"]
+            if args.show_model_requests:
+                command.append("--show-model-requests")
+            with subprocess.Popen(command, cwd=directory) as server:
+                try:
+                    return server.wait()
+                except KeyboardInterrupt:
+                    # Ctrl+C reaches the server too. Let it finish lifespan cleanup.
+                    return server.wait()
     else:
         npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
         if npm is None:
@@ -35,6 +41,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

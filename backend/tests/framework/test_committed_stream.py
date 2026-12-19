@@ -291,6 +291,20 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await anext(stream))["type"], "run.started")
             self.assertEqual((await anext(stream))["text"], "甲")
 
+    async def test_admission_committed_during_shutdown_never_starts_a_model_call(self):
+        from app.framework.runtime.runs import Runs
+
+        executor = AsyncMock()
+        runs = Runs(self.store, executor, AsyncMock())
+        ids = await self.store.accept("in flight")
+        runs.begin_shutdown()
+        runs.dispatch(ids, None)
+        await asyncio.sleep(0)
+        await runs.close()
+        executor.execute.assert_not_awaited()
+        rows = await self.store.events(ids["session_id"], 1)
+        self.assertEqual([r["status"] for r in rows], ["interrupted"])
+
     async def test_close_cancels_outage_retry_and_stops_production(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
         from app.framework.runtime.errors import DatabaseUnavailable
@@ -322,8 +336,12 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(paused.wait(), 2)
             async with aclosing(runs.subscribe(ids["session_id"], 2, live=True)) as live:
                 self.assertEqual((await anext(live))["type"], "stream.ready")
-                await asyncio.wait_for(runs.close(), 1)
+                runs.begin_shutdown()
+                await asyncio.wait_for(exited.wait(), 1)
                 self.assertIsNone(await asyncio.wait_for(anext(live, None), 1))
+                late = runs.subscribe(ids["session_id"], 2, live=True)
+                self.assertIsNone(await asyncio.wait_for(anext(late, None), 1))
+                await asyncio.wait_for(runs.close(), 1)
         self.assertTrue(exited.is_set())
         self.assertFalse(asyncio.all_tasks() - before)
         rows = await self.store.events(ids["session_id"], 2)

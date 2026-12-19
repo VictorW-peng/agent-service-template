@@ -7,7 +7,8 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.request import Request, urlopen
 
-URL = "http://127.0.0.1:8000"
+# Exercise the browser's same-origin proxy, including SSE and deep links.
+URL = "http://web"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -70,6 +71,8 @@ if __name__ == "__main__":
         stack.callback(model.shutdown)
         if len(sys.argv) == 1:
             health = get("/api/health")
+            with urlopen("http://127.0.0.1:8000/api/health", timeout=8) as response:
+                assert json.load(response) == health
             assert health["app"].startswith("delivery-test-") and health["model_configured"]
             assert (health["version"], health["template_version"]) == ("1.0.0", "0.1.0")
             assert get("/api/app")["tools"] == []

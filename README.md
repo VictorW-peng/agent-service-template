@@ -1,6 +1,6 @@
 # agent-service-template
 
-通用 Agent 服务的起始工程。业务团队通过 GitHub **Use this template** 从最新正式版创建独立仓库。前后端分开开发，部署时页面和 API 共用同一镜像。
+通用 Agent 服务的起始工程。业务团队通过 GitHub **Use this template** 从最新正式版创建独立仓库。前后端独立构建，以同一版本发布。Compose 启动两个容器，网页通过同源 `/api` 访问后端。
 
 参阅[已有功能清单](docs/feature-catalog.md)、[规划功能清单](docs/planned-features.md)和[逐版发布说明](docs/releases/notes/)。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
@@ -117,8 +117,10 @@ Compose 和发布脚本默认使用上述配置。仅需为构建机换源时，
 ```sh
 cd backend
 uv sync --locked
-uv run --locked uvicorn app.main:app --port 8000 --workers 1
+uv run --locked python -m app.serve
 ```
+
+后端默认监听 `127.0.0.1:15002`。使用这个入口时，按一次 Ctrl+C 就会中断进行中的任务并关闭会话订阅，完成清理后退出。前端和浏览器可以保持打开。重启后可查看已保存内容，未完成的运行标为 `interrupted`。旧的 `uvicorn app.main:app` 命令会绕过停机前的订阅清理，请同步更新本地启动配置。
 
 在第二个终端从同一目录安装依赖并启动前端。
 
@@ -128,14 +130,14 @@ npm install
 npm run dev
 ```
 
-打开终端显示的页面（通常为 `http://localhost:5173`），输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。复制地址可在同一部署的另一浏览器继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响网页和 API 的共享历史。
+打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。复制地址可在同一部署的另一浏览器继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响网页和 API 的共享历史。
 
 ## HTTP API
 
 一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。两个入口使用同一份持久化历史。以下 PowerShell 示例创建会话、等待回答，再提交追问。
 
 ```powershell
-$api = 'http://127.0.0.1:8000/api'
+$api = 'http://127.0.0.1:15002/api'
 function Send-Input($payload) {
     Invoke-RestMethod "$api/runs" -Method Post -ContentType 'application/json; charset=utf-8' -Body ($payload | ConvertTo-Json)
 }
@@ -184,17 +186,26 @@ docker compose up -d --wait
 
 使用 PostgreSQL 时，应用在启动时取得数据库迁移锁，依次升级 SDK、模板和已声明的业务域，提交后使用同一账号校验权限，再恢复会话。
 
-Compose 运行一个应用进程，持久卷 `agent-workspace` 保存 SDK 工作区。默认地址为 `http://127.0.0.1:8080`。在测试主机按需设置 `BIND_ADDRESS` 和 `PORT`，容器应能访问数据库和模型端点。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
+`compose.yaml` 启动两个容器。前端 `web` 使用 Nginx 提供网页，并把 `/api` 转发到 `app:8000`。后端 `app` 使用持久卷 `agent-workspace` 保存 SDK 工作区。数据库、模型和工具凭据只提供给后端。
+
+| 访问入口 | 默认地址 | Compose 宿主端口配置 |
+| --- | --- | --- |
+| 网页及同源 API | `http://127.0.0.1:15001` | `FRONTEND_PORT` |
+| 后端直连 | `http://127.0.0.1:15002/api/health` | `BACKEND_PORT` |
+
+两个端口默认绑定 `127.0.0.1`，可用 `BIND_ADDRESS` 修改。启动环境变量优先于根目录 `.env`，修改后重新执行 `docker compose up -d --wait`。本地开发和部署同时运行时，请给 Compose 另选两个空闲端口。端口覆盖仅改变宿主机映射，容器间仍走内部网络。
+
+从旧版升级时，将 `PORT` 的值迁至 `FRONTEND_PORT` 可保留原访问地址。预构建镜像的 `AGENT_IMAGE` 改为 `FRONTEND_IMAGE` 和 `BACKEND_IMAGE`，详见[部署正式镜像](docs/releases/README.md#部署正式镜像)。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
 
 ### 流式输出部署与回退
 
-同一应用只运行一个实例、一个 Uvicorn worker。运行中的预览和在线订阅保存在进程内，多个进程共用 PostgreSQL 也无法共享这部分状态。
+后端只运行一个实例、一个 Uvicorn worker。运行中的预览和在线订阅保存在进程内，多个进程共用 PostgreSQL 也无法共享这部分状态。
 
-开发时 Vite 代理 `/api`，部署时网页和 API 由同一服务提供。若前置反向代理，保持网页和 `/api` 同源，关闭事件流缓存和响应缓冲，透传 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
+开发时 Vite 代理 `/api`，部署时由前端 Nginx 代理同一路径。若前置反向代理，保持网页和 `/api` 同源，关闭事件流缓存和响应缓冲，透传 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
 
-1. **升级**　先核对[运行与模型超时](#运行与模型超时)，再部署能读取新旧正文的后端，最后启用新版网页。旧网页继续消费已提交事件，新网页连到旧后端时也能只凭已提交事件更新。此次流式优化无需改表或回填历史。
+1. **升级**　核对[运行与模型超时](#运行与模型超时)，准备同一版本的两份镜像，确认数据库兼容性后一起更新。
 2. **检查**　在浏览器网络面板确认 `/api/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
-3. **回退**　暂停受理新请求，等活动运行结束，优先只回退网页。若还需回退后端，保留原库、工作区和应用身份。旧代码可按 `text` 还原历史，但旧编码器会透传批次字段。客户端严格校验字段时，先保留[默认 SSE 的公开字段过滤](backend/app/framework/api/events.py)，确认回放的 `answer.delta` 不含 `first`、`through` 后再切回旧执行逻辑。保留全部历史批次。
+3. **回退**　暂停受理新请求，等待活动运行结束。保留原库、工作区和应用身份，确认数据库兼容后恢复上一版的两份镜像及配置。回退至单镜像版时同时恢复对应的 Compose 文件与 `.env`。
 
 ## 定制与验证
 
