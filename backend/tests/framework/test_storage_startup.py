@@ -36,7 +36,7 @@ class StorageStartupTests(unittest.TestCase):
         self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.workspace / ".storage" / "agent.sqlite3"
         self.enterContext(patch.dict(os.environ, AGENT_WORKSPACE_DIR=str(self.workspace),
-                                    AGENT_PRINCIPAL_ID="test", AGENT_ID="startup", NACOS_MCP_POLICY_DATA_ID="",
+                                    AGENT_AUTH_MODE="development", AGENT_PRINCIPAL_ID="test", AGENT_ID="startup", NACOS_MCP_POLICY_DATA_ID="",
                                     OPENAI_MODEL="test", OPENAI_API_KEY="fixture", OPENAI_BASE_URL="http://test.invalid"))
         os.environ.pop("POSTGRESQL_DATABASE_URL", None)
 

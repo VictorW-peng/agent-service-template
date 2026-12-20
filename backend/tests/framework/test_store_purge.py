@@ -63,7 +63,7 @@ class PurgeTests(unittest.TestCase):
         from support.http_fixture import sqlite_database
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(
-            os.environ, {"AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": ""}
+            os.environ, {"AGENT_AUTH_MODE": "development", "AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": ""}
         ):
             path = Path(directory, "sessions.db")
             database = sqlite_database(path)

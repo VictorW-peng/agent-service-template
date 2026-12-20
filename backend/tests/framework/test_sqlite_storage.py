@@ -132,7 +132,8 @@ class SQLiteRestartTests(unittest.TestCase):
             return model_client(lambda request: model_stream({"content": "文件终稿"}, "stop"), **kwargs)
 
         root = self.enterContext(tempfile.TemporaryDirectory(prefix="本地 工作区"))
-        self.enterContext(patch.dict(os.environ, AGENT_WORKSPACE_DIR=root, NACOS_MCP_POLICY_DATA_ID="",
+        self.enterContext(patch.dict(os.environ, AGENT_WORKSPACE_DIR=root, AGENT_AUTH_MODE="development",
+                                    NACOS_MCP_POLICY_DATA_ID="",
                                      OPENAI_MODEL="test-model", OPENAI_API_KEY="test-only",
                                      OPENAI_BASE_URL="http://test.invalid/v1"))
         self.enterContext(patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", transport))

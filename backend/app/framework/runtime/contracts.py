@@ -1,10 +1,49 @@
 """Ports supplied to the runtime by the composition root."""
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
+
+
+@dataclass(frozen=True, kw_only=True)
+class Owner:
+    app_id: str
+    kind: Literal["user", "development"]
+    user_id: str = field(repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Principal:
+    user_id: str = field(repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Login:
+    principal: Principal
+    session_ref: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AccessTarget:
+    app_id: str
+    kind: Literal["app", "agent", "object", "data", "tool", "reuse"]
+    source: tuple[str, ...] = ()
+    initiator: Literal["business", "model"] | None = None
+    arguments: dict | None = field(default=None, repr=False)
+    context: dict | None = field(default=None, repr=False)
+    scope_ref: str | None = field(default=None, repr=False)
+    origin_run_id: str | None = None
+    session_id: str | None = None
+    run_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Permit:
+    scope_ref: str | None = field(default=None, repr=False)
+    public: bool = False
+    delegation: str | None = field(default=None, repr=False)
 
 
 def canonical_json(value):
