@@ -185,3 +185,53 @@ def test_delivered_array_has_its_own_reference_and_exact_rows(tmp_path, path, su
     assert "sibling-only" not in str(requests[1:])
     for body in (requests[1], requests[-1]):
         assert str(body).count("needed-first") == str(body).count("needed-second") == 1
+
+
+def test_readback_permissions_follow_new_business_tool_references():
+    requests = []
+    revoked = False
+
+    async def authorize(request, obj):
+        async def recheck(target):
+            return not (revoked and target.source == ("local", "records") and target.start == 1)
+        return recheck
+
+    def records():
+        """Read measurement records."""
+        return ["x" * 20000, "row-2"]
+
+    def analyze():
+        """Analyze a measurement."""
+        return ["y" * 20000, "derived-from-2"]
+
+    def respond(request):
+        body = json.loads(request.content)
+        if is_summary(body):
+            return summary_response()
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("records")
+        if len(requests) == 2:
+            return invoke("read_context", ref=directory_entries(body)[0]["ref"], start=1, count=1)
+        if len(requests) == 3:
+            return invoke("analyze")
+        if len(requests) == 5:
+            return invoke("read_context", ref=derived, start=1, count=1)
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8000
+    rule = ToolResultRule(model=lambda run, raw: raw)
+    business = replace(application, agent=agent, context=ContextPolicy(Device, authorize),
+                       local_tools=(records, analyze), tool_results={records: rule, analyze: rule})
+    with with_model(respond, business=business, **SMALL) as client:
+        context = {"device": "A"}
+        first = ask(client, "inspect", context=context)
+        assert first["status"] == "completed", first["error"]
+        assert tool_result(requests[2])["data"] == ["row-2"]
+        derived = next(e["ref"] for e in directory_entries(requests[3]) if e["origin"] == ["local", "analyze"])
+        revoked = True
+        follow = ask(client, "again", session_id=first["session_id"], context=context)
+        assert follow["status"] == "completed", follow["error"]
+    assert derived not in str(requests[4])
+    assert tool_result(requests[5]) == {"status": "unavailable"}

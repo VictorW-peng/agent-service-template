@@ -156,11 +156,7 @@ class RunOffloader:
         for msg in msgs:
             for block in msg.content:
                 if block.type == "text" and block.text:
-                    record = self.retention.history.get(msg.id, {})
-                    if origin := self.output_origin(msg, block):
-                        refs.extend(self.add_output(origin, block))
-                    elif origin := record.get("message"):
-                        refs.extend(self.add(dict(origin, sources=record["sources"]), block.text))
+                    refs.extend(self.add_history_block(msg, block))
                 elif block.type == "tool_result":
                     ref = await self.offload_tool_result(session_id, block, reply=msg.id)
                     if ref:
@@ -199,21 +195,19 @@ class RunOffloader:
         return next((o for o in record.get("sources", ()) if o["source"][0] == "output"
                      and o["reply"] == msg.id and o.get("block_id") == block.id), None)
 
-    def add_output(self, origin, block):
-        sources = self.retention.history[origin["reply"]]["sources"]
-        value = json.loads(block.text.removeprefix(FOLLOW_UP_PREFIX))
-        return self.add(dict(origin, sources=sources), value)
+    def add_history_block(self, msg, block):
+        """Store only the delivered text or object, with its original authorization lineage."""
+        record = self.retention.history.get(msg.id, {})
+        if origin := self.output_origin(msg, block):
+            value = json.loads(block.text.removeprefix(FOLLOW_UP_PREFIX))
+        elif block.text and (origin := record.get("message")):
+            value = block.text
+        else:
+            return []
+        return self.add(dict(origin, sources=record["sources"]), value)
 
     def offload_history_block(self, msg, block):
-        """Move a whole prior answer block when even the summary request cannot fit."""
-        record = self.retention.history[msg.id]
-        if origin := self.output_origin(msg, block):
-            refs = self.add_output(origin, block)
-        elif block.text and (origin := record.get("message")):
-            refs = self.add(dict(origin, sources=record["sources"]), block.text)
-        else:
-            return
-        for ref in refs:
+        for ref in self.add_history_block(msg, block):
             self.offloaded_text[ref] = (msg.id, block.id)
 
     def discard_since(self, index):

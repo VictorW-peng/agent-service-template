@@ -2,6 +2,8 @@
 import json
 from dataclasses import replace
 
+import pytest
+
 from app.bootstrap import application
 from app.extensions import ToolResultRule
 from support.runs import model_stream, with_model
@@ -90,13 +92,14 @@ def test_bad_summary_can_still_offload_a_new_observation():
     assert all(request_size(body) <= 24000 for body in requests)
 
 
-def test_parallel_call_keeps_small_results_and_identifies_large_result():
+@pytest.mark.parametrize("lengths", [(2410, 26, 26), (600, 600, 600)])
+def test_parallel_results_remain_identifiable_under_a_shared_budget(lengths):
     requests, calls = [], []
 
     def lookup(n: int):
         """Look up one value."""
         calls.append(n)
-        return str(n) * (2410 if n == 1 else 26)
+        return str(n) * lengths[n-1]
 
     def respond(request):
         body = json.loads(request.content)
@@ -113,10 +116,46 @@ def test_parallel_call_keeps_small_results_and_identifies_large_result():
     with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="1250", MODEL_OUTPUT_RESERVE="500") as client:
         run = ask(client, "inspect")
         assert run["status"] == "completed", run["error"]
-    entry, = directory_entries(requests[1])
+    entries = directory_entries(requests[1])
     results = {m["tool_call_id"]: m["content"] for m in requests[1]["messages"] if m["role"] == "tool"}
-    assert entry["ref"] in results["call-0"] and entry["total"] == 2410
-    assert results["call-1"] == "2" * 26 and results["call-2"] == "3" * 26
+    for i, length in enumerate(lengths):
+        content = results[f"call-{i}"]
+        if length == 26 or "已卸载" not in content:
+            assert content == str(i+1) * length
+        else:
+            assert len(content.split()[1]) == 32
+    entry = entries[0]
+    index, = [i for i in range(3) if entry["ref"] in results[f"call-{i}"]]
+    assert entry["total"] == lengths[index]
     assert sorted(calls) == [1, 2, 3]
-    assert tool_result(requests[-1]).get("data") == "11111", (request_size(requests[-1]), tool_result(requests[-1]))
+    assert tool_result(requests[-1]).get("data") == str(index+1) * 5, (request_size(requests[-1]), tool_result(requests[-1]))
     assert all(request_size(body) <= 3000 for body in requests)
+
+
+def test_delivered_answer_after_reading_can_move_without_the_skill_copy(tmp_path):
+    from .test_local_skills import enable, package
+
+    package(tmp_path / "skills", "method", body="internal-guide")
+    enable(tmp_path / "skills", "method")
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("Skill", skill="method")
+        if len(requests) == 2:
+            return model_stream({"content": "analysis" + "x" * 4100}, "stop")
+        if len(requests) == 3:
+            entry, = directory_entries(body)
+            return invoke("read_context", ref=entry["ref"], start=0, count=8)
+        return model_stream({"content": "ok"}, "stop")
+
+    options = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path / "workspace"))
+    with with_model(respond, **options, AGENT_SKILLS_DIR=str(tmp_path / "skills")) as client:
+        sid = ask(client, "inspect")["session_id"]
+    with with_model(respond, **options, MODEL_CONTEXT_WINDOW="1300", MODEL_OUTPUT_RESERVE="500") as client:
+        follow = ask(client, "again", session_id=sid)
+        assert follow["status"] == "completed", follow["error"]
+    assert "internal-guide" in str(requests[1]) and "internal-guide" not in str(requests[2:])
+    assert tool_result(requests[3])["data"] == "analysis"

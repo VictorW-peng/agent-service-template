@@ -118,6 +118,9 @@ class Retention:
         else:
             source = ("mcp", invocation.service, invocation.name)
         origin = self.origin(source, reply, key, "object" if scoped else "session")
+        # A later business result may depend on an earlier private page even
+        # when no exact fields were declared. Its new references inherit those checks.
+        origin["sources"] = [item for item in self.reply_sources if "ref" in item]
         origin["call"] = call
         origin["readable"] = projection is None or projection.ok
         if projection is None:
@@ -305,7 +308,7 @@ class Retention:
         self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
         for msg in state.context:
             entry = self.history.setdefault(msg.id, dict(id=msg.id, sources=[]))
-            if msg.id == self.attempt.input_id or (msg.id == state.reply_id and not self.attempt.internal_calls):
+            if msg.id in (self.attempt.input_id, state.reply_id):
                 entry["message"] = self.origin(("message", msg.role), msg.id, msg.id,
                                                "object" if self.context is not None else "session")
                 entry["message"]["read_context"] = self.context

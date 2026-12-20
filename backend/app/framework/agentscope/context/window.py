@@ -50,22 +50,21 @@ class RequestBudget:
     async def size(self, messages, count=1):
         return await self.agent.model.request_tokens(*self.assemble(messages, min(count, len(self.rows))))
 
-    async def accept(self, messages, mark, previous):
-        offloader = self.attempt.offloader
-        before = len(self.rows)
-        if self.can_offer and len(self.attempt.retention.refs) > mark:
-            added = await offloader.directory(mark)
-            if len(added) != len(self.attempt.retention.refs) - mark:
-                offloader.discard_since(mark)
-                return None
-            self.rows.extend(added)
-        updated = await self.size(messages)
-        if updated < previous:
-            self.new_directory |= len(self.rows) > before
-            return updated
-        del self.rows[before:]
-        offloader.discard_since(mark)
-        return None
+    async def stage(self, mark):
+        """Expose all parts of one move together, or undo it before measuring."""
+        end = len(self.attempt.retention.refs)
+        if not self.can_offer or mark == end:
+            return True
+        added = await self.attempt.offloader.directory(mark)
+        if len(added) != end - mark:
+            self.attempt.offloader.discard_since(mark)
+            return False
+        self.rows.extend(added)
+        return True
+
+    def rollback(self, mark, row_count):
+        del self.rows[row_count:]
+        self.attempt.offloader.discard_since(mark)
 
 
 async def prepare(agent, attempt, raw, tools, choice, missing):
@@ -108,21 +107,33 @@ async def reduce_observations(attempt, budget, messages):
     size = await budget.size(messages)
     if size < attempt.window.trigger:
         return messages
+    # Several results can share the one-time cost of opening read_context.
+    # Track the best complete request separately from the tentative prefix.
+    best = len(retention.refs), len(budget.rows)
+    trial_size = None
     for _, msg, block in sorted(candidates(attempt, messages), key=lambda item: item[0], reverse=True):
         mark = len(retention.refs)
         if block.type == "tool_result":
             await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
         elif size > attempt.window.available:
             offloader.offload_history_block(msg, block)
-        if len(retention.refs) == mark:
+        row_count = len(budget.rows)
+        if len(retention.refs) == mark or not await budget.stage(mark):
             continue
         projected = offloader.project([m for m in messages if m.id not in retention.supplements])
         candidate = await retention.supplement(projected)
-        updated = await budget.accept(candidate, mark, size)
-        if updated is not None:
+        updated = await budget.size(candidate)
+        if trial_size is not None and updated >= trial_size:
+            budget.rollback(mark, row_count)
+            continue
+        trial_size = updated
+        if updated < size:
+            best = len(retention.refs), len(budget.rows)
+            budget.new_directory = True
             messages, size = candidate, updated
             if size < attempt.window.trigger:
                 break
+    budget.rollback(*best)
     return messages
 
 
@@ -206,10 +217,16 @@ async def compress(agent, attempt, budget):
         candidate = await attempt.retention.supplement(candidate)
         mark = len(retention.refs)
         await attempt.offloader.offload_context(attempt.run.session_id, consumed)
-        updated = await budget.accept(candidate, mark, size)
-        if updated is None:
+        row_count = len(budget.rows)
+        if not await budget.stage(mark):
             start = end
             continue
+        updated = await budget.size(candidate)
+        if updated >= size:
+            budget.rollback(mark, row_count)
+            start = end
+            continue
+        budget.new_directory |= len(budget.rows) > row_count
         attempt.check_active()
         parts = proposed
         state.context = replace_history(state.context, removed, parts)
