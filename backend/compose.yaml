@@ -1,0 +1,27 @@
+services:
+  app:
+    image: ${BACKEND_IMAGE:-agent-service-template-backend:local}
+    build:
+      context: .
+      target: backend
+      args:
+        - PIP_INDEX_URL
+    env_file:
+      - path: .env.${APP_ENV:-local}.local
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      AGENT_WORKSPACE_DIR: /service/workspace
+    volumes:
+      - agent-workspace:/service/workspace
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "from urllib.request import urlopen; from app.framework.config.settings import api_prefix; urlopen('http://127.0.0.1:8000'+api_prefix()+'/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  agent-workspace:

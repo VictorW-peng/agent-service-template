@@ -1,4 +1,4 @@
-"""Opt-in offline delivery test. Uses only a local image pair and disposable SQLite."""
+"""Opt-in offline delivery test. Uses only a local backend image and disposable SQLite."""
 import json
 import os
 from pathlib import Path
@@ -12,10 +12,9 @@ import uuid
 from skill_delivery import write_wheel
 
 BACKEND = os.environ.get("SKILL_TEST_IMAGE")
-WEB = os.environ.get("SKILL_TEST_WEB")
 
 
-@unittest.skipUnless(BACKEND and WEB, "requires a local backend and frontend image")
+@unittest.skipUnless(BACKEND, "requires a local backend image")
 class SkillDeployment(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -26,12 +25,12 @@ class SkillDeployment(unittest.TestCase):
         self.config = "compose.yaml"
         shutil.copy2(self.config, self.site)
         (self.site / ".env").write_text(
-            f"FRONTEND_IMAGE={WEB}\nBACKEND_IMAGE={BACKEND}\n"
-            "FRONTEND_PORT=0\nBACKEND_PORT=0\nBIND_ADDRESS=127.0.0.1\n"
+            f"BACKEND_IMAGE={BACKEND}\nAPP_ENV=local\nBACKEND_PORT=0\nBIND_ADDRESS=127.0.0.1\n")
+        (self.site / ".env.local.local").write_text(
             "OPENAI_MODEL=test\nOPENAI_API_KEY=test\nOPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
             "POSTGRESQL_DATABASE_URL=\nPIP_NO_INDEX=1\nPYTHONDONTWRITEBYTECODE=1\n")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_") and k not in
-                    {"FRONTEND_IMAGE", "BACKEND_IMAGE", "FRONTEND_PORT", "BACKEND_PORT", "BIND_ADDRESS"}}
+                    {"APP_ENV", "BACKEND_IMAGE", "BACKEND_PORT", "BIND_ADDRESS"}}
         self.addCleanup(self.compose, "down", "--volumes")
 
     def command(self, *args):
@@ -89,7 +88,7 @@ class SkillDeployment(unittest.TestCase):
 
     def identity(self):
         ids = self.compose("ps", "-q").splitlines()
-        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(ids), 1)
         containers = json.loads(subprocess.check_output(["docker", "inspect", *ids]))
         return sorted((c["Id"], c["Image"], c["RestartCount"], c["State"]["StartedAt"]) for c in containers)
 
@@ -126,12 +125,16 @@ class SkillDeployment(unittest.TestCase):
     def test_offline_deployment(self):
         self.start()
         self.check_turn()
-        # Recreate both endpoints before switching to an isolated Docker network.
+        # Recreate the service before switching to an isolated Docker network.
         self.compose("down")
         self.package("metrology", "1.0")
         self.enable(metrology="1.0")
-        guide = Path("docs/package-skill.md").read_text()
-        (self.site / "mount.yaml").write_text(guide.split("```yaml\n")[1].split("```")[0])
+        (self.site / "mount.yaml").write_text(json.dumps({
+            "services": {"app": {
+                "environment": {"AGENT_SKILLS_DIR": "/service/skills"},
+                "volumes": ["./skills:/service/skills:ro"],
+            }},
+        }))
         config = json.loads(self.compose("-f", "mount.yaml", "config", "--format", "json"))
         config["networks"]["default"]["internal"] = True
         self.config = "docker-compose.yaml"

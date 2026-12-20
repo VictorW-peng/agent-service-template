@@ -1,4 +1,4 @@
-"""Run inside the backend container and observe calls through the web proxy."""
+"""Run inside the backend container and observe calls through the local API."""
 import json
 import sys
 import threading
