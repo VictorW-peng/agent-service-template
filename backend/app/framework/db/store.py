@@ -369,7 +369,8 @@ class Store:
             )
 
     @storage_operation
-    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None, recovery=False):
+    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None,
+                     recovery=False, check_active=None):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -403,6 +404,8 @@ class Store:
                 error_code=error_code,
             )
             if status == "completed":
+                if check_active:
+                    check_active()
                 changes["success_state"] = state
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
@@ -417,6 +420,8 @@ class Store:
                 "run.ended",
                 {"status": status, "error": error_message, "error_code": error_code},
             )
+            if status == "completed" and check_active:
+                check_active()
             return status
 
     @storage_operation

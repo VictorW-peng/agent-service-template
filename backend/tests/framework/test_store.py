@@ -167,6 +167,36 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["runs"][0]["answer"], "saved")
         self.assertEqual(view["runs"][1]["input"], "follow up")
 
+    async def test_invalidated_success_rolls_back_state_output_and_terminal_event(self):
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        await self.store.stage_output(rid, "A", {"value": "draft"})
+        before = await self.store.revision(sid)
+        active = True
+
+        def check():
+            if not active:
+                raise PermissionError()
+
+        def revoke_during_write(conn, cursor, statement, parameters, context, executemany):
+            nonlocal active
+            if statement.startswith("UPDATE"):
+                active = False
+
+        sa.event.listen(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        try:
+            with self.assertRaises(PermissionError):
+                await self.store.finish(rid, "completed", state={"private": 1}, check_active=check)
+        finally:
+            sa.event.remove(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        self.assertEqual(await self.store.finish(rid, "failed", error_code="access_revoked"), "failed")
+        self.assertIsNone((await self.history.run(rid))["structured_output"])
+        self.assertEqual(await self.store.finish(rid, "completed", state={}, check_active=check), "failed")
+        self.assertEqual(await self.store.revision(sid), before + 1)
+
     async def test_committed_stop_wins_over_all_online_outcomes(self):
         for status in ("completed", "failed", "interrupted"):
             ids = await self.store.accept("question")
