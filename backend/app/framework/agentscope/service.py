@@ -25,7 +25,7 @@ from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results, call_local
 from .storage import SessionStorage
 from .workspace import SessionWorkspaceManager
-from .tool_access import bind_remote_access
+from .tool_access import bind_remote_access, tool_available
 from .structured import delivered_text, prepare_follow_up, same_json, snapshot
 
 
@@ -93,7 +93,11 @@ class AgentService(SessionStorage):
         if source.kind == "object":
             policy = self.business.context
             return policy is not None and source.source == (policy.schema.__name__,)
-        return True
+        if source.kind == "tool":
+            return tool_available(self.catalog, source)
+        # Business prequeries have no catalog. Their named operations must
+        # still pass the application policy's explicit reuse check.
+        return source.kind == "data"
 
     def rebuild(self, session_id, turns):
         state = AgentState(session_id=session_id)

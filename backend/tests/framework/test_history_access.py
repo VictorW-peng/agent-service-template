@@ -25,6 +25,9 @@ class Grants(TestAccess):
             case "object":
                 scope = target.context["name"]
                 return Permit(scope_ref=scope) if scope not in self.revoked else None
+            case "tool" if "device" in target.arguments:
+                scope = target.arguments["device"]
+                return None if scope in self.revoked else Permit(scope_ref=scope, delegation="delegated-private")
             case "reuse":
                 if self.outage:
                     raise TimeoutError("secret-outage")
@@ -250,3 +253,108 @@ def test_revocation_during_compression_drops_the_late_summary():
         with database() as db:
             assert db.execute("SELECT success_state, access_manifest FROM t_run WHERE run_no=?",
                               (pending["run_id"],)).fetchone() == (None, None)
+
+
+def test_old_delivery_survives_schema_and_rule_changes_without_granting_a_new_query(caplog):
+    from fastapi.testclient import TestClient
+
+    from app.extensions import ToolResultRule
+    from app.main import create_app
+    from framework.test_session_access import REPORT
+    from support.runs import model_environment, replay, structured_call
+
+    grants, calls, requests = Grants(), [], []
+
+    def readings(device: str):
+        """Read alarms for a device."""
+        calls.append(device)
+        return {"raw": "unreleased-private", "model": f"aggregate-{device}", "public": f"details-{device}"}
+
+    def model(request):
+        messages = str(json.loads(request.content)["messages"])
+        requests.append(messages)
+        n = len(requests)
+        if n in (1, 3, 6, 8, 10):
+            device = "B09" if n in (3, 8) else "A08"
+            call = {"index": 0, "id": f"alarm-{n}", "type": "function",
+                    "function": {"name": "readings", "arguments": json.dumps({"device": device})}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if n in (2, 11):
+            return model_stream({"role": "assistant", "content": "old-conclusion",
+                                 "tool_calls": [structured_call({"name": "high-risk"})]}, "tool_calls")
+        return model_stream({"content": "answer-" + str(n)}, "stop")
+
+    rule = ToolResultRule(model=lambda run, value: value["model"], public=lambda run, value: value["public"])
+    app = replace(application, access=grants.policy, local_tools=(readings,), output_types=(REPORT,),
+                  tool_results={readings: rule}, context=ContextPolicy(Device, authorize))
+    headers = grants.headers("alice")
+    with model_environment(model, AGENT_AUTH_MODE="required") as db:
+        with TestClient(create_app(business=app, database=db), headers=headers) as client:
+            first = ask(client, "inspect", context={"name": "A08"}, output_type="report")
+            sid, rid = first["session_id"], first["run_id"]
+            second = ask(client, "switch", context={"name": "B09"}, session_id=sid)
+            assert "aggregate-A08" in requests[2] and calls == ["A08", "B09"]
+            assert first["structured_output"] == {"name": "high-risk"}
+            assert first["answer"] == "old-conclusion" and first["tools"][0]["output"] == "details-A08"
+            events = replay(client, sid, headers=headers)
+            assert "details-A08" in str(events) and "high-risk" not in str(events)
+        grants.revoked.add("A08")
+        changed = replace(app, output_types=(), tool_results={
+            readings: ToolResultRule(model=lambda run, value: "new-reading")})
+        with TestClient(create_app(business=changed, database=db), headers=headers) as client:
+            assert client.get(f"/api/runs/{rid}").json() == first
+            assert client.get(f"/api/sessions/{sid}").json()["runs"] == [first, second]
+            assert replay(client, sid, headers=headers) == events
+            ask(client, "explain", session_id=sid)
+            assert requests[-1].count("high-risk") == 1 and "old-conclusion" in requests[-1]
+            assert "aggregate-" not in requests[-1] and calls == ["A08", "B09"]
+            denied = ask(client, "current A08", session_id=sid)
+            assert denied["tools"][0]["status"] == "denied" and calls == ["A08", "B09"]
+            assert "aggregate-" not in requests[-1]
+            permitted = ask(client, "current B09", session_id=sid)
+            assert "new-reading" in requests[-1] and calls == ["A08", "B09", "B09"]
+            assert permitted["tools"][0]["output_status"] == "hidden"
+        with TestClient(create_app(business=app, database=db), headers=headers) as client:
+            retry = f"/api/runs/{rid}/retry"
+            assert client.post(retry).status_code == 403 and len(requests) == 9
+            grants.revoked.clear()
+            retried = wait_run(client, client.post(retry).json()["run_id"])
+            assert retried["status"] == "completed" and retried["base_run_id"] is None
+            assert retried["input"] == "inspect" and retried["output_type"] == "report"
+            assert "switch" not in requests[-1] and calls[-1] == "A08"
+        with database() as conn:
+            snapshots = str(conn.execute("SELECT success_state FROM t_run").fetchall())
+            manifests = str(conn.execute("SELECT access_manifest FROM t_run").fetchall())
+            visible = str(conn.execute("SELECT payload FROM log_session_event").fetchall()) + str(events) + str(first)
+        assert "aggregate-A08" in snapshots and "aggregate-" not in visible + manifests
+        assert "details-" not in snapshots + manifests + str(requests)
+        for secret in ("unreleased-private", "delegated-private", "delegated-alice", "ref-alice"):
+            assert secret not in snapshots + manifests + visible + str(requests) + caplog.text
+
+
+def test_removed_tool_disallows_reuse_even_if_user_policy_would_allow_it():
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from support.runs import model_environment, read_marker
+
+    grants, requests = Grants(), []
+
+    def model(request):
+        requests.append(str(json.loads(request.content)["messages"]))
+        if len(requests) == 1:
+            call = {"index": 0, "id": "marker", "type": "function",
+                    "function": {"name": "read_marker", "arguments": "{}"}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"content": "answer"}, "stop")
+
+    app = replace(application, access=grants.policy, local_tools=(read_marker,))
+    headers = grants.headers("alice")
+    with model_environment(model, AGENT_AUTH_MODE="required") as db:
+        with TestClient(create_app(business=app, database=db), headers=headers) as client:
+            sid = ask(client, "inspect")["session_id"]
+            ask(client, "still allowed", session_id=sid)
+            assert "sample-marker" in requests[-1]
+        with TestClient(create_app(business=replace(app, local_tools=()), database=db), headers=headers) as client:
+            ask(client, "after removal", session_id=sid)
+            assert "sample-marker" not in requests[-1] and "still allowed" in requests[-1]

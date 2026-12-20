@@ -8,12 +8,29 @@ from ..extensions import DirectCallError, tool_identity
 from ..runtime.contracts import canonical_json
 from ..runtime.errors import AccessDenied
 from ..tools.mcp_transport import ToolCallError
-from ..tools.policy import checked_validator
+from ..tools.policy import authorized, checked_validator
+from ..tools.runtime import remote_source
 
 
 def local_source(fn):
     kind = "direct" if hasattr(fn, "__direct_tool__") else "local"
     return kind, fn.__module__, fn.__qualname__
+
+
+def tool_available(catalog, source):
+    kind, *parts = source.source
+    if kind in ("local", "direct"):
+        # Direct functions may be called by business code without registration.
+        if kind == "direct" and source.initiator == "business":
+            return True
+        return any(local_source(fn) == source.source for fn in catalog.local_tools.values())
+    service, _, name = parts
+    state = catalog.services.get(service)
+    target = state.targets.get(name) if state else None
+    if source.initiator == "model" and name in catalog.local_tools:
+        return False
+    return (target is not None and remote_source(target) == source.source
+            and authorized(catalog, target, source.initiator))
 
 
 def bind_arguments(business, schema, arguments):
