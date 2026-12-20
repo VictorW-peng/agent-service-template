@@ -20,6 +20,11 @@ def tool_result(body):
     return json.loads(next(msg["content"] for msg in reversed(body["messages"]) if msg["role"] == "tool"))
 
 
+def directory_entries(body):
+    directory = next(m for m in body["messages"] if "历史引用" in str(m))
+    return json.loads(directory["content"][0]["text"].split("核对依据")[1])
+
+
 def reference(body):
     return re.search(r'"ref":"([0-9a-f]{32})"', str(body["messages"])).group(1)
 
@@ -193,3 +198,245 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
         assert all("private-data" not in str(body) for body in requests)
         assert results == [{"status": "unavailable"}] * 6
         assert "read_context" not in str(client.get("/api/sessions/" + sid).json())
+
+
+def archive_app(bind, calls):
+    from .test_structured_results import DEVICE
+
+    def records():
+        """Collect rows."""
+        calls.append(1)
+        return [{"detail": "z" * 17500}, {"id": "verified"}]
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8000
+    return replace(application, agent=agent, bind=bind, output_types=(DEVICE,), local_tools=(records,),
+                   tool_results={records: ToolResultRule(model=lambda run, raw: raw)})
+
+
+def crash_before_commit(directory, sid, output):
+    import os
+    import tempfile
+    from app.extensions import RunHooks
+    from support.runs import structured_call
+
+    tempfile.tempdir = str(directory)
+    refs, calls = [], []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if "已卸载" not in str(body):
+            return invoke("records")
+        refs.append(reference(body))
+        call = structured_call({"device_id": "pending"})
+        return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+    def bind(run):
+        async def archive(result):
+            output.send((run.run_id, refs, calls))
+            os._exit(42)
+        return RunHooks(after_result=archive)
+
+    with with_model(respond, business=archive_app(bind, calls), default_storage=True,
+                    AGENT_WORKSPACE_DIR=str(directory), **SMALL) as client:
+        ask(client, "crash", session_id=sid, output_type="device_status")
+
+
+def test_restart_does_not_publish_interrupted_failed_or_stopped_fragments(tmp_path):
+    import asyncio
+    import multiprocessing
+    from app.extensions import RunHooks
+    from support.runs import structured_call, wait_run
+
+    workspace = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path), **SMALL)
+    with with_model(lambda _: model_stream({"content": "old-answer"}, "stop"), **workspace) as client:
+        first = ask(client, "base")
+        sid = first["session_id"]
+    ctx = multiprocessing.get_context("spawn")
+    receive, output = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=crash_before_commit, args=(tmp_path, sid, output))
+    child.start()
+    try:
+        child.join(60)
+        assert child.exitcode == 42
+        interrupted, refs, calls = receive.recv()
+        assert len(refs) == len(calls) == 1
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+        child.close()
+        receive.close()
+        output.close()
+
+    blocked = Event()
+    requests = []
+
+    def bind(run):
+        async def archive(result):
+            if run.input == "stop":
+                blocked.set()
+                await asyncio.Event().wait()
+            if run.input == "fail":
+                raise RuntimeError("required archive failed")
+        return RunHooks(after_result=archive)
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) <= 4:
+            if len(requests) % 2:
+                return invoke("records")
+            refs.append(reference(body))
+            call = structured_call({"device_id": "pending"})
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if len(requests) <= 7:
+            return invoke("read_context", ref=refs[len(requests) - 5], start=1, count=1)
+        return model_stream({"content": "ok"}, "stop")
+
+    with with_model(respond, business=archive_app(bind, calls), **workspace) as client:
+        assert requests == [] and calls == [1]
+        run = client.get("/api/runs/" + interrupted).json()
+        assert run["status"] == "interrupted" and run["structured_output"] is None
+        failed = ask(client, "fail", session_id=sid, output_type="device_status")
+        assert failed["status"] == "failed" and failed["structured_output"] is None
+        rid = client.post("/api/runs", json=dict(input="stop", session_id=sid, output_type="device_status")).json()["run_id"]
+        assert blocked.wait(10)
+        assert client.post(f"/api/runs/{rid}/stop").status_code == 202
+        stopped = wait_run(client, rid)
+        assert stopped["status"] == "stopped" and stopped["structured_output"] is None
+        assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == first["run_id"]
+        follow = ask(client, "check", session_id=sid)
+        assert follow["status"] == "completed" and follow["base_run_id"] == first["run_id"]
+        assert len(set(refs)) == len(calls) == 3
+        assert "old-answer" in str(requests[4]) and "pending" not in str(requests[4])
+        assert [tool_result(body) for body in requests[5:]] == [{"status": "unavailable"}] * 3
+
+
+def test_summarized_text_is_readable_and_retry_cannot_reach_the_later_branch():
+    from support.runs import wait_run
+
+    steps, refs = [], []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if is_summary(body):
+            return summary_response()
+        steps.append(body)
+        if len(steps) == 1:
+            return model_stream({"content": "old-evidence" + "x" * 17800}, "stop")
+        if len(steps) == 2:
+            refs.append(next(e["ref"] for e in directory_entries(body) if e["origin"] == ["message", "assistant"]))
+        if len(steps) in (2, 4):
+            return invoke("read_context", ref=refs[0], start=0, count=12)
+        return model_stream({"content": "ok"}, "stop")
+
+    with with_model(respond, **SMALL) as client:
+        first = ask(client, "base")
+        follow = ask(client, "again", session_id=first["session_id"])
+        assert follow["status"] == "completed", follow["error"]
+        retry = client.post("/api/runs/" + first["run_id"] + "/retry").json()
+        assert wait_run(client, retry["run_id"])["status"] == "completed"
+        assert tool_result(steps[2])["data"] == "old-evidence"
+        assert refs[0] not in str(steps[3]) and tool_result(steps[4]) == {"status": "unavailable"}
+
+
+def test_array_reference_empty_missing_and_malformed_ranges(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from app.extensions import Keep
+
+    requests, pages, calls = [], [], []
+    arguments = iter(({}, dict(start=True), dict(count=0), dict(count=51), dict(extra=1), dict(start=1)))
+    refs = []
+
+    def sample():
+        """Sample a set."""
+        calls.append(1)
+        return {"empty": [], "other": ["sibling-only" + "s" * 17600]}
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("sample")
+        if len(requests) == 2:
+            refs.extend(e["ref"] for e in directory_entries(body) if e["path"] == "/empty")
+        if body["messages"][-1]["role"] == "tool" and len(requests) > 2:
+            pages.append(tool_result(body))
+        if len(requests) == 8 or len(requests) == 10:
+            return model_stream({"content": "ok"}, "stop")
+        return invoke("read_context", **(dict(ref=refs[0], start=0, count=1) | next(arguments, {})))
+
+    rule = ToolResultRule(model=lambda run, raw: raw,
+                          retain=(Keep(scope="session", fields=("/id",), each="/empty"),))
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8000
+    business = replace(application, agent=agent, local_tools=(sample,), tool_results={sample: rule})
+    options = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path), business=business, **SMALL)
+    with with_model(respond, **options) as client:
+        first = ask(client, "sample")
+        assert first["status"] == "completed", first["error"]
+    with closing(sqlite3.connect(tmp_path / ".storage" / "agent.sqlite3")) as db:
+        snapshot = db.execute("SELECT success_state FROM t_run").fetchone()[0]
+        assert "sibling-only" not in snapshot and "read_context" not in str(json.loads(snapshot)["sdk"])
+        assert db.execute("DELETE FROM t_context_fragment WHERE ref=?", (refs[0],)).rowcount == 1
+        db.commit()
+    with with_model(respond, **options) as client:
+        assert ask(client, "again", session_id=first["session_id"])["status"] == "completed"
+    assert calls == [1] and len(pages) == 7
+    assert pages[0]["status"] == "ok" and pages[0]["data"] == [] and pages[0]["total"] == 0
+    assert pages[3] == {"status": "reduce_count", "maximum": 50}
+    for i in (1, 2, 4, 5, 6):
+        assert pages[i] == {"status": "unavailable"}
+    assert "sibling-only" not in str(requests)
+
+
+def test_combined_results_keep_question_and_exact_values_and_fail_only_if_required_input_exceeds_window():
+    from app.extensions import Keep
+    from .test_context_window import summary_response
+
+    calls, requests = [], []
+    question = "unique-current-question"
+    oversized = False
+
+    def evidence():
+        """Observe one record."""
+        calls.append(len(calls))
+        return {"id": f"evidence-{len(calls)}", "value": "v" * (15000 if oversized else 4),
+                "detail": "detail-only" + "x" * (50 if oversized else 14500)}
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if is_summary(body):
+            return summary_response()
+        if len(requests) == 1:
+            return model_stream({"content": "y" * 7000}, "stop")
+        if not calls or oversized:
+            batch = [dict(index=i, id=f"lookup-{i}", type="function",
+                          function=dict(name="evidence", arguments="{}")) for i in range(2)]
+            return model_stream({"role": "assistant", "tool_calls": batch}, "tool_calls")
+        return model_stream({"content": "ok"}, "stop")
+
+    rule = ToolResultRule(model=lambda run, raw: raw,
+                          retain=(Keep(scope="session", fields=("/id", "/value")),))
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 6500
+    business = replace(application, agent=agent, local_tools=(evidence,), tool_results={evidence: rule})
+    with with_model(respond, business=business, **SMALL) as client:
+        sid = ask(client, "base")["session_id"]
+        run = ask(client, question, session_id=sid)
+        assert run["status"] == "completed", run["error"]
+        assert any(is_summary(body) for body in requests)
+        assert len(directory_entries(requests[-1])) >= 2
+        assert len(calls) == 2 and "detail-only" not in str(requests[-1])
+        for marker in (question, "evidence-1", "evidence-2"):
+            assert str(requests[-1]).count(marker) == 1
+        oversized = True
+        count = len(requests)
+        failed = ask(client, "too big", session_id=sid)
+        assert failed["status"] == "failed" and "模型窗口" in failed["error"]
+        assert len(calls) == 4 and sum(not is_summary(b) for b in requests[count:]) == 1
+        assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == run["run_id"]
+    assert all(request_size(body) <= 28000 for body in requests)

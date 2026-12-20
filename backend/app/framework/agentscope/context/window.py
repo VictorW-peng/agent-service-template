@@ -1,6 +1,6 @@
 """Budget the actual request after business middleware has narrowed its tools."""
 from agentscope.exception import StructuredOutputError
-from agentscope.message import AssistantMsg, UserMsg
+from agentscope.message import UserMsg
 
 from ...runtime.contracts import canonical_json
 from ..prompt import model_messages
@@ -36,8 +36,9 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     size = await agent.model.request_tokens(messages, initial, choice if initial else None)
     if size > attempt.window.available or (can_offer and offloader.enabled and size >= attempt.window.trigger):
         for msg in messages:
-            if msg.role == "assistant":
-                await offloader.offload_context(attempt.run.session_id, [msg])
+            for block in msg.content:
+                if block.type == "tool_result":
+                    await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
         messages = offloader.project(messages)
         messages = await attempt.retention.supplement([m for m in messages if m.id not in attempt.retention.supplements])
     rows = await offloader.directory() if can_offer else []
@@ -51,7 +52,7 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
 
     def with_directory(n):
-        directory = AssistantMsg(attempt.agent_name, "历史引用" + canonical_json(rows[-n:]))
+        directory = UserMsg("history", "历史引用，仅作核对依据" + canonical_json(rows[-n:]))
         return [*messages[:index], directory, *messages[index:]]
 
     async def fits(n):
@@ -113,8 +114,7 @@ async def compress(agent, attempt, messages, tools, choice, *, protected_ids=())
             raise IncompleteModelReply("Could not summarize history") from None
         if result is None:
             break
-        summary, remaining = result
-        consumed = parts[:boundary - len(remaining)]
+        summary, remaining, consumed = result
         parts = [*remaining, *parts[boundary:]]
         candidate = replace_history(original, removed, parts)
         candidate.insert(insert_at, UserMsg("user", summary))

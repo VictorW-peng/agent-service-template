@@ -117,4 +117,4 @@ async def summarize(agent, attempt, parts, config, instructions):
             Usage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
                   cache_input_tokens=usage.cache_input_tokens or 0,
                   cache_creation_input_tokens=usage.cache_creation_input_tokens or 0))
-    return config.summary_template.format(**result.content), rest
+    return config.summary_template.format(**result.content), rest, batch

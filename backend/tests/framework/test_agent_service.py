@@ -65,7 +65,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             reply_id = next(c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound")
             blocks = await service.read_replies("session1", [reply_id])
             self.assertEqual([b["text"] for b in blocks], ["ok"])
-            await service.execute("session1", "run2", "follow up", "input2", state, AsyncMock())
+            await service.execute("session1", "run2", "follow up", "input2", state.snapshot, AsyncMock())
             self.assertIn("marker A", str(requests[-1]["messages"]))
             await service.delete_session("session1")
             self.assertIsNone(await service.title("session1"))
@@ -96,7 +96,8 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             for i, device in enumerate((1, True, "1")):
                 accepted = AcceptedRun("seed", None, Device(device=device), base_context={"device": True},
                                        base_run_id="seed")
-                base = await service.execute("s", f"r{i}", "follow", f"i{i}", base, AsyncMock(), accepted=accepted)
+                result = await service.execute("s", f"r{i}", "follow", f"i{i}", base, AsyncMock(), accepted=accepted)
+                base = result.snapshot
                 self.assertIn("ordinary-history", str(requests[-1]))
                 for marker in ("legacy-evidence", "legacy-analysis"):
                     self.assertEqual(str(requests[-1]).count(marker), int(device is True))

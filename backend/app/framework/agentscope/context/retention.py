@@ -120,7 +120,7 @@ class Retention:
             return False
         if ref and canonical_json(origin.get("read_context")) != canonical_json(self.context):
             return False
-        if ref and self.context is not None:
+        if ref and self.context is not None and scope != "session":
             scope, context = "object", self.context
         source = tuple(origin["source"])
         if source[0] == "output" and source[1] not in self.output_types:
@@ -270,6 +270,10 @@ class Retention:
         self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
         for msg in state.context:
             entry = self.history.setdefault(msg.id, dict(id=msg.id, sources=[]))
+            if msg.id == self.attempt.input_id or (msg.id == state.reply_id and not self.attempt.internal_calls):
+                entry["message"] = self.origin(("message", msg.role), msg.id, msg.id,
+                                               "object" if self.context is not None else "session")
+                entry["message"]["read_context"] = self.context
             if msg.id == state.reply_id:
                 entry["sources"] = self.reply_sources
                 entry["observations"] = [o for o in self.calls.values() if o["reply"] == msg.id]

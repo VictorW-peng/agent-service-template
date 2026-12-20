@@ -136,7 +136,17 @@ class RunOffloader:
         refs = []
         for msg in msgs:
             for block in msg.content:
-                if block.type == "tool_result":
+                if block.type == "text" and block.text:
+                    record = self.retention.history.get(msg.id, {})
+                    origin = record.get("message")
+                    if origin:
+                        value = block.text
+                        if value.startswith("上一轮结构化结果："):
+                            if not any(s["source"][0] == "output" for s in record["sources"]):
+                                continue
+                            value = json.loads(value.removeprefix("上一轮结构化结果："))
+                        refs.extend(self.add(dict(origin, sources=record["sources"]), value))
+                elif block.type == "tool_result":
                     ref = await self.offload_tool_result(session_id, block, reply=msg.id)
                     if ref:
                         refs.append(ref)
@@ -173,7 +183,11 @@ class RunOffloader:
             return False
         origin = entry["origin"]
         options = dict(ref=entry["ref"], start=start, count=count)
-        if not await self.retention.allowed(origin, **options):
+        if not await self.retention.permitted(origin.get("sources", ())):
+            return False
+        scope = "object" if self.retention.context is not None else origin["scope"]
+        checked = dict(origin, object_key=origin.get("read_context"))
+        if not await self.retention.allowed(checked, scope=scope, **options):
             return False
         return not origin.get("mixed") or await self.retention.allowed(origin, scope="session", **options)
 
@@ -283,4 +297,7 @@ class RunOffloader:
                     if not await self.authorized_page(entry, args):
                         block.output = canonical_json(UNAVAILABLE)
                     else:
-                        self.retention.reply_sources.append(entry["origin"])
+                        origin = entry["origin"]
+                        self.retention.reply_sources.extend(origin.get("sources", ()))
+                        self.retention.reply_sources.append(dict(origin, scope="object",
+                                                                 object_key=origin.get("read_context")))
