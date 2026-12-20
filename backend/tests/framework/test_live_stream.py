@@ -317,6 +317,9 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                     release.set()
 
     async def test_replay_acceptance_uses_public_links_and_restarts_numbering(self):
+        # Keep the preview uncommitted until record() exits. This in-memory
+        # fixture shares one SQLite connection between replay and the writer.
+        self.enterContext(patch("app.framework.runtime.output.BATCH_SECONDS", 10))
         sid, rid = self.sid, self.rid
         await self.store.append(rid, "answer.delta", {"text": "old"})
         await self.store.finish(rid, "completed", state={})
