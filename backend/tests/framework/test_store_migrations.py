@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0004_run_results"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0005_session_access"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -114,7 +114,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0004_run_results")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0005_session_access")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -142,7 +142,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0004_run_results"
+            history_for("agent_app").get_current_head(), "0005_session_access"
         )
         self.assertEqual(
             history_for("agentscope").get_current_head(),
@@ -161,6 +161,17 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("UNIQUE (session_id, seq)", sql)
         self.assertIn("UNIQUE (session_id, boot_id, source_entry_id)", sql)
         self.assertIn("success_state JSONB", sql)
+        revision = history_for("agent_app").get_revision("0005_session_access")
+        self.assertEqual(revision.down_revision, "0004_run_results")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        for fragment in ("owner_kind VARCHAR(16)", "owner_id VARCHAR(255)", "access_manifest JSONB",
+                         "CONSTRAINT ck_t_session_owner CHECK",
+                         "INDEX idx_t_session_owner_updated ON agent_app.t_session "
+                         "(created_by, owner_kind, owner_id, is_deleted, updated_at, id)"):
+            self.assertIn(fragment, sql)
+            self.assertIn(fragment, output.getvalue())
+        self.assertNotIn("UPDATE ", output.getvalue())
         self.assertIn("output_type TEXT", sql)
         self.assertIn("structured_output JSONB", sql)
         self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 6)
