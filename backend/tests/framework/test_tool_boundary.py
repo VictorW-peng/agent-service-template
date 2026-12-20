@@ -36,7 +36,7 @@ class ToolBoundaryTests(TestCase):
                       bind=lambda run: RunHooks(middlewares=(Narrow(),)))
         with with_model(respond, business=app) as client:
             for hide, choice, expected in (
-                (False, ToolChoice(mode="auto", tools=["read_marker"]), ["read_marker"]),
+                (False, ToolChoice(mode="auto", tools=["read_marker"]), ["discover_capabilities"]),
                 (True, ToolChoice(mode="required", tools=["read_marker", "other_tool"]), ["read_marker"]),
                 (False, ToolChoice(mode="read_marker"), ["read_marker"]),
                 (False, ToolChoice(mode="none"), []),
@@ -55,8 +55,10 @@ class ToolBoundaryTests(TestCase):
                 self.assertNotIn("other_tool", prompt)
                 self.assertEqual([t["function"]["name"] for t in body.get("tools", [])], expected)
                 if expected:
-                    self.assertIn("read_marker", prompt)
-                    self.assertIn("fixed marker", prompt)
+                    self.assertNotIn("read_marker", prompt)
+                    self.assertNotIn("fixed marker", prompt)
+                    if choice.mode != "auto":
+                        self.assertIn("fixed marker", body["tools"][0]["function"]["description"])
                     if choice.mode == "read_marker":
                         self.assertEqual(body["tool_choice"]["function"]["name"], "read_marker")
                 else:

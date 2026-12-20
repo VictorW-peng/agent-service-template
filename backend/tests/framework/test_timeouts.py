@@ -13,7 +13,7 @@ from aiohttp import web
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
 from support.store_fixture import instrument_development_runs
-from support.runs import model_stream, read_marker, replay, wait_run, with_model
+from support.runs import find_response, find_first, model_stream, read_marker, replay, wait_run, with_model
 
 
 class TimeoutSettingsTests(unittest.TestCase):
@@ -326,6 +326,7 @@ class TimeoutTests(unittest.TestCase):
             await asyncio.sleep(0.4)
             return "found"
 
+        @find_first("lookup")
         async def respond(request):
             if calls:
                 await asyncio.sleep(0.17)
@@ -354,6 +355,8 @@ class TimeoutTests(unittest.TestCase):
             await request.read()
             connections.append(request.transport)
             if len(connections) == 1:
+                frame = find_response("read_marker")
+            elif len(connections) == 2:
                 call = {"id": "c", "index": 0, "type": "function",
                         "function": {"name": "read_marker", "arguments": "{}"}}
                 frame = model_stream({"tool_calls": [call]}, "tool_calls")
@@ -364,8 +367,8 @@ class TimeoutTests(unittest.TestCase):
 
         with loopback(chat) as client:
             self.assert_timeout(client, "model_first_response")
-            self.assertEqual(len(connections), 2)
-            self.assertIs(connections[0], connections[1])
+            self.assertEqual(len(connections), 3)
+            self.assertTrue(all(c is connections[0] for c in connections))
 
     def test_loopback_heartbeats_cannot_extend_first_or_idle_wait(self):
         async def chat(request):
@@ -392,6 +395,7 @@ class TimeoutTests(unittest.TestCase):
             await asyncio.sleep(0.35)
             return "result"
 
+        @find_first("lookup")
         def respond(request):
             if not calls:
                 call = {"id": "c", "index": 0, "type": "function",

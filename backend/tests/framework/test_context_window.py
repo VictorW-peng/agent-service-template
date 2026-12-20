@@ -13,7 +13,7 @@ from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
 from app.extensions import RunHooks, ToolResultRule
-from support.runs import model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
 from .test_structured_results import DEVICE
 
 
@@ -303,12 +303,13 @@ def test_parallel_tool_results_and_updated_prompt_trigger_recheck_after_narrowin
     def bind(run):
         class Narrow(MiddlewareBase):
             async def on_model_call(self, agent, input_kwargs, next_handler):
-                if input_kwargs["messages"][-1].has_content_blocks("tool_result"):
+                if calls and input_kwargs["messages"][-1].has_content_blocks("tool_result"):
                     run.update_prompt(requirements="new-requirement" + "x" * 18000)
                 return await next_handler(tool_choice=ToolChoice(mode="auto", tools=["lookup", "legacy"]))
 
         return RunHooks(middlewares=(Narrow(),))
 
+    @find_first("lookup", "legacy", before=(2,))
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)

@@ -13,7 +13,7 @@ from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.framework.db.store import STATUS
 from support.store_fixture import development_store, instrument_development_runs
-from support.runs import model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
 
 
 def text(messages):
@@ -129,6 +129,7 @@ class AnswerShapeTests(TestCase):
             """Return a JSON-looking marker."""
             return '{"device_id": "from-tool", "alarm_count": 7}'
 
+        @find_first("lookup", before=(3,))
         def respond(request):
             requests.append(json.loads(request.content))
             turn[0] += 1
@@ -146,7 +147,7 @@ class AnswerShapeTests(TestCase):
             return model_stream({"content": "no more data"}, "stop")
 
         # Keep an ordinary lookup before the final, structured-only grace iteration.
-        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)), max_iters=2)
+        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)), max_iters=3)
         with with_model(respond, business=business) as client:
             first = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
             good = wait_run(client, first["run_id"])
@@ -171,7 +172,8 @@ class AnswerShapeTests(TestCase):
             # The structured tool stayed offered for the typed runs and no old object leaked.
             names = [t["function"]["name"] for t in requests[0]["tools"]]
             self.assertIn("GenerateStructuredOutput", names)
-            self.assertIn("lookup", names)
+            self.assertIn("discover_capabilities", names)
+            self.assertNotIn("lookup", names)
             self.assertIn("GenerateStructuredOutput", json.dumps(requests[-1]["tools"]))
 
 
@@ -902,6 +904,7 @@ class FollowUpTests(TestCase):
             """Read a visible business marker."""
             return "业务工具可见结果 MARKER"
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             turn = len(requests)
@@ -1460,6 +1463,7 @@ class RequestSelectionTests(TestCase):
              "    return 'value'", namespace)
         tool = namespace["GenerateStructuredOutput"]
 
+        @find_first("GenerateStructuredOutput")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:

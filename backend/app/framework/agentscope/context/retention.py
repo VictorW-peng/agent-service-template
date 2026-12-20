@@ -217,6 +217,10 @@ class Retention:
             origins.extend(self.reply_sources)
         sources = distinct(origins)
         if not await self.permitted(sources):
+            # An MCP binding can change between discovery and the next
+            # inference. Let the run classify a revoked grant before aborting.
+            if self.attempt.access is not None:
+                await self.attempt.access.recheck()
             raise PermissionError("Context authorization changed before model request")
         if summary:
             self.pending_summary_sources = sources

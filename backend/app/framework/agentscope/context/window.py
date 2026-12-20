@@ -4,6 +4,7 @@ from agentscope.message import UserMsg
 
 from ...runtime.contracts import canonical_json
 from ...runtime.errors import ContextCapacityExceeded
+from ..history_access import fit_rebuilt_history
 from ..prompt import model_messages
 from .history import groups, largest, rebuild, summarize
 from .readback import ReadContext
@@ -28,17 +29,21 @@ def replace_history(messages, removed, remaining):
 class RequestBudget:
     """Price each replacement with its actual capability prompt and minimum directory."""
 
-    def __init__(self, agent, attempt, raw, tools, choice, missing):
+    def __init__(self, agent, attempt, raw, tools, choice):
         self.agent = agent
         self.attempt = attempt
-        self.tools = tools
-        self.normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
-        self.can_offer = len(tools) != len(self.normal) and attempt.offloader.enabled
+        self.raw = raw
         self.choice = choice
-        self.base = model_messages(attempt, raw, self.normal, missing)
-        self.prompt = model_messages(attempt, raw, tools, missing)[0] if self.can_offer else None
         self.rows = []
         self.new_directory = False
+        self.set_tools(tools)
+
+    def set_tools(self, tools):
+        self.tools = tools
+        self.normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
+        self.can_offer = len(tools) != len(self.normal) and self.attempt.offloader.enabled
+        self.base = model_messages(self.attempt, self.raw, self.normal)
+        self.prompt = model_messages(self.attempt, self.raw[:1], tools)[0] if self.can_offer else None
 
     def assemble(self, messages, count):
         if not count:
@@ -67,13 +72,16 @@ class RequestBudget:
         self.attempt.offloader.discard_since(mark)
 
 
-async def prepare(agent, attempt, raw, tools, choice, missing):
-    budget = RequestBudget(agent, attempt, raw, tools, choice, missing)
+async def prepare(agent, attempt, raw, tools, choice):
+    budget = RequestBudget(agent, attempt, raw, tools, choice)
     offloader = attempt.offloader
     if budget.can_offer:
         budget.rows = await offloader.directory()
     offloader.hidden_refs = {entry["ref"] for entry in attempt.retention.refs} - {row["ref"] for row in budget.rows}
     budget.base = offloader.project(budget.base)
+    if attempt.rebuilt_messages:
+        await fit_rebuilt_history(agent, attempt.rebuilt_messages, attempt.window.available, budget)
+        attempt.rebuilt_messages = 0
     messages = await compress(agent, attempt, budget)
     if budget.can_offer:
         messages = await reduce_observations(attempt, budget, messages)
@@ -150,6 +158,14 @@ async def compress(agent, attempt, budget):
     original = messages
     messages = await attempt.retention.supplement(original)
     size = await budget.size(messages)
+    # Keep the best match. Less relevant definitions should not displace
+    # useful history or material the user just requested.
+    scope = attempt.capabilities
+    while size >= window.trigger and scope.drop_optional():
+        budget.set_tools(scope.narrow(budget.tools))
+        original = attempt.offloader.project(budget.base)
+        messages = await attempt.retention.supplement(original)
+        size = await budget.size(messages)
     if size >= window.trigger and attempt.offloader.sent:
         original = attempt.offloader.trim_reads(original)
         messages = await attempt.retention.supplement(original)

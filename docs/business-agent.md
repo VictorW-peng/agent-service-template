@@ -379,7 +379,9 @@ application = BusinessApp(
 
 ### 提供本次要求和业务数据
 
-角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。工具名称和用途随中间件与 `ToolChoice` 筛选后的范围变化。MCP 绑定的 `description` 可能用于告知模型哪些业务功能暂不可用，只填写可公开的功能说明。
+角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
+
+`discover_capabilities` 是模板保留名称。业务中间件按名称过滤原生工具列表时，如需自动发现，请保留该入口和允许检索的目标。`ToolChoice(mode="auto", tools=...)` 限定候选范围。`none` 禁止发现，指定工具与 `required` 沿用强制选择语义。脚本和业务工具仍须在执行时通过权限检查。
 
 例如，已按[关联页面对象](#关联页面对象)声明 `sample_id` 时，在已有 `bind(run)` 中加入以下代码，保留原有的 `RunHooks` 返回值。
 

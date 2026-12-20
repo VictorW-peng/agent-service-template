@@ -7,7 +7,7 @@ from threading import Event
 
 from app.bootstrap import application
 from app.extensions import ToolResultRule
-from support.runs import model_stream, replay, with_model
+from support.runs import find_first, find_response, model_stream, replay, with_model
 from .test_context_window import SMALL, ask, is_summary, request_size, summary_response
 
 
@@ -38,6 +38,7 @@ def test_read_one_whole_record_now_and_on_followup_without_public_calls():
         calls.append(1)
         return dict(rows=rows, secret="raw-only")
 
+    @find_first("measure")
     def respond(request):
         body = json.loads(request.content)
         if is_summary(body):
@@ -91,6 +92,7 @@ def test_window_shrinks_pages_and_never_splits_a_large_json_row():
         """Get records."""
         return rows
 
+    @find_first("records")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -124,6 +126,7 @@ def test_literal_truncation_markers_preserve_original_text_and_completeness():
         """Read an unmodified value."""
         return value
 
+    @find_first("logs")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -152,6 +155,7 @@ def test_legacy_text_crosses_segments_and_unseen_tail_is_not_saved():
         calls.append(1)
         return text
 
+    @find_first("logbook")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -198,6 +202,7 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
         """Observation."""
         return {"rows": [{"detail": "private-data" + "x" * 17500}]}
 
+    @find_first("lookup")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -254,6 +259,7 @@ def crash_before_commit(directory, sid, output):
     tempfile.tempdir = str(directory)
     refs, calls = [], []
 
+    @find_first("records")
     def respond(request):
         body = json.loads(request.content)
         if "已卸载" not in str(body):
@@ -312,6 +318,7 @@ def test_restart_does_not_publish_interrupted_failed_or_stopped_fragments(tmp_pa
                 raise RuntimeError("required archive failed")
         return RunHooks(after_result=archive)
 
+    @find_first("records", before=(1, 3))
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -436,6 +443,7 @@ def test_array_reference_empty_missing_and_malformed_ranges(tmp_path):
         calls.append(1)
         return {"empty": [], "other": ["sibling-only" + "s" * 17600]}
 
+    @find_first("sample")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -495,6 +503,8 @@ def test_combined_results_keep_question_and_exact_values_and_fail_only_if_requir
         if len(requests) == 1:
             return model_stream({"content": "y" * 7000}, "stop")
         if not calls or oversized:
+            if "evidence" not in {tool["function"]["name"] for tool in body["tools"]}:
+                return find_response("evidence")
             batch = [dict(index=i, id=f"lookup-{i}", type="function",
                           function=dict(name="evidence", arguments="{}")) for i in range(2)]
             return model_stream({"role": "assistant", "tool_calls": batch}, "tool_calls")
@@ -518,7 +528,7 @@ def test_combined_results_keep_question_and_exact_values_and_fail_only_if_requir
         count = len(requests)
         failed = ask(client, "too big", session_id=sid)
         assert failed["status"] == "failed" and "模型窗口" in failed["error"]
-        assert len(calls) == 4 and sum(not is_summary(b) for b in requests[count:]) == 1
+        assert len(calls) == 4 and sum(not is_summary(b) for b in requests[count:]) == 2
         assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == run["run_id"]
     assert all(request_size(body) <= 28000 for body in requests)
 
@@ -550,6 +560,7 @@ def test_private_dispatch_respects_middleware_selection_and_original_arguments()
             async for item in next_handler(tool_call=call):
                 yield item
 
+    @find_first("lookup")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -606,7 +617,7 @@ def test_overflow_preserves_unread_results_when_readback_is_unavailable():
     for restricted in (replace(business, bind=lambda run: RunHooks(middlewares=(Narrow(),))),
                        replace(business, context=ContextPolicy(Device, authorize))):
         requests.clear()
-        with with_model(respond, business=restricted, **SMALL) as client:
+        with with_model(find_first("lookup")(respond), business=restricted, **SMALL) as client:
             run = ask(client, "inspect")
             assert run["status"] == "failed" and "模型窗口" in run["error"]
             assert len(requests) == 1
@@ -619,6 +630,7 @@ def test_trigger_does_not_replace_a_small_result_with_a_larger_directory():
         """Read a small value."""
         return {"id": "tiny"}
 
+    @find_first("lookup")
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -652,6 +664,7 @@ def test_permission_can_expire_between_range_fetch_and_model_send():
         """Read logs."""
         return "sensitive" + "x" * 17600
 
+    @find_first("logs")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)

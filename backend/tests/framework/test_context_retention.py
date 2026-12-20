@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule
-from support.runs import model_stream, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, structured_call, wait_run, with_model
 from .test_context_window import ask
 from .test_structured_results import all_text
 
@@ -95,6 +95,7 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
         selections.append(run.run_id)
         return {"records": raw["records"]}
 
+    @find_first("measure")
     def respond(request):
         body = json.loads(request.content)
         text = all_text(body["messages"])
@@ -185,6 +186,7 @@ def test_complete_missing_evidence_fails_only_for_an_applicable_object():
         """Return an observation without its required record ID."""
         return {"offset": -1.25, "unit": "nm"}
 
+    @find_first("measure", before=(1, 3))
     def respond(request):
         requests.append(all_text(json.loads(request.content)["messages"]))
         if len(requests) in (1, 3):
@@ -285,6 +287,7 @@ def test_fresh_reading_requires_new_observation_and_current_access():
         calls.append(len(calls) + 1)
         return {"id": f"observation-{len(calls)}", "offset": -len(calls), "unit": "nm"}
 
+    @find_first("measure", before=(1, 3, 5))
     def respond(request):
         nonlocal allowed
         requests.append(all_text(json.loads(request.content)["messages"]))

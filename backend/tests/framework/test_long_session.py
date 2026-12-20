@@ -7,7 +7,7 @@ from threading import Event
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks, ToolResultRule
-from support.runs import model_client, model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_response, model_client, model_stream, replay, structured_call, wait_run, with_model
 from .test_context_readback import directory_entries, tool_result
 from .test_context_retention import Device, READING, REPORT
 from .test_context_window import SMALL, is_summary, request_size, summary_response
@@ -155,6 +155,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
 
     def report_steps(self, report):
         self.steps = [
+            find_response("readings", "calibration", skills=("measure",)),
             batch(call("Skill", skill="measure")),
             batch(call("read_skill_file", skill="measure", path="table.md")),
             batch(call("run_skill_script", skill="measure", script="offset.py", arguments={}), text="已分析。"),
@@ -168,14 +169,17 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         assert report["structured_output"] == REPORT_VALUE and report["answer"] == "已分析。"
         assert not self.steps
         check_requests(self.requests)
-        first, selected, page, calculated, last = [body for body in self.requests if not is_summary(body)]
-        assert "use-measure" in str(first) and "use-diagnose" in str(first)
+        initial, first, selected, page, calculated, last = [body for body in self.requests if not is_summary(body)]
+        assert "discover_capabilities" in names(initial) and "use-measure" not in str(initial)
+        assert "use-measure" in str(first) and "use-diagnose" not in str(self.requests)
         assert "method-v1" not in str(first) and "method-v1" in str(selected)
         assert tool_result(page)["data"] == "rule-v1: subtract 1.5 nm"
         assert tool_result(calculated) == {"offset": -1.25, "unit": "nm"}
         assert any(is_summary(body) for body in self.requests[self.requests.index(calculated) + 1:])
         assert "待核温度" in str(last) and "fab-only" in str(last)
-        assert {"GenerateStructuredOutput", "read_context", "readings", "calibration"} <= names(last)
+        assert {"readings", "calibration"} <= names(calculated)
+        # Both definitions may be trimmed once their results consume the window.
+        assert {"GenerateStructuredOutput", "read_context"} <= names(last)
         entries = directory_entries(last)
         assert {row["origin"][1] for row in entries if row["origin"][0] == "local"} >= {"readings", "calibration"}
         entry = reading_entry(last)
@@ -227,14 +231,15 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         before = self.calls.read_text().splitlines()
         self.requests.clear()
         self.receipts.clear()
-        self.steps = [batch(call("Skill", skill="measure"))]
+        self.steps = [find_response(skills=("measure",)), batch(call("Skill", skill="measure"))]
         for ref in [*invalid_refs, entry["ref"]]:
             self.steps.append(batch(call("read_context", ref=ref, start=1, count=1)))
         self.steps.append(reply("checked-W02"))
         follow = ask(client, "只核对 W02", session_id=sid, context=TARGET)
         assert follow["status"] == "completed" and follow["base_run_id"] == rid
         assert not follow["tools"] and self.receipts == [()]
-        first, chosen, *pages = [body for body in self.requests if not is_summary(body)]
+        first, matched, chosen, *pages = [body for body in self.requests if not is_summary(body)]
+        assert "use-measure" not in str(first) and "use-measure" in str(matched)
         for marker in ("待核温度", "-0.125", "measure-17", "-1.25", "nm", "report-A08", entry["ref"]):
             assert marker in str(first), marker
         assert all(marker not in str(first) for marker in ("method-v2", "sensor-17", "fab-only", "read_skill_file"))
@@ -257,7 +262,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
             assert all(m not in str(self.requests[start:]) for m in ("sensor-17", "measure-17", "report-A08"))
 
         revised = dict(REPORT_VALUE, id="new-report")
-        self.steps = [batch(call("Skill", skill="measure")), batch(structured_call(revised))]
+        self.steps = [find_response(skills=("measure",)), batch(call("Skill", skill="measure")), batch(structured_call(revised))]
         start = len(self.requests)
         retry = client.post(f"/api/runs/{rid}/retry").json()
         result = wait_run(client, retry["run_id"], timeout=45)
@@ -265,7 +270,8 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         assert result["status"] == "completed" and result["base_run_id"] == report["base_run_id"]
         assert result["retry_of_run_id"] == rid and result["structured_output"] == revised
         assert client.get("/api/runs/" + rid).json() == report
-        initial, final = [b for b in self.requests[start:] if not is_summary(b)]
+        initial, matched, final = [b for b in self.requests[start:] if not is_summary(b)]
+        assert "use-measure" not in str(initial) and "use-measure" in str(matched)
         assert QUESTION in str(initial) and "baseline-A08" in str(initial)
         assert "method-v2" not in str(initial) and "method-v2" in str(final)
         assert all(marker not in str(self.requests[start:]) for marker in

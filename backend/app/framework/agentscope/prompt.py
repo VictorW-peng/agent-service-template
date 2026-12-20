@@ -3,7 +3,16 @@ from pathlib import Path
 from agentscope.message import SystemMsg, UserMsg
 from agentscope.middleware import MiddlewareBase
 
+from .discovery import DiscoverCapabilities
 from .structured import INTERNAL_TOOL_NAME
+
+
+DISCOVERY_GUIDANCE = (
+    "仅问候或试发时，只用一句话回应或澄清，不举例、不介绍能力或限制、不调用工具。"
+    "普通写作或已有材料足够时直接回答。"
+    "明确追问可结合上文。之前的介绍、引用、否定和示例不构成执行要求。"
+    "遵守用户不用工具的要求。目标不清或无匹配时先澄清，不重复查找或展开目录。"
+)
 
 
 class BasePrompt(MiddlewareBase):
@@ -15,22 +24,24 @@ class BasePrompt(MiddlewareBase):
         return self.text
 
 
-def model_messages(attempt, messages, tools, missing):
+def model_messages(attempt, messages, tools):
     if not messages or messages[0].role != "system" or any(m.role == "system" for m in messages[1:]):
         raise ValueError("Expected exactly one leading system message")
     sections = [messages[0].get_text_content()]
     if attempt.requirements:
         sections.append("## 本次业务要求\n" + attempt.requirements)
     sections.append("## 运行环境\n仅可通过本次列出的工具操作外部系统。")
-    capabilities = [f"- {f['name']}：{f.get('description') or f['name']}"
-                    for f in (tool["function"] for tool in tools or ())
-                    if not (attempt.output_schema is not None and f["name"] == INTERNAL_TOOL_NAME)]
-    if (skills := getattr(attempt, "skills", None)) and any(
-            tool["function"]["name"] == skills.viewer.name for tool in tools or ()):
-        capabilities.extend(f"- Skill({name})：{item.skill.description}" for name, item in skills.packages.items())
+    names = {tool["function"]["name"] for tool in tools or ()}
+    if attempt.output_schema is not None:
+        names.discard(INTERNAL_TOOL_NAME)
+    capabilities = []
+    if DiscoverCapabilities.name in names:
+        capabilities.append(DISCOVERY_GUIDANCE)
+    if (skills := getattr(attempt, "skills", None)) and skills.packages and skills.viewer.name in names:
+        capabilities.extend(f"- Skill({name})：{skills.packages[name].skill.description}"
+                            for name in sorted(attempt.capabilities.sent_skills))
     if not capabilities:
-        capabilities.append("当前无可用工具。")
-    capabilities.extend(f"- {label}暂不可用。" for label in missing)
+        capabilities.append("仅按任务需要使用本步提供的工具。" if names else "当前无可用工具。")
     sections.append("## 可用能力\n" + "\n".join(capabilities))
     prompt = [SystemMsg(messages[0].name, "\n\n".join(sections))]
     if attempt.data_json:

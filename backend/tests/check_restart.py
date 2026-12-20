@@ -82,7 +82,7 @@ def worker(directory, window, phase):
     from unittest.mock import patch
     from fastapi.testclient import TestClient
     from pydantic import BaseModel, ConfigDict
-    from support.runs import model_client, model_stream, replay, structured_call
+    from support.runs import find_response, model_client, model_stream, replay, structured_call
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
@@ -177,6 +177,7 @@ def worker(directory, window, phase):
         prompt = user_text(messages)
         log_call("model")
         seen_requests.append(body)
+        available = {t["function"]["name"] for t in body.get("tools", [])}
         if window in STRUCTURED_WINDOWS:
             blob = str(messages)
             if "check-followup" in str(prompt):
@@ -194,6 +195,8 @@ def worker(directory, window, phase):
                     return model_stream({"role": "assistant", "tool_calls": [
         structured_call({"total": 1, "high": 1, "note": CANDIDATE_MARKER}, "structured-restart")]}, "tool_calls")
                 if not any(m.get("role") == "tool" and m.get("tool_call_id") == "records-1" for m in messages):
+                    if "records" not in available:
+                        return find_response("records")
                     call = {"index": 0, "id": "records-1", "type": "function",
                             "function": {"name": "records", "arguments": "{}"}}
                     delta = {"role": "assistant", "tool_calls": [call]}
@@ -209,7 +212,10 @@ def worker(directory, window, phase):
         if armed.is_set() and window == "preview":
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PreviewStream())
         choices = []
-        if armed.is_set() and window == "partial" and "crash-window" in str(prompt) and messages[-1]["role"] != "tool":
+        if (armed.is_set() and window == "partial" and "crash-window" in str(prompt)
+                and not any(m.get("tool_call_id") == "known" for m in messages)):
+            if "lookup" not in available:
+                return find_response("lookup")
             calls = [{"index": i, "id": key, "type": "function",
                       "function": {"name": "lookup", "arguments": json.dumps({"key": key})}}
                      for i, key in enumerate(("known", "pending"))]

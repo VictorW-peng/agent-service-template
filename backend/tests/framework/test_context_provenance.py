@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, Keep, OutputType, ToolResultRule
-from support.runs import model_stream, structured_call, wait_run, with_model
+from support.runs import find_first, find_response, model_stream, structured_call, wait_run, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_retention import Device, REPORT
 from .test_context_window import SMALL, ask, is_summary, summary_response
@@ -33,6 +33,7 @@ def test_recheck_each_delivered_page_for_followup_summary_and_retry(tmp_path, re
         """Read records."""
         return [{"note": "x" * 31000}, {"id": "restricted-row"}, {"id": "allowed-row"}]
 
+    @find_first("records")
     def respond(request):
         body = json.loads(request.content)
         if is_summary(body):
@@ -204,6 +205,7 @@ def test_readback_permissions_follow_new_business_tool_references():
         """Analyze a measurement."""
         return ["y" * 20000, "derived-from-2"]
 
+    @find_first("records")
     def respond(request):
         body = json.loads(request.content)
         if is_summary(body):
@@ -214,8 +216,11 @@ def test_readback_permissions_follow_new_business_tool_references():
         if len(requests) == 2:
             return invoke("read_context", ref=directory_entries(body)[0]["ref"], start=1, count=1)
         if len(requests) == 3:
+            return find_response("analyze")
+        if len(requests) == 4:
+            assert "analyze" in {t["function"]["name"] for t in body["tools"]}
             return invoke("analyze")
-        if len(requests) == 5:
+        if len(requests) == 6:
             return invoke("read_context", ref=derived, start=1, count=1)
         return model_stream({"content": "ok"}, "stop")
 
@@ -229,9 +234,9 @@ def test_readback_permissions_follow_new_business_tool_references():
         first = ask(client, "inspect", context=context)
         assert first["status"] == "completed", first["error"]
         assert tool_result(requests[2])["data"] == ["row-2"]
-        derived = next(e["ref"] for e in directory_entries(requests[3]) if e["origin"] == ["local", "analyze"])
+        derived = next(e["ref"] for e in directory_entries(requests[4]) if e["origin"] == ["local", "analyze"])
         revoked = True
         follow = ask(client, "again", session_id=first["session_id"], context=context)
         assert follow["status"] == "completed", follow["error"]
-    assert derived not in str(requests[4])
-    assert tool_result(requests[5]) == {"status": "unavailable"}
+    assert derived not in str(requests[5])
+    assert tool_result(requests[6]) == {"status": "unavailable"}

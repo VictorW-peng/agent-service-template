@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext
+from functools import wraps
 from inspect import isawaitable
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,40 @@ def model_stream(delta, finish):
     terminal = "data: [DONE]\n\n" if finish else ""
     return httpx.Response(200, headers={"content-type": "text/event-stream"},
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
+
+
+def find_response(*tools, skills=()):
+    """One explicit model step requesting the named candidates from the service."""
+    queries = [("tool", name) for name in tools] + [("skill", name) for name in skills]
+    assert 1 <= len(queries) <= 3
+    calls = [
+        dict(index=i, id=f"find-{i}", type="function", function=dict(
+            name="discover_capabilities", arguments=json.dumps(dict(mode="find", kind=kind, query=name))))
+        for i, (kind, name) in enumerate(queries)
+    ]
+    return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
+
+
+def find_first(*tools, skills=(), before=(1,)):
+    """Insert real discovery before selected 1-based steps of a scripted model."""
+    def decorate(respond):
+        pending = set(before)
+        step = 1
+
+        @wraps(respond)
+        def model(request):
+            nonlocal step
+            if step in pending:
+                body = json.loads(request.content)
+                names = {tool["function"]["name"] for tool in body.get("tools", ())}
+                assert "discover_capabilities" in names
+                pending.remove(step)
+                return find_response(*tools, skills=skills)
+            step += 1
+            return respond(request)
+
+        return model
+    return decorate
 
 
 def model_client(respond, *, connect=None, **kwargs):

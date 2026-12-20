@@ -14,8 +14,11 @@ class SkillModel(Model):
         step = len(observations)
         observations.append(str(payload["messages"][-1]["content"]))
         if step == 0:
-            assert names == ({"Skill"} if skill else set()), names
-        if step == 1 and pause:
+            assert names == ({"discover_capabilities"} if skill else set()), names
+            assert not skill or f"Skill({skill})" not in str(payload["messages"])
+        if step == 1:
+            assert f"Skill({skill})" in str(payload["messages"][0])
+        if step == 2 and pause:
             assert f"body-{version}" in observations[-1]
             print("selected", flush=True)
             assert input() == "continue"
@@ -33,6 +36,7 @@ if __name__ == "__main__":
     skill, version, pause, failure = json.loads(sys.argv[1])
     observations = []
     calls = [
+        ("discover_capabilities", {"mode": "find", "kind": "skill", "query": skill}),
         ("Skill", {"skill": skill}),
         ("read_skill_file", {"skill": skill, "path": "guide.md"}),
         ("run_skill_script", {"skill": skill, "script": "measure.py", "arguments": {}}),
@@ -43,7 +47,8 @@ if __name__ == "__main__":
         run = turn("check", tool_statuses=statuses)
         assert run["answer"] == "checked"
         if skill:
-            initial, body, guide, result = observations
+            initial, discovered, body, guide, result = observations
+            assert f"body-{version}" not in discovered
             assert f"body-{version}" in body and f"guide-{version}" in guide, observations
             assert (failure or f"template-{version}/script-{version}/dependency-{version}") in result, result
             assert not failure or "script-" not in result, result

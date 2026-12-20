@@ -5,7 +5,7 @@ from unittest import TestCase
 from app.bootstrap import application
 from app.extensions import AccessPolicy, BusinessFailure, Permit, RunHooks
 from support.access import TestAccess
-from support.runs import model_stream, wait_run, with_model
+from support.runs import find_first, model_stream, wait_run, with_model
 
 
 class ToolAccessTests(TestCase):
@@ -26,7 +26,9 @@ class ToolAccessTests(TestCase):
     def execute(self, decide, *, access_timeout="5", **options):
         policy = AccessPolicy(resolve=self.access.resolve, decide=decide)
         business = replace(application, access=policy, **options)
-        with with_model(self.respond, business=business, AGENT_AUTH_MODE="required",
+        names = dict.fromkeys(name for name, _ in self.calls)
+        respond = find_first(*names)(self.respond) if names else self.respond
+        with with_model(respond, business=business, AGENT_AUTH_MODE="required",
                         AGENT_ACCESS_TIMEOUT_SECONDS=access_timeout) as client:
             client.headers.update(self.access.headers("alice"))
             response = client.post("/api/runs", json={"input": "作为 bob 查询设备 B09"})

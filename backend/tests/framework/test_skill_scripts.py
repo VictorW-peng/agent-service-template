@@ -6,7 +6,7 @@ import pytest
 
 from app.bootstrap import application
 from app.extensions import RunHooks, ToolResultRule
-from support.runs import model_stream, replay, with_model
+from support.runs import find_first, find_response, model_stream, replay, with_model
 from .test_context_readback import invoke
 from .test_context_window import ask
 from .test_local_skills import batch, enable, names, package
@@ -104,6 +104,7 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
              [(TOOL, args())],
              [(TOOL, args()), (TOOL, args("other.py")), (TOOL, args(x=2))]]
 
+    @find_first(skills=("one", "two"))
     def respond(request):
         requests.append(json.loads(request.content))
         return batch(steps.pop(0)) if steps else model_stream({"content": "done"}, "stop")
@@ -140,14 +141,15 @@ print('{{"model": "visible-stat", "details": "private-rows", "status":"error"}}'
     with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
         for entry in ("one", dict(name="one", allow_scripts=False), executable("one")):
             enable(tmp_path, entry)
-            steps.append(invoke("Skill", skill="one"))
+            steps.extend([find_response(skills=("one",)), invoke("Skill", skill="one")])
             if entry != executable("one"):
                 steps.append(invoke(TOOL, **args()))
             assert ask(client, "read")["status"] == "completed"
             assert (TOOL in names(requests[-1])) == (entry == executable("one"))
             assert not marker.exists() and not results[-1].script_receipts
         (folder / "added.py").write_text(body)
-        steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args()), invoke(TOOL, **args("added.py"))])
+        steps.extend([find_response(skills=("one",)), invoke("Skill", skill="one"),
+                      invoke(TOOL, **args()), invoke(TOOL, **args("added.py"))])
         run = ask(client, "execute")
         assert run["status"] == "completed", run
         sid = run["session_id"]
@@ -222,7 +224,7 @@ print(json.dumps(dict(result=clsfixture.release + '-' + str(int(data.findtext("v
     enable(tmp_path, *map(executable, versions))
     requests, selected = [], []
     original = list(sys.path), Path.cwd()
-    steps = [invoke("Skill", skill=name) for name in versions]
+    steps = [find_response(skills=versions)] + [invoke("Skill", skill=name) for name in versions]
     steps += [invoke(TOOL, **args(skill=name, x=2)) for name in ("one", "two", "one")]
 
     def respond(request):
@@ -238,7 +240,7 @@ print(json.dumps(dict(result=clsfixture.release + '-' + str(int(data.findtext("v
                     AGENT_SKILLS_DIR=str(tmp_path)) as client:
         run = ask(client, "calculate")
         assert run["status"] == "completed", run
-        steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args(x=2))])
+        steps.extend([find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args(x=2))])
         assert ask(client, "calculate again")["status"] == "completed"
     assert selected == ["1.1-125", "2.0-125", "1.1-125", "1.1-125"]
     assert [t["output"] for t in run["tools"]] == selected[:3]
@@ -273,7 +275,7 @@ def test_required_script_failure_never_advances_history(tmp_path, caplog):
                        "print('[]')", "print('{\"model\":NaN}')", "print('{\"x\":1,\"x\":2}')"):
             if source:
                 (folder / "run.py").write_text(f"with open({str(marker)!r},'a') as f: f.write('x')\n" + source)
-                steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+                steps.extend([find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())])
             steps.append(model_stream({"content": "unsafe-answer"}, "stop"))
             run = ask(client, "unsafe-question", session_id=sid)
             assert run["status"] == "failed" and run["error"] == BusinessFailure.public_message, run
@@ -312,7 +314,7 @@ print('{{"model":"wrong-success"}}', flush=True)
 time.sleep(7)
 """)
     requests = []
-    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())]
 
     def respond(request):
         requests.append(json.loads(request.content))
@@ -365,7 +367,8 @@ def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_p
                 manifest.unlink()
             else:
                 manifest.write_text(json.dumps(data))
-            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args()), invoke("lookup")])
+            steps.extend([find_response("lookup", skills=("one",)), invoke("Skill", skill="one"),
+                          invoke(TOOL, **args()), invoke("lookup")])
             run = ask(client, "run")
             assert [t["status"] for t in run["tools"]] == ["error", "success"]
             assert reason in str(requests[-2]) and "重新制包" in str(requests[-2])
@@ -413,7 +416,8 @@ print(json.dumps({{"model": idna.__version__}}))
                 (broken / "vendor/idna-1.0.dist-info/RECORD").write_text("idna-1.0.dist-info/METADATA,,\n")
             enable(tmp_path, dict(executable("one"), release=release), dict(executable("two"), release="original"))
             for name in ("one", "two"):
-                steps.extend([invoke("Skill", skill=name), invoke(TOOL, **args(skill=name))])
+                steps.extend([find_response(skills=(name,)), invoke("Skill", skill=name),
+                              invoke(TOOL, **args(skill=name))])
                 run = ask(client, "execute")
                 if name == "one" and release == "broken":
                     assert run["tools"][0]["status"] == "error"
@@ -445,7 +449,7 @@ def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatc
         assert await asyncio.to_thread(release.wait, 6)
         return process
 
-    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())]
     with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(tmp_path)) as client:
         monkeypatch.setattr(asyncio, "create_subprocess_exec", hold)
         rid = client.post("/api/runs", json={"input": "stop"}).json()["run_id"]
@@ -475,7 +479,8 @@ def test_projection_does_not_change_execution_or_replace_final_output(tmp_path, 
         (folder / f"{name}_test.py").write_text(f"import time\ntime.sleep({delay})\nprint({payload!r})")
     requests, selected, results = [], [], []
     calls = [(TOOL, args(f"{name}_test.py")) for name in scripts_in_order]
-    steps = [model_stream({"content": "first"}, "stop"), invoke("Skill", skill="one"), batch(calls),
+    steps = [model_stream({"content": "first"}, "stop"), find_response(skills=("one",)),
+             invoke("Skill", skill="one"), batch(calls),
              model_stream({"role": "assistant", "tool_calls": [structured_call({"device_id": "real"})]}, "tool_calls")]
 
     def select(run, raw):
@@ -555,7 +560,7 @@ def test_script_required_evidence_is_checked_after_one_model_selection(tmp_path)
         for rows, status in (([], "completed"), ([{"value": 3}], "completed"), ([{}], "failed")):
             data = json.dumps({"value": {"rows": rows}})
             (folder / "run.py").write_text(f"print({data!r})")
-            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+            steps.extend([find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())])
             run = ask(client, "measure")
             assert run["status"] == status and run["tools"][0]["status"] == "success"
     assert values == [{"rows": []}, {"rows": [{"value": 3}]}, {"rows": [{}]}]
@@ -574,7 +579,7 @@ time.sleep(5)
 print('{{"model":"late"}}')
 """)
     requests = []
-    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())]
 
     def respond(request):
         requests.append(json.loads(request.content))
@@ -605,7 +610,7 @@ def test_unreadable_scripts_directory_only_disables_its_package(tmp_path, monkey
 
     monkeypatch.setattr(Path, "iterdir", deny)
     requests = []
-    steps = [invoke("Skill", skill="two"), batch([(TOOL, args()), (TOOL, args(skill="two"))])]
+    steps = [find_response(skills=("two",)), invoke("Skill", skill="two"), batch([(TOOL, args()), (TOOL, args(skill="two"))])]
 
     def respond(request):
         requests.append(json.loads(request.content))

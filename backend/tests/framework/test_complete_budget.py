@@ -6,7 +6,7 @@ import pytest
 
 from app.bootstrap import application
 from app.extensions import ToolResultRule
-from support.runs import model_stream, with_model
+from support.runs import find_first, model_stream, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_window import ask, is_summary, request_size, summary_response
 
@@ -68,6 +68,7 @@ def test_bad_summary_can_still_offload_a_new_observation():
         calls.append(1)
         return "new-result" + "x" * 21000
 
+    @find_first("lookup", before=(2,))
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -101,6 +102,7 @@ def test_parallel_results_remain_identifiable_under_a_shared_budget(lengths):
         calls.append(n)
         return str(n) * lengths[n-1]
 
+    @find_first("lookup")
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -113,7 +115,7 @@ def test_parallel_results_remain_identifiable_under_a_shared_budget(lengths):
         return model_stream({"content": "ok"}, "stop")
 
     business = replace(application, local_tools=(lookup,), tool_results={lookup: ToolResultRule(model=lambda run, raw: raw)})
-    with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="1250", MODEL_OUTPUT_RESERVE="500") as client:
+    with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="1590", MODEL_OUTPUT_RESERVE="500") as client:
         run = ask(client, "inspect")
         assert run["status"] == "completed", run["error"]
     entries = directory_entries(requests[1])
@@ -129,7 +131,7 @@ def test_parallel_results_remain_identifiable_under_a_shared_budget(lengths):
     assert entry["total"] == lengths[index]
     assert sorted(calls) == [1, 2, 3]
     assert tool_result(requests[-1]).get("data") == str(index+1) * 5, (request_size(requests[-1]), tool_result(requests[-1]))
-    assert all(request_size(body) <= 3000 for body in requests)
+    assert all(request_size(body) <= 4360 for body in requests)
 
 
 def test_delivered_answer_after_reading_can_move_without_the_skill_copy(tmp_path):
@@ -139,6 +141,7 @@ def test_delivered_answer_after_reading_can_move_without_the_skill_copy(tmp_path
     enable(tmp_path / "skills", "method")
     requests = []
 
+    @find_first(skills=("method",))
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)

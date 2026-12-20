@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule, direct_tool
-from support.runs import model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
 
 
 PRIVATE = "private-detail-marker-"
@@ -135,6 +135,7 @@ class StructuredToolIntegrationTests(TestCase):
                 yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
             return opened()
 
+        @find_first("local_records", "read")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -232,6 +233,7 @@ class StructuredToolIntegrationTests(TestCase):
                 yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
             return opened()
 
+        @find_first("direct_records", "read")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)

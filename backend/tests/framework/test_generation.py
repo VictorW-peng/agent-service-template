@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import AliasPath, BaseModel, Field
 
 from app.bootstrap import application, create_app
-from support.runs import model_environment, model_stream, read_marker, wait_run, with_model
+from support.runs import find_response, model_environment, model_stream, read_marker, wait_run, with_model
 from .generation import Thinking
 
 
@@ -81,7 +81,7 @@ class GenerationTests(unittest.TestCase):
                 self.assertIn("请检查生成参数和工具定义", run["error"])
                 self.assertNotIn("private detail", run["error"])
 
-    def test_debug_output_matches_both_tool_steps(self):
+    def test_debug_output_matches_discovery_and_tool_steps(self):
         business = replace(application, local_tools=(read_marker,), generation_defaults={"temperature": 0, "top_k": 3},
                            generation_extensions={"top_k": int})
         requests = []
@@ -89,6 +89,8 @@ class GenerationTests(unittest.TestCase):
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 3:
+                return find_response("read_marker")
+            if len(requests) == 4:
                 call = {"index": 0, "id": "marker", "type": "function",
                         "function": {"name": "read_marker", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
@@ -110,7 +112,7 @@ class GenerationTests(unittest.TestCase):
             self.assertNotIn(secret, output)
         records = [json.loads(line) for line in output.splitlines() if line.startswith('{"run_id"')]
         records = [record for record in records if record["run_id"] == run["run_id"]]
-        self.assertEqual(len(records), 2)
+        self.assertEqual(len(records), 3)
         for number, record in enumerate(records, 1):
             self.assertEqual((record["run_id"], record["sequence"]), (run["run_id"], number))
             body = requests[number + 1]

@@ -16,6 +16,7 @@ from openai import (
 )
 
 from ..runtime.errors import ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected
+from .discovery import DiscoverCapabilities
 from .events import active_attempt
 from .prompt import model_messages
 
@@ -233,8 +234,13 @@ class EnvironmentModel(OpenAIChatModel):
     async def count_tokens(self, messages, tools):
         """SDK runtime hints use raw messages. Tool result limits use bare assistant blocks."""
         if messages and messages[0].role == "system":
-            missing = self.attempt.tools.unavailable_capabilities((), None)
-            messages = model_messages(self.attempt, messages, tools, missing)
+            # The SDK asks for a context-length hint before business middleware
+            # has run. Do not count its entire registry or leak it via that hint.
+            names = self.attempt.sent_tools
+            if names is None:
+                names = {DiscoverCapabilities.name}
+            tools = [t for t in tools or () if t["function"]["name"] in names]
+            messages = model_messages(self.attempt, messages, tools)
         return await super().count_tokens(messages, tools)
 
     async def request_tokens(self, messages, tools, tool_choice):

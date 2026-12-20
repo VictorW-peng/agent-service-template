@@ -10,7 +10,7 @@ from sqlalchemy import event, text
 
 from app.bootstrap import application
 from app.extensions import RunHooks
-from support.runs import model_stream, wait_run, with_model, replay
+from support.runs import find_response, model_stream, wait_run, with_model, replay
 
 
 def respond(request):
@@ -57,7 +57,8 @@ class ArchiveTests(TestCase):
 
         call = {"index": 0, "id": "lookup", "type": "function",
                 "function": {"name": "lookup", "arguments": "{}"}}
-        responses = iter([model_stream({"content": "查询中", "tool_calls": [call]}, "tool_calls"),
+        responses = iter([find_response("lookup"),
+                          model_stream({"content": "查询中", "tool_calls": [call]}, "tool_calls"),
                           model_stream({"content": " "}, "stop")])
         app = replace(application, local_tools=(lookup,), bind=lambda run: RunHooks(after_saved=archive))
         with with_model(lambda _: next(responses), business=app) as client:

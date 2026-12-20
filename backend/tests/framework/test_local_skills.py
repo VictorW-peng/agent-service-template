@@ -1,7 +1,7 @@
 """Exercise the SDK Skill tools through the public HTTP API and a scripted model endpoint."""
 import json
 
-from support.runs import model_stream, with_model
+from support.runs import find_first, find_response, model_stream, with_model
 from .test_context_window import ask
 
 
@@ -24,9 +24,12 @@ def names(body):
 
 def test_index_only_lists_valid_explicit_packages(tmp_path, caplog):
     requests = []
+    from .test_context_readback import invoke
 
     def respond(request):
         requests.append(json.loads(request.content))
+        if len(requests) == 3:
+            return invoke("discover_capabilities", mode="list", kind="skill")
         return model_stream({"content": "ok"}, "stop")
 
     with with_model(respond) as client:
@@ -42,8 +45,8 @@ def test_index_only_lists_valid_explicit_packages(tmp_path, caplog):
         assert ask(client, "mixed list")["status"] == "completed"
         (tmp_path / "enabled.json").write_text('{"skills":[], "skills":[{"name":"disabled"}]}', encoding="utf-8")
         assert ask(client, "ambiguous list")["status"] == "completed"
-    assert [names(r) for r in requests] == [set(), set(), {"Skill"}, set()]
-    assert "use-active" in str(requests[2]["messages"][0])
+    assert [names(r) for r in requests] == [set(), set(), {"discover_capabilities"}, {"discover_capabilities"}, set()]
+    assert "use-active" not in str(requests[2]) and "use-active" in str(requests[3]["messages"])
     for marker in ("body-", "use-disabled", "use-duplicate", "use-invalid", str(tmp_path)):
         assert marker not in str(requests)
     for marker in ("broken", "absent", "duplicate", "invalid", "enabled.json"):
@@ -154,6 +157,7 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
         """Compute the result."""
         return "computed-value"
 
+    @find_first("calculate", skills=("one",))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -172,9 +176,10 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
         assert first["status"] == "completed", first
         assert ask(client, "again", session_id=first["session_id"])["status"] == "completed"
     initial, selected, page, result, follow = requests
-    assert names(initial) == {"Skill", "calculate"} and all(f"use-{name}" in str(initial) for name in ("one", "two"))
+    assert names(initial) == {"discover_capabilities", "Skill", "calculate"}
+    assert "use-one" in str(initial) and "use-two" not in str(requests)
     assert "body-" not in str(initial)
-    assert names(selected) == {"Skill", "read_skill_file", "calculate"}
+    assert names(selected) == {"discover_capabilities", "Skill", "read_skill_file", "calculate"}
     assert "body-one" in str(selected) and "规则" not in str(selected)
     assert tool_result(page) == dict(status="ok", data="规则-one", start=1, returned=6, partial=True, next=7, total=14)
     for request in (page, result):
@@ -182,7 +187,7 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
             assert str(request["messages"]).count(marker) == 1
     assert "computed-value" in str(result["messages"])
     assert all(marker not in str(requests) for marker in ("secret", "body-two", "replacement", tmp_path.name))
-    assert names(follow) == {"Skill", "calculate"} and "computed-value" in str(follow)
+    assert names(follow) == {"discover_capabilities"} and "computed-value" in str(follow)
     assert all(marker not in str(follow) for marker in ("use-one", "body-", "规则"))
 
 
@@ -201,6 +206,7 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
         """Compute a value."""
         return "computed-value"
 
+    @find_first("calculate", skills=("one",))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -242,6 +248,7 @@ def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
     package(tmp_path, "large", body=body)
     enable(tmp_path, "large")
 
+    @find_first(skills=("large",))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -276,6 +283,7 @@ def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
     package(tmp_path, "alpha")
     enable(tmp_path, "large", dict(name="alpha", allow_scripts=True))
 
+    @find_first(skills=("large", "alpha"))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -289,7 +297,7 @@ def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
         run = ask(client, "choose")
         assert run["status"] == "completed", run["error"]
     assert tool_result(requests[1]) == {"status": "item_too_large"}
-    assert names(requests[1]) == {"Skill", "read_skill_file"}
+    assert names(requests[1]) == {"discover_capabilities", "Skill", "read_skill_file"}
     assert "run_skill_script" not in str(requests[1]["messages"][0])
 
 
@@ -325,6 +333,7 @@ def test_only_business_tools_receive_selected_assets_and_results_stay_public(tmp
             assets.append(await read(skill=name, path="assets/report.xlsx"))
         return {"model": "exported", "public": "ready-to-download"}
 
+    @find_first("export", skills=("one", "two"))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) <= 2:
@@ -417,6 +426,7 @@ def test_same_batch_selection_paths_and_narrowed_tools_cannot_grant_access(tmp_p
     invalid += [("read_skill_file", dict(skill=name, path="guide")) for name in ("off", "two", "linked")]
     invalid += [("read_skill_file", '{"skill":"two","skill":"one","path":"guide"}')]
 
+    @find_first(skills=("one", "two"))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
@@ -454,11 +464,15 @@ def test_summary_and_public_history_exclude_reads_and_retry_reselects(tmp_path):
     (folder / "guide").write_text("private-page" + "x" * 7700)
     enable(tmp_path, "method")
 
+    pending = [find_response(skills=("method",))]
+
     def respond(request):
         body = json.loads(request.content)
         if is_summary(body):
             summaries.append(body)
             return summary_response("first-summary")
+        if pending and len(steps) in (1, 5):
+            return pending.pop()
         steps.append(body)
         if len(steps) == 1:
             return model_stream({"content": "previous" + "a" * 10000}, "stop")
@@ -487,6 +501,7 @@ def test_summary_and_public_history_exclude_reads_and_retry_reselects(tmp_path):
         assert ask(client, "follow", session_id=sid)["status"] == "completed"
         package(tmp_path, "updated")
         enable(tmp_path, "updated")
+        pending.append(find_response(skills=("updated",)))
         retry = client.post("/api/runs/" + second["run_id"] + "/retry").json()
         assert wait_run(client, retry["run_id"])["status"] == "completed"
     for item in (public, summaries, steps[4:]):
@@ -565,6 +580,7 @@ def test_failed_run_removes_snapshot_even_if_after_result_fails(tmp_path):
     enable(root, "one")
     requests = []
 
+    @find_first(skills=("one",))
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:

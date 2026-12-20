@@ -5,7 +5,7 @@ from dataclasses import replace
 import httpx2 as httpx
 
 from app.bootstrap import application
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import find_first, model_stream, replay, wait_run, with_model
 
 
 def call(index):
@@ -27,6 +27,7 @@ class StreamCallTests(unittest.TestCase):
     def test_reused_id_in_same_chunk_preserves_interleaved_arguments_and_results(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content)["messages"])
             if len(requests) > 1:
@@ -55,6 +56,7 @@ class StreamCallTests(unittest.TestCase):
                 self.assertEqual(sum(invocation in line and "status=success" in line for line in audit.output), 1)
 
     def test_conflicting_ids_for_one_index_fail_before_execution(self):
+        @find_first("lookup")
         def respond(request):
             second = {"index": 0, "id": "another", "function": {"arguments": '"one"}'}}
             return model_stream({"role": "assistant", "tool_calls": [call(0), second]}, "tool_calls")

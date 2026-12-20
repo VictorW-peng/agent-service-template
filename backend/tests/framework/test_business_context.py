@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks
 from app.main import create_app
-from support.runs import model_environment, model_stream, read_marker, replay, wait_run, with_model
+from support.runs import find_first, model_environment, model_stream, read_marker, replay, wait_run, with_model
 
 
 class ObjectRef(BaseModel):
@@ -103,6 +103,7 @@ class ContextTests(TestCase):
                 run.update_prompt(data={})
             return RunHooks()
 
+        @find_first("read_marker")
         def capture(request):
             requests.append(json.loads(request.content)["messages"])
             if len(requests) == 1:
@@ -199,13 +200,13 @@ class ContextTests(TestCase):
         self.assertEqual(requests[-1]["temperature"], 0.4)
         self.assertIn("旧角色", str(requests[1]["messages"][0]))
         messages = requests[-1]["messages"]
-        for text in ("新角色", "开场", "原问题", "read_marker"):
+        for text in ("新角色", "开场", "原问题"):
             self.assertIn(text, str(messages))
-        for text in ("旧角色", "后来问题", "B09"):
+        for text in ("旧角色", "后来问题", "B09", "read_marker"):
             self.assertNotIn(text, str(messages))
         self.assertEqual(json.loads(messages[1]["content"][0]["text"].splitlines()[-1]),
                          {"device": "A08", "reading": 3})
-        self.assertEqual(requests[-1]["tools"][0]["function"]["name"], "read_marker")
+        self.assertEqual([t["function"]["name"] for t in requests[-1]["tools"]], ["discover_capabilities"])
 
     def test_changed_reference_is_rejected_before_admission_and_on_retry(self):
         prefix = False

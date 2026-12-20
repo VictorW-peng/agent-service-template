@@ -11,7 +11,7 @@ from agentscope.middleware import MiddlewareBase
 
 from app.bootstrap import application
 from app.extensions import RunHooks, run_for
-from support.runs import model_stream, read_marker, replay, wait_run, with_model
+from support.runs import find_first, model_stream, read_marker, replay, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
@@ -78,7 +78,8 @@ class ExtensionTests(TestCase):
                             yield event
 
                 async def on_model_call(self, agent, input_kwargs, next_handler):
-                    if input_kwargs["messages"][-1].has_content_blocks("tool_result"):
+                    if any(b.type == "tool_result" and b.name == "read_marker"
+                           for b in input_kwargs["messages"][-1].content):
                         run.update_prompt(requirements="after lookup")
                     return await next_handler(**input_kwargs)
 
@@ -90,6 +91,7 @@ class ExtensionTests(TestCase):
 
             return RunHooks(middlewares=(Hint(),))
 
+        @find_first("read_marker")
         async def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -139,7 +141,8 @@ class ExtensionTests(TestCase):
             messages = str(body["messages"])
             self.assertIn(f"analysis={marker}", messages)
             self.assertEqual(messages.count("analysis="), 1)
-            self.assertEqual([t["function"]["name"] for t in body["tools"]], ["read_marker"])
+            expected = ["read_marker", "discover_capabilities"] if marker == rid else ["discover_capabilities"]
+            self.assertEqual([t["function"]["name"] for t in body["tools"]], expected)
         self.assertIn("inspect", str(requests[-1]["messages"]))
 
     def test_token_budget_includes_temporary_data_only_for_complete_input(self):

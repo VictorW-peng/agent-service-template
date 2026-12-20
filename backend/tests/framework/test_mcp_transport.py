@@ -17,7 +17,7 @@ from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, Too
 def test_malformed_tool_response_stays_out_of_logs_and_public_history(caplog):
     from app.framework.tools.nacos import Binding
     from support.mcp import Registry, catalog_factory, endpoint
-    from support.runs import model_stream, replay, wait_run, with_model
+    from support.runs import find_first, model_stream, replay, wait_run, with_model
 
     remote = endpoint("alarm/1", "status")
     binding = Binding("alarm", "1", None, None, "Alarm")
@@ -48,6 +48,7 @@ def test_malformed_tool_response_stays_out_of_logs_and_public_history(caplog):
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(downstream)) as client:
             yield client
 
+    @find_first("status")
     def model(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:

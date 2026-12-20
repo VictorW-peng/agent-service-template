@@ -12,6 +12,8 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 from ..runtime.contracts import canonical_json
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
+from .capabilities import Capabilities
+from .discovery import DiscoverCapabilities
 from .context.readback import ReadContext, UNAVAILABLE
 from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
@@ -27,7 +29,7 @@ SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
 
 
 def validate_internal_names(functions, bindings, *, skills_enabled):
-    reserved = {ReadContext.name}
+    reserved = {ReadContext.name, DiscoverCapabilities.name}
     if skills_enabled:
         reserved.update(SKILL_NAMES)
     for index, function in enumerate(functions):
@@ -173,7 +175,7 @@ class RunToolkit(Toolkit):
             self.script = attempt.script_tool = RunSkillScript()
             run.script_name = self.script.name
             self.schemas[run.script_name] = deepcopy(structured.tool_schema(self.script))
-        reserved = {ReadContext.name}
+        reserved = {ReadContext.name, DiscoverCapabilities.name}
         if skills_enabled or (skills and skills.enabled):
             reserved.update(SKILL_NAMES)
         if self.structured_enabled:
@@ -184,6 +186,10 @@ class RunToolkit(Toolkit):
         self.remote = {tool.name: tool for tool in remote}
         self._approved = {**local, **self.remote}
         self.run = run
+        if attempt is not None:
+            attempt.capabilities = Capabilities(attempt, set(self._approved))
+            if self._approved or skills.packages:
+                self.bind_private(DiscoverCapabilities(), attempt.capabilities.discover)
 
     def bind_private(self, tool, handler):
         """Keep the actual instance and dispatch target independent of mutable SDK tool groups."""
@@ -248,7 +254,8 @@ class RunToolkit(Toolkit):
         mode = choice.mode if choice else "auto"
         self.offered = frozenset()
         if mode == "none":
-            return [], None, []
+            self.attempt.capabilities.prepare([], mode, [])
+            return [], None
         selected = set(choice.tools) if choice and choice.tools else None
         if mode not in ("auto", "required"):
             selected = {mode} if selected is None or mode in selected else set()
@@ -256,6 +263,10 @@ class RunToolkit(Toolkit):
         tools = []
         for schema in schemas or ():
             name = schema["function"]["name"]
+            if name == DiscoverCapabilities.name:
+                if mode == "auto":
+                    tools.append(schema)
+                continue
             if selected is not None and name not in selected:
                 continue
             if name in self.private and name == ReadSkillFile.name and not self.attempt.skills.selected:
@@ -270,11 +281,19 @@ class RunToolkit(Toolkit):
                 tools.append(schema)
             else:
                 unavailable.append(name)
-        if not tools and mode != "auto":
-            raise RuntimeError("Required tool unavailable")
         missing = self.run.unavailable_capabilities(unavailable, selected)
+        scope = self.attempt.capabilities
+        scope.prepare(tools, mode, missing)
+        if mode == "auto":
+            tools = scope.narrow(tools)
+        else:
+            # A forced tool cannot stand in for prior Skill selection.
+            tools = [t for t in tools if not (self.attempt.skills.packages and
+                     t["function"]["name"] == self.attempt.skills.viewer.name)]
+            if not tools:
+                raise RuntimeError("Required tool unavailable")
         self.offered = frozenset(item["function"]["name"] for item in tools)
-        return tools, ToolChoice(mode=mode) if choice and tools else None, missing
+        return tools, ToolChoice(mode=mode) if choice and tools else None
 
     async def _get_available_tools(self, groups):
         # AgentScope 2.0.12 uses this lookup for schemas, permission checks and

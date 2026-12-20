@@ -6,7 +6,6 @@ from agentscope.middleware import MiddlewareBase
 
 from .context import window
 from .events import active_attempt
-from .history_access import fit_rebuilt_history
 from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
@@ -22,16 +21,13 @@ class RunToolBinding(MiddlewareBase):
         return []
 
     async def on_compress_context(self, agent, input_kwargs, next_handler):
-        if self.attempt.rebuilt_messages:
-            await fit_rebuilt_history(agent, self.attempt.rebuilt_messages, self.attempt.window.available)
-            self.attempt.rebuilt_messages = 0
         # Defer until the SDK has injected its hints and business middleware has selected tools.
         self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
-        tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
+        tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
-                                                       tools, choice, missing)
+                                                       tools, choice)
         skills = self.attempt.skills
         if skills.pending:
             # Budget against all candidates, then grant only the main pages actually delivered.
@@ -42,8 +38,8 @@ class RunToolBinding(MiddlewareBase):
                 name for key, name in skills.pending.items() if key in delivered)
             skills.pending.clear()
             if skills.sent_selected != candidates:
-                tools, choice, _ = self.toolkit.model_input(tools, choice)
-                messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools, missing)[0]
+                tools, choice = self.toolkit.model_input(tools, choice)
+                messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools)[0]
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 

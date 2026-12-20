@@ -7,6 +7,7 @@ from agentscope.tool import ToolBase
 
 from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
+from ..discovery import DiscoverCapabilities
 from ..results import budget_for
 from ..structured import FOLLOW_UP_PREFIX
 from .history import largest
@@ -314,6 +315,8 @@ class RunOffloader:
                     key = msg.id, block.id
                     if key in self.attempt.internal_calls and (save or key in self.trimmed):
                         continue
+                    if block.type == "tool_result" and isinstance(self.attempt.internal_calls.get(key), DiscoverCapabilities):
+                        block = self.attempt.capabilities.receipt(key, block)
                     if key in self.sent and block.type == "tool_result":
                         # The SDK keeps the original page, which may exceed what actually fit on first delivery.
                         block = block.model_copy(update={"output": self.sent[key]})
@@ -367,6 +370,9 @@ class RunOffloader:
                         origin = entry["origin"]
                         self.retention.reply_sources.extend(origin.get("sources", ()))
                         self.retention.reply_sources.extend(read_sources(origin, **args))
-                if key in self.attempt.internal_calls:
+                if isinstance(self.attempt.internal_calls.get(key), DiscoverCapabilities):
+                    # Directory pages and discovery receipts are for this step only.
+                    self.trimmed.add(key)
+                elif key in self.attempt.internal_calls:
                     self.sent[key] = block.output
                     self.pages.pop(key, None)

@@ -23,7 +23,7 @@ from app.bootstrap import application
 from app.framework.tools.audit import Invocation
 from app.framework.tools.runtime import RunTools
 from app.framework.tools.catalog import open_catalog
-from support.runs import model_client, model_stream
+from support.runs import find_first, model_client, model_stream
 
 
 SID = "a" * 32
@@ -317,6 +317,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             return key.upper()
 
         requests = []
+        @find_first("lookup")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -336,11 +337,12 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             emit = AsyncMock()
             access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
             await service.execute(SID, "r", "test", "i", None, emit, accepted=AcceptedRun("r", None, None, access=access))
-            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup"])
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup", "discover_capabilities"])
             replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
             blocks = await service.read_replies(SID, replies)
+            # Raw SDK blocks include private discovery. Only the business calls emit public events.
             self.assertEqual({b["tool_call_id"]: b["output"] for b in blocks if b["type"] == "tool"},
-                             {"one": "ONE", "two": "TWO"})
+                             {"find-0": '{"status":"matched"}', "one": "ONE", "two": "TWO"})
             self.assertEqual({c.args[1]["tool_call_id"] for c in emit.await_args_list if c.args[0] == "tool.finished"},
                              {"one", "two"})
 

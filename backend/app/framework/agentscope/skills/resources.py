@@ -102,7 +102,7 @@ class SkillReader:
     async def view(self, args, key, state):
         name = args.get("skill")
         if (args.keys() != {"skill"} or not isinstance(name, str)
-                or name not in self.snapshot.packages):
+                or name not in self.attempt.capabilities.sent_skills):
             return UNAVAILABLE
         chunk = await self.snapshot.viewer.call(skill=name, _agent_state=state)
         result = ToolResponse().append_chunk(chunk)
