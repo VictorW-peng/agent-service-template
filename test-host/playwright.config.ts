@@ -34,6 +34,7 @@ export default defineConfig({
         NACOS_MCP_POLICY_DATA_ID: "",
         NO_PROXY: "127.0.0.1,localhost",
         PYTHONDONTWRITEBYTECODE: "1",
+        PYTHON_DOTENV_DISABLED: "1",
       },
     },
     {

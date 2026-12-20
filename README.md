@@ -258,7 +258,7 @@ docker compose up -d --wait
 
 开发、评审和临时集成 PR 按改动选关联用例。仅在向 `main` 创建非纯文档 PR 前需要通过[完整离线测试](#完整离线测试)，可复用覆盖拟提交版本的结果。组合版本、纯文档与混合改动见[验证范围和 PR 示例](docs/contributing.md#验证范围)。
 
-在 `backend/` 用 `uv sync --locked` 安装开发依赖。继续用 unittest 编写用例，用 pytest 选择和执行。日常默认单进程，按需选一条命令。
+在 `backend/` 用 `uv sync --locked` 安装开发依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
 
 | 验证范围 | 命令 |
 | --- | --- |

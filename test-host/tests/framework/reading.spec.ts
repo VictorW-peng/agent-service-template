@@ -102,8 +102,8 @@ async function slowHeading(page: Page, cost: number) {
 for (const [cost, interval] of [[20, 40], [75, 100]]) {
   test(`after a ${cost}ms render, show new text safely and format the latest answer by ${interval}ms`, async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const answer = await open(page);
     await pause(page);
+    const answer = await open(page);
     await slowHeading(page, cost);
     await delta(page, "**新增** <b>正文</b>");
     await page.clock.runFor(16);
@@ -121,8 +121,8 @@ for (const [cost, interval] of [[20, 40], [75, 100]]) {
 }
 
 test("keeps the last line in view when pending Markdown changes height", async ({ page }) => {
-  const answer = await open(page);
   await pause(page);
+  const answer = await open(page);
   await slowHeading(page, 75);
   await delta(page, "## 新增标题\n".repeat(15));
   await page.clock.runFor(16);

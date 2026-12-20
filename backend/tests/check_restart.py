@@ -46,6 +46,7 @@ def exercise(directory, window):
                AGENT_ID="restart-" + uuid4().hex, AGENT_WORKSPACE_DIR=str(directory / "workspace"))
     script = [sys.executable, str(Path(__file__).resolve()), "--worker", str(directory), window]
     env["PYTHON_DOTENV_DISABLED"] = "1"
+    env["AGENT_API_PREFIX"] = "/api"
     env["AGENT_PRINCIPAL_ID"] = "restart-check"
     env.pop("POSTGRESQL_DATABASE_URL", None)
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
