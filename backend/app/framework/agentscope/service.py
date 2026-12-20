@@ -231,6 +231,7 @@ class AgentService(SessionStorage):
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
             state = attempt.retention.save(record.state, declaration, structured_value)
+            receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
             if attempt.output_schema is not None:
@@ -243,11 +244,11 @@ class AgentService(SessionStorage):
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
                     argument = RunResult(output_type=attempt.run.output_type, answer=answer,
-                                         structured_output=structured_value)
+                                         structured_output=structured_value, script_receipts=receipts)
             else:
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
-                    argument = RunResult(output_type=None, answer=answer, structured_output=None)
+                    argument = RunResult(answer=answer, script_receipts=receipts)
                 elif attempt.hooks.after_saved is not None:
                     callback = attempt.hooks.after_saved
                     argument = answer

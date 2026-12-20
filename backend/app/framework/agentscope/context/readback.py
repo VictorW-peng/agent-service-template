@@ -282,6 +282,8 @@ class RunOffloader:
                     key = msg.id, block.id
                     if key in self.attempt.internal_calls and (save or key in self.sent):
                         continue
+                    if key in self.attempt.script_calls and block.type == "tool_call":
+                        block = block.model_copy(update={"input": "{}"})
                     if key in self.offloaded and block.type == "tool_result":
                         block = block.model_copy(update={"output": "已卸载", "metadata": {}})
                 blocks.append(block)

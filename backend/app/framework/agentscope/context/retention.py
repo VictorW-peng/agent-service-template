@@ -89,7 +89,9 @@ class Retention:
         reply, call = self.attempt.call_ids[key]
         retain = rule.retain if rule else ()
         scoped = any(keep.scope == "object" for keep in retain)
-        if invocation.source == "local":
+        if receipt := self.attempt.script_receipts.get(key):
+            source = ("skill", receipt.skill, receipt.script)
+        elif invocation.source == "local":
             source = ("local", invocation.name)
         else:
             source = ("mcp", invocation.service, invocation.name)
@@ -124,6 +126,10 @@ class Retention:
             return False
         if source[0] == "local" and source[1] not in attempt.tools.local_tools:
             return False
+        if source[0] == "skill":
+            package = attempt.skills.packages.get(source[1])
+            if not package or not package.allow_scripts:
+                return False
         if source[0] == "mcp":
             target = attempt.tools.model_targets.get(source[2])
             if target is None or target.binding.name != source[1] or not attempt.tools.model_available(source[2]):

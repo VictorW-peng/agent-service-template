@@ -5,7 +5,7 @@ import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction, isfunction, signature
 from typing import Any, Awaitable, Callable
 
@@ -20,6 +20,7 @@ TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
 CONVERSION_FAILED_NOTICE = "工具结果转换失败，无法提供。"
 UNAVAILABLE_NOTICE = "工具调用失败。"
+DEFAULT_SCRIPT_RULE = ToolResultRule(model=lambda run, raw: raw["model"])
 
 current_invocation: ContextVar[object | None] = ContextVar("tool_result_invocation", default=None)
 
@@ -96,6 +97,9 @@ class ToolResultIndex:
         if invocation is None or invocation.initiator != "model":
             return None
         if invocation.source == "local":
+            if invocation.name == getattr(tools, "script_name", None):
+                # Filter from the first event, before the package can be verified.
+                return DEFAULT_SCRIPT_RULE
             return self.for_local(tools.local_tools.get(invocation.name))
         if invocation.source == "mcp":
             return self.for_target(tools.model_targets.get(invocation.name))
@@ -460,10 +464,13 @@ async def run_filtered_local(attempt, function, invocation, arguments):
     return await filtered_chunk(rule, attempt, raw, invocation)
 
 
-async def filtered_chunk(rule, attempt, raw, invocation):
+async def filtered_chunk(rule, attempt, raw, invocation, *, receipt=None):
     """Project a successful result and record its public outcome for this invocation."""
     projection = await project(rule, attempt.run, raw, budget_for(attempt))
     record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
+    if receipt is not None:
+        attempt.script_receipts[invocation.invocation_id] = replace(
+            receipt, model_complete=projection.model_complete, output_status=projection.public.output_status)
     if hasattr(attempt, "retention"):
         attempt.retention.record_tool(rule, invocation, projection)
     return ToolChunk(content=[TextBlock(text=projection.text)],

@@ -49,6 +49,8 @@ class Attempt:
         self.tool_rules = None
         self.tool_outcomes = {}
         self.call_ids = {}
+        self.script_calls = set()
+        self.script_receipts = {}
         self.internal_tools = {}
         self.internal_calls = {}
         self.sent_tools = None
@@ -163,6 +165,9 @@ class Attempt:
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
+                self.script_calls.add((reply, call))
+                self.filtered_invocations.add(invocation.invocation_id)
             self.call_ids.setdefault(invocation.invocation_id, (reply, call))
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
@@ -171,7 +176,7 @@ class Attempt:
                         if self.tool_rules is not None else None)
                 if rule is not None:
                     self.filtered_invocations.add(invocation.invocation_id)
-                payload["result_source"] = "public_event" if rule is not None else "sdk"
+                payload["result_source"] = "public_event" if invocation.invocation_id in self.filtered_invocations else "sdk"
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 if invocation.invocation_id not in self.filtered_invocations:

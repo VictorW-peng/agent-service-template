@@ -28,3 +28,249 @@ def test_script_declarations_and_receipts_are_frozen():
     with pytest.raises(ValueError, match="selector"):
         with with_model(None, business=replace(application, tool_results={key: ToolResultRule()})):
             pytest.fail("Accepted missing selector")
+
+
+TOOL = "run_skill_script"
+
+
+def executable(name):
+    return dict(name=name, allow_scripts=True)
+
+
+def scripts(tmp_path, name="one"):
+    folder = package(tmp_path, name) / "scripts"
+    folder.mkdir()
+    return folder
+
+
+def args(script="run.py", skill="one", **arguments):
+    return dict(skill=skill, script=script, arguments=arguments)
+
+
+def test_reject_unapproved_calls_before_launch(tmp_path):
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import ToolChoice
+
+    marker = tmp_path / "launched"
+    body = f"from pathlib import Path\nPath({str(marker)!r}).touch()"
+    for name in ("one", "two", "preview"):
+        root = scripts(tmp_path, name)
+        (root / "run.py").write_text(body)
+    first = tmp_path / "one/scripts"
+    (first / "run.txt").write_text(body)
+    (first / "bad.py").write_text(body)
+    (first / "bad.schema.json").write_text('{"type":"object"}')
+    enable(tmp_path, executable("one"), executable("two"), "preview")
+    requests = []
+
+    class Narrow(MiddlewareBase):
+        async def on_model_call(self, agent, input_kwargs, next_handler):
+            if len(requests) == 2:
+                return await next_handler(tool_choice=ToolChoice(mode="auto", tools=["Skill"]))
+            return await next_handler()
+
+        async def on_acting(self, agent, input_kwargs, next_handler):
+            call = input_kwargs["tool_call"]
+            if len(requests) == 4:
+                if call.input == json.dumps(args()):
+                    call.id = "switched"
+                else:
+                    call.input = json.dumps(args())
+            async for item in next_handler(tool_call=call):
+                yield item
+
+    invalid = [args(skill="two"), args(skill="preview"), args("bad.py"), args("run.txt"), args("../two/run.py"),
+               args(str(first / "run.py")), args(command="echo hello"), args(code="print(1)"),
+               {**args(), "command": "echo hello"}, {**args(), "arguments": []},
+               '{"skill":"two","skill":"one","script":"run.py","arguments":{}}',
+               json.dumps(args()) + " " * 65536]
+    steps = [[("Skill", {"skill": "one"}), (TOOL, args())],
+             [("Skill", {"skill": "two"}), *[(TOOL, value) for value in invalid]],
+             [(TOOL, args())],
+             [(TOOL, args()), (TOOL, args("other.py")), (TOOL, args(x=2))]]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return batch(steps.pop(0)) if steps else model_stream({"content": "done"}, "stop")
+
+    business = replace(application, bind=lambda run: RunHooks(middlewares=(Narrow(),)))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "check")
+        assert run["status"] == "completed", run
+    assert not marker.exists()
+    assert TOOL not in names(requests[0]) and TOOL in names(requests[1]) and TOOL not in names(requests[2])
+    assert all(t["status"] != "success" for t in run["tools"])
+    assert str(first) not in str(requests) and "echo hello" not in str(requests)
+
+
+def test_whole_package_permission_and_default_projection(tmp_path):
+    folder = scripts(tmp_path)
+    marker = tmp_path / "launches"
+    body = f"""from pathlib import Path
+with Path({str(marker)!r}).open('a') as f:
+    print(Path(__file__).name, file=f)
+print('{{"model": "visible-stat", "details": "private-rows", "status":"error"}}')
+"""
+    (folder / "run.py").write_text(body)
+    requests, results, steps = [], [], []
+
+    async def confirm(result):
+        results.append(result)
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    business = replace(application, bind=lambda run: RunHooks(after_result=confirm))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        for entry in ("one", dict(name="one", allow_scripts=False), executable("one")):
+            enable(tmp_path, entry)
+            steps.append(invoke("Skill", skill="one"))
+            if entry != executable("one"):
+                steps.append(invoke(TOOL, **args()))
+            assert ask(client, "read")["status"] == "completed"
+            assert (TOOL in names(requests[-1])) == (entry == executable("one"))
+            assert not marker.exists() and not results[-1].script_receipts
+        (folder / "added.py").write_text(body)
+        steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args()), invoke(TOOL, **args("added.py"))])
+        run = ask(client, "execute")
+        assert run["status"] == "completed", run
+        sid = run["session_id"]
+        events = replay(client, sid)
+        public = str((run, events, client.get("/api/sessions/" + sid).json()))
+        assert ask(client, "reuse", session_id=sid)["status"] == "completed"
+        assert "visible-stat" in str(requests[-1])
+        enable(tmp_path, "one")
+        assert ask(client, "revoked", session_id=sid)["status"] == "completed"
+    assert "visible-stat" not in str(requests[-1])
+    assert "visible-stat" not in public and "tool.output" not in public and "script_receipts" not in public
+    assert all(value not in str((public, requests)) for value in ("run.py", "added.py", "private-rows"))
+    assert marker.read_text().splitlines() == ["run.py", "added.py"]
+    receipts = results[3].script_receipts
+    assert [r.script for r in receipts] == ["run.py", "added.py"]
+    assert all(r.model_complete and r.output_status == "hidden" and r.status == "success" for r in receipts)
+    assert len({r.invocation_id for r in receipts}) == 2
+    assert all(t["source"] == "local" and t["status"] == "success" and t["output_status"] == "hidden"
+               for t in run["tools"]) and len(run["tools"]) == 2
+
+
+def install_vendor(root, version):
+    from app.framework.agentscope.skills.package import target
+
+    vendor = root / "vendor"
+    dist = vendor / f"clsfixture-{version}.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(f"Name: clsfixture\nVersion: {version}\n")
+    (dist / "RECORD").write_text("clsfixture.py,,\n")
+    (vendor / "clsfixture.py").write_text(f"release = {version!r}")
+    (vendor / "fractions.py").write_text("raise RuntimeError('not stdlib')")
+    (vendor / "unsafe.pth").write_text("import sys; sys.exit(2)")
+    requirements = f"clsfixture=={version}"
+    (root / "requirements.txt").write_text(requirements)
+    (root / "skill-package.json").write_text(json.dumps(dict(
+        format=1, name=root.name, target=target(), requirements=[requirements], distributions={"clsfixture": version})))
+
+
+def test_workbooks_dependencies_and_working_directories_are_private(tmp_path):
+    import sys
+    from pathlib import Path
+    from zipfile import ZipFile
+    from app.extensions import SkillScripts
+
+    marker = tmp_path / "proof"
+    versions = {"one": "1.1", "two": "2.0"}
+    for name, version in versions.items():
+        folder = scripts(tmp_path, name)
+        install_vendor(folder.parent, version)
+        (folder.parent / "assets").mkdir()
+        with ZipFile(folder.parent / "assets" / "report.xlsx", "w") as archive:
+            archive.writestr("xl/worksheets/sheet1.xml", "<sheet><!--raw-binary--><v>123</v></sheet>")
+        (folder / "run.schema.json").write_text(json.dumps(dict(
+            type="object", additionalProperties=False, required=["x"], properties=dict(x=dict(type="integer")))))
+        (folder / "helper.py").write_text("title='private'")
+        (folder / "run.py").write_text(f"""import json, os, sys, fractions, helper, clsfixture
+from pathlib import Path
+from zipfile import ZipFile
+from xml.etree import ElementTree
+
+assert not any(k in os.environ for k in ('OPENAI_API_KEY','SECRET_MARK','PYTHONPATH'))
+assert sys.flags.isolated and sys.dont_write_bytecode
+assert Path(sys.executable).samefile({sys.executable!r})
+assert Path(os.environ["TEMP"]) == Path.cwd()
+Path("exclusive").touch(exist_ok=False)
+with Path({str(marker)!r}).open("a") as f:
+    print(Path.cwd(), file=f)
+with ZipFile(Path(__file__).parents[1] / 'assets/report.xlsx') as archive:
+    data = ElementTree.fromstring(archive.read('xl/worksheets/sheet1.xml'))
+x = json.load(sys.stdin)["x"]
+print(json.dumps(dict(result=clsfixture.release + '-' + str(int(data.findtext("v")) + x))))
+""")
+    enable(tmp_path, *map(executable, versions))
+    requests, selected = [], []
+    original = list(sys.path), Path.cwd()
+    steps = [invoke("Skill", skill=name) for name in versions]
+    steps += [invoke(TOOL, **args(skill=name, x=2)) for name in ("one", "two", "one")]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    def select(run, raw):
+        selected.append(raw["result"])
+        return raw["result"]
+
+    rules = {SkillScripts(name=name): ToolResultRule(model=select, public="same") for name in versions}
+    with with_model(respond, business=replace(application, tool_results=rules), SECRET_MARK="secret",
+                    AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "calculate")
+        assert run["status"] == "completed", run
+        steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args(x=2))])
+        assert ask(client, "calculate again")["status"] == "completed"
+    assert selected == ["1.1-125", "2.0-125", "1.1-125", "1.1-125"]
+    assert [t["output"] for t in run["tools"]] == selected[:3]
+    assert "raw-binary" not in str((requests, run)) and "1.1-125" in str(requests)
+    paths = [Path(line) for line in marker.read_text().splitlines()]
+    assert len(set(paths)) == 4 and len({p.parent for p in paths}) == 2
+    assert all(not p.exists() for p in paths)
+    assert original == (sys.path, Path.cwd()) and "clsfixture" not in sys.modules
+
+
+def test_required_script_failure_never_advances_history(tmp_path, caplog):
+    from app.extensions import BusinessFailure
+
+    marker = tmp_path / "attempts"
+    folder = scripts(tmp_path)
+    enable(tmp_path, executable("one"))
+    requests, results, steps = [], [], []
+
+    async def require(result):
+        results.append(result.script_receipts)
+        if result.answer == "unsafe-answer" and not any(r.status == "success" for r in result.script_receipts):
+            raise BusinessFailure()
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "baseline-answer"}, "stop")
+
+    business = replace(application, bind=lambda run: RunHooks(after_result=require))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        sid = ask(client, "begin")["session_id"]
+        for source in ("", "print('{}'); raise Exception('private-trace')", "print('private-trace')",
+                       "print('[]')", "print('{\"model\":NaN}')", "print('{\"x\":1,\"x\":2}')"):
+            if source:
+                (folder / "run.py").write_text(f"with open({str(marker)!r},'a') as f: f.write('x')\n" + source)
+                steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+            steps.append(model_stream({"content": "unsafe-answer"}, "stop"))
+            run = ask(client, "unsafe-question", session_id=sid)
+            assert run["status"] == "failed" and run["error"] == BusinessFailure.public_message, run
+            if source:
+                receipt, = results[-1]
+                assert receipt.status == "error" and not receipt.model_complete
+                assert run["tools"][0]["status"] == "error"
+            else:
+                assert not results[-1]
+        assert ask(client, "follow", session_id=sid)["status"] == "completed"
+        public = str((replay(client, sid), client.get("/api/sessions/" + sid).json()))
+    assert marker.read_text() == "xxxxx"
+    assert "private-trace" not in str((public, requests, caplog.text))
+    assert "baseline-answer" in str(requests[-1]) and "unsafe-" not in str(requests[-1])

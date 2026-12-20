@@ -15,13 +15,14 @@ from . import direct, structured
 from .context.readback import ReadContext, UNAVAILABLE
 from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
+from .skills.runner import RunSkillScript
 from .results import (
     ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
     filtered_local_tool, record_outcome,
 )
 
 
-SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name})
+SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
 
 
 def validate_skill_names(functions, bindings):
@@ -152,12 +153,16 @@ class RunToolkit(Toolkit):
         self.private = {}
         self.handlers = {}
         self.schemas = {}
+        self.script = None
         if getattr(attempt, "offloader", None) is not None:
             self.bind_private(ReadContext(), lambda args, key, state: attempt.offloader.read(args, key))
         if (skills := getattr(attempt, "skills", None)) and skills.packages:
             reader = SkillReader(attempt)
             self.bind_private(skills.viewer, reader.view)
             self.bind_private(ReadSkillFile(), reader.read)
+            self.script = attempt.script_tool = RunSkillScript()
+            run.script_name = self.script.name
+            self.schemas[run.script_name] = deepcopy(structured.tool_schema(self.script))
         reserved = {ReadContext.name}
         if skills_enabled or (skills and skills.enabled):
             reserved.update(SKILL_NAMES)
@@ -180,6 +185,8 @@ class RunToolkit(Toolkit):
         self.schemas[name] = deepcopy(structured.tool_schema(tool))
 
     def trusted(self, name):
+        if self.script and name == RunSkillScript.name:
+            return (self.script is self.attempt.script_tool and structured.tool_schema(self.script) == self.schemas[name])
         tool = self.private.get(name)
         return (tool is not None and self.attempt.internal_tools.get(name) is tool
                 and structured.tool_schema(tool) == self.schemas[name])
@@ -218,7 +225,7 @@ class RunToolkit(Toolkit):
             if name in seen:
                 raise RuntimeError("Duplicate model tool")
             seen.add(name)
-            if name in self.private:
+            if name in self.schemas:
                 if schema != self.schemas[name] or not self.trusted(name):
                     raise RuntimeError("Unapproved internal tool")
                 continue
@@ -242,7 +249,11 @@ class RunToolkit(Toolkit):
                 continue
             if name in self.private and name == ReadSkillFile.name and not self.attempt.skills.selected:
                 continue
-            if name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
+            if self.script and name == RunSkillScript.name:
+                skills = self.attempt.skills
+                if any(skills.packages[s].allow_scripts for s in skills.selected):
+                    tools.append(schema)
+            elif name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
                 tools.append(schema)
             elif self.run.model_available(name):
                 tools.append(schema)
@@ -260,18 +271,20 @@ class RunToolkit(Toolkit):
                  for name, tool in self._approved.items() if tool.name == name}
         for name, tool in self.private.items():
             tools[name] = RegisteredTool(tool=tool, group="basic")
+        if self.script:
+            tools[RunSkillScript.name] = RegisteredTool(tool=self.script, group="basic")
         internal = self.structured_tool()
         if internal is not None:
             tools[structured.INTERNAL_TOOL_NAME] = RegisteredTool(tool=internal, group="basic")
         return tools
 
     async def check_tool_available(self, tool_name, activated_groups):
-        if not self.selected(tool_name) and (tool_name in self._approved or tool_name in self.private):
+        if not self.selected(tool_name) and (tool_name in self._approved or tool_name in self.schemas):
             raise ToolNotFoundError("Tool unavailable")
-        if tool_name in self.private:
+        if tool_name in self.schemas:
             if not self.trusted(tool_name):
                 raise ToolNotFoundError("Tool unavailable")
-            return self.private[tool_name]
+            return self.private.get(tool_name, self.script)
         if self.structured_enabled and tool_name == structured.INTERNAL_TOOL_NAME:
             internal = self.structured_tool()
             if internal is not None:
@@ -342,7 +355,10 @@ class RunToolkit(Toolkit):
             # An altered internal call must never reach business dispatch.
             raise RuntimeError("Tool call identity changed")
         invocation = self.run.active_model_call(reply, call_id)
+        script_call = self.script and name == RunSkillScript.name
         if (identity != original or internal_name or not self.selected(name)
+                or (script_call and (not self.bound_call(state, tool_call) or not self.trusted(name)
+                                    or invocation is None or invocation.dispatched))
                 or (invocation is not None and invocation.name != name)):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
@@ -351,6 +367,11 @@ class RunToolkit(Toolkit):
             if self.attempt is not None:
                 record_outcome(self.attempt, invocation, "denied")
             chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.DENIED)
+            yield chunk
+            yield ToolResponse(id=call_id).append_chunk(chunk)
+            return
+        if script_call:
+            chunk = await self.script.invoke(self.attempt, invocation, tool_call.input)
             yield chunk
             yield ToolResponse(id=call_id).append_chunk(chunk)
             return
