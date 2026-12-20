@@ -9,6 +9,7 @@
 准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，默认助手只需填写模型参数。环境中同名变量优先，修改后重启后端。
 
 ```dotenv
+AGENT_AUTH_MODE=development
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
@@ -16,6 +17,8 @@ POSTGRESQL_DATABASE_URL=
 ```
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
+
+示例中的 `development` 只供本机单人调试，所有请求共用固定身份。正式部署请设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。未设置模式时也要求正式认证，未装配策略会导致启动失败。切换存储不会切换认证方式。
 
 ### 选择存储
 
@@ -159,7 +162,8 @@ if ($run.status -eq 'completed') {
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
-| 公开信息 | `GET /api/app` 提供页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。`GET /api/health` 提供应用名、版本及模型配置状态。 |
+| 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
+| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本及模型配置状态。 |
 
 运行详情与会话历史返回相同的 `output_type`、`answer` 与 `structured_output`：
 

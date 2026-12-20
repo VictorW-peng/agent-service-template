@@ -313,6 +313,7 @@ sequenceDiagram
 
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
+| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、根目录 `.env` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、根目录 `.env` | [生成参数与本地调试](#生成参数与本地调试) |
@@ -328,6 +329,16 @@ sequenceDiagram
 1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
 2. 按[本机启动](../README.md#本机启动)配置模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
 3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
+
+### 接入已有登录和权限
+
+正式部署时，在 `.env` 中设置 `AGENT_AUTH_MODE=required`。Compose 沿用该文件。复制本机配置后必须替换 `development`，它会跳过登录解析，固定使用开发身份 `local`。开发模式下如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
+
+1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
+2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。
+3. `decide(login, target)` 按当前权限判断 `target.app_id` 下的目标。业务 HTTP 路由要求 `kind="app"`，助手及历史还要求 `kind="agent"`。两者可以共用规则。允许时返回 `Permit()`，明确拒绝时返回 `None` 或抛出 `PermissionError`，后端响应 403。核验依赖异常或超时响应 503。业务路由通过 `principal_for(request)` 取得只读身份，自行检查本业务数据的对象和字段权限。对于 `object`、`data` 和 `tool`，须明确给出非空的 `scope_ref` 或 `public=True`，两者互斥。未识别的目标应拒绝。判定函数只做检查，不执行实际业务调用。
+4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
+5. 在同一后端分别验证员工网页登录、用户委托和无效凭据。撤销助手准入后，业务页面仍可按应用权限使用。网页可将 `GET /api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 请求头，身份变化后收到 409 `viewer_changed` 时应丢弃旧页面状态。普通 API 客户端可省略该头，仍需携带有效凭据。
 
 ### 定义助手
 
