@@ -162,10 +162,38 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
         from app.framework.runtime.contracts import Owner
         from app.framework.runtime.errors import Missing
 
-        app = Store(engine, "test")
+        from dataclasses import replace
+        from fastapi.testclient import TestClient
+        from app.bootstrap import application, create_app
+        from support.access import TestAccess
+        from support.http_fixture import sqlite_database
+        from support.runs import model_environment
+
         conn.commit()
+        auth = TestAccess()
+        business = replace(application, access=auth.policy)
+        from app.framework.config.settings import service_identity
+        app_id = service_identity()[1]
+        for table in ("t_session", "t_run", "log_session_event"):
+            conn.exec_driver_sql(f"UPDATE agent_app.{table} SET created_by=?, updated_by=?", (app_id, app_id))
+        conn.commit()
+        app = Store(engine, app_id)
+        with model_environment(None, AGENT_AUTH_MODE="required"):
+            with TestClient(create_app(database=sqlite_database(path), business=business)) as client:
+                self.assertEqual(client.app.state.app_id, app_id)
+                for user in ("alice", "bob"):
+                    client.headers.update(auth.headers(user))
+                    self.assertEqual(client.get("/api/sessions").json(), [])
+                    for method, route, data in (
+                            ("GET", "/sessions/legacy", None), ("GET", "/runs/r1", None),
+                            ("GET", "/sessions/legacy/events?live=1&after=legacy:5", None),
+                            ("POST", "/runs", {"session_id": "legacy", "input": "new"}),
+                            ("POST", "/runs/r2/retry", None),
+                    ):
+                        self.assertEqual(client.request(method, "/api" + route, json=data).status_code, 404)
+
         for user in ("alice", "bob"):
-            store = app.for_owner(Owner(app_id="test", kind="user", user_id=user))
+            store = app.for_owner(Owner(app_id=app_id, kind="user", user_id=user))
             self.assertEqual(await store.sessions(), [])
             for call, args in ((store.snapshot, ("legacy",)), (store.run_snapshot, ("r2",)),
                                (store.retry, ("r2",)), (store.events, ("legacy", 0)),

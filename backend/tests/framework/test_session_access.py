@@ -109,13 +109,18 @@ class SessionAccessTests(unittest.TestCase):
                 return model_stream({"content": "continued-" + user}, "stop")
             return model_stream({"role": "assistant", "content": "body-" + user, "tool_calls": [call]}, "tool_calls")
 
-        app = replace(application, access=auth.policy, output_types=(REPORT,), local_tools=(lookup,), bind=bind)
+        async def allow(request, context):
+            pass
+
+        app = replace(application, access=auth.policy, output_types=(REPORT,), local_tools=(lookup,), bind=bind,
+                      context=ContextPolicy(Device, allow))
         with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
             service = client.app.state.runs.service
             dirs, ids = {}, {}
             for user in users:
                 ids[user] = client.post("/api/runs", headers=auth.headers(user),
-                                        json={"input": "title-" + user, "output_type": "report"}).json()
+                                        json={"input": "title-" + user, "output_type": "report",
+                                              "context": {"name": "shared-device"}}).json()
             for user, other in (users, users[::-1]):
                 sid, rid = ids[user]["session_id"], ids[user]["run_id"]
                 client.headers.update(auth.headers(user))

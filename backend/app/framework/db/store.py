@@ -654,4 +654,3 @@ class _OwnerStore(_Database):
             await conn.execute(
                 s.update().where(s.c.id == session["id"]).values(is_deleted=1, updated_at=sa.func.now())
             )
-
