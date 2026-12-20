@@ -25,6 +25,9 @@ def model_messages(attempt, messages, tools, missing):
     capabilities = [f"- {f['name']}：{f.get('description') or f['name']}"
                     for f in (tool["function"] for tool in tools or ())
                     if not (attempt.output_schema is not None and f["name"] == INTERNAL_TOOL_NAME)]
+    if (skills := getattr(attempt, "skills", None)) and any(
+            tool["function"]["name"] == skills.viewer.name for tool in tools or ()):
+        capabilities.extend(f"- Skill({name})：{item.skill.description}" for name, item in skills.packages.items())
     if not capabilities:
         capabilities.append("当前无可用工具。")
     capabilities.extend(f"- {label}暂不可用。" for label in missing)

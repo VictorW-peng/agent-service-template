@@ -11,7 +11,7 @@ from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 
 from ..extensions import Run, RunHooks, RunResult
-from ..config.paths import workspace_directory
+from ..config.paths import skills_directory, workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity
 from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
@@ -27,6 +27,7 @@ from .storage import SessionStorage
 from .structured import same_json, snapshot
 from .context.retention import Retention
 from .context.readback import RunOffloader
+from .skills.catalog import open_skills
 
 
 def validate_run_hooks(hooks, output_type):
@@ -84,6 +85,7 @@ class AgentService(SessionStorage):
         self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user, self.agent_id = service_identity()
+        self.skills_dir = skills_directory()
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
@@ -141,7 +143,10 @@ class AgentService(SessionStorage):
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt
+        attempt.exit_stack = AsyncExitStack()
         try:
+            attempt.skills = await attempt.exit_stack.enter_async_context(
+                open_skills(self.skills_dir, run_id, app_id=self.agent_id))
             existing = await self.storage.get_session(self.user, self.agent_id, session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
@@ -278,6 +283,7 @@ class AgentService(SessionStorage):
                 attempt.tools.finish_model_calls()
             self.active.pop(run_id)
             self.bus.bindings.pop(key)
+            await attempt.exit_stack.aclose()
             for client in attempt.clients:
                 await client.close()
 

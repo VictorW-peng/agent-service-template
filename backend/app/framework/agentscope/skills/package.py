@@ -37,6 +37,11 @@ class _HeaderLoader(yaml.SafeLoader):
         return _unique(self.construct_pairs(node, deep=deep))
 
 
+def valid_segment(name):
+    return (isinstance(name, str) and bool(name) and not re.search(r'[\s<>:"/\\|?*\x00-\x1f]', name)
+            and not name.endswith(".") and not ntpath.isreserved(name))
+
+
 def skill_metadata(text):
     try:
         lines = text.splitlines()
@@ -45,8 +50,7 @@ def skill_metadata(text):
             raise ValueError
         meta = yaml.load("\n".join(lines[1:end]), Loader=_HeaderLoader)
         name, description = meta["name"], meta["description"]
-        if (not isinstance(name, str) or not name or re.search(r'[\s<>:"/\\|?*\x00-\x1f]', name)
-                or name.endswith(".") or ntpath.isreserved(name)
+        if (not valid_segment(name)
                 or not isinstance(description, str) or not description.strip()
                 or len(description.strip().splitlines()) != 1):
             raise ValueError
@@ -56,7 +60,11 @@ def skill_metadata(text):
 
 
 def _read_object(path):
-    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique)
+    return parse_object(path.read_text(encoding="utf-8-sig"))
+
+
+def parse_object(text):
+    data = json.loads(text, object_pairs_hook=_unique)
     if not isinstance(data, dict):
         raise ValueError("expected JSON object")
     json.dumps(data, allow_nan=False, ensure_ascii=False).encode()

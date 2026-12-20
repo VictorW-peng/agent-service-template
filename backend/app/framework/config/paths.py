@@ -21,3 +21,8 @@ def site_directory():
 
 def workspace_directory() -> Path:
     return Path(os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace")).absolute()
+
+
+def skills_directory() -> Path | None:
+    path = os.getenv("AGENT_SKILLS_DIR", "").strip()
+    return ROOT / path if path else None

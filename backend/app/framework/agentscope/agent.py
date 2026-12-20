@@ -29,6 +29,7 @@ class RunToolBinding(MiddlewareBase):
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice, missing)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
+        self.attempt.skills.sent_selected = frozenset(self.attempt.skills.selected)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):

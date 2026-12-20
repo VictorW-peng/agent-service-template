@@ -13,6 +13,7 @@ from ..runtime.contracts import canonical_json
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .context.readback import ReadContext, UNAVAILABLE
+from .skills.resources import ReadSkillFile, SkillReader
 from .results import (
     ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
     filtered_local_tool, record_outcome,
@@ -139,7 +140,11 @@ class RunToolkit(Toolkit):
         self.handlers = {}
         self.schemas = {}
         if getattr(attempt, "offloader", None) is not None:
-            self.bind_private(ReadContext(), attempt.offloader.read)
+            self.bind_private(ReadContext(), lambda args, key, state: attempt.offloader.read(args, key))
+        if (skills := getattr(attempt, "skills", None)) and skills.packages:
+            reader = SkillReader(attempt)
+            self.bind_private(skills.viewer, reader.view)
+            self.bind_private(ReadSkillFile(), reader.read)
         remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items()
                   if name != ReadContext.name and not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
         super().__init__(tools=[*local.values(), *remote])
@@ -217,6 +222,8 @@ class RunToolkit(Toolkit):
         for schema in schemas or ():
             name = schema["function"]["name"]
             if selected is not None and name not in selected:
+                continue
+            if name in self.private and name == ReadSkillFile.name and not self.attempt.skills.selected:
                 continue
             if name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
                 tools.append(schema)
@@ -297,7 +304,7 @@ class RunToolkit(Toolkit):
                 except ValueError:
                     pass
                 else:
-                    result = await self.handlers[name](args, key)
+                    result = await self.handlers[name](args, key, state)
             text = canonical_json(result)
             budget = budget_for(self.attempt)
             if await budget.count(text) > budget.limit:
