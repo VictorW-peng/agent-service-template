@@ -440,3 +440,54 @@ def test_combined_results_keep_question_and_exact_values_and_fail_only_if_requir
         assert len(calls) == 4 and sum(not is_summary(b) for b in requests[count:]) == 1
         assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == run["run_id"]
     assert all(request_size(body) <= 28000 for body in requests)
+
+
+def test_private_dispatch_respects_middleware_selection_and_original_arguments():
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import ToolChoice
+    from app.extensions import RunHooks
+
+    requests, calls = [], []
+
+    def lookup():
+        """Read details."""
+        calls.append(1)
+        return [{"secret": "restricted-marker" + "x" * 17000}, {"id": "sensitive-second"}]
+
+    class Narrow(MiddlewareBase):
+        async def on_model_call(self, agent, input_kwargs, next_handler):
+            if len(requests) == 2:
+                return await next_handler(tool_choice=ToolChoice(mode="auto", tools=["read_context"]))
+            if len(requests) == 3:
+                return await next_handler(tool_choice=ToolChoice(mode="auto", tools=["lookup"]))
+            return await next_handler()
+
+        async def on_acting(self, agent, input_kwargs, next_handler):
+            call = input_kwargs["tool_call"]
+            if call.name == "read_context":
+                call.input = json.dumps({**json.loads(call.input), "start": 1})
+            async for item in next_handler(tool_call=call):
+                yield item
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) in (1, 3):
+            return invoke("lookup")
+        if len(requests) in (2, 4):
+            return invoke("read_context", ref=reference(requests[1]), start=0, count=1)
+        return model_stream({"content": "ok"}, "stop")
+
+    rule = ToolResultRule(model=lambda run, raw: raw)
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 7000
+    business = replace(application, agent=agent, local_tools=(lookup,), tool_results={lookup: rule},
+                       bind=lambda run: RunHooks(middlewares=(Narrow(),)))
+    with with_model(respond, business=business, **SMALL) as client:
+        first = ask(client, "start")
+        assert first["status"] == "completed", first["error"]
+        assert "read_context" not in str(first)
+    assert calls == [1]
+    assert tool_result(requests[2]) == tool_result(requests[4]) == {"status": "unavailable"}
+    assert "restricted-marker" not in str(requests) and "sensitive-second" not in str(requests)
+    assert "read_context" not in str(requests[3].get("tools"))

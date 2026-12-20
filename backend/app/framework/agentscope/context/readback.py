@@ -176,6 +176,9 @@ class RunOffloader:
         if refs:
             self.offloaded.add(key)
             origin["removed"] = True
+            for fact in self.retention.facts:
+                if fact["origin"]["id"] == origin["id"]:
+                    fact["origin"]["removed"] = True
         return ",".join(refs)
 
     async def allowed(self, entry, start=None, count=None):

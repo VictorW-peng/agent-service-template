@@ -51,7 +51,7 @@ class Attempt:
         self.call_ids = {}
         self.internal_tools = {}
         self.internal_calls = {}
-        self.sent_tools = frozenset()
+        self.sent_tools = None
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -156,6 +156,8 @@ class Attempt:
                     self.structured.mark_call(reply, call)
                     return
             elif (reply, call) in self.internal_calls or event.get("tool_call_name") in self.internal_tools:
+                # Suppress all deltas even if the start of an internal call never reached the bus.
+                self.internal_calls.setdefault((reply, call), None)
                 return
             elif self.structured is not None and self.structured.is_internal(reply, call):
                 return

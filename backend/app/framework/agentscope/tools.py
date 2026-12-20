@@ -1,5 +1,6 @@
 import json
 from contextvars import ContextVar
+from copy import deepcopy
 from inspect import signature
 
 from agentscope.exception import ToolNotFoundError
@@ -11,9 +12,11 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .context.readback import ReadContext, UNAVAILABLE
-from .results import ToolResultUnavailable, budget_for
 from ..runtime.contracts import canonical_json
-from .results import current_invocation, direct_status, filtered_chunk, filtered_local_tool, record_outcome
+from .results import (
+    ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
+    filtered_local_tool, record_outcome,
+)
 
 
 class ModelTool(ToolBase):
@@ -133,10 +136,10 @@ class RunToolkit(Toolkit):
         self.direct_names = frozenset(name for name, fn in run.local_tools.items() if hasattr(fn, "__direct_tool__"))
         local = {name: local_tool(fn, attempt) for name, fn in run.local_tools.items()}
         self.private = {}
+        self.handlers = {}
+        self.schemas = {}
         if getattr(attempt, "offloader", None) is not None:
-            self.private[ReadContext.name] = ReadContext()
-            attempt.internal_tools.update(self.private)
-        self.schemas = {name: structured.tool_schema(tool) for name, tool in self.private.items()}
+            self.bind_private(ReadContext(), attempt.offloader.read)
         remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items()
                   if name != ReadContext.name and not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
         super().__init__(tools=[*local.values(), *remote])
@@ -144,6 +147,28 @@ class RunToolkit(Toolkit):
         self.remote = {tool.name: tool for tool in remote}
         self._approved = {**local, **self.remote}
         self.run = run
+
+    def bind_private(self, tool, handler):
+        """Keep the actual instance and dispatch target independent of mutable SDK tool groups."""
+        name = tool.name
+        if name in self.private or name == structured.INTERNAL_TOOL_NAME:
+            raise ValueError(f"Duplicate private tool {name}")
+        self.private[name] = self.attempt.internal_tools[name] = tool
+        self.handlers[name] = handler
+        self.schemas[name] = deepcopy(structured.tool_schema(tool))
+
+    def trusted(self, name):
+        tool = self.private.get(name)
+        return (tool is not None and self.attempt.internal_tools.get(name) is tool
+                and structured.tool_schema(tool) == self.schemas[name])
+
+    def selected(self, name):
+        sent = getattr(self.attempt, "sent_tools", None)
+        return sent is None or name in sent
+
+    def bound_call(self, state, call):
+        return (self.call_binding.identity.get(None) == _call_identity(state, call)
+                and self.call_binding.arguments.get(None) == call.input and self.selected(call.name))
 
     @property
     def structured_run(self):
@@ -172,8 +197,7 @@ class RunToolkit(Toolkit):
                 raise RuntimeError("Duplicate model tool")
             seen.add(name)
             if name in self.private:
-                if (schema != self.schemas[name] or self.private[name] is not self.attempt.internal_tools[name]
-                        or structured.tool_schema(self.private[name]) != schema):
+                if schema != self.schemas[name] or not self.trusted(name):
                     raise RuntimeError("Unapproved internal tool")
                 continue
             if name == structured.INTERNAL_TOOL_NAME and internal is not None:
@@ -218,8 +242,10 @@ class RunToolkit(Toolkit):
         return tools
 
     async def check_tool_available(self, tool_name, activated_groups):
+        if not self.selected(tool_name) and (tool_name in self._approved or tool_name in self.private):
+            raise ToolNotFoundError("Tool unavailable")
         if tool_name in self.private:
-            if tool_name not in self.attempt.sent_tools:
+            if not self.trusted(tool_name):
                 raise ToolNotFoundError("Tool unavailable")
             return self.private[tool_name]
         if self.structured_enabled and tool_name == structured.INTERNAL_TOOL_NAME:
@@ -259,20 +285,19 @@ class RunToolkit(Toolkit):
 
     async def call_tool(self, tool_call, state):
         identity = _call_identity(state, tool_call)
-        original = self.call_binding.identity.get() if self.attempt is not None else identity
+        original = self.call_binding.identity.get(identity) if self.attempt is not None else identity
         reply, call_id, name = original
         key = reply, call_id
         if name in self.private or tool_call.name in self.private:
             result = UNAVAILABLE
-            if (identity == original and name in self.attempt.sent_tools
-                    and self.attempt.internal_calls.get(key) is self.private[name]
-                    and self.call_binding.arguments.get() == tool_call.input
-                    and structured.tool_schema(self.private[name]) == self.schemas[name]):
+            if (self.bound_call(state, tool_call) and self.trusted(name)
+                    and self.attempt.internal_calls.get(key) is self.private[name]):
                 try:
                     args = structured.parse_arguments(tool_call.input)
                 except ValueError:
-                    args = {}
-                result = await self.attempt.offloader.read(args, key)
+                    pass
+                else:
+                    result = await self.handlers[name](args, key)
             text = canonical_json(result)
             budget = budget_for(self.attempt)
             if await budget.count(text) > budget.limit:
@@ -293,7 +318,8 @@ class RunToolkit(Toolkit):
             # An altered internal call must never reach business dispatch.
             raise RuntimeError("Tool call identity changed")
         invocation = self.run.active_model_call(reply, call_id)
-        if identity != original or internal_name or (invocation is not None and invocation.name != name):
+        if (identity != original or internal_name or not self.selected(name)
+                or (invocation is not None and invocation.name != name)):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
                 raise RuntimeError("Tool call identity changed")
