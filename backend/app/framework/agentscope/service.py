@@ -28,6 +28,7 @@ from .structured import same_json, snapshot
 from .context.retention import Retention
 from .context.readback import RunOffloader
 from .skills.catalog import open_skills
+from .skills.resources import read_asset
 
 
 def validate_run_hooks(hooks, output_type):
@@ -137,6 +138,7 @@ class AgentService(SessionStorage):
                           context=accepted.context, output_type=accepted.output_type,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
+                          _read_asset=lambda name, path: read_asset(attempt.skills, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))

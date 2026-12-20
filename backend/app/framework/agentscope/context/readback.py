@@ -92,7 +92,10 @@ def decode(parts, entry, start, end, first, last):
 
 
 def prefix(page, n):
-    return dict(page, data=page["data"][:n], returned=n, partial=n < page["total"] or page["partial"])
+    result = dict(page, data=page["data"][:n], returned=n, partial=n < page["total"] or page["partial"])
+    if "next" in page:
+        result["next"] = page["start"] + n
+    return result
 
 
 async def fit(page, fits):
@@ -113,6 +116,7 @@ class RunOffloader:
         self.pending = {}
         self.offloaded = set()
         self.pages = {}
+        self.readbacks = {}
         self.sent = set()
 
     @property
@@ -248,6 +252,12 @@ class RunOffloader:
         page = dict(status="ok", ref=ref, origin=origin["source"], observed_at=origin["at"], unit=unit,
                     start=start, returned=len(data), total=total, partial=len(data) < total or entry["truncated"],
                     data=data)
+        page = await self.fit_private_page(key, page)
+        if page["status"] == "ok":
+            self.readbacks[key] = (entry, arguments)
+        return page
+
+    async def fit_private_page(self, key, page):
         budget = budget_for(self.attempt)
 
         async def fits(candidate):
@@ -255,7 +265,7 @@ class RunOffloader:
 
         page = await fit(page, fits)
         if page["status"] == "ok":
-            self.pages[key] = (entry, arguments, page)
+            self.pages[key] = page
         return page
 
     async def authorized_page(self, entry, args):
@@ -288,7 +298,7 @@ class RunOffloader:
             for i, block in enumerate(msg.content):
                 if block.type != "tool_result" or (msg.id, block.id) not in self.pages:
                     continue
-                _, _, page = self.pages[msg.id, block.id]
+                page = self.pages[msg.id, block.id]
                 response = block.model_copy(update={"output": canonical_json(OVERSIZED)})
                 msg.content[i] = response
                 reads.append((response, page))
@@ -307,8 +317,8 @@ class RunOffloader:
                 key = msg.id, block.id
                 if key in self.attempt.internal_calls:
                     self.sent.add(key)
-                if key in self.pages:
-                    entry, args, _ = self.pages[key]
+                if key in self.readbacks:
+                    entry, args = self.readbacks[key]
                     if not await self.authorized_page(entry, args):
                         block.output = canonical_json(UNAVAILABLE)
                     else:

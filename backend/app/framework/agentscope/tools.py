@@ -14,10 +14,23 @@ from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .context.readback import ReadContext, UNAVAILABLE
 from .skills.resources import ReadSkillFile, SkillReader
+from .skills.package import parse_object
 from .results import (
     ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
     filtered_local_tool, record_outcome,
 )
+
+
+SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name})
+
+
+def validate_skill_names(functions, bindings):
+    for index, function in enumerate(functions):
+        if function.__name__ in SKILL_NAMES:
+            raise ValueError(f"app.business.application.local_tools[{index}] ({function.__name__}): reserved name")
+    for service, (binding, _) in bindings.items():
+        for name in SKILL_NAMES.intersection(binding.model_tools):
+            raise ValueError(f"AGENT_STATIC_MCP_FILE service={service!r} modelTools ({name}): reserved name")
 
 
 class ModelTool(ToolBase):
@@ -128,7 +141,7 @@ class ToolCallBinding(MiddlewareBase):
 class RunToolkit(Toolkit):
     """Keep the model's original arguments at the remote authorization boundary."""
 
-    def __init__(self, run, attempt=None, *, structured_enabled=None):
+    def __init__(self, run, attempt=None, *, structured_enabled=None, skills_enabled=False):
         self.attempt = attempt
         self.call_binding = ToolCallBinding()
         if structured_enabled is None:
@@ -145,8 +158,12 @@ class RunToolkit(Toolkit):
             reader = SkillReader(attempt)
             self.bind_private(skills.viewer, reader.view)
             self.bind_private(ReadSkillFile(), reader.read)
-        remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items()
-                  if name != ReadContext.name and not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
+        reserved = {ReadContext.name}
+        if skills_enabled or (skills and skills.enabled):
+            reserved.update(SKILL_NAMES)
+        if self.structured_enabled:
+            reserved.add(structured.INTERNAL_TOOL_NAME)
+        remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items() if name not in reserved]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
@@ -300,8 +317,8 @@ class RunToolkit(Toolkit):
             if (self.bound_call(state, tool_call) and self.trusted(name)
                     and self.attempt.internal_calls.get(key) is self.private[name]):
                 try:
-                    args = structured.parse_arguments(tool_call.input)
-                except ValueError:
+                    args = parse_object(tool_call.input)
+                except (TypeError, ValueError, RecursionError):
                     pass
                 else:
                     result = await self.handlers[name](args, key, state)
@@ -401,8 +418,8 @@ class RunToolkit(Toolkit):
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
 
-async def public_tools(catalog, *, structured_enabled=False):
+async def public_tools(catalog, *, structured_enabled=False, skills_enabled=False):
     run = await catalog.for_run("app-info")
-    toolkit = RunToolkit(run, structured_enabled=structured_enabled)
+    toolkit = RunToolkit(run, structured_enabled=structured_enabled, skills_enabled=skills_enabled)
     return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
             for item in await toolkit.get_tool_schemas()]

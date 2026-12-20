@@ -24,7 +24,8 @@ class Package:
 
 
 class SkillSnapshot:
-    def __init__(self):
+    def __init__(self, enabled):
+        self.enabled = enabled
         self.packages: dict[str, Package] = {}
         self.viewer = SkillViewer(self.available)
         self.selected = set()
@@ -94,7 +95,7 @@ async def load(snapshot, root, directory, app_id, run_id):
 
 @asynccontextmanager
 async def open_skills(root, run_id, *, app_id):
-    snapshot = SkillSnapshot()
+    snapshot = SkillSnapshot(root is not None)
     if root is None:
         yield snapshot
         return

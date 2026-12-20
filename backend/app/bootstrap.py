@@ -10,7 +10,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
 from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings, resolve_window
-from .framework.config.paths import site_directory, static_mcp_file
+from .framework.config.paths import site_directory, skills_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -90,7 +90,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
     from .framework.runtime.runs import Runs
-    from .framework.agentscope.tools import public_tools, validate_local_tools
+    from .framework.agentscope.tools import public_tools, validate_local_tools, validate_skill_names
     from .framework.tools.catalog import open_catalog
     from .framework.tools.static_mcp import load_static
 
@@ -121,14 +121,19 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
                             if suggestions is not None else branding.suggestions),
         }
+        static = {} if catalog_factory else load_static(static_mcp_file())
+        skills_enabled = skills_directory() is not None
+        if skills_enabled:
+            validate_skill_names(business.local_tools, static)
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
-            static_bindings=load_static(static_mcp_file()))
+            static_bindings=static)
         db = database() if database else runtime_database(sdk_schema(), business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
-            app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types))
+            app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
+                                                         skills_enabled=skills_enabled)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=timeouts, generation=generation, window=window,
                                           debug_model_requests=debug_model_requests,

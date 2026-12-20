@@ -202,6 +202,16 @@ class Run[C]:
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
     _: KW_ONLY
     output_type: str | None = None
+    _read_asset: Callable[[str, str], Awaitable[bytes]] | None = field(default=None, repr=False, compare=False)
+
+    async def read_skill_asset(self, *, skill: str, path: str) -> bytes:
+        """Read an assets/ file from a Skill selected before the current model step."""
+        self._check_active()
+        if self._read_asset is None:
+            raise ValueError("Skill asset unavailable")
+        data = await self._read_asset(skill, path)
+        self._check_active()
+        return data
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
         """Replace supplied fields for subsequent inference. Empty values clear them."""

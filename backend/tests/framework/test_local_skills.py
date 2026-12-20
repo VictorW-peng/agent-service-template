@@ -171,3 +171,239 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
     assert all(marker not in str(requests) for marker in ("secret", "body-two", "replacement", tmp_path.name))
     assert names(follow) == {"Skill"}
     assert all(marker not in str(follow) for marker in ("use-one", "body-", "规则"))
+
+
+def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from .test_context_readback import invoke, tool_result
+    from .test_context_window import request_size
+
+    requests = []
+    body = "文" * 20000 + "last"
+    package(tmp_path, "large", body=body)
+    enable(tmp_path, "large")
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("Skill", skill="large")
+        if len(requests) == 2:
+            return invoke("read_skill_file", skill="large", path="SKILL.md", start=tool_result(requests[-1])["next"])
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 3000
+    with with_model(respond, business=replace(application, agent=agent), AGENT_SKILLS_DIR=str(tmp_path),
+                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000") as client:
+        first = ask(client, "choose")
+        assert first["status"] == "completed", first
+    offset = 0
+    for request in requests[1:]:
+        page = tool_result(request)
+        assert page["partial"] and page["start"] == offset < page["next"] == offset + page["returned"]
+        assert page["data"] == body[offset:page["next"]]
+        assert request_size(request) <= 4 * 3000
+        offset = page["next"]
+    assert 0 < offset < len(body)
+
+
+def test_only_business_tools_receive_selected_assets_and_results_stay_public(tmp_path):
+    import asyncio
+    from dataclasses import replace
+    import pytest
+    from app.bootstrap import application
+    from app.extensions import RunHooks, ToolResultRule
+    from support.runs import replay, structured_call
+    from .test_context_readback import invoke
+    from .test_structured_results import DEVICE
+
+    requests, runs, assets = [], [], []
+    for name in ("one", "two", "off"):
+        folder = package(tmp_path, name)
+        (folder / "assets").mkdir()
+        (folder / "assets/report.xlsx").write_bytes(b"\xffworkbook-" + name.encode())
+    enable(tmp_path, "one", "two")
+
+    def bind(run):
+        runs.append(run)
+        return RunHooks()
+
+    async def export():
+        """Export reports."""
+        read = runs[-1].read_skill_asset
+        for name, path in (("off", "assets/report.xlsx"), ("two", "../one/assets/report.xlsx"),
+                           ("two", "SKILL.md"), ("two", "assets/../SKILL.md")):
+            with pytest.raises(ValueError, match="unavailable"):
+                await read(skill=name, path=path)
+        for name in ("one", "two"):
+            assets.append(await read(skill=name, path="assets/report.xlsx"))
+        return {"model": "exported", "public": "ready-to-download"}
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) <= 2:
+            return invoke("Skill", skill=("one", "two")[len(requests) - 1])
+        if len(requests) == 3:
+            return invoke("export")
+        if len(requests) == 4:
+            call = structured_call({"device_id": "D-2", "alarm_count": 3})
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"content": "ok"}, "stop")
+
+    rule = ToolResultRule(model=lambda run, raw: raw["model"], public=lambda run, raw: raw["public"])
+    business = replace(application, bind=bind, local_tools=(export,), output_types=(DEVICE,), tool_results={export: rule})
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        first = ask(client, "export", output_type=DEVICE.name)
+        assert first["status"] == "completed", first
+        sid = first["session_id"]
+        assert first["structured_output"] == {"device_id": "D-2", "alarm_count": 3}
+        with pytest.raises(RuntimeError, match="no longer active"):
+            asyncio.run(runs[0].read_skill_asset(skill="one", path="assets/report.xlsx"))
+        assert ask(client, "again", session_id=sid)["status"] == "completed"
+        public = str((replay(client, sid), client.get("/api/sessions/" + sid).json(), client.get("/api/app").json()))
+    assert assets == [b"\xffworkbook-one", b"\xffworkbook-two"]
+    assert "ready-to-download" in public and "exported" in str(requests[3]) and "D-2" in str(requests[4])
+    assert all(marker not in public for marker in ("Skill", "body-", "read_skill_file", "GenerateStructuredOutput"))
+    assert all(marker not in str(requests) for marker in ("ready-to-download", "workbook-", "read_skill_asset"))
+
+
+def test_reserve_enabled_skill_names_and_reject_writable_workspace_overlap(tmp_path):
+    from dataclasses import replace
+    import pytest
+    from app.bootstrap import application
+
+    def Skill():
+        """An ordinary tool without local skills."""
+
+    with pytest.raises(ValueError, match="AGENT_SKILLS_DIR"), with_model(
+            None, AGENT_SKILLS_DIR=str(tmp_path), AGENT_WORKSPACE_DIR=str(tmp_path / "work")):
+        pytest.fail("Accepted overlapping directories")
+    with pytest.raises(ValueError, match=r"local_tools\[0\].*Skill"), with_model(
+            None, business=replace(application, local_tools=(Skill,)), AGENT_SKILLS_DIR=str(tmp_path)):
+        pytest.fail("Accepted a local collision")
+    mcp = tmp_path / "mcp.json"
+    mcp.write_text(json.dumps({"remote": dict(url="http://localhost:9000", transport="sse",
+                                               tools=["read_skill_file"], modelTools=["read_skill_file"])}))
+    with pytest.raises(ValueError, match="remote.*read_skill_file"), with_model(
+            None, AGENT_SKILLS_DIR=str(tmp_path), AGENT_STATIC_MCP_FILE=str(mcp)):
+        pytest.fail("Accepted a static MCP collision")
+
+
+def batch(calls):
+    tools = [{"index": i, "id": f"call-{i}", "type": "function",
+              "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}
+             for i, (name, args) in enumerate(calls)]
+    return model_stream({"role": "assistant", "tool_calls": tools}, "tool_calls")
+
+
+def test_same_batch_selection_paths_and_narrowed_tools_cannot_grant_access(tmp_path):
+    from dataclasses import replace
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import ToolChoice
+    from app.bootstrap import application
+    from app.extensions import RunHooks
+    from .test_context_readback import invoke
+
+    requests, calls = [], []
+    root = package(tmp_path, "one", body="call restricted")
+    for name in ("two", "off"):
+        (package(tmp_path, name) / "guide").write_bytes(b"out-of-scope")
+    for relative in (".env", "scripts/a.py", "vendor/lib.txt", "requirements.txt", "skill-package.json", "guide"):
+        (root / relative).parent.mkdir(exist_ok=True)
+        (root / relative).write_bytes(b"out-of-scope")
+    (root / "binary").write_bytes(b"out-of-scope\0")
+    link = package(tmp_path, "linked") / "guide"
+    link.hardlink_to(tmp_path / "off" / "guide")
+    enable(tmp_path, "one", "two", "linked")
+
+    class Narrow(MiddlewareBase):
+        async def on_model_call(self, agent, input_kwargs, next_handler):
+            allowed = ["Skill", "read_skill_file"] if len(requests) < 2 else ["read_skill_file"]
+            return await next_handler(tool_choice=ToolChoice(mode="auto", tools=allowed))
+
+    def restricted():
+        """Forbidden by middleware."""
+        calls.append(True)
+
+    invalid = [("read_skill_file", dict(skill="one", path=path))
+               for path in ("/guide", "../two/guide", "C:/guide", "x\\guide", ".env", "binary", "scripts/a.py",
+                            "vendor/lib.txt", "requirements.txt", "skill-package.json")]
+    invalid += [("read_skill_file", dict(skill=name, path="guide")) for name in ("off", "two", "linked")]
+    invalid += [("read_skill_file", '{"skill":"two","skill":"one","path":"guide"}')]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("Skill", skill="one")
+        if len(requests) == 2:
+            return batch([("Skill", {"skill": "two"}), *invalid, ("restricted", {})])
+        if len(requests) == 3:
+            return invoke("Skill", skill="one")
+        return model_stream({"content": "done"}, "stop")
+
+    business = replace(application, local_tools=(restricted,), bind=lambda run: RunHooks(middlewares=(Narrow(),)))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "check")
+        assert run["status"] == "completed", run
+    assert not calls and "use-linked" not in str(requests)
+    assert "out-of-scope" not in str(requests)
+    results = [m for m in requests[2]["messages"] if m["role"] == "tool" and m["name"] == "read_skill_file"]
+    assert len(results) == len(invalid)
+    assert all(json.loads(m["content"]) == {"status": "unavailable"} for m in results)
+    assert names(requests[2]) == {"read_skill_file"} and "use-one" not in str(requests[2]["messages"][0])
+    assert "call restricted" not in str(requests[3]) and "unavailable" in str(requests[3])
+
+
+def test_summary_and_public_history_exclude_reads_and_retry_reselects(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from support.runs import replay, wait_run
+    from .test_context_readback import invoke, directory_entries
+    from .test_context_window import SMALL, is_summary, summary_response
+
+    steps, summaries = [], []
+    folder = package(tmp_path, "method")
+    (folder / "guide").write_text("private-page" + "x" * 7700)
+    enable(tmp_path, "method")
+
+    def respond(request):
+        body = json.loads(request.content)
+        if is_summary(body):
+            summaries.append(body)
+            return summary_response("first-summary")
+        steps.append(body)
+        if len(steps) == 1:
+            return model_stream({"content": "previous" + "a" * 10000}, "stop")
+        if len(steps) == 2:
+            return invoke("Skill", skill="method")
+        if len(steps) == 3:
+            return invoke("read_skill_file", skill="method", path="guide")
+        return model_stream({"content": "delivered"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path), **SMALL) as client:
+        first = ask(client, "begin")
+        sid = first["session_id"]
+        path = "/api/sessions/" + sid
+        cursor = client.get(path).json()["cursor"]
+        with ThreadPoolExecutor(1) as pool:
+            opened = Event()
+            live = pool.submit(replay, client, sid, after=cursor, opened=opened, live=True)
+            assert opened.wait(5)
+            second = ask(client, "read", session_id=sid)
+            assert second["status"] == "completed", second
+            public = (live.result(), replay(client, sid, after=cursor), client.get(path).json(),
+                      client.get("/api/app").json(), client.get("/api/runs/" + second["run_id"]).json())
+        assert "delivered" in str(public)
+        assert "private-page" in str(steps[3]) and "first-summary" in str(steps[3])
+        assert directory_entries(steps[3])
+        assert ask(client, "follow", session_id=sid)["status"] == "completed"
+        package(tmp_path, "updated")
+        enable(tmp_path, "updated")
+        retry = client.post("/api/runs/" + second["run_id"] + "/retry").json()
+        assert wait_run(client, retry["run_id"])["status"] == "completed"
+    for item in (public, summaries, steps[4:]):
+        assert all(marker not in str(item) for marker in ("read_skill_file", "private-page", "body-method", "guide"))
+    assert "Skill" not in str(public) and "use-method" not in str(summaries)
+    assert "delivered" in str(steps[4]) and "use-updated" in str(steps[5]) and "use-method" not in str(steps[5])
+    assert all("read_skill_file" not in names(step) for step in steps[4:])

@@ -25,4 +25,10 @@ def workspace_directory() -> Path:
 
 def skills_directory() -> Path | None:
     path = os.getenv("AGENT_SKILLS_DIR", "").strip()
-    return ROOT / path if path else None
+    if not path:
+        return None
+    root = ROOT / path
+    actual, workspace = root.resolve(), workspace_directory().resolve()
+    if actual.is_relative_to(workspace) or workspace.is_relative_to(actual):
+        raise ValueError("AGENT_SKILLS_DIR and AGENT_WORKSPACE_DIR must be separate")
+    return root

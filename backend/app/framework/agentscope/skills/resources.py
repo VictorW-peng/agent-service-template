@@ -30,16 +30,35 @@ def resolve(snapshot, skill, relative, purpose):
             or not isinstance(relative, str) or "\\" in relative):
         raise ValueError
     parts = relative.split("/")
-    if any(not part or part.startswith(".") or ntpath.isreserved(part) for part in parts):
+    if any(not part or part.startswith(".") or ":" in part or ntpath.isreserved(part) for part in parts):
         raise ValueError
     root = snapshot.packages[skill].root
-    if purpose != "text" or parts[0].casefold() in {"scripts", "vendor", "requirements.txt", "skill-package.json"}:
+    if purpose == "asset":
+        if parts[0] != "assets" or len(parts) < 2:
+            raise ValueError
+    elif purpose != "text" or parts[0].casefold() in {"scripts", "vendor", "requirements.txt", "skill-package.json"}:
         raise ValueError
     path = root.joinpath(*parts)
     check_directory(path.parent)
     if inspect_path(path)[0] or not path.resolve(strict=True).is_relative_to(root):
         raise ValueError
     return path
+
+
+async def read_asset(snapshot, skill, relative):
+    def read():
+        path = resolve(snapshot, skill, relative, "asset")
+        limit = 16 * 1024 * 1024
+        with checked_file(path, inspect_path(path)[1]) as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError
+        return data
+
+    try:
+        return await asyncio.to_thread(read)
+    except (OSError, ValueError):
+        raise ValueError("Skill asset unavailable") from None
 
 
 def read_text(snapshot, skill, relative):
@@ -87,5 +106,6 @@ class SkillReader:
         if start and start >= len(value):
             return UNAVAILABLE
         end = min(start + count, len(value))
-        return dict(status="ok", data=value[start:end], start=start, returned=end-start,
+        page = dict(status="ok", data=value[start:end], start=start, returned=end - start,
                     total=len(value), partial=bool(start or end < len(value)), next=end)
+        return await self.attempt.offloader.fit_private_page(key, page)
