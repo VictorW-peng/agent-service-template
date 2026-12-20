@@ -220,6 +220,8 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["runs"][1]["input"], "follow up")
 
     async def test_invalidated_success_rolls_back_state_output_and_terminal_event(self):
+        from app.framework.runtime.errors import AccessDenied
+
         ids = await self.store.accept("first", output_type="report")
         sid, rid = ids["session_id"], ids["run_id"]
         await self.store.bind(rid, reply_id="A")
@@ -229,7 +231,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
 
         def check():
             if not active:
-                raise PermissionError()
+                raise AccessDenied()
 
         def revoke_during_write(conn, cursor, statement, parameters, context, executemany):
             nonlocal active
@@ -238,7 +240,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
 
         sa.event.listen(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
         try:
-            with self.assertRaises(PermissionError):
+            with self.assertRaises(AccessDenied):
                 await self.store.finish(rid, "completed", state={"private": 1}, check_active=check)
         finally:
             sa.event.remove(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)

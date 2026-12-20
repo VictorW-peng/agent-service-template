@@ -71,7 +71,42 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.args[:5], ("s", "r", "hello", "msg", None))
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
-        self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]})
+        self.store.finish.assert_awaited_once_with(
+            "r", "completed", state={"history": ["hello"]}, check_active=call.kwargs["accepted"].access.check_active)
+
+    async def test_long_unobserved_run_cannot_finish_after_revocation_or_fault(self):
+        from app.framework.runtime.access import Access
+        from app.framework.runtime.contracts import Permit
+
+        for code in ("access_revoked", "access_unavailable"):
+            with self.subTest(code=code):
+                entered = asyncio.Event()
+                self.finished.clear()
+                self.store.finish.reset_mock()
+
+                async def decide(login, target):
+                    if entered.is_set():
+                        if code == "access_revoked":
+                            return None
+                        await asyncio.Event().wait()
+                    return Permit()
+
+                async def execute(*args, **kwargs):
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        return {"late": "success"}
+
+                self.executor.execute.side_effect = execute
+                runs = self.runs.manager.for_access(Access.development(
+                    "test", decide=decide, timeout=0.05, recheck_seconds=0.02))
+                await runs.accept("hello")
+                await asyncio.wait_for(self.finished.wait(), 1)
+                self.store.finish.assert_awaited_once()
+                self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
+                self.assertEqual(self.store.finish.await_args.kwargs["error_code"], code)
+                self.store.stop.assert_not_awaited()
 
     async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
         saved = {"id": "X"}

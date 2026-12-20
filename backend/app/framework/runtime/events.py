@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from .content import tool_identity, tool_key
-from .errors import Missing
+from .errors import AccessDenied, AccessUnavailable, Missing
+from .rechecks import Rechecks
 from .output import Fragment, RunOutput, UnconfirmedOutput
 
 PAGE_SIZE = 128
@@ -14,8 +15,13 @@ MAX_FRAMES = 2048
 MAX_BYTES = 512 * 1024
 
 
+ACCESS_ENDS = {"access_denied", "access_revoked", "access_unavailable"}
+
+
 class Subscription:
-    def __init__(self, sid, seq, live):
+    def __init__(self, sid, seq, live, access, interrupt):
+        self.interrupt = interrupt
+        self.access = access
         self.sid = sid
         self.seq = seq
         self.live = live
@@ -28,7 +34,11 @@ class Subscription:
         self.size = 0
 
     def end(self, reason):
+        if self.ending in ACCESS_ENDS:
+            return
         self.ending = reason
+        if reason in ACCESS_ENDS and self.interrupt:
+            self.interrupt()
         self.pending.clear()
         self.size = 0
         self.signal.set()
@@ -119,7 +129,9 @@ class Subscription:
 
 
 class Events:
-    def __init__(self, store):
+    def __init__(self, store, on_denial=None):
+        self.access = None
+        self.on_denial = on_denial
         self.store = store
         self.waiters = defaultdict(set)
         self.boot_id = uuid4().hex
@@ -127,13 +139,24 @@ class Events:
         self.shutdown = asyncio.Event()
 
     def for_store(self, store, access):
-        bound = Events(store)
+        bound = Events(store, self.on_denial)
         bound.access = access
         bound.waiters = self.waiters
         bound.outputs = self.outputs
         bound.boot_id = self.boot_id
         bound.shutdown = self.shutdown
         return bound
+
+    def close_login(self, access, reason):
+        for listeners in self.waiters.values():
+            for sub in listeners:
+                if sub.access and sub.access.owner == access.owner and sub.access.login == access.login:
+                    sub.end(reason.code)
+
+    def close_run(self, sid, rid, reason):
+        self.stop(sid, rid)
+        for sub in self.waiters.get(sid, ()):
+            sub.end("access_revoked" if reason is AccessDenied else reason.code)
 
     def publish(self, row):
         sid = row["session_id"]
@@ -188,11 +211,34 @@ class Events:
         for sub in self.waiters.get(sid, ()):
             sub.end("session.deleted")
 
-    async def subscribe(self, sid, seq, *, live=False):
+    async def subscribe(self, sid, seq, *, live=False, interrupt=None):
         # The endpoint may still be awaiting its revision check at shutdown.
         if self.shutdown.is_set():
             return
-        sub = Subscription(sid, seq, live)
+        sub = Subscription(sid, seq, live, self.access, interrupt)
+
+        async def review():
+            if sub.ending:
+                return
+            try:
+                await self.access.admit()
+                await self.store.revision(sid)
+            except (AccessDenied, AccessUnavailable) as exc:
+                self.close_login(self.access, type(exc))
+                if self.on_denial:
+                    self.on_denial(self.access, type(exc))
+            except Missing:
+                sub.end("session.deleted")
+            except Exception:
+                sub.end("access_unavailable")
+
+        checks = Rechecks(self.access.recheck_seconds, review) if self.access else None
+
+        async def permitted():
+            if checks:
+                await checks.ready()
+            return not sub.ending
+
         self.waiters[sid].add(sub)
         try:
             # No await between registration and capturing the unconfirmed
@@ -205,20 +251,26 @@ class Events:
             initial = True
             while True:
                 async for row in sub.replay(self.store, head.seq):
+                    if not await permitted():
+                        break
                     yield row
                 if sub.ending:
                     break
                 if sub.seq != head.seq:
                     sub.end("reset")
                     break
-                if live and initial:
+                if live and initial and await permitted():
                     initial = False
                     yield sub.ready(head)
                 async for row in sub.online():
+                    if not await permitted():
+                        break
                     yield row
                 if sub.ending:
                     break
                 head = await self.store.stream_head(sid)
+            if sub.ending in ACCESS_ENDS:
+                yield {"type": "access.closed", "code": sub.ending}
             if sub.ending == "session.deleted":
                 raise Missing(sid)
             if sub.ending == "reset":
@@ -230,3 +282,5 @@ class Events:
             self.waiters[sid].discard(sub)
             if not self.waiters[sid]:
                 del self.waiters[sid]
+            if checks:
+                await checks.close()

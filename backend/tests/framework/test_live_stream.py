@@ -53,6 +53,38 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
         ids = await self.store.accept("hello")
         self.sid, self.rid = ids["session_id"], ids["run_id"]
 
+    async def test_idle_and_live_subscriptions_recheck_and_discard_backlog(self):
+        from app.framework.runtime.contracts import Permit
+
+        for live in (False, True):
+            with self.subTest(live=live):
+                denied = asyncio.Event()
+                detected = asyncio.Event()
+
+                async def decide(login, target):
+                    if denied.is_set():
+                        detected.set()
+                        return None
+                    return Permit()
+
+                manager = Runs(self.app_store, AsyncMock(), AsyncMock())
+                self.addAsyncCleanup(manager.close)
+                access = Access.development("test", decide=decide, recheck_seconds=0.03)
+                runs = manager.for_access(access)
+                async with asyncio.timeout(1), aclosing(runs.subscribe(self.sid, 0, live=live)) as stream:
+                    self.assertEqual((await anext(stream))["type"], "run.accepted")
+                    if live:
+                        async with runs.events.record(self.sid, self.rid) as emit:
+                            await emit("run.started", {"_entry_id": "start"})
+                            await emit("answer.delta", dict(_entry_id=1, text="queued"))
+                    denied.set()
+                    await detected.wait()
+                    control = await anext(stream)
+                    self.assertEqual(encode_event(control, live=live),
+                                     'event: access.closed\ndata: {"code": "access_denied"}\n\n')
+                    self.assertIsNone(await anext(stream, None))
+                self.assertFalse(manager.events.waiters)
+
     def stream_app(self):
         app = FastAPI()
         access = Access.development("test")
@@ -63,6 +95,34 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
         app.include_router(api, dependencies=[Depends(identify)])
         app.state.runs = Runs(self.app_store, AsyncMock(), AsyncMock())
         return app, app.state.runs.for_access(access)
+
+    async def test_revocation_interrupts_a_blocked_http_send(self):
+        from app.framework.runtime.contracts import Permit
+        blocked = asyncio.Event()
+
+        async def decide(login, target):
+            if not blocked.is_set():
+                return Permit()
+
+        app, runs = self.stream_app()
+        runs.access = Access.development("test", decide=decide, recheck_seconds=0.02)
+
+        async def identify(request: Request):
+            request.state.access = runs.access
+
+        async def send(message):
+            if message.get("body"):
+                blocked.set()
+                await asyncio.Event().wait()
+
+        app = FastAPI()
+        app.include_router(api, dependencies=[Depends(identify)])
+        app.state.runs = runs.manager
+        async with asyncio.timeout(1):
+            await app({"type": "http", "method": "GET", "path": f"/api/sessions/{self.sid}/events",
+                       "headers": [], "query_string": b""}, asyncio.Event().wait, send)
+        self.assertTrue(blocked.is_set())
+        self.assertFalse(runs.events.waiters)
 
     async def test_http_live_option_cursor_precedence_and_disconnect(self):
         self.enterContext(patch("app.framework.runtime.output.BATCH_SECONDS", 10))

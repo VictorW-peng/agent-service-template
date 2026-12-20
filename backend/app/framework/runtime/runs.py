@@ -1,16 +1,29 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from contextlib import asynccontextmanager
 
 from .contracts import AcceptedRun, Executor, ReplyReader, ApplicationStore, canonical_json
-from .errors import AccessDenied, AgentStopped, ObjectDenied, failure
-from .run_access import authorize_object, for_run
+from .errors import AccessDenied, AccessUnavailable, AgentStopped, ObjectDenied, failure
+from .rechecks import Rechecks
+from .run_access import BoundAccess, authorize_object, for_run
 from .events import Events
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Active:
+    sid: str
+    stopping: asyncio.Event
+    task: asyncio.Task
+    store: object
+    access: BoundAccess
+    executing: bool = False
+    interrupt: asyncio.Task | None = None
 
 
 class Runs:
@@ -20,7 +33,7 @@ class Runs:
         self.store = store
         self.service = service
         self.dump_context = dump_context
-        self.events = Events(store)
+        self.events = Events(store, self.deny_login)
         self.active = {}
         self.closing = False
         self.reader = reader
@@ -36,18 +49,24 @@ class Runs:
     def for_access(self, access):
         return UserRuns(self, access)
 
+    def deny_login(self, access, reason):
+        for run in self.active.values():
+            identity = run.access.access
+            if identity.owner == access.owner and identity.login == access.login:
+                run.access.invalidate(reason)
+
     def begin_shutdown(self):
         if self.closing:
             return
         self.closing = True
         self.events.close()
-        for _, _, task, _ in self.active.values():
-            task.cancel()
+        for run in self.active.values():
+            run.task.cancel()
 
     async def close(self):
         self.begin_shutdown()
         active = self.active.copy()
-        tasks = [task for _, _, task, _ in active.values()]
+        tasks = [run.task for run in active.values()]
         for task in self.recovery.reconciliations:
             task.cancel()
             tasks.append(task)
@@ -55,14 +74,14 @@ class Runs:
         self.active.clear()
 
         # A task cancelled before its first await may never enter execute().
-        for rid, (sid, _, task, store) in active.items():
-            if task.cancelled():
+        for rid, run in active.items():
+            if run.task.cancelled():
                 try:
-                    await store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
+                    await run.store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
                                             error_message="服务关闭，运行已中断。")
                 except Exception as exc:
                     logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
-                self.events.notify(sid)
+                self.events.notify(run.sid)
 
 
 class UserRuns:
@@ -88,8 +107,8 @@ class UserRuns:
     async def revision(self, sid):
         return await self.store.revision(sid)
 
-    def subscribe(self, sid, seq, *, live=False):
-        return self.events.subscribe(sid, seq, live=live)
+    def subscribe(self, sid, seq, *, live=False, interrupt=None):
+        return self.events.subscribe(sid, seq, live=live, interrupt=interrupt)
 
     async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None):
         return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type)
@@ -114,7 +133,19 @@ class UserRuns:
         access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
         stopping = asyncio.Event()
         task = asyncio.create_task(self.execute(sid, rid, stopping, context, access))
-        self.active[rid] = (sid, stopping, task, self.store)
+        active = self.active[rid] = Active(sid, stopping, task, self.store, access)
+
+        def invalidated(reason, admission):
+            if admission:
+                self.events.close_login(self.access, reason)
+                self.manager.deny_login(self.access, reason)
+            self.events.close_run(sid, rid, reason)
+            if active.executing:
+                active.interrupt = asyncio.create_task(self.service.stop(rid))
+                if task is not asyncio.current_task():
+                    task.cancel()
+
+        access.on_failure = invalidated
         if self.closing:
             # Admission may have committed while HTTP requests were draining.
             task.cancel()
@@ -122,7 +153,8 @@ class UserRuns:
         def finished(task):
             # Keep cancelled runs until close() persists their terminal status.
             if not self.closing:
-                self.active.pop(rid, None)
+                if self.active.get(rid) is active:
+                    self.active.pop(rid, None)
             if not task.cancelled() and (error := task.exception()):
                 logger.error("Could not persist run %s (%s)", rid, type(error).__name__)
 
@@ -161,8 +193,22 @@ class UserRuns:
         check_outcome()
 
     async def execute(self, sid, rid, stopping, context, access=None):
+        if access is None:
+            access = for_run(self.access, session_id=sid, run_id=rid, context=None, permit=None)
+        active = self.active.get(rid)
+
+        async def review():
+            try:
+                await access.recheck()
+            except (AccessDenied, AccessUnavailable):
+                # BoundAccess has already sealed delivery and interrupted the worker.
+                return
+
+        checks = Rechecks(self.access.recheck_seconds, review)
         try:
+            await access.recheck()
             info = await self.store.execution(rid)
+            access.check_active()
             if info["status"] == "stopping":
                 raise AgentStopped()
             if info["session_id"] != sid or info["run_id"] != rid:
@@ -174,36 +220,51 @@ class UserRuns:
                                    info["output_type"], access=access)
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
-                    state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
-                                                       info["base_state"], emit, stopping.is_set,
-                                                       accepted=accepted, expires_at=expires)
+                    access.check_active()
+                    if active:
+                        active.executing = True
+                    try:
+                        state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
+                                                           info["base_state"], emit, stopping.is_set,
+                                                           accepted=accepted, expires_at=expires)
+                    finally:
+                        if active:
+                            active.executing = False
+            await access.recheck()
+            await self.finish(rid, "completed", state=state, check_active=access.check_active)
         except UnconfirmedOutput as exc:
             logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)
-        except AgentStopped:
-            await self.finish(rid, "stopped")
-        except asyncio.CancelledError:
-            # A cancelled child can unwind the executor even while the service
-            # stays online. During shutdown close() owns the bounded final write.
-            if not self.closing and stopping.is_set():
+        except (asyncio.CancelledError, Exception) as exc:
+            if self.closing:
+                raise asyncio.CancelledError
+            if access.failure:
+                code, message = ("access_revoked", "无权继续访问。") if access.failure is AccessDenied else failure(AccessUnavailable())
+                await self.finish(rid, "failed", error_code=code, error_message=message)
+            elif isinstance(exc, asyncio.CancelledError):
+                if stopping.is_set():
+                    await self.finish(rid, "stopped")
+                else:
+                    await self.finish(rid, "interrupted", error_code="service_interrupted",
+                                      error_message="运行已中断。")
+                raise
+            elif isinstance(exc, AgentStopped):
                 await self.finish(rid, "stopped")
-            elif not self.closing:
-                await self.finish(rid, "interrupted", error_code="service_interrupted",
-                                  error_message="运行已中断。")
-            raise
-        except Exception as exc:
-            code, message = failure(exc)
-            logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
-            await self.finish(rid, "failed", error_code=code, error_message=message)
-        else:
-            await self.finish(rid, "completed", state=state)
+            else:
+                code, message = failure(exc)
+                logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
+                await self.finish(rid, "failed", error_code=code, error_message=message)
         finally:
+            access.on_failure = None
+            await checks.close()
+            if active and active.interrupt:
+                await asyncio.gather(active.interrupt, return_exceptions=True)
             self.events.notify(sid)
 
     async def stop(self, rid):
         status = await self.store.stop(rid)
         if status == "stopping" and (active := self.active.get(rid)):
-            sid, stopping, _, _ = active
-            stopping.set()
+            sid = active.sid
+            active.stopping.set()
             self.events.stop(sid, rid)
             self.events.notify(sid)
             await self.service.stop(rid)
