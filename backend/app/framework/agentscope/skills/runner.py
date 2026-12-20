@@ -1,10 +1,7 @@
 """Validated model dispatch for reviewed Python scripts in a run-local snapshot."""
 import asyncio
 import logging
-import os
-import sys
 from dataclasses import replace
-from pathlib import Path
 
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
@@ -14,10 +11,15 @@ from ...extensions import ScriptReceipt
 from ...runtime.contracts import canonical_json
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
 from .catalog import joined
-from .package import parse_object, script_validator, verify_package
+from .package import IncompatibleTarget, parse_object, script_validator, verify_package
+from .process import OutputLimitExceeded, cancel_process, run_process
 from .resources import resolve
 
 logger = logging.getLogger(__name__)
+
+
+class InvalidPackage(Exception):
+    pass
 
 
 class RunSkillScript(ToolBase):
@@ -52,13 +54,22 @@ class RunSkillScript(ToolBase):
         started = attempt.loop.time()
         try:
             raw = await execute(attempt, invocation, skill, path, call["arguments"])
-        except (ValueError, OSError, RecursionError):
+        except Exception as exc:
+            reason, message = "execution_failed", "脚本执行失败。"
+            if isinstance(exc, OutputLimitExceeded):
+                reason, message = "output_limit", "脚本输出超限。"
+            elif isinstance(exc, TimeoutError):
+                reason, message = "timeout", "脚本执行超时。"
+            elif isinstance(exc, IncompatibleTarget):
+                reason, message = "incompatible_target", "脚本环境不兼容，请核对镜像或重新制包。"
+            elif isinstance(exc, InvalidPackage):
+                reason, message = "invalid_package", "脚本依赖或清单不完整，请重新制包。"
             invocation.audit("failed")
             record_outcome(attempt, invocation, receipt.status)
             attempt.script_receipts[invocation.invocation_id] = receipt
-            logger.warning("run=%s invocation=%s skill=%s reason=execution_failed seconds=%.3f",
-                           attempt.run_id, invocation.invocation_id, skill, attempt.loop.time() - started)
-            return ToolChunk(content=[TextBlock(text="脚本执行失败。")], state=ToolResultState.ERROR)
+            logger.warning("run=%s invocation=%s skill=%s reason=%s seconds=%.3f",
+                           attempt.run_id, invocation.invocation_id, skill, reason, attempt.loop.time() - started)
+            return ToolChunk(content=[TextBlock(text=message)], state=ToolResultState.ERROR)
         invocation.audit("success")
         rule = attempt.tool_rules.scripts.get(skill, DEFAULT_SCRIPT_RULE)
         receipt = replace(receipt, status="success")
@@ -67,18 +78,20 @@ class RunSkillScript(ToolBase):
 
 async def execute(attempt, invocation, skill, path, arguments):
     root = attempt.skills.packages[skill].root
-    await joined(asyncio.to_thread(verify_package, root, skill))
+    try:
+        await joined(asyncio.to_thread(verify_package, root, skill))
+    except IncompatibleTarget:
+        raise
+    except ValueError:
+        raise InvalidPackage from None
     attempt.check_active()
     work = root.parent.parent / attempt.run_id / invocation.invocation_id
     work.mkdir(parents=True)
-    env = {"LANG": "C.UTF-8", "TEMP": str(work), "TMP": str(work), "TMPDIR": str(work)}
-    if os.name == "nt":
-        env["SystemRoot"] = os.environ["SystemRoot"]
+    deadline = attempt.loop.time() + 30
+    if attempt.expires_at is not None:
+        deadline = min(deadline, attempt.expires_at)
     invocation.dispatched = True
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-B", Path(__file__).with_name("bootstrap_script.py"), root, path,
-        cwd=work, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    stdout, _ = await process.communicate(canonical_json(arguments).encode())
-    if process.returncode != 0:
-        raise ValueError
-    return parse_object(stdout.decode())
+    async with asyncio.timeout_at(deadline):
+        task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode()))
+        attempt.exit_stack.push_async_callback(cancel_process, task)
+        return parse_object(await task)

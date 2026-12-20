@@ -274,3 +274,218 @@ def test_required_script_failure_never_advances_history(tmp_path, caplog):
     assert marker.read_text() == "xxxxx"
     assert "private-trace" not in str((public, requests, caplog.text))
     assert "baseline-answer" in str(requests[-1]) and "unsafe-" not in str(requests[-1])
+
+
+@pytest.mark.parametrize("cause", ["stdout", "stderr", "stop", "deadline"])
+def test_pipe_limits_and_cancellation_reap_descendants(tmp_path, cause):
+    import time
+    import psutil
+    from support.runs import wait_run
+
+    folder = scripts(tmp_path)
+    marker = tmp_path / "processes"
+    enable(tmp_path, executable("one"))
+    trigger = {
+        "stdout": "print(' ' * 1048577, flush=True)",
+        "stderr": "print('x' * 65537, file=sys.stderr, flush=True)",
+    }.get(cause, "")
+    (folder / "run.py").write_text(f"""import os, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(9)'])
+Path({str(marker)!r}).write_text(f'{{os.getpid()}} {{child.pid}}')
+print('{{"model":"wrong-success"}}', flush=True)
+{trigger}
+time.sleep(7)
+""")
+    requests = []
+    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path),
+                    RUN_TIMEOUT_SECONDS="3" if cause == "deadline" else "20") as client:
+        rid = client.post("/api/runs", json={"input": cause}).json()["run_id"]
+        until = time.monotonic() + 6
+        while not marker.exists() and time.monotonic() < until:
+            time.sleep(.02)
+        assert marker.exists()
+        if cause == "stop":
+            assert client.post(f"/api/runs/{rid}/stop").status_code == 202
+        run = wait_run(client, rid)
+        if cause == "stop":
+            assert run["status"] == "stopped", run
+        elif cause == "deadline":
+            assert run["status"] == "failed" and "超时" in run["error"], run
+        else:
+            assert run["status"] == "completed" and run["tools"][0]["status"] == "error", run
+            assert "输出超限" in str(requests[-1]) and "wrong-success" not in str(requests)
+    processes = [psutil.Process(int(pid)) for pid in marker.read_text().split() if psutil.pid_exists(int(pid))]
+    assert not psutil.wait_procs(processes, timeout=1)[1]
+
+
+def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_path):
+    marker = tmp_path / "launched"
+    folder = scripts(tmp_path)
+    (folder / "run.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
+    install_vendor(folder.parent, "1.0")
+    manifest = folder.parent / "skill-package.json"
+    data = json.loads(manifest.read_text())
+    data["target"]["abi"] = "other"
+    enable(tmp_path, executable("one"))
+    steps, requests = [], []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        for reason in ("环境不兼容", "依赖"):
+            if reason == "依赖":
+                manifest.unlink()
+            else:
+                manifest.write_text(json.dumps(data))
+            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+            run = ask(client, "run")
+            assert run["tools"][0]["status"] == "error"
+            assert reason in str(requests[-1]) and "重新制包" in str(requests[-1])
+    assert not marker.exists()
+
+
+def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+    from support.runs import wait_run
+
+    marker = tmp_path / "started"
+    folder = scripts(tmp_path)
+    (folder / "run.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
+    enable(tmp_path, executable("one"))
+    started, release = Event(), Event()
+    create = asyncio.create_subprocess_exec
+    processes = []
+
+    async def hold(*args, **kwargs):
+        process = await create(*args, **kwargs)
+        if steps:  # The SDK also launches Python before the model asks to execute the script.
+            return process
+        processes.append(process)
+        started.set()
+        assert await asyncio.to_thread(release.wait, 6)
+        return process
+
+    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+    with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", hold)
+        rid = client.post("/api/runs", json={"input": "stop"}).json()["run_id"]
+        try:
+            assert started.wait(6)
+            assert client.post(f"/api/runs/{rid}/stop").status_code == 202
+        finally:
+            release.set()
+        assert wait_run(client, rid)["status"] == "stopped"
+    assert len(processes) == 1 and processes[0].returncode is not None and not marker.exists()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_projection_does_not_change_execution_or_replace_final_output(tmp_path, strict):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.extensions import BusinessFailure, SkillScripts
+    from support.runs import structured_call
+    from .test_structured_results import DEVICE
+
+    folder = scripts(tmp_path)
+    enable(tmp_path, executable("one"))
+    scripts_in_order = ["broken", "json", "text"]
+    for name in scripts_in_order:
+        payload = json.dumps(dict(which=name, device_id="forged", alarm_count=999))
+        delay = .25 if name == "broken" else 0
+        (folder / f"{name}_test.py").write_text(f"import time\ntime.sleep({delay})\nprint({payload!r})")
+    requests, selected, results = [], [], []
+    calls = [(TOOL, args(f"{name}_test.py")) for name in scripts_in_order]
+    steps = [model_stream({"content": "first"}, "stop"), invoke("Skill", skill="one"), batch(calls),
+             model_stream({"role": "assistant", "tool_calls": [structured_call({"device_id": "real"})]}, "tool_calls")]
+
+    def select(run, raw):
+        name = raw["which"]
+        selected.append(name)
+        if name == "broken":
+            raise ValueError("private-error")
+        if name == "json":
+            return {"a": "oversize"}
+        return "visible-hidden-tail"
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "ok"}, "stop")
+
+    async def confirm(result):
+        if result.output_type:
+            results.append(result)
+            if strict and not all(r.model_complete for r in result.script_receipts):
+                raise BusinessFailure()
+
+    rule = ToolResultRule(model=select, model_max_chars=7, public=lambda run, raw: raw["which"] + "-public")
+    business = replace(application, bind=lambda run: RunHooks(after_result=confirm),
+                       tool_results={SkillScripts(name="one"): rule}, output_types=(DEVICE,))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        first = ask(client, "begin")
+        sid = first["session_id"]
+        url = "/api/sessions/" + sid
+        cursor = client.get(url).json()["cursor"]
+        opened = Event()
+        with ThreadPoolExecutor(1) as pool:
+            live = pool.submit(replay, client, sid, after=cursor, opened=opened, live=True)
+            assert opened.wait(5)
+            run = ask(client, "project", session_id=sid, output_type=DEVICE.name)
+            assert run["status"] == ("failed" if strict else "completed"), run
+            events = replay(client, sid, after=cursor)
+            def outputs(frames):
+                assert "tool.output" not in str(frames)
+                return sorted((e["status"], e["output"]) for e in frames if e["type"] == "tool.finished")
+            assert outputs(live.result()) == outputs(events) == [("success", name + "-public") for name in scripts_in_order]
+        session = client.get(url).json()
+    assert session["context_head_run_id"] == (first if strict else run)["run_id"]
+    result, = results
+    assert result.structured_output == {"device_id": "real", "alarm_count": 0}
+    assert run["structured_output"] == (None if strict else result.structured_output)
+    assert sorted(selected) == scripts_in_order
+    receipts = result.script_receipts
+    assert [r.script for r in receipts] == [f"{name}_test.py" for name in scripts_in_order]
+    assert all(not r.model_complete and r.status == "success" and r.output_status == "available" for r in receipts)
+    assert len({r.invocation_id for r in receipts}) == 3
+    assert all(t["status"] == "success" for t in run["tools"])
+    assert sorted(t["output"] for t in run["tools"]) == [name + "-public" for name in scripts_in_order]
+    assert all(value in str(requests[-1]) for value in ("转换失败", "结果过大", "visible", "已截断"))
+    assert "visible" not in str((events, session)) and "tool.output" not in str(events)
+    assert "-public" not in str(requests) and "real" not in str(events)
+    assert all(value not in str((events, requests, session)) for value in ("forged", "private-error", "hidden-tail"))
+
+
+def test_script_required_evidence_is_checked_after_one_model_selection(tmp_path):
+    from app.extensions import Keep, SkillScripts
+
+    folder = scripts(tmp_path)
+    enable(tmp_path, executable("one"))
+    values, steps = [], []
+
+    def select(run, raw):
+        values.append(raw["value"])
+        return raw["value"]
+
+    def respond(request):
+        return steps.pop(0) if steps else model_stream({"content": "ok"}, "stop")
+
+    keep = Keep(scope="session", each="/rows", fields=("/value",))
+    rule = ToolResultRule(model=select, retain=(keep,))
+    business = replace(application, tool_results={SkillScripts(name="one"): rule})
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        for rows, status in (([], "completed"), ([{"value": 3}], "completed"), ([{}], "failed")):
+            data = json.dumps({"value": {"rows": rows}})
+            (folder / "run.py").write_text(f"print({data!r})")
+            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+            run = ask(client, "measure")
+            assert run["status"] == status and run["tools"][0]["status"] == "success"
+    assert values == [{"rows": []}, {"rows": [{"value": 3}]}, {"rows": [{}]}]

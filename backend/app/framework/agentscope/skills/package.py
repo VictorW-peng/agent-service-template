@@ -171,6 +171,10 @@ def _manifest(root, name, declarations):
             "distributions": _versions(root, declarations)}
 
 
+class IncompatibleTarget(ValueError):
+    pass
+
+
 def verify_package(root, name):
     """Check a snapshot before execution. Never look up global distributions."""
     try:
@@ -180,7 +184,7 @@ def verify_package(root, name):
             return
         manifest = _read_object(path)
         if manifest.get("target") != target():
-            raise ValueError("incompatible Skill target, check image or rebuild package")
+            raise IncompatibleTarget("incompatible Skill target, check image or rebuild package")
         if type(manifest.get("format")) is not int or manifest != _manifest(root, name, declarations):
             raise ValueError("Skill manifest mismatch, rebuild package")
     except (OSError, csv.Error, TypeError, KeyError, UnicodeError, AttributeError, RecursionError) as exc:
