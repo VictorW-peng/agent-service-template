@@ -1,6 +1,6 @@
 # 05: 历史追问与双库恢复
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 03 运行撤权与网页换人、04 业务取数与工具委托
 
@@ -31,7 +31,7 @@ Blocked by: 03 运行撤权与网页换人、04 业务取数与工具委托
 - [x] **E03 · 在途调用**　下游已接受请求后暂停，待后端检测到撤权再返回标记结果。后续推理、预览、已保存事件、历史和终稿均无迟到值。外部请求只有一次，恢复权限不会重做。
 - [x] **E04、E05 · 组合故障**　分别在受理前、运行中、历史复核和远程调用期间注入超时或异常。包括 Nacos 保留应用绑定时的用户核验故障。确认无新受理或相关运行和订阅及时结束，不借用上次许可。主动追问从上次成功运行开始。
 - [x] **F03 · SQLite**　在同一工作区保存两人的会话，覆盖在途调用、正文预览、已暂存终稿和成功提交后的强制退出。重启复验本人查询、跨用户补读拒绝及追问。未完成运行中断，不自动重放。旧格式文件保持原样。
-- [ ] **F04 · PostgreSQL**　在已获准的专用测试库验证旧共享记录升级隔离与新记录归属，独立复验 F03 的访问、成功和中断窗口。核对实际迁移头、存储切换无自动搬迁及升级回退说明。无获准专用库时本项保留未勾选。
+- [x] **F04 · PostgreSQL**　在已获准的专用测试库验证旧共享记录升级隔离与新记录归属，独立复验 F03 的访问、成功和中断窗口。核对实际迁移头、存储切换无自动搬迁及升级回退说明。无获准专用库时本项保留未勾选。
 - [x] **F05 · 全程脱敏**　给凭据、受限原值、仅模型可见结果、仅展示明细和异常分别加测试标记。成功、拒绝、故障时核查日志、错误、两种 SSE、补读、详情与历史，确认各侧可见范围正确。核对交付包仍不带测试身份与模拟规则。
 - [x] **I07 · 结果合并**　检查已保存的公开事件、成功状态和授权清单均无原始凭据或已筛掉的原值。隐藏、转换失败和失效运行的缺失结果不得用另一侧内容或 SDK 迟到块补齐。
 
@@ -55,4 +55,10 @@ uv run --locked --no-sync python -m pytest -p no:cacheprovider -q --disable-warn
 
 **F03 SQLite**　在 `6cefdb6` 执行 `uv run --locked --no-sync python tests/check_restart.py`，accepted、partial、preview、sdk-saved、committed、delivered、candidate、filtered 八个强制退出窗口全部通过。每个窗口重启两次，复验双用户访问和跨用户补读拒绝、成功与中断、无自动重放及主动追问。补充在用来源复核并整合 04 后，`3c7fdc7` 再运行同一命令加 `--window delivered`，确认撤权后保留终稿而不复用模型专用值。`test_sqlite_storage.py` 旧文件保护通过。
 
-**未执行与交接**　F04 无获准的专用 PostgreSQL 库，保留未勾选，工单待专项。未运行真实企业服务、外部模型、镜像和全量离线测试。MVP 任务 06 的卸载、片段索引及按引用回读尚未接入。此次只覆盖当前已实现的模型历史、压缩、重试与恢复，任务 06 后合入方仍需按设计 §6.3 复验 D03、D04、E03。
+**F04 PostgreSQL 补验通过**　2026-12-20，集成版本 `3e1dc9c`，Windows 上使用后端锁定环境，PostgreSQL 15.17。按用户授权，从根目录 `.env` 将 `POSTGRESQL_DATABASE_URL` 映射到专项进程的 `STORE_TEST_POSTGRESQL_URL`，设置 `PYTHONPATH=tests`。目标库的原模板 schema 已在任务 06 的 `0005_context_fragments`，不能直接运行本分支的迁移。在临时副本中仅替换模板与 SDK 的数据库 schema 名及对应测试映射，在同一数据库创建两个独立 schema。未改原库的版本表或迁移历史。
+
+- 使用 Alembic `command.upgrade` 到 `0004_run_results`，插入旧会话，再经模板 `upgrade` 和 `verify` 确认唯一头 `0005_session_access`。旧记录仍在，两列归属均为空。两名正式用户分别验证列表不可见，详情、流起点和续问均返回 Missing。
+- 在临时副本的 `backend/` 执行 `python -m unittest -v framework.test_store_postgres framework.test_business_database framework.test_storage_startup`。首轮 SQLite 测试辅助代码未同步隔离名称，修正副本映射后 19 项全部通过，覆盖归属约束、索引、并发、事务恢复、业务迁移和切换存储无自动搬迁。
+- 执行 `python tests/check_restart.py`，日志逐次确认使用 PostgreSQL。accepted、partial、preview、sdk-saved、committed、delivered、candidate、filtered 全部通过，各重启两次。验证同 F03，覆盖双方记录、跨用户拒绝、成功起点、未完成运行中断及不重放。测试结束仅剩一条无归属样本，已清理两个临时 schema 和本地副本。原 schema 仍为 `0005_context_fragments`，会话数前后均为 18。升级和回退步骤见[首次部署准备](../../../docs/first-deployment.md#登录与历史升级)。
+
+**交接**　正式镜像 Compose、真实企业服务和外部模型未运行。完整离线与 Docker 小型镜像专项见[集成验证记录](../spec.md#集成验证记录)。MVP 任务 06 的卸载、片段索引及按引用回读尚未接入。此次只覆盖当前已实现的模型历史、压缩、重试与恢复，任务 06 后合入方仍需按设计 §6.3 复验 D03、D04、E03。
