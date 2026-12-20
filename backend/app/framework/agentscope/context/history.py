@@ -29,13 +29,13 @@ def groups(message):
 
 def rebuild(parts):
     """Reassemble selected groups under the original reply ID, retaining usage and metadata."""
-    messages = []
+    messages = {}
     for part in parts:
-        if messages and messages[-1].id == part.id:
-            messages[-1].content.extend(part.content)
+        if part.id in messages:
+            messages[part.id].content.extend(part.content)
         else:
-            messages.append(part.model_copy(update={"content": list(part.content)}))
-    return messages
+            messages[part.id] = part.model_copy(update={"content": list(part.content)})
+    return list(messages.values())
 
 
 async def largest(count, fits):
@@ -62,7 +62,7 @@ def fragment(part, text):
     return part.model_copy(update={"content": [part.content[0].model_copy(update={"text": text})]})
 
 
-async def summarize(agent, attempt, parts, config, instructions):
+async def summarize(agent, attempt, parts, config, instructions, previous):
     """Return the new summary and unconsumed groups. No mutation until a valid reply."""
     injection = agent.injection_config
     now = datetime.now(_resolve_timezone(injection.timezone))
@@ -70,7 +70,7 @@ async def summarize(agent, attempt, parts, config, instructions):
         "{current_time}", f"{now.strftime(injection.time_format)} ({injection.timezone})")
     prompt += ("\n按时间顺序整理用户目标、约束和修正，以最新有效要求为准。"
                "分别记录进展、已核实的观测、分析推断、证据编号和待核事项。")
-    prefix = [UserMsg("user", agent.state.summary)] if agent.state.summary else []
+    prefix = [UserMsg("user", previous)] if previous else []
     suffix = []
     if instructions is not None:
         suffix.append(AssistantMsg(agent.name, [instructions]))

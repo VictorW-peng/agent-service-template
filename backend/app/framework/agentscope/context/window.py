@@ -7,6 +7,7 @@ from ...runtime.errors import IncompleteModelReply
 from ..prompt import model_messages
 from .history import groups, largest, rebuild, summarize
 from .readback import ReadContext
+from .retention import object_bound
 
 
 def history_groups(state, messages, input_id):
@@ -113,16 +114,30 @@ async def compress(agent, attempt, messages, tools, choice):
             and all(first.id != m.id for m in state.context)
             and first.get_text_content() == UserMsg("user", state.summary).get_text_content()):
         removed.add(first.id)
-    while size >= window.trigger and parts:
+    retention = attempt.retention
+
+    def scoped(part):
+        return object_bound(retention.history[part.id]["sources"])
+
+    start = 0
+    while size >= window.trigger and start < len(parts):
         boundary = len(parts) - recent_count
-        if not boundary:
+        if start >= boundary:
             if size <= window.available:
                 break
             # A recent-history preference never prevents reducing an overfull input.
             recent_count = 0
             boundary = len(parts)
+        # Never attach an object's permissions to an independent session goal, including prior summaries.
+        scope = scoped(parts[start])
+        # Stable partition preserves chronology within each scope. replace_history restores SDK message order.
+        parts[start:boundary] = sorted(parts[start:boundary], key=lambda part: scoped(part) != scope)
+        end = next((i for i in range(start + 1, boundary) if scoped(parts[i]) != scope), boundary)
+        previous = [item for item in retention.summaries if object_bound(item["sources"]) == scope]
+        retention.pending_summary_sources = [s for item in previous for s in item["sources"]]
         try:
-            result = await summarize(agent, attempt, parts[:boundary], config or agent.context_config, instructions)
+            result = await summarize(agent, attempt, parts[start:end], config or agent.context_config,
+                                     instructions, "\n".join(item["text"] for item in previous))
         except StructuredOutputError:
             if attempt.failure is not None:
                 raise attempt.failure
@@ -130,19 +145,25 @@ async def compress(agent, attempt, messages, tools, choice):
                 break
             raise IncompleteModelReply("Could not summarize history") from None
         if result is None:
-            break
+            start = end
+            continue
         summary, remaining, consumed = result
-        parts = [*remaining, *parts[boundary:]]
-        candidate = replace_history(original, removed, parts)
-        candidate.insert(insert_at, UserMsg("user", summary))
+        proposed = [*parts[:start], *remaining, *parts[end:]]
+        summaries = [item for item in retention.summaries if object_bound(item["sources"]) != scope]
+        summaries.append(dict(text=summary, sources=retention.pending_summary_sources))
+        combined = "\n".join(item["text"] for item in summaries)
+        candidate = replace_history(original, removed, proposed)
+        candidate.insert(insert_at, UserMsg("user", combined))
         candidate = await attempt.retention.supplement(candidate)
         updated = await agent.model.request_tokens(candidate, tools, choice)
         if updated >= size:
-            break
+            start = end
+            continue
         attempt.check_active()
         await attempt.offloader.offload_context(attempt.run.session_id, consumed)
+        parts = proposed
         state.context = replace_history(state.context, removed, parts)
-        state.summary = summary
-        attempt.retention.summary_sources = attempt.retention.pending_summary_sources
+        state.summary = combined
+        retention.summaries = summaries
         messages, size = candidate, updated
     return messages

@@ -139,6 +139,42 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
     assert "已交付分析" in requests[-1] and "工具观测" in requests[-1]
 
 
+def test_user_standard_survives_object_change_after_separate_summary_batches():
+    from .test_context_window import SMALL, is_summary, summary_response
+    from .test_structured_results import DEVICE
+
+    requests, summaries = [], []
+
+    async def authorize(request, obj):
+        pass
+
+    def respond(request):
+        body = json.loads(request.content)
+        text = all_text(body["messages"])
+        if is_summary(body):
+            summaries.append(text)
+            markers = [s for s in ("standard-S1", "reading-A08") if s in text]
+            return summary_response(" ".join(markers))
+        requests.append(text)
+        if len(requests) == 1:
+            call = structured_call({"device_id": "reading-A08" + "x" * 10000})
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"content": "ok"}, "stop")
+
+    business = replace(application, output_types=(DEVICE,), context=ContextPolicy(Device, authorize))
+    with with_model(respond, business=business, **SMALL) as client:
+        first = ask(client, "standard-S1" + "y" * 9200, output_type="device_status", context={"device": "A08"})
+        assert first["status"] == "completed", first["error"]
+        for device, question in (("A08", "continue"), ("A08", "z" * 8400), ("B09", "switch"), ("A08", "return")):
+            run = ask(client, question, session_id=first["session_id"], context={"device": device})
+            assert run["status"] == "completed", run["error"]
+            assert "standard-S1" in requests[-1]
+            assert ("reading-A08" in requests[-1]) == (device == "A08")
+    assert any("standard-S1" in text for text in summaries)
+    assert any("reading-A08" in text for text in summaries)
+    assert not any("standard-S1" in text and "reading-A08" in text for text in summaries)
+
+
 def test_complete_missing_evidence_fails_only_for_an_applicable_object():
     requests = []
 

@@ -65,6 +65,11 @@ def distinct(origins):
     return list({(authorization_source(o), o["run_id"], o["scope"]): o for o in origins}.values())
 
 
+def object_bound(sources):
+    # Restore has already restricted object sources to the currently authorized object.
+    return any(source["scope"] == "object" for source in sources)
+
+
 class Retention:
     def __init__(self, attempt, accepted, output_types):
         self.attempt = attempt
@@ -78,7 +83,7 @@ class Retention:
         self.notice_lengths = {}
         self.supplements = {}
         self.reply_sources = []
-        self.summary_sources = []
+        self.summaries = []
         self.pending_summary_sources = []
         self.hidden_summaries = []
 
@@ -173,7 +178,8 @@ class Retention:
         """Recheck the actual SDK request, including any derived summaries and analysis."""
         if not summary:
             await self.attempt.offloader.before_send(messages)
-        origins = list(self.summary_sources)
+        origins = (list(self.pending_summary_sources) if summary else
+                   [source for item in self.summaries for source in item["sources"]])
         for msg in messages:
             origins.extend(self.history.get(msg.id, {}).get("sources", ()))
             origins.extend(self.supplements.get(msg.id, ()))
@@ -201,6 +207,8 @@ class Retention:
     async def _restore(self, base, accepted):
         if "version" not in base:
             state = AgentState.model_validate(base)
+            if state.summary:
+                self.summaries.append(dict(text=state.summary, sources=[]))
             self.history = {m.id: dict(id=m.id, sources=[]) for m in state.context}
             if state.reply_context.structured_output is not None:
                 prepare_follow_up(state)
@@ -225,7 +233,7 @@ class Retention:
             for item in summaries:
                 if await self.permitted(item["sources"]):
                     state.summary = "\n".join(filter(None, (state.summary, item["text"])))
-                    self.summary_sources = distinct([*self.summary_sources, *item["sources"]])
+                    self.summaries.append(item)
                 else:
                     self.hidden_summaries.append(item)
         if state.session_id != self.attempt.run.session_id:
@@ -299,6 +307,10 @@ class Retention:
                                          if (msg.id, o["call"]) not in self.attempt.offloader.offloaded]
             if value is not None and msg.id == state.reply_id:
                 entry["sources"].extend(whole_sources(origin))
-        return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),
-                    facts=self.facts, refs=self.refs, summary_sources=self.summary_sources,
-                    hidden_summaries=self.hidden_summaries)
+        # The SDK holds one combined string at runtime. Persist its segments with independent permissions.
+        sdk = state.model_dump(mode="json")
+        latest = self.summaries[-1] if self.summaries else dict(text="", sources=[])
+        sdk["summary"] = latest["text"]
+        return dict(version=1, sdk=sdk, history=list(self.history.values()),
+                    facts=self.facts, refs=self.refs, summary_sources=latest["sources"],
+                    hidden_summaries=[*self.hidden_summaries, *self.summaries[:-1]])
