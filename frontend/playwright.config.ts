@@ -22,6 +22,8 @@ export default defineConfig({
       env: {
         OPENAI_BASE_URL: baseURL + "/model",
         AGENT_SITE: "",
+        AGENT_AUTH_MODE: "required",
+        AGENT_ACCESS_RECHECK_SECONDS: "0.5",
         OPENAI_MODEL: "browser-test",
         OPENAI_API_KEY: "browser-test-only",
         NACOS_MCP_POLICY_DATA_ID: "",

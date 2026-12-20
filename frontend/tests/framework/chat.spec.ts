@@ -18,6 +18,21 @@ async function completed(page: Page, answer: string) {
   await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
 }
 
+test("a changed login rejects an old browser submission before creating a run", async ({ page, request }) => {
+  await page.goto("/chat");
+  await expect(page.getByRole("textbox", { name: "本轮问题" })).toBeVisible();
+  await page.evaluate(() => { document.cookie = "session=web-bob; Path=/"; });
+  const posted = page.waitForResponse(r => r.url().endsWith("/api/runs"));
+  await ask(page, "wrong owner");
+  const response = await posted;
+  expect(response.status()).toBe(409);
+  expect((await response.json()).code).toBe("viewer_changed");
+  await expect(page.getByRole("alert")).toContainText("身份已变更");
+  expect(await (await page.request.get("/api/sessions")).json()).toEqual([]);
+  const original = await (await request.get("/api/sessions")).json();
+  expect(JSON.stringify(original)).not.toContain("wrong owner");
+});
+
 test("direct links serve the application and missing resources remain 404", async ({ page, request }) => {
   await page.goto("/chat/missing-session");
   await expect(page.getByRole("alert")).toHaveText(/会话不存在或已删除/);

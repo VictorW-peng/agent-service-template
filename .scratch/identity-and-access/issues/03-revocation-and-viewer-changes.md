@@ -1,6 +1,6 @@
 # 03: 运行撤权与网页换人
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: 02 会话归属与运行隔离
 
@@ -31,4 +31,6 @@ Blocked by: 02 会话归属与运行隔离
 
 ## 验证记录
 
-待实施。按[验证入口与证据](../design.md#103-验证入口与证据)记录原型确认结果、验证版本、命令与未执行原因。分别记录后端受控时钟与 SSE、网页契约测试及真实后端浏览器联调结果。
+- `6291d1b` 在实现网页前用 Chromium 打开 `docs/prototype/chat-entries.html`。切换身份后清空提问目录、正文与输入，宿主筛选仍可操作。数据撤权保留已交付历史，异常与准入失效显示独立提示，重新打开不重放。
+- 前端在 `frontend/` 运行 `npm ci --prefer-offline --no-audit` 和 `npm run test:contract`。构建和 24 项契约通过，另补在途提交与列表迟到、对象拒绝与身份变化两项测试，按名称定向验证通过。仅有打包体积提示，待真实后端联调后记录最终版本。
+- 后端使用主树 `backend/.venv`，在本工作树 `backend/` 用 `uv run --locked --no-sync pytest -q` 选择模块。`5b726c7` 的受控时钟、无订阅复核、超时、停止、提交回滚、SDK 迟到内容、两种 SSE 待发队列与阻塞发送均已定向验证。控制帧仅含安全分类，无事件编号。完整组合验证待补。

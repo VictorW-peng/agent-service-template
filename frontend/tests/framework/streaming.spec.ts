@@ -2,6 +2,40 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
+for (const lost of [false, true]) {
+  test("revoked streaming access stops after " + (lost ? "lost close frame" : "close frame"), async ({ page, request }) => {
+    if (lost) {
+      await page.addInitScript(() => {
+        window.EventSource = class extends EventSource {
+          addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+            if (type !== "access.closed") super.addEventListener(type, listener, options);
+          }
+        };
+      });
+    }
+    const opened = await request.post("/api/runs", { data: { input: "HOLD_STREAM" } });
+    const { session_id, run_id } = await opened.json();
+    try {
+      await page.goto("/chat/" + session_id);
+      await expect(page.locator(".answer")).toHaveText("first");
+      const reads: string[] = [];
+      page.on("request", r => reads.push(new URL(r.url()).pathname));
+      expect((await request.post("/model/admission/deny")).ok()).toBeTruthy();
+      await expect(page.getByRole("alert")).toContainText("无权");
+      await expect(page.locator("article")).toHaveCount(0);
+      expect(reads.includes("/api/app")).toBe(lost);
+    } finally {
+      await request.post("/model/admission/allow");
+      await request.post("/model/release");
+    }
+    await expect.poll(async () => (await (await request.get("/api/runs/" + run_id)).json()).error_code)
+      .toBe("access_revoked");
+    await page.getByRole("button", { name: "重新打开助手" }).click();
+    await expect(page.locator("article")).toHaveCount(1);
+    await expect(page.locator("article")).not.toContainText("second");
+  });
+}
+
 const stage = process.env.STREAM_STAGE ?? "baseline";
 const cases = process.env.STREAM_CASES?.split(",") ?? [];
 const count = Number(process.env.STREAM_COUNT ?? 100);

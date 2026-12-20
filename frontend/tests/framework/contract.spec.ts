@@ -87,6 +87,8 @@ test("viewer changes discard queued previews and reopen deep links as the new vi
   await page.goto("/chat/S1");
   await expect(page.locator(".answer")).toContainText("分步操作");
   await page.getByRole("button", { name: "搜索会话" }).click();
+  await page.getByRole("searchbox").fill("第一段");
+  await expect(page.getByRole("dialog")).toContainText(summary.title);
   viewer = "two";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("alert")).toContainText("身份已变更");
@@ -94,6 +96,8 @@ test("viewer changes discard queued previews and reopen deep links as the new vi
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "重新打开助手" }).click();
   await expect(page.getByRole("alert")).toContainText("会话不存在或已删除");
+  await page.getByRole("button", { name: "搜索会话" }).click();
+  await expect(page.getByRole("searchbox")).toHaveValue("");
   await expect(page.locator("body")).not.toContainText(/第一段会话|分步操作|旧预览/);
 });
 
