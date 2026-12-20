@@ -15,8 +15,14 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure
-from .runtime.contracts import canonical_json
+from .runtime.contracts import AccessTarget, Login, Permit, Principal, canonical_json
 from .db.declarations import BusinessSchema, TableGrant
+
+
+@dataclass(frozen=True, kw_only=True)
+class AccessPolicy:
+    resolve: Callable[[Request], Awaitable[Login | None]]
+    decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -112,6 +118,7 @@ class Run[C]:
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
     _: KW_ONLY
+    principal: "Principal | None" = field(default=None, repr=False)
     output_type: str | None = None
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
@@ -151,6 +158,14 @@ class Run[C]:
 async def business_transaction(request: Request) -> AsyncIterator[AsyncConnection]:
     async with request.app.state.business_transaction() as conn:
         yield conn
+
+
+def principal_for(request: Request) -> Principal:
+    """Read the identity verified for this protected request."""
+    access = getattr(request.state, "access", None)
+    if access is None:
+        raise RuntimeError("Request has no authenticated principal")
+    return access.principal
 
 
 def run_for(agent: Agent) -> Run:
@@ -207,3 +222,4 @@ class BusinessApp[C]:
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[Callable | tuple[str, str], ToolResultRule] = field(default_factory=dict)
+    access: AccessPolicy | None = None

@@ -10,7 +10,8 @@ from urllib.request import urlopen
 
 
 def serve(pipe):
-    from fastapi import FastAPI, Request
+    from fastapi import Depends, FastAPI, Request
+    from app.framework.runtime.access import Access
 
     from app.framework.api.events import api
     from app.framework.db.store import Store
@@ -29,6 +30,7 @@ def serve(pipe):
         try:
             store = Store(engine, "test")
             runs = app.state.runs = Runs(store, AsyncMock(), AsyncMock())
+            store = store.for_owner(access.owner)
             ids = await store.accept("test")
             await store.finish(ids["run_id"], "completed", state={})
             pipe.send(ids["session_id"])
@@ -43,7 +45,12 @@ def serve(pipe):
             await engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
-    app.include_router(api)
+    access = Access.development("test")
+
+    async def identify(request: Request):
+        request.state.access = access
+
+    app.include_router(api, dependencies=[Depends(identify)])
 
     @app.post("/upload")
     async def upload(request: Request):

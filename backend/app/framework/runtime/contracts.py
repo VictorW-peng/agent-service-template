@@ -1,10 +1,49 @@
 """Ports supplied to the runtime by the composition root."""
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
+
+
+@dataclass(frozen=True, kw_only=True)
+class Owner:
+    app_id: str
+    kind: Literal["user", "development"]
+    user_id: str = field(repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Principal:
+    user_id: str = field(repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Login:
+    principal: Principal
+    session_ref: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AccessTarget:
+    app_id: str
+    kind: Literal["app", "agent", "object", "data", "tool", "reuse"]
+    source: tuple[str, ...] = ()
+    initiator: Literal["business", "model"] | None = None
+    arguments: dict | None = field(default=None, repr=False)
+    context: dict | None = field(default=None, repr=False)
+    scope_ref: str | None = field(default=None, repr=False)
+    origin_run_id: str | None = None
+    session_id: str | None = None
+    run_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Permit:
+    scope_ref: str | None = field(default=None, repr=False)
+    public: bool = False
+    delegation: str | None = field(default=None, repr=False)
 
 
 def canonical_json(value):
@@ -18,12 +57,14 @@ class AcceptedRun:
     retry_of_run_id: str | None
     context: object | None
     output_type: str | None = None
+    access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
 class RetryInput:
     context: dict | None
     output_type: str | None
+    session_id: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -62,7 +103,6 @@ class RunStore(Protocol):
     async def finish(self, rid: str, status: str, *, state=None, error_code=None, error_message=None,
                      recovery: bool = False, check_active: Callable[[], None] | None = None): ...
     async def stop(self, rid: str) -> str: ...
-    async def recover(self): ...
     async def revision(self, sid: str) -> int: ...
     async def tool_starts_at_cursor(self, sid: str, seq: int) -> list[dict]: ...
     async def stream_head(self, sid: str) -> StreamHead: ...
@@ -74,5 +114,32 @@ class RunStore(Protocol):
     async def sessions(self) -> list[dict]: ...
     async def visible_sessions(self) -> set[str]: ...
     async def delete(self, sid: str): ...
+
+
+class ApplicationStore(Protocol):
+    def for_owner(self, owner: Owner) -> RunStore: ...
+    async def recover(self): ...
     async def pending_deletions(self) -> list[str]: ...
     async def purge(self, sid: str): ...
+
+@dataclass(frozen=True, kw_only=True)
+class Source:
+    """Non-secret authority needed to reuse a successful state."""
+    kind: str
+    source: tuple[str, ...]
+    initiator: str | None
+    origin_run_id: str
+    public: bool
+    scope_ref: str | None
+
+
+class RunAccess(Protocol):
+    @property
+    def principal(self) -> "Principal": ...
+    @property
+    def sources(self) -> tuple[Source, ...]: ...
+    def check_active(self) -> None: ...
+    async def recheck(self) -> None: ...
+    async def require(self, kind: str, source: tuple[str, ...], *, initiator: str,
+                      arguments: dict, delegated: bool = False) -> "Permit": ...
+    async def adopt(self, sources: tuple[Source, ...]) -> bool: ...

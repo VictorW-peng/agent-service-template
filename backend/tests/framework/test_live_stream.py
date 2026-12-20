@@ -5,7 +5,9 @@ import unittest
 from contextlib import aclosing
 from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
+
+from app.framework.runtime.access import Access
 
 from app.framework.api.events import api, encode_event
 from app.framework.db.store import Store
@@ -45,16 +47,26 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = await make_store_engine()
         self.addAsyncCleanup(engine.dispose)
-        self.store = Store(engine, "test")
+        self.app_store = Store(engine, "test")
+        self.store = self.app_store.for_owner(Access.development("test").owner)
         self.events = Events(self.store)
         ids = await self.store.accept("hello")
         self.sid, self.rid = ids["session_id"], ids["run_id"]
 
+    def stream_app(self):
+        app = FastAPI()
+        access = Access.development("test")
+
+        async def identify(request: Request):
+            request.state.access = access
+
+        app.include_router(api, dependencies=[Depends(identify)])
+        app.state.runs = Runs(self.app_store, AsyncMock(), AsyncMock())
+        return app, app.state.runs.for_access(access)
+
     async def test_http_live_option_cursor_precedence_and_disconnect(self):
         self.enterContext(patch("app.framework.runtime.output.BATCH_SECONDS", 10))
-        app = FastAPI()
-        app.include_router(api)
-        runs = app.state.runs = Runs(self.store, AsyncMock(), AsyncMock())
+        app, runs = self.stream_app()
         sid, rid = self.sid, self.rid
         path = f"/api/sessions/{sid}/events"
 
@@ -95,9 +107,7 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(sid, runs.events.waiters)
 
     async def test_send_failure_releases_listener_before_response_exits(self):
-        app = FastAPI()
-        app.include_router(api)
-        runs = app.state.runs = Runs(self.store, AsyncMock(), AsyncMock())
+        app, runs = self.stream_app()
 
         async def send(message):
             if message.get("body"):
@@ -110,9 +120,7 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.sid, runs.events.waiters)
 
     async def test_stalled_network_resets_only_the_slow_live_reader(self):
-        app = FastAPI()
-        app.include_router(api)
-        runs = app.state.runs = Runs(self.store, AsyncMock(), AsyncMock())
+        app, runs = self.stream_app()
         events = runs.events
         sid, rid = self.sid, self.rid
         stalled, release = asyncio.Event(), asyncio.Event()

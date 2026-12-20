@@ -49,6 +49,7 @@ class SessionStorage:
         if record is not None:
             await self._trim_message_batches(sid)
         await self.session_service.delete_session(self.user, self.agent_id, sid)
+        await self.workspace.remove(self.user, self.agent_id, sid)
 
     async def _trim_message_batches(self, sid):
         # SDK 2.0.12 deletes the entire session in one transaction. Leave it one batch.

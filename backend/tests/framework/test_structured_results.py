@@ -1,4 +1,5 @@
 """Structured final results through the real AgentScope streaming service (ticket 02)."""
+from support.store_fixture import development_store, instrument_development_runs
 import json
 import asyncio
 from dataclasses import FrozenInstanceError, replace
@@ -1043,7 +1044,8 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
 
         self.engine = await make_store_engine()
         self.addAsyncCleanup(self.engine.dispose)
-        self.store = Store(self.engine, "test")
+        self.app_store = Store(self.engine, "test")
+        self.store = development_store(self.app_store)
         self.history = Sessions(self.store)
 
     async def raw(self, rid):
@@ -1145,7 +1147,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         rid, sid = ids["run_id"], ids["session_id"]
         await self.store.bind(rid, reply_id="r1")
         await self.store.stage_output(rid, "r1", {"level": "high"})
-        await self.store.recover()
+        await self.app_store.recover()
         self.assertEqual((await self.history.run(rid))["status"], "interrupted")
         self.assertEqual(await self.raw(rid), (7, None))
         self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
@@ -1196,7 +1198,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         await self.store.delete(sid)
         with self.assertRaises(Missing):
             await self.history.run(rid)
-        await self.store.purge(sid)
+        await self.app_store.purge(sid)
         async with self.engine.connect() as conn:
             import sqlalchemy as sa
             from app.framework.db.schema import runs
@@ -1291,7 +1293,7 @@ class IncompleteRunTests(TestCase):
         business = replace(application, output_types=(DEVICE,),
                            bind=lambda run: RunHooks(after_result=archive))
         with with_model(respond, business=business) as client:
-            store = client.app.state.runs.store
+            store = instrument_development_runs(client.app.state.runs).store
             with patch.object(store, "stage_output", side_effect=RuntimeError("save failed")):
                 ids = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
                 run = wait_run(client, ids["run_id"])

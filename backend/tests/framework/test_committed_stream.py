@@ -9,14 +9,14 @@ from app.framework.api.events import encode_event
 from app.framework.db.store import Store
 from app.framework.runtime.events import Events
 from support.run_tasks import active_task
-from support.store_fixture import make_store_engine
+from support.store_fixture import development_store, make_store_engine
 
 
 class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = await make_store_engine()
         self.addAsyncCleanup(engine.dispose)
-        self.store = Store(engine, "test")
+        self.store = development_store(Store(engine, "test"))
         self.events = Events(self.store)
         ids = await self.store.accept("hello")
         self.sid, self.rid = ids["session_id"], ids["run_id"]
@@ -142,7 +142,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_final_batch_precedes_terminal_for_success_stop_truncation_and_failure(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
         from app.framework.runtime.errors import IncompleteModelReply
-        from app.framework.runtime.runs import Runs
+        from support.run_tasks import development_runs
         from app.framework.runtime.sessions import Sessions
 
         append = self.store.append
@@ -169,8 +169,8 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
                 executor = AsyncMock(spec=Executor)
                 executor.execute.side_effect = execute
-                runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
-                self.addAsyncCleanup(runs.close)
+                runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+                self.addAsyncCleanup(runs.manager.close)
                 before = await self.store.accept("success")
                 sid, previous = before["session_id"], before["run_id"]
                 await self.store.finish(previous, "completed", state={})
@@ -196,7 +196,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_wakes_blocked_producer_but_drains_accepted_prefix(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
-        from app.framework.runtime.runs import Runs
+        from support.run_tasks import development_runs
 
         append = self.store.append
         paused, release, woke = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -216,8 +216,8 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
         executor = AsyncMock(spec=Executor)
         executor.execute.side_effect = execute
-        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.manager.close)
         with patch.object(self.store, "append", pause), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
             ids = await runs.accept("pressure")
             rid = ids["run_id"]
@@ -238,7 +238,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_irrecoverable_write_wakes_executor_and_leaves_no_false_terminal(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
         from app.framework.runtime.errors import StorageError
-        from app.framework.runtime.runs import Runs
+        from support.run_tasks import development_runs
 
         append = self.store.append
         woke = asyncio.Event()
@@ -258,8 +258,8 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
         executor = AsyncMock(spec=Executor)
         executor.execute.side_effect = execute
-        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.manager.close)
         with patch.object(self.store, "append", broken):
             ids = await runs.accept("broken")
             await asyncio.wait_for(active_task(runs, ids["run_id"]), 1)
@@ -293,15 +293,15 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await anext(stream))["text"], "甲")
 
     async def test_admission_committed_during_shutdown_never_starts_a_model_call(self):
-        from app.framework.runtime.runs import Runs
+        from support.run_tasks import development_runs
 
         executor = AsyncMock()
-        runs = Runs(self.store, executor, AsyncMock())
+        runs = development_runs(self.store, executor, AsyncMock())
         ids = await self.store.accept("in flight")
-        runs.begin_shutdown()
+        runs.manager.begin_shutdown()
         runs.dispatch(ids, None)
         await asyncio.sleep(0)
-        await runs.close()
+        await runs.manager.close()
         executor.execute.assert_not_awaited()
         rows = await self.store.events(ids["session_id"], 1)
         self.assertEqual([r["status"] for r in rows], ["interrupted"])
@@ -309,7 +309,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_close_cancels_outage_retry_and_stops_production(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
         from app.framework.runtime.errors import DatabaseUnavailable
-        from app.framework.runtime.runs import Runs
+        from support.run_tasks import development_runs
 
         append = self.store.append
         paused, exited = asyncio.Event(), asyncio.Event()
@@ -330,19 +330,19 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
         executor = AsyncMock(spec=Executor)
         executor.execute.side_effect = execute
-        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
         before = asyncio.all_tasks()
         with patch.object(self.store, "append", offline):
             ids = await runs.accept("offline")
             await asyncio.wait_for(paused.wait(), 2)
             async with aclosing(runs.subscribe(ids["session_id"], 2, live=True)) as live:
                 self.assertEqual((await anext(live))["type"], "stream.ready")
-                runs.begin_shutdown()
+                runs.manager.begin_shutdown()
                 await asyncio.wait_for(exited.wait(), 1)
                 self.assertIsNone(await asyncio.wait_for(anext(live, None), 1))
                 late = runs.subscribe(ids["session_id"], 2, live=True)
                 self.assertIsNone(await asyncio.wait_for(anext(late, None), 1))
-                await asyncio.wait_for(runs.close(), 1)
+                await asyncio.wait_for(runs.manager.close(), 1)
         self.assertTrue(exited.is_set())
         self.assertFalse(asyncio.all_tasks() - before)
         rows = await self.store.events(ids["session_id"], 2)

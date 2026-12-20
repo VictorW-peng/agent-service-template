@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, RunStore, ReplyReader
-from app.framework.runtime.runs import Runs
+from support.run_tasks import development_runs
 
 
 class RecheckTests(unittest.IsolatedAsyncioTestCase):
@@ -47,12 +47,12 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.store = AsyncMock(spec=RunStore)
         self.executor = AsyncMock(spec=Executor)
-        self.runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(self.runs.close)
+        self.runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(self.runs.manager.close)
         self.ids = {"session_id": "s", "run_id": "r"}
         self.store.accept.return_value = self.ids
         self.store.execution.return_value = dict(
-            original_run_id="r", retry_of_run_id=None, status="accepted",
+            session_id="s", run_id="r", original_run_id="r", retry_of_run_id=None, status="accepted",
             context=None, input="hello", input_msg_id="msg", base_state=None, output_type=None,
         )
         self.finished = asyncio.Event()
@@ -76,8 +76,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
         saved = {"id": "X"}
         context = object()
-        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
+        self.addAsyncCleanup(runs.manager.close)
         self.store.retry_input.return_value = RetryInput(saved, "risk")
         self.store.retry.return_value = self.ids
         self.store.execution.return_value.update(
@@ -147,8 +147,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("run_id=r stage=run elapsed_ms=", str(log.output))
 
     async def test_deadline_fails_blocked_execution(self):
-        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
+        self.addAsyncCleanup(runs.manager.close)
         async def wait(*args, **kwargs):
             await asyncio.Event().wait()
 
@@ -160,7 +160,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_interrupts_even_before_executor_starts(self):
         await self.runs.accept("hello")
-        await self.runs.close()
+        await self.runs.manager.close()
         self.executor.execute.assert_not_awaited()
         self.store.finish.assert_awaited_once_with(
             "r", "interrupted", recovery=True, error_code="service_interrupted", error_message="服务关闭，运行已中断。",

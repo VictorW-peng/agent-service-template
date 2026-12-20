@@ -46,8 +46,17 @@ sessions = sa.Table(
     sa.Column("session_no", sa.String(64), unique=True, nullable=False, comment="公开会话标识"),
     sa.Column("context_head_run_id", row_id, comment="当前成功上下文的运行行标识"),
     sa.Column("revision", sa.BigInteger, nullable=False, server_default="0", comment="最后已提交事件序号"),
+    sa.Column("owner_kind", sa.String(16), comment="归属类别"),
+    sa.Column("owner_id", sa.String(255), comment="稳定用户标识"),
+    sa.CheckConstraint(
+        "(owner_kind IS NULL AND owner_id IS NULL) OR "
+        "(owner_kind IS NOT NULL AND owner_id IS NOT NULL AND owner_kind IN ('user','development') "
+        "AND length(owner_id) BETWEEN 1 AND 255)", name="owner",
+    ),
     comment="会话控制记录",
 )
+sa.Index("idx_t_session_owner_updated", sessions.c.created_by, sessions.c.owner_kind, sessions.c.owner_id,
+         sessions.c.is_deleted, sessions.c.updated_at, sessions.c.id)
 runs = sa.Table(
     "t_run",
     metadata,
@@ -65,6 +74,7 @@ runs = sa.Table(
     sa.Column("output_type", sa.Text, comment="本次选择的输出类型名"),
     sa.Column("structured_output", json_type, comment="成功交付的结构化终稿"),
     sa.Column("success_state", json_type, comment="成功确认时的完整 SDK 状态"),
+    sa.Column("access_manifest", json_type, comment="成功状态复用所需的授权依据"),
     sa.Column("status", sa.SmallInteger, nullable=False, comment="运行状态编码"),
     sa.Column("error_code", sa.String(64), comment="公开错误分类"),
     sa.Column("error_message", sa.Text, comment="可展示的错误原因"),

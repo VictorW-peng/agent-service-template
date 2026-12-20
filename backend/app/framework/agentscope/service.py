@@ -7,7 +7,6 @@ from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
-from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 from agentscope.state import AgentState
 
@@ -25,6 +24,7 @@ from .events import Attempt, RunBus, active_attempt
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results
 from .storage import SessionStorage
+from .workspace import SessionWorkspaceManager
 from .structured import prepare_follow_up, same_json, snapshot
 
 
@@ -128,6 +128,7 @@ class AgentService(SessionStorage):
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, output_type=accepted.output_type,
+                          principal=accepted.access.principal if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
@@ -303,7 +304,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
                              tool_results=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
-    workspace = LocalWorkspaceManager(str(workspace_directory()))
+    workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
                            tool_results=tool_results)

@@ -1,3 +1,4 @@
+from support.store_fixture import development_store
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,14 +74,15 @@ def upgrade():
                 await conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
 
         self.addAsyncCleanup(cleanup)
-        store = Store(engine, schema)
+        app_store = Store(engine, schema)
+        store = development_store(app_store)
         ids = await store.accept("initial")
         sid = ids["session_id"]
-        self.addAsyncCleanup(store.purge, sid)
+        self.addAsyncCleanup(app_store.purge, sid)
         self.addAsyncCleanup(store.delete, sid)
         await store.finish(ids["run_id"], "completed", state={})
         async with runtime_database(sdk_schema(), business) as (runtime, _):
-            self.assertIn(sid, await Store(runtime, schema).visible_sessions())
+            self.assertIn(sid, await development_store(Store(runtime, schema)).visible_sessions())
             async with runtime.begin() as conn:
                 self.assertEqual(await conn.scalar(text(f"SELECT version_num FROM {schema}.alembic_version")), "daily")
                 await conn.execute(daily.insert().values(number=42))

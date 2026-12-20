@@ -44,7 +44,7 @@ def encode_event(event, *, live=False):
 
 @api.get("/sessions/{sid}/events")
 async def events(request: Request, sid: str, after: str | None = None, live: Literal["0", "1"] = "0"):
-    runs = request.app.state.runs
+    runs = request.app.state.runs.for_access(request.state.access)
     await runs.revision(sid)
     cursor = request.headers.get("Last-Event-ID", after)
     seq = 0
