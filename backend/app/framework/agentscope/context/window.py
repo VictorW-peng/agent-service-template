@@ -9,13 +9,13 @@ from .history import groups, largest, rebuild, summarize
 from .readback import ReadContext
 
 
-def history_groups(state, messages, input_id, protected_ids):
+def history_groups(state, messages, input_id):
     """Only consume persisted SDK history present in this request and cleared by the source policy."""
     known = {msg.id: msg for msg in state.context}
     for msg in messages:
         if msg.id in (input_id, state.reply_id):
             break
-        if msg.id not in protected_ids and known.get(msg.id) == msg:
+        if known.get(msg.id) == msg:
             yield from groups(msg)
 
 
@@ -35,11 +35,16 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     size = await agent.model.request_tokens(messages, initial, choice if initial else None)
     mark = len(attempt.retention.refs)
     original = messages
-    if size > attempt.window.available or (can_offer and offloader.enabled and size >= attempt.window.trigger):
+    if can_offer and offloader.enabled and size >= attempt.window.trigger:
         for msg in messages:
             for block in msg.content:
                 if block.type == "tool_result":
+                    start = len(attempt.retention.refs)
                     await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
+                    for entry in attempt.retention.refs[start:]:
+                        if not await offloader.allowed(entry):
+                            offloader.discard_since(start)
+                            break
         if len(attempt.retention.refs) > mark:
             projected = offloader.project([m for m in messages if m.id not in attempt.retention.supplements])
             messages = await attempt.retention.supplement(projected)
@@ -74,7 +79,7 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     return with_directory(max(1, count)), tools, choice
 
 
-async def compress(agent, attempt, messages, tools, choice, *, protected_ids=()):
+async def compress(agent, attempt, messages, tools, choice):
     current = [m for m in messages if m.id == attempt.input_id]
     if len(current) != 1 or current[0].role != "user" or current[0].get_text_content() != attempt.run.input:
         raise ValueError("Expected the original user input exactly once")
@@ -90,7 +95,7 @@ async def compress(agent, attempt, messages, tools, choice, *, protected_ids=())
         return messages
 
     state = agent.state
-    parts = list(history_groups(state, messages, attempt.input_id, protected_ids))
+    parts = list(history_groups(state, messages, attempt.input_id))
     removed = {part.id for part in parts}
     if not parts:
         return messages

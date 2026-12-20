@@ -495,6 +495,44 @@ def test_private_dispatch_respects_middleware_selection_and_original_arguments()
     assert "read_context" not in str(requests[3].get("tools"))
 
 
+def test_overflow_preserves_unread_results_when_readback_is_unavailable():
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import ToolChoice
+    from app.extensions import ContextPolicy, RunHooks
+    from .test_context_retention import Device
+
+    requests = []
+
+    def lookup():
+        """Read a large value."""
+        return {"detail": "x" * 30000}
+
+    class Narrow(MiddlewareBase):
+        async def on_model_call(self, agent, input_kwargs, next_handler):
+            return await next_handler(tool_choice=ToolChoice(mode="auto", tools=["lookup"]))
+
+    async def authorize(request, obj):
+        return None
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("lookup")
+        return model_stream({"content": "unverified"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 12000
+    business = replace(application, agent=agent, local_tools=(lookup,),
+                       tool_results={lookup: ToolResultRule(model=lambda run, raw: raw)})
+    for restricted in (replace(business, bind=lambda run: RunHooks(middlewares=(Narrow(),))),
+                       replace(business, context=ContextPolicy(Device, authorize))):
+        requests.clear()
+        with with_model(respond, business=restricted, **SMALL) as client:
+            run = ask(client, "inspect")
+            assert run["status"] == "failed" and "模型窗口" in run["error"]
+            assert len(requests) == 1
+
+
 def test_trigger_does_not_replace_a_small_result_with_a_larger_directory():
     requests = []
 
