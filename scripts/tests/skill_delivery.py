@@ -19,6 +19,78 @@ def write_wheel(folder, name, body, requires="", *, version="1.0"):
         wheel.writestr(f"{info}/RECORD", "".join(f"{item},,\n" for item in files))
 
 
+def check_index_sources():
+    """Run both endpoints inside one network-disabled backend container."""
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from app.framework.agentscope.skills.package import prepare
+
+    class Index(SimpleHTTPRequestHandler):
+        redirect = False
+
+        def do_GET(self):
+            self.server.requests.append(self.path)
+            if self.redirect and self.path == "/simple/units/":
+                self.send_response(302)
+                self.send_header("Location", external_url)
+                self.end_headers()
+                return
+            super().do_GET()
+
+        def log_message(self, *args):
+            pass
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        wheels = root / "wheels"
+        wheels.mkdir()
+        write_wheel(wheels, "units", "value = 42")
+        meter = root / "simple/meter"
+        units = root / "simple/units"
+        meter.mkdir(parents=True)
+        units.mkdir()
+        wheel = "/wheels/units-1.0-py3-none-any.whl"
+
+        def handler(*args):
+            return Index(*args, directory=directory)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as approved, \
+                ThreadingHTTPServer(("127.0.0.1", 0), handler) as external:
+            for server in (approved, external):
+                server.requests = []
+                Thread(target=server.serve_forever, daemon=True).start()
+            origin = f"http://127.0.0.1:{approved.server_port}"
+            index = origin + "/simple"
+            external_url = f"http://127.0.0.1:{external.server_port}{wheel}"
+            for case in ("ordinary", "direct", "same_origin_direct", "link", "redirect"):
+                approved.requests.clear()
+                Index.redirect = case == "redirect"
+                dependency = {"direct": f"units @ {external_url}",
+                              "same_origin_direct": f"units @ {origin}{wheel}"}.get(case, "units==1.0")
+                write_wheel(meter, "meter", "import units", f"Requires-Dist: {dependency}\n")
+                target = external_url if case == "link" else wheel
+                (units / "index.html").write_text(f'<a href="{target}">units</a>')
+                source = root / case
+                source.mkdir()
+                (source / "SKILL.md").write_text("---\nname: meter\ndescription: Measure\n---\nUse limits.\n")
+                (source / "requirements.txt").write_text("meter==1.0")
+                if case == "ordinary":
+                    prepare(source, index)
+                    assert (source / "vendor/units.py").read_text() == "value = 42"
+                    assert wheel in approved.requests
+                else:
+                    with unittest.TestCase().assertRaisesRegex(ValueError, "installation failed"):
+                        prepare(source, index)
+                    assert wheel not in approved.requests, (case, approved.requests)
+                    assert not (source / "skill-package.json").exists()
+                assert any(r.endswith("meter-1.0-py3-none-any.whl") for r in approved.requests)
+                if case in ("link", "redirect"):
+                    assert "/simple/units/" in approved.requests
+                assert not external.requests, (case, external.requests)
+            for server in (approved, external):
+                server.shutdown()
+
+
 @unittest.skipUnless(os.environ.get("SKILL_TEST_IMAGE"), "requires a local backend image")
 class SkillDelivery(unittest.TestCase):
     def setUp(self):
@@ -93,6 +165,13 @@ class SkillDelivery(unittest.TestCase):
         self.assertEqual(self.run_in_image(
             "import sys; sys.path.insert(0, '/skill/vendor'); import meter, units; "
             "assert units.__file__.startswith('/skill/vendor/'); print(meter.double(21))"), "42")
+
+    def test_index_sources(self):
+        subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                        "--mount", f"type=bind,src={Path(__file__).resolve()},dst=/tmp/skill_delivery.py,readonly",
+                        "--entrypoint", ".venv/bin/python", self.image, "-B", "-c",
+                        "import sys; sys.path.append('/tmp'); from skill_delivery import check_index_sources; "
+                        "check_index_sources()"], check=True, timeout=60)
 
     @unittest.skipUnless(os.environ.get("SKILL_TEST_INDEX") == "1", "requires approved package index")
     def test_approved_index(self):

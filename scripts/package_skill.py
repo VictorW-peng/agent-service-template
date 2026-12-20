@@ -20,7 +20,7 @@ EXCLUDED = {"vendor", "skill-package.json", "venv", "__pycache__", "node_modules
 def check_entry(entry):
     info = entry.lstat()
     if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))):
+            or not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1))):
         raise ValueError("unsafe link or special file")
 
 

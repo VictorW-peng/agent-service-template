@@ -66,6 +66,12 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
     (first / "numbers.py").write_text(body)
     (first / "numbers.schema.json").write_text(json.dumps({
         "type": "object", "additionalProperties": False, "properties": {"x": {}}}))
+    for name, dialect in (("old", "http://json-schema.org/draft-07/schema#"),
+                          ("new", "https://json-schema.org/draft/2020-12/schema")):
+        (first / f"{name}.py").write_text(body)
+        (first / f"{name}.schema.json").write_text(json.dumps({
+            "$schema": dialect, "$ref": "#/definitions/open", "definitions": {"open": {"type": "object"}},
+            "type": "object", "properties": {"x": {}}, "additionalProperties": False}))
     enable(tmp_path, executable("one"), executable("two"), "preview")
     requests = []
 
@@ -89,7 +95,8 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
                args(str(first / "run.py")), args(command="echo hello"), args(code="print(1)"),
                {**args(), "command": "echo hello"}, {**args(), "arguments": []},
                '{"skill":"two","skill":"one","script":"run.py","arguments":{}}',
-               args("external.py"), args("numbers.py", x=float("nan")), args("numbers.py", x="\ud800"),
+               args("external.py"), args("old.py", extra=1), args("new.py", extra=1),
+               args("numbers.py", x=float("nan")), args("numbers.py", x="\ud800"),
                '{"skill":"one","script":"numbers.py","arguments":{"x":0,"x":1}}',
                json.dumps(args()) + " " * 65536]
     steps = [[("Skill", {"skill": "one"}), (TOOL, args())],
@@ -163,7 +170,7 @@ print('{{"model": "visible-stat", "details": "private-rows", "status":"error"}}'
 
 
 def install_vendor(root, version):
-    from app.framework.agentscope.skills.package import target
+    from app.framework.agentscope.skills.package import _manifest
 
     vendor = root / "vendor"
     dist = vendor / f"clsfixture-{version}.dist-info"
@@ -175,8 +182,7 @@ def install_vendor(root, version):
     (vendor / "unsafe.pth").write_text("import sys; sys.exit(2)")
     requirements = f"clsfixture=={version}"
     (root / "requirements.txt").write_text(requirements)
-    (root / "skill-package.json").write_text(json.dumps(dict(
-        format=1, name=root.name, target=target(), requirements=[requirements], distributions={"clsfixture": version})))
+    (root / "skill-package.json").write_text(json.dumps(_manifest(root, root.name, [requirements])))
 
 
 def test_workbooks_dependencies_and_working_directories_are_private(tmp_path):
@@ -367,6 +373,54 @@ def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_p
             ordinary = ask(client, "chat")
             assert ordinary["answer"] == "done" and not ordinary["tools"]
     assert not marker.exists()
+
+
+def test_damaged_private_library_cannot_fall_back_to_backend(tmp_path):
+    import shutil
+    import idna
+    from app.framework.agentscope.skills.package import _manifest
+
+    assert idna.__version__
+    marker = tmp_path / "launches"
+    for name in ("one", "two"):
+        root = package(tmp_path, name, release="original")
+        (root / "scripts").mkdir()
+        (root / "scripts/run.py").write_text(f"""from pathlib import Path
+import idna, json
+with Path({str(marker)!r}).open("a") as f:
+    print("{name}", idna.__version__, file=f)
+print(json.dumps({{"model": idna.__version__}}))
+""")
+        info = root / "vendor/idna-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Name: idna\nVersion: 1.0\n")
+        (info / "RECORD").write_text("idna.py,,\nidna-1.0.dist-info/METADATA,,\n")
+        (root / "vendor/idna.py").write_text("__version__ = 'private'")
+        (root / "requirements.txt").write_text("idna==1.0")
+        (root / "skill-package.json").write_text(json.dumps(_manifest(root, name, ["idna==1.0"])))
+    broken = tmp_path / "one/broken"
+    shutil.copytree(tmp_path / "one/original", broken)
+    (broken / "vendor/idna.py").unlink()
+    steps, requests = [], []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        for release, drop_record in (("broken", False), ("broken", True), ("original", False)):
+            if drop_record:
+                (broken / "vendor/idna-1.0.dist-info/RECORD").write_text("idna-1.0.dist-info/METADATA,,\n")
+            enable(tmp_path, dict(executable("one"), release=release), dict(executable("two"), release="original"))
+            for name in ("one", "two"):
+                steps.extend([invoke("Skill", skill=name), invoke(TOOL, **args(skill=name))])
+                run = ask(client, "execute")
+                if name == "one" and release == "broken":
+                    assert run["tools"][0]["status"] == "error"
+                    assert "依赖或清单不完整" in str(requests[-1])
+                else:
+                    assert run["tools"][0]["status"] == "success"
+    assert marker.read_text().splitlines() == ["two private", "two private", "one private", "two private"]
 
 
 def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatch):

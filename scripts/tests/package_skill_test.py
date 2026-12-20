@@ -86,17 +86,67 @@ def test_stages_only_deliverable_files(tmp_path, source, docker):
     assert str(source) not in str(command)
 
 
-def test_external_link_rejected_before_docker(source, tmp_path):
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_external_link_rejected_before_docker(source, tmp_path, link):
+    from app.framework.agentscope.skills.files import inspect_path
+
     sensitive = tmp_path / "passwords"
     sensitive.write_text("private")
-    try:
-        (source / "reference").symlink_to(sensitive)
-    except OSError as exc:
-        pytest.skip(f"cannot create symlinks: {exc}")
+    entry = source / "reference"
+    if link == "hardlink":
+        entry.hardlink_to(sensitive)
+    else:
+        try:
+            entry.symlink_to(sensitive)
+        except OSError as exc:
+            pytest.skip(f"cannot create symlinks: {exc}")
+    with pytest.raises(ValueError):
+        inspect_path(entry)
     result = subprocess.run([sys.executable, "-B", CLI, source, "--image", "unused",
                              "--output", tmp_path / "new"], capture_output=True, text=True)
     assert result.returncode != 0 and "unsafe" in result.stderr
     assert not (tmp_path / "new").exists()
+    assert sensitive.read_text() == "private" and entry.samefile(sensitive)
+
+
+def test_reparse_point_is_never_copied():
+    import stat
+    from types import SimpleNamespace
+    from package_skill import check_entry
+    from app.framework.agentscope.skills.files import inspect_path
+
+    info = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=1, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    entry = SimpleNamespace(lstat=lambda: info)
+    for check in (check_entry, inspect_path):
+        with pytest.raises(ValueError):
+            check(entry)
+
+
+@pytest.mark.parametrize("dialect", ["04", "06", "07", "2019-09", "2020-12"])
+def test_script_root_reference_must_preserve_closed_schema(source, tmp_path, docker, dialect):
+    from package_skill import main
+    from app.framework.agentscope.skills.package import script_validator
+
+    legacy = len(dialect) == 2
+    uri = (f"http://json-schema.org/draft-{dialect}/schema#" if legacy else
+           f"https://json-schema.org/draft/{dialect}/schema")
+    script = source / "scripts/offset.py"
+    script.parent.mkdir()
+    script.write_text("pass")
+    script.with_suffix(".schema.json").write_text(json.dumps({
+        "$schema": uri, "$ref": "#/definitions/open", "definitions": {"open": {"type": "object"}},
+        "type": "object", "properties": {"value": {"type": "integer"}}, "additionalProperties": False}))
+    output = tmp_path / "r1"
+    options = [str(source), "--image", "backend:local", "--output", str(output)]
+    if legacy:
+        with pytest.raises(ValueError, match="schema"):
+            main(options)
+        assert not output.exists()
+    else:
+        main(options)
+        validator = script_validator(output / "scripts/offset.py")
+        assert validator.is_valid({"value": 1})
+        assert not validator.is_valid({"extra": 1})
 
 
 @pytest.mark.parametrize(("file", "text"), [
@@ -136,16 +186,13 @@ def test_reject_external_requirements(source, tmp_path, docker, line):
 
 
 def test_manifest_validation_requires_private_transitive_files(source):
-    from app.framework.agentscope.skills.package import target, verify_package
+    from app.framework.agentscope.skills.package import _manifest, verify_package
 
     verify_package(source, "metrology")
     (source / "requirements.txt").write_text("meter==1.0\n")
     with pytest.raises(ValueError):
         verify_package(source, "metrology")
-    manifest = {"format": 1, "name": "metrology", "target": target(), "requirements": ["meter==1.0"],
-                "distributions": {"meter": "1.0", "units": "1.0"}}
     receipt = source / "skill-package.json"
-    receipt.write_text(json.dumps(manifest))
     vendor = source / "vendor"
     for name, requirement in (("meter", "Requires-Dist: units==1.0\n"), ("units", "")):
         info = vendor / f"{name}-1.0.dist-info"
@@ -153,6 +200,10 @@ def test_manifest_validation_requires_private_transitive_files(source):
         (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{requirement}")
         (info / "RECORD").write_text(f"{name}.py,,\n{info.name}/METADATA,,\n{info.name}/RECORD,,\n")
         (vendor / f"{name}.py").write_text("pass")
+    manifest = _manifest(source, "metrology", ["meter==1.0"])
+    assert manifest["distributions"] == {"meter": "1.0", "units": "1.0"}
+    assert manifest["files"]["units.py"] == 4
+    receipt.write_text(json.dumps(manifest))
     verify_package(source, "metrology")
     with pytest.raises(ValueError):
         verify_package(source, "another")
@@ -163,6 +214,12 @@ def test_manifest_validation_requires_private_transitive_files(source):
     (vendor / "units.py").unlink()
     with pytest.raises(ValueError):
         verify_package(source, "metrology")
+    record = vendor / "units-1.0.dist-info/RECORD"
+    original = record.read_text()
+    record.write_text(original.removeprefix("units.py,,\n"))
+    with pytest.raises(ValueError, match="manifest"):
+        verify_package(source, "metrology")
+    record.write_text(original)
     (vendor / "units.py").write_text("pass")
     (vendor / "meter-1.0.dist-info/METADATA").write_text(
         "Metadata-Version: 2.1\nName: meter\nVersion: 1.0\nRequires-Dist: PyYAML\n")

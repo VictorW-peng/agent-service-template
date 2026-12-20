@@ -72,6 +72,8 @@ def parse_object(text):
 
 
 def script_validator(path):
+    from jsonschema import Draft201909Validator, Draft202012Validator
+
     from ...tools.schema import checked_validator
 
     schema_path = path.with_suffix(".schema.json")
@@ -80,7 +82,11 @@ def script_validator(path):
         schema = _read_object(schema_path)
         if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
             raise ValueError("expected a closed object schema")
-    return checked_validator(schema)
+    validator = checked_validator(schema)
+    # Older dialects ignore all siblings of $ref, including additionalProperties.
+    if "$ref" in schema and not isinstance(validator, (Draft201909Validator, Draft202012Validator)):
+        raise ValueError("root reference overrides the closed object schema")
+    return validator
 
 
 def _validate_scripts(folder):
@@ -167,8 +173,14 @@ def _versions(root, declarations):
 
 
 def _manifest(root, name, declarations):
-    return {"format": 1, "name": name, "target": target(), "requirements": declarations,
-            "distributions": _versions(root, declarations)}
+    manifest = {"format": 1, "name": name, "target": target(), "requirements": declarations,
+                "distributions": _versions(root, declarations)}
+    if declarations:
+        # Capture the installed tree independently of each wheel's mutable RECORD.
+        vendor = root / "vendor"
+        manifest["files"] = {path.relative_to(vendor).as_posix(): path.stat().st_size
+                             for path in sorted(vendor.rglob("*")) if path.is_file()}
+    return manifest
 
 
 class IncompatibleTarget(ValueError):
@@ -203,13 +215,13 @@ def _install(root, declarations, index):
         raise ValueError("base Python, ABI or pip does not match the backend image")
     vendor = root / "vendor"
     vendor.mkdir()
-    source = ["--index-url", index] if index else ["--no-index", "--find-links", "/wheels"]
-    command = [*python, "-m", "pip", "--isolated", "--disable-pip-version-check", "--no-cache-dir",
+    command = [*python, str(Path(__file__).with_name("install_wheels.py")), index or "",
+               "--isolated", "--disable-pip-version-check", "--no-cache-dir",
                "--no-input", "install", "--ignore-installed", "--only-binary=:all:", "--no-compile",
-               "--target", str(vendor), *source, *declarations]
+               "--target", str(vendor), *declarations]
     if subprocess.run(command, env={"PIP_CONFIG_FILE": "/dev/null", "PATH": os.environ["PATH"]},
                       capture_output=True).returncode:
-        raise ValueError("dependency installation failed, check target wheels and dependency versions")
+        raise ValueError("dependency installation failed, check target wheels, approved source and dependency versions")
 
 
 def prepare(root, index=None):
