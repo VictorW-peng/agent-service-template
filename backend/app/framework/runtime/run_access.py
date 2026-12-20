@@ -33,6 +33,7 @@ class BoundAccess:
         self._context = deepcopy(context)
         self._lock = asyncio.Lock()
         self._used = {}
+        self._adopted = {}
         self.failure = None
         self.invalidated = asyncio.Event()
         self.on_failure = None
@@ -80,6 +81,9 @@ class BoundAccess:
                             raise AccessDenied()
                         if target.kind != "reuse" and source.scope_ref != current.scope_ref:
                             raise AccessDenied()
+                    # A catalog notification may arrive during any awaited decision.
+                    if any(not available(source) for source, available in self._adopted.items()):
+                        raise AccessDenied()
             except AccessDenied:
                 self.invalidate(AccessDenied, admission=admission)
             except (AccessUnavailable, TimeoutError):
@@ -104,9 +108,11 @@ class BoundAccess:
         self.remember(target, permit)
         return permit
 
-    async def adopt(self, sources):
+    async def adopt(self, sources, *, available):
         """Register the whole snapshot only after every original scope passes."""
         await self.recheck()
+        if not all(map(available, sources)):
+            return False
         pending = {}
         try:
             async with asyncio.timeout(self.access.timeout):
@@ -126,5 +132,8 @@ class BoundAccess:
         except (AccessUnavailable, TimeoutError):
             self.invalidate(AccessUnavailable)
             raise AccessUnavailable() from None
+        if not all(map(available, sources)):
+            return False
+        self._adopted.update(dict.fromkeys(sources, available))
         self._used.update(pending)
         return True

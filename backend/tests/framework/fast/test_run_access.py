@@ -91,10 +91,10 @@ class RunPermissions(unittest.IsolatedAsyncioTestCase):
             await original.require("data", ("query",), initiator="business", arguments={"id": device})
         run = start("after")
         mode = "deny"
-        self.assertFalse(await run.adopt(original.sources))
+        self.assertFalse(await run.adopt(original.sources, available=lambda source: True))
         self.assertEqual(run.sources, ())
         mode = "grant"
-        self.assertTrue(await run.adopt(original.sources))
+        self.assertTrue(await run.adopt(original.sources, available=lambda source: True))
         self.assertEqual(run.sources, original.sources)
         mode = "stall"
         with self.assertRaises(AccessUnavailable):

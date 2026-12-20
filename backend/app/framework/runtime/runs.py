@@ -198,7 +198,7 @@ class UserRuns:
             return info["base_state"]
         branch = info["base_branch"]
         sources = decode(info["base_manifest"], branch)
-        if sources is not None and all(map(self.service.can_reuse, sources)) and await access.adopt(sources):
+        if sources is not None and await access.adopt(sources, available=self.service.can_reuse):
             access.check_active()
             return info["base_state"]
         access.check_active()

@@ -84,7 +84,18 @@ class SessionAccessTests(unittest.TestCase):
         auth = TestAccess()
         users = ("alice", "bob")
         barrier = asyncio.Barrier(2)
+        from app.extensions import AccessPolicy, Permit, current_delegation, current_tool_principal
+
         hooks, requests = [], {user: [] for user in users}
+        delegated = []
+        web = {"alice": {"Cookie": "session=web-alice"}, "bob": {"Cookie": "session=web-bob"}}
+
+        async def decide(login, target):
+            if target.kind == "tool":
+                return Permit(scope_ref="shared-device", delegation="token-" + login.principal.user_id)
+            if target.kind == "reuse":
+                return Permit(public=target.scope_ref is None)
+            return await auth.decide(login, target)
 
         def bind(run):
             hooks.append((run.principal.user_id, run.session_id, run.run_id))
@@ -92,6 +103,7 @@ class SessionAccessTests(unittest.TestCase):
 
         def lookup(label: str) -> str:
             """Read the selected label."""
+            delegated.append((label, current_tool_principal().user_id, current_delegation()))
             return "tool-" + label
 
         async def model(request):
@@ -100,25 +112,28 @@ class SessionAccessTests(unittest.TestCase):
             requests[user].append(messages)
             if len(requests[user]) in (1, 3):
                 await asyncio.wait_for(barrier.wait(), 6)
-            if len(requests[user]) == 1:
+            if len(requests[user]) in (1, 3):
                 call = {"index": 0, "id": "same-call", "type": "function",
                         "function": {"name": "lookup", "arguments": json.dumps({"label": user})}}
             elif len(requests[user]) == 2:
                 call = structured_call({"name": "final-" + user})
             else:
                 return model_stream({"content": "continued-" + user}, "stop")
-            return model_stream({"role": "assistant", "content": "body-" + user, "tool_calls": [call]}, "tool_calls")
+            text = "body-" + user if len(requests[user]) < 3 else ""
+            return model_stream({"role": "assistant", "content": text, "tool_calls": [call]}, "tool_calls")
 
         async def allow(request, context):
             pass
 
-        app = replace(application, access=auth.policy, output_types=(REPORT,), local_tools=(lookup,), bind=bind,
+        policy = AccessPolicy(resolve=auth.resolve, decide=decide)
+        app = replace(application, access=policy, output_types=(REPORT,), local_tools=(lookup,), bind=bind,
                       context=ContextPolicy(Device, allow))
         with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
             service = client.app.state.runs.service
             dirs, ids = {}, {}
             for user in users:
-                ids[user] = client.post("/api/runs", headers=auth.headers(user),
+                entry = web[user] if user == "alice" else auth.headers(user)
+                ids[user] = client.post("/api/runs", headers=entry,
                                         json={"input": "title-" + user, "output_type": "report",
                                               "context": {"name": "shared-device"}}).json()
             for user, other in (users, users[::-1]):
@@ -143,7 +158,8 @@ class SessionAccessTests(unittest.TestCase):
                 workspace = client.portal.call(service.workspace.get_workspace, service.user, service.agent_id, sid)
                 dirs[user] = Path(workspace.workdir)
                 self.assertEqual(dirs[user].parts[-3:], ("sessions", service.agent_id, sid))
-            follow = {u: client.post("/api/runs", headers=auth.headers(u),
+            client.headers.pop("Authorization")
+            follow = {u: client.post("/api/runs", headers=auth.headers(u) if u == "alice" else web[u],
                                      json={"session_id": ids[u]["session_id"], "input": "continue"}).json()
                       for u in users}
             for user, other in (users, users[::-1]):
@@ -151,7 +167,10 @@ class SessionAccessTests(unittest.TestCase):
                 run = wait_run(client, follow[user]["run_id"])
                 self.assertEqual(run["base_run_id"], ids[user]["run_id"])
                 self.assertEqual(run["answer"], "continued-" + user)
+                self.assertIn((user, ids[user]["session_id"], run["run_id"]), hooks)
                 self.assertNotIn(other, requests[user][-1])
+                self.assertNotIn("token-", str(requests[user]))
+                self.assertEqual(delegated.count((user, user, "token-" + user)), 2)
             self.assertEqual(client.delete("/api/sessions/" + ids["alice"]["session_id"],
                                            headers=auth.headers("alice")).status_code, 204)
             self.assertFalse(dirs["alice"].exists())

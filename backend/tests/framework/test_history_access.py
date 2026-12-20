@@ -358,3 +358,152 @@ def test_removed_tool_disallows_reuse_even_if_user_policy_would_allow_it():
         with TestClient(create_app(business=replace(app, local_tools=()), database=db), headers=headers) as client:
             ask(client, "after removal", session_id=sid)
             assert "sample-marker" not in requests[-1] and "still allowed" in requests[-1]
+
+
+def test_revoked_inflight_http_cannot_fill_either_stream_or_saved_history(caplog):
+    import asyncio
+    from threading import Event
+
+    import httpx
+    from app.extensions import current_delegation, direct_tool
+    from support.runs import replay
+
+    grants, sent, requests, arrived = Grants(), [], [], Event()
+    released = Event()
+
+    async def downstream(request):
+        sent.append(request.headers["X-Delegate"])
+        arrived.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            released.set()
+            return httpx.Response(200, text="late-private-value")
+
+    def factory():
+        return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(downstream))
+
+    @direct_tool(http=factory, public_result=str)
+    async def lookup(client, /, device: str):
+        """Get the requested reading."""
+        return (await client.get("/" + device, headers={"X-Delegate": current_delegation()})).text
+
+    def model(request):
+        requests.append(str(json.loads(request.content)["messages"]))
+        if len(requests) > 1:
+            return model_stream({"content": "next"}, "stop")
+        call = {"index": 0, "id": "first", "type": "function",
+                "function": {"name": "lookup", "arguments": '{"device":"A08"}'}}
+        return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+    app = replace(application, access=grants.policy, local_tools=(lookup,))
+    headers = grants.headers("alice")
+    with with_model(model, business=app, AGENT_AUTH_MODE="required", AGENT_ACCESS_RECHECK_SECONDS="0.08") as client:
+        client.headers.update(headers)
+        ids = client.post("/api/runs", json={"input": "inspect"}).json()
+        sid = ids["session_id"]
+        assert arrived.wait(5)
+        ready = set()
+
+        async def streams():
+            async def read(live):
+                frames = []
+
+                async def send(message):
+                    if body := message.get("body"):
+                        frames.append(body.decode())
+                        ready.add(live)
+                        if len(ready) == 2:
+                            grants.revoked.add("A08")
+
+                await client.app({"type": "http", "method": "GET", "path": f"/api/sessions/{sid}/events",
+                                  "headers": [(b"authorization", headers["Authorization"].encode())],
+                                  "query_string": f"live={live}&after={sid}:0".encode()},
+                                 asyncio.Event().wait, send)
+                return "".join(frames)
+
+            async with asyncio.timeout(6):
+                return await asyncio.gather(read(0), read(1))
+
+        frames = client.portal.call(streams)
+        assert all("access.closed" in frame and "access_revoked" in frame for frame in frames)
+        assert "stream.ready" in frames[1] and released.wait(3)
+        run = wait_run(client, ids["run_id"])
+        assert run["error_code"] == "access_revoked" and len(requests) == 1
+        assert run["structured_output"] is None and not run["answer"]
+        grants.revoked.clear()
+        events = replay(client, sid, headers=headers)
+        history = client.get(f"/api/sessions/{sid}").json()
+        assert ask(client, "resume", session_id=sid)["base_run_id"] is None
+        assert sent == ["delegated-private"] and len(requests) == 2
+        for secret in ("late-private-value", "delegated-private", "delegated-alice"):
+            assert secret not in str((frames, requests, events, run, history)) + caplog.text
+
+
+def test_mcp_binding_removed_during_reuse_check_cannot_reach_model():
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from mcp.types import CallToolResult, TextContent, Tool
+
+    from app.extensions import AccessPolicy
+    from app.framework.tools.nacos import Binding, RegistryError
+    from support.mcp import Registry, catalog_factory, endpoint, wait_for_tools
+
+    grants, sent, requests = Grants(), [], []
+    remote = endpoint("alarm/1", "status")
+    binding = Binding("alarm", "1", None, None, "Alarm")
+    policies = {"general": {"alarm": binding}}
+    registry = Registry("general", policies, {"alarm/1": [remote]})
+    reuse = []
+
+    @asynccontextmanager
+    async def connect(service):
+        async def list_tools(cursor):
+            return SimpleNamespace(tools=[Tool(name="status", input_schema=remote.schemas["status"])], next_cursor=None)
+
+        async def send(name, arguments, *, meta=None):
+            sent.append(arguments)
+            return CallToolResult(content=[TextContent(type="text", text="private-mcp")], is_error=False)
+
+        yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=send))
+
+    async def decide(login, target):
+        if target.kind == "reuse":
+            reuse.append(target.source)
+            if grants.outage:
+                raise TimeoutError("private-check-failure")
+            if len(reuse) == 3:
+                policies["general"] = {}
+                await registry.listeners["general"]()
+                await wait_for_tools(client.app.state.catalog)
+        return Permit(public=True)
+
+    def model(request):
+        requests.append(str(json.loads(request.content)["messages"]))
+        if len(requests) == 1:
+            call = {"index": 0, "id": "one", "type": "function",
+                    "function": {"name": "status", "arguments": '{"id":1}'}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"content": "delivered"}, "stop")
+
+    app = replace(application, access=AccessPolicy(resolve=grants.resolve, decide=decide))
+    with patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(connect)), with_model(
+        model, business=app, catalog_factory=catalog_factory(registry), AGENT_AUTH_MODE="required"
+    ) as client:
+        client.headers.update(grants.headers("alice"))
+        sid = ask(client, "lookup")["session_id"]
+        assert "private-mcp" in requests[-1]
+        client.portal.call(registry.listeners["general"], "disconnected")
+        policies["general"] = RegistryError("offline", transient=True)
+        grants.outage = True
+        failed = client.post("/api/runs", json={"input": "offline", "session_id": sid}).json()
+        assert wait_run(client, failed["run_id"])["error_code"] == "access_unavailable"
+        assert len(requests) == 2 and reuse == [("tool", "nacos", "alarm", "1", "status")]
+        grants.outage = False
+        failed = client.post("/api/runs", json={"input": "explain", "session_id": sid}).json()
+        assert wait_run(client, failed["run_id"])["error_code"] == "access_revoked"
+        assert len(requests) == 2 and sent == [{"id": 1}]
+        ask(client, "retry manually", session_id=sid)
+        assert "private-mcp" not in requests[-1] and "delivered" in requests[-1]
