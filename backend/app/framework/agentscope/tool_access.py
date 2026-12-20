@@ -87,5 +87,9 @@ def bind_remote_access(attempt):
             raise ToolCallError("无权调用该工具。", kind="denied") from None
         return permit.delegation
 
+    async def after_receive(source, initiator):
+        attempt.access.track_tool(source, initiator, partial(tool_available, attempt.tools.catalog))
+        await check_result(attempt)
+
     attempt.tools.authorize = before_send
-    attempt.tools.check_result = partial(check_result, attempt)
+    attempt.tools.check_result = after_receive

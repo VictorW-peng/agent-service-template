@@ -295,7 +295,7 @@ sequenceDiagram
     UI->>API: 读取终稿
 ```
 
-一个 `session_id` 对应一段共享历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
+一个 `session_id` 对应当前应用中一位用户的会话历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
 
 完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
@@ -337,7 +337,7 @@ sequenceDiagram
 1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
 2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。
 3. `decide(login, target)` 按当前权限判断 `target.app_id` 下的目标。业务 HTTP 路由要求 `kind="app"`，助手及历史还要求 `kind="agent"`。两者可以共用规则。允许时返回 `Permit()`，明确拒绝时返回 `None` 或抛出 `PermissionError`，后端响应 403。核验依赖异常或超时响应 503。业务路由通过 `principal_for(request)` 取得只读身份，自行检查本业务数据的对象和字段权限。对于 `object`、`data` 和 `tool`，须明确给出非空的 `scope_ref` 或 `public=True`，两者互斥。未识别的目标应拒绝。判定函数只做检查，不执行实际业务调用。
-4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
+4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。模板的 `app.serve` 和前端 Nginx 默认关闭访问日志。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
 5. 在同一后端分别验证员工网页登录、用户委托和无效凭据。撤销助手准入后，业务页面仍可按应用权限使用。网页可将 `GET /api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 请求头，身份变化后收到 409 `viewer_changed` 时应丢弃旧页面状态。普通 API 客户端可省略该头，仍需携带有效凭据。
 
 ### 定义助手
@@ -555,7 +555,7 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 2. 实现异步 `authorize(request, context)`。省略对象时收到 `None`，无权访问抛出 `PermissionError`（403），授权服务异常返回 503。实际读写对象时也要检查权限。
 3. 页面用 `useChatBinding({ key: reference, context: { reference } })`。对应的 `POST /api/runs` 请求携带 `context`，在 `bind` 中通过 `run.context` 取得已验证的对象。未声明或无法原样保存的引用返回 422。
 
-重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。对象授权仅控制本次操作，应用内的会话历史仍然共享。
+重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。会话历史按应用和用户隔离。失去对象权限后，仍有助手访问权限的本人可回看已交付的回答。重新查询或复用未交付的数据时须核对当前权限。
 
 ### 保存结果与重试
 

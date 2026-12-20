@@ -9,11 +9,12 @@ import httpx
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError, current_tool_principal
+from ..extensions import DirectCallError, current_delegation, current_tool_principal
+from ..runtime.contracts import canonical_json
 from ..tools.audit import Invocation, public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from .results import direct_status, filtered_chunk, record_outcome
-from .tool_access import authorize_function, bind_arguments, check_result
+from .tool_access import authorize_function, bind_arguments, check_result, local_source
 
 
 class DirectClients:
@@ -21,7 +22,7 @@ class DirectClients:
         self.stack = stack
         self.clients = {}
 
-    def get(self, factory, *, attempt=None):
+    def get(self, factory, *, attempt=None, sending=None):
         key = id(factory)
         if key not in self.clients:
             client = factory()
@@ -36,7 +37,11 @@ class DirectClients:
                 if attempt is not None:
                     if current_tool_principal() is not attempt.access.principal:
                         raise DirectCallError("denied")
-                    await check_result(attempt)
+                    permit = await attempt.access.recheck(sending=sending)
+                    # Only the business adapter knows where it placed the grant.
+                    # A prepared request cannot safely be rewritten after rotation.
+                    if permit is None or permit.delegation != current_delegation():
+                        raise DirectCallError("denied")
 
             client.event_hooks["request"].append(check_origin)
             # Keep the factory alive so its identity cannot be reused.
@@ -101,8 +106,11 @@ async def execute(attempt, fn, arguments, invocation):
         try:
             async with AsyncExitStack() as stack:
                 if rule.http is not None:
-                    client = (DirectClients(stack).get(rule.http, attempt=attempt) if attempt.isolate_clients
-                              else attempt.direct_clients.get(rule.http))
+                    if attempt.isolate_clients:
+                        sending = (local_source(fn), invocation.initiator, canonical_json(arguments))
+                        client = DirectClients(stack).get(rule.http, attempt=attempt, sending=sending)
+                    else:
+                        client = attempt.direct_clients.get(rule.http)
                     fn = partial(fn, client)
                 attempt.check_active()
                 limit = asyncio.timeout(rule.timeout)
@@ -123,6 +131,9 @@ async def execute(attempt, fn, arguments, invocation):
             if attempt.stopping:
                 raise asyncio.CancelledError from None
             attempt.access.check_active()
+            if isinstance(exc, DirectCallError) and exc.kind == "denied":
+                status = "denied"
+                raise
             if (limit is not None and limit.expired()) or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 raise DirectCallError("timeout") from None
             if not isinstance(exc, (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)):

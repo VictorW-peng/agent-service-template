@@ -139,6 +139,40 @@ class ToolAccessTests(TestCase):
         self.assertEqual([t["status"] for t in result["tools"]], ["denied", "success"])
         self.assertIn("row1", str(self.requests[-1]))
 
+    def test_direct_rejects_rotated_or_missing_delegation_before_http_send(self):
+        import httpx
+        from app.extensions import current_delegation, direct_tool
+
+        sent, prepared = [], set()
+
+        def factory():
+            async def transport(request):
+                sent.append(request.headers["X-Delegate"])
+                return httpx.Response(200)
+
+            return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(transport))
+
+        @direct_tool(http=factory, public_result=str)
+        async def lookup(client, /, field: str):
+            """Look up equipment."""
+            grant = current_delegation()
+            prepared.add(field)
+            await client.get("/", headers={"X-Delegate": grant})
+            return "ok"
+
+        async def decide(login, target):
+            if target.kind != "tool":
+                return Permit()
+            field = target.arguments["field"]
+            grant = "old" if field not in prepared else ("new" if field == "rotate" else None)
+            return Permit(scope_ref="same", delegation=grant)
+
+        self.calls = [("lookup", {"field": field}) for field in ("rotate", "revoke")]
+        result = self.execute(decide, local_tools=(lookup,))
+        self.assertEqual(prepared, {"rotate", "revoke"})
+        self.assertEqual(sent, [])
+        self.assertEqual([tool["status"] for tool in result["tools"]], ["denied", "denied"])
+
     def test_direct_requires_target_delegation_and_discards_clients(self):
         import httpx
         from app.extensions import DirectCallError, current_delegation, current_tool_principal, direct_tool

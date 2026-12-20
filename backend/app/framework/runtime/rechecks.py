@@ -15,15 +15,13 @@ class Rechecks:
             while True:
                 await asyncio.sleep(self.due - self.loop.time())
                 self.idle.clear()
-                # Keep the original cadence. A long check can owe one immediate
-                # recheck but must not spawn an overlapping or unbounded backlog.
-                now = self.loop.time()
+                await check()
+                # Coalesce missed ticks so a slow check still releases delivery.
                 self.due += interval
+                now = self.loop.time()
                 if self.due <= now:
                     self.due = now + interval
-                await check()
-                if self.loop.time() < self.due:
-                    self.idle.set()
+                self.idle.set()
         finally:
             self.idle.set()
 

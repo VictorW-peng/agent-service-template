@@ -33,7 +33,7 @@ class BoundAccess:
         self._context = deepcopy(context)
         self._lock = asyncio.Lock()
         self._used = {}
-        self._adopted = {}
+        self._bindings = {}
         self.failure = None
         self.invalidated = asyncio.Event()
         self.on_failure = None
@@ -61,34 +61,46 @@ class BoundAccess:
 
     def remember(self, target, permit):
         self.check_active()
-        self._used[Source(kind=target.kind, source=target.source, initiator=target.initiator,
-                          origin_run_id=self.run_id, public=permit.public,
-                          scope_ref=permit.scope_ref), canonical_json(target.arguments)] = deepcopy(target)
+        source = Source(kind=target.kind, source=target.source, initiator=target.initiator,
+                        origin_run_id=self.run_id, public=permit.public, scope_ref=permit.scope_ref)
+        self._used[source, canonical_json(target.arguments)] = deepcopy(target)
 
-    async def recheck(self):
+    def track_tool(self, source, initiator, available):
+        # Only returned results depend on a live application binding. A transport
+        # timeout may mark a service offline without revoking user permissions.
+        for item in self.sources:
+            if (item.kind == "tool" and item.origin_run_id == self.run_id
+                    and item.source == source and item.initiator == initiator):
+                self._bindings[item] = available
+
+    async def recheck(self, *, sending=None):
         self.check_active()
         async with self._lock:
             self.check_active()
             admission = True
+            send_permit = None
             try:
                 async with asyncio.timeout(self.access.timeout):
                     await self.access.admit()
                     admission = False
-                    for (source, _), target in tuple(self._used.items()):
+                    for (source, arguments), target in tuple(self._used.items()):
                         self.check_active()
                         current = await self.access.require(target)
                         if source.public and not current.public:
                             raise AccessDenied()
                         if target.kind != "reuse" and source.scope_ref != current.scope_ref:
                             raise AccessDenied()
+                        if target.kind == "tool" and sending == (target.source, target.initiator, arguments):
+                            send_permit = current
                     # A catalog notification may arrive during any awaited decision.
-                    if any(not available(source) for source, available in self._adopted.items()):
+                    if any(not available(source) for source, available in self._bindings.items()):
                         raise AccessDenied()
             except AccessDenied:
                 self.invalidate(AccessDenied, admission=admission)
             except (AccessUnavailable, TimeoutError):
                 self.invalidate(AccessUnavailable, admission=admission)
             self.check_active()
+            return send_permit
 
     @property
     def sources(self):
@@ -134,6 +146,6 @@ class BoundAccess:
             raise AccessUnavailable() from None
         if not all(map(available, sources)):
             return False
-        self._adopted.update(dict.fromkeys(sources, available))
+        self._bindings.update(dict.fromkeys(sources, available))
         self._used.update(pending)
         return True

@@ -13,7 +13,10 @@ from openai import APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
+from app.framework.runtime.access import Access
+from app.framework.runtime.contracts import AcceptedRun
 from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, ModelAccessDenied
+from app.framework.runtime.run_access import for_run
 from app.framework.agentscope.events import Attempt
 from app.framework.agentscope.service import open_agent_service
 from app.bootstrap import application
@@ -297,7 +300,8 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
 
         async with self.service(respond, [lookup]) as service:
             emit = AsyncMock()
-            await service.execute(SID, "r", "test", "i", None, emit)
+            access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
+            await service.execute(SID, "r", "test", "i", None, emit, accepted=AcceptedRun("r", None, None, access=access))
             self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup"])
             replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
             blocks = await service.read_replies(SID, replies)

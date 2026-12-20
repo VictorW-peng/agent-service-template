@@ -54,8 +54,7 @@ class Runs:
     def deny_login(self, access, reason):
         self.events.close_login(access, reason)
         for run in self.active.values():
-            identity = run.access.access
-            if identity.owner == access.owner and identity.login == access.login:
+            if run.access.access.same_login(access):
                 run.access.invalidate(reason)
 
     def begin_shutdown(self):
@@ -194,7 +193,7 @@ class UserRuns:
         check_outcome()
 
     async def _starting_point(self, info, access):
-        if info["base_state"] is None or self.access.owner.kind == "development":
+        if info["base_state"] is None or self.access.decide is None:
             return info["base_state"]
         branch = info["base_branch"]
         sources = decode(info["base_manifest"], branch)
@@ -249,7 +248,7 @@ class UserRuns:
                         if active:
                             active.executing = False
             await access.recheck()
-            manifest = encode(access.sources) if self.access.owner.kind == "user" else None
+            manifest = encode(access.sources) if self.access.decide is not None else None
             await self.finish(rid, "completed", state=state, manifest=manifest, check_active=access.check_active)
         except UnconfirmedOutput as exc:
             logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)

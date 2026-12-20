@@ -31,6 +31,26 @@ def respond(_):
 
 
 class ContextTests(TestCase):
+    def test_context_authorization_timeout_blocks_submission_and_retry(self):
+        slow = False
+
+        async def authorize(request, obj):
+            if slow:
+                await asyncio.sleep(0.3)
+
+        app = replace(application, context=ContextPolicy(ObjectRef, authorize))
+        with with_model(respond, business=app, AGENT_ACCESS_TIMEOUT_SECONDS="0.1") as client:
+            body = {"input": "lookup", "context": A}
+            original = client.post("/api/runs", json=body).json()
+            rid = original["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            slow = True
+            for response in (client.post("/api/runs", json=body), client.post(f"/api/runs/{rid}/retry")):
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()["code"], "access_unavailable")
+            self.assertEqual(len(client.get("/api/sessions").json()), 1)
+            self.assertEqual(len(client.get("/api/sessions/" + original["session_id"]).json()["runs"]), 1)
+
     def test_follow_up_preserves_history_and_tool_results_without_reusing_data(self):
         requests = []
 

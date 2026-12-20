@@ -220,7 +220,7 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
                                     kind="timeout" if transport_timeout(exc) else "error") from None
             if self.check_result is not None:
-                await self.check_result()
+                await self.check_result(remote_source(target), initiator)
                 check_access()
             if result.is_error:
                 status = "failed"

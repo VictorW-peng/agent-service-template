@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -14,7 +16,8 @@ def require_model(request):
 
 async def authorize(policy, request, context):
     try:
-        await policy.authorize(request, context)
+        async with asyncio.timeout(request.state.access.timeout):
+            await policy.authorize(request, context)
     except PermissionError:
         raise ObjectDenied from None
     except Exception:

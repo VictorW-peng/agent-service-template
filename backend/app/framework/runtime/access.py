@@ -46,6 +46,9 @@ class Access:
     def principal(self) -> Principal:
         return self.login.principal
 
+    def same_login(self, other: "Access") -> bool:
+        return self.owner == other.owner and self.login == other.login
+
     async def admit(self):
         try:
             async with asyncio.timeout(self.timeout):

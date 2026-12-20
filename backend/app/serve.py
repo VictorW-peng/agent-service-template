@@ -9,7 +9,7 @@ class AgentServer(uvicorn.Server):
         # This bounds only HTTP draining (e.g. a stalled upload). Runs are
         # interrupted immediately, and lifespan cleanup still runs afterwards.
         super().__init__(uvicorn.Config(app, host=host, port=port, workers=1, lifespan="on",
-                                        timeout_graceful_shutdown=2))
+                                        access_log=False, timeout_graceful_shutdown=2))
 
     async def shutdown(self, sockets=None):
         # Uvicorn drains HTTP responses before calling lifespan shutdown.

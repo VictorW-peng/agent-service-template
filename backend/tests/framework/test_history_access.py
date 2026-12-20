@@ -6,6 +6,8 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from app.bootstrap import application
 from app.extensions import ContextPolicy, Permit
 from framework.test_session_access import Device
@@ -67,7 +69,8 @@ def test_success_publishes_only_reusable_scope_and_origin_with_snapshot():
                                         "public": False, "scope_ref": "A08", "origin_run_id": first["run_id"]}]}
 
 
-def test_revoked_scope_rebuilds_the_selected_branch_from_delivered_turns_only():
+@pytest.mark.parametrize("mode", ["required", "development"])
+def test_revoked_scope_rebuilds_the_selected_branch_from_delivered_turns_only(mode):
     from support.runs import read_marker
 
     grants, requests = Grants(), []
@@ -83,7 +86,7 @@ def test_revoked_scope_rebuilds_the_selected_branch_from_delivered_turns_only():
 
     app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize),
                   local_tools=(read_marker,))
-    with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
+    with with_model(model, business=app, AGENT_AUTH_MODE=mode) as client:
         client.headers.update(grants.headers("alice"))
         first = ask(client, "inspect", context={"name": "A08"})
         sid = first["session_id"]
@@ -440,7 +443,8 @@ def test_revoked_inflight_http_cannot_fill_either_stream_or_saved_history(caplog
             assert secret not in str((frames, requests, events, run, history)) + caplog.text
 
 
-def test_mcp_binding_removed_during_reuse_check_cannot_reach_model():
+@pytest.mark.parametrize("phase", ["after_call", "before_commit", "reuse"])
+def test_removed_mcp_binding_blocks_inference_or_commit(phase):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -470,14 +474,16 @@ def test_mcp_binding_removed_during_reuse_check_cannot_reach_model():
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=send))
 
     async def decide(login, target):
+        remove = (phase == "after_call" and sent or phase == "before_commit" and len(requests) == 2)
         if target.kind == "reuse":
             reuse.append(target.source)
             if grants.outage:
                 raise TimeoutError("private-check-failure")
-            if len(reuse) == 3:
-                policies["general"] = {}
-                await registry.listeners["general"]()
-                await wait_for_tools(client.app.state.catalog)
+            remove = len(reuse) == 3
+        if remove and policies["general"]:
+            policies["general"] = {}
+            await registry.listeners["general"]()
+            await wait_for_tools(client.app.state.catalog)
         return Permit(public=True)
 
     def model(request):
@@ -493,6 +499,12 @@ def test_mcp_binding_removed_during_reuse_check_cannot_reach_model():
         model, business=app, catalog_factory=catalog_factory(registry), AGENT_AUTH_MODE="required"
     ) as client:
         client.headers.update(grants.headers("alice"))
+        if phase != "reuse":
+            ids = client.post("/api/runs", json={"input": "lookup"}).json()
+            assert wait_run(client, ids["run_id"])["error_code"] == "access_revoked"
+            assert len(requests) == (1 if phase == "after_call" else 2)
+            assert sent == [{"id": 1}]
+            return
         sid = ask(client, "lookup")["session_id"]
         assert "private-mcp" in requests[-1]
         client.portal.call(registry.listeners["general"], "disconnected")

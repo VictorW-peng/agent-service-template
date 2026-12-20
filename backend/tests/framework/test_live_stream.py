@@ -85,6 +85,41 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await anext(stream, None))
                 self.assertFalse(manager.events.waiters)
 
+    async def test_admission_timeout_closes_other_subscriptions_of_same_login(self):
+        async def stall(login, target):
+            await asyncio.Event().wait()
+
+        manager = Runs(self.app_store, AsyncMock(), AsyncMock())
+        self.addAsyncCleanup(manager.close)
+        peer = manager.for_access(Access.development("test"))
+        slow = manager.for_access(Access.development("test", decide=stall, timeout=0.05, recheck_seconds=0.1))
+        async with asyncio.timeout(2), aclosing(peer.subscribe(self.sid, 0, live=True)) as other:
+            await anext(other)
+            async with aclosing(slow.subscribe(self.sid, 0)) as stream:
+                control = {"type": "access.closed", "code": "access_unavailable"}
+                async for row in stream:
+                    if row["type"] == "access.closed":
+                        self.assertEqual(row, control)
+                        break
+                self.assertEqual(await anext(other), control)
+
+    async def test_slow_successful_reviews_allow_queued_delivery(self):
+        from app.framework.runtime.contracts import Permit
+
+        checking = asyncio.Event()
+
+        async def decide(login, target):
+            checking.set()
+            await asyncio.sleep(0.04)
+            return Permit()
+
+        access = Access.development("test", decide=decide, recheck_seconds=0.03)
+        events = self.events.for_store(self.store, access)
+        async with asyncio.timeout(1), aclosing(events.subscribe(self.sid, 0, live=True)) as stream:
+            self.assertEqual((await anext(stream))["type"], "run.accepted")
+            await checking.wait()
+            self.assertEqual((await anext(stream))["type"], "stream.ready")
+
     async def test_continuous_previews_do_not_postpone_review_or_override_its_result(self):
         from app.framework.runtime.contracts import Permit
 

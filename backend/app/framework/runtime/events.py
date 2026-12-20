@@ -150,7 +150,7 @@ class Events:
     def close_login(self, access, reason):
         for listeners in self.waiters.values():
             for sub in listeners:
-                if sub.access and sub.access.owner == access.owner and sub.access.login == access.login:
+                if sub.access and sub.access.same_login(access):
                     sub.end(reason.code)
 
     def close_run(self, sid, rid, reason):
@@ -221,12 +221,15 @@ class Events:
         async def review():
             if sub.ending:
                 return
+            deadline = asyncio.get_running_loop().time() + self.access.timeout
             try:
-                async with asyncio.timeout(self.access.timeout):
-                    await self.access.admit()
-                    await self.store.revision(sid)
+                await self.access.admit()
             except (AccessDenied, AccessUnavailable) as exc:
                 (self.on_denial or self.close_login)(self.access, type(exc))
+                return
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self.store.revision(sid)
             except Missing:
                 sub.end("session.deleted")
             except Exception:
