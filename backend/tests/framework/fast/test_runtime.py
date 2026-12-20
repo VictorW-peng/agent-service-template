@@ -7,6 +7,42 @@ from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, R
 from app.framework.runtime.runs import Runs
 
 
+class RecheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_elapsed_intervals_block_delivery_and_coalesce_missed_ticks(self):
+        from unittest.mock import patch
+        from app.framework.runtime.rechecks import Rechecks
+
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        ticks = asyncio.Queue()
+        release = asyncio.Event()
+
+        async def check():
+            ticks.put_nowait(loop.time())
+            await release.wait()
+
+        with patch.object(loop, "time", lambda: now):
+            checks = Rechecks(15, check)
+            try:
+                await asyncio.sleep(0)
+                now += 14
+                await checks.ready()
+                self.assertTrue(ticks.empty())
+                now += 1
+                delivery = asyncio.create_task(checks.ready())
+                self.assertEqual(await ticks.get(), now)
+                now += 40
+                await asyncio.sleep(0)
+                self.assertFalse(delivery.done())
+                self.assertTrue(ticks.empty())
+                release.set()
+                self.assertEqual(await ticks.get(), now)
+                await delivery
+                self.assertTrue(ticks.empty())
+            finally:
+                await checks.close()
+
+
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.store = AsyncMock(spec=RunStore)
