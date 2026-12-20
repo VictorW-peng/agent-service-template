@@ -491,3 +491,25 @@ def test_private_dispatch_respects_middleware_selection_and_original_arguments()
     assert tool_result(requests[2]) == tool_result(requests[4]) == {"status": "unavailable"}
     assert "restricted-marker" not in str(requests) and "sensitive-second" not in str(requests)
     assert "read_context" not in str(requests[3].get("tools"))
+
+
+def test_trigger_does_not_replace_a_small_result_with_a_larger_directory():
+    requests = []
+
+    def lookup():
+        """Read a small value."""
+        return {"id": "tiny"}
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("lookup")
+        return model_stream({"content": "done"}, "stop")
+
+    business = replace(application, local_tools=(lookup,),
+                       tool_results={lookup: ToolResultRule(model=lambda run, raw: raw)})
+    with with_model(respond, business=business, **SMALL) as client:
+        run = ask(client, "current" + "文" * 5900)
+        assert run["status"] == "completed"
+    assert len(requests) == 2 and 16800 <= request_size(requests[-1]) <= 28000
+    assert "read_context" not in str(requests[-1]) and tool_result(requests[-1]) == {"id": "tiny"}

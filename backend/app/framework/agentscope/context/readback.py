@@ -161,7 +161,7 @@ class RunOffloader:
         record = self.retention.history.get(reply, {})
         origins = [*record.get("observations", ()), *self.retention.calls.values()]
         origin = next((o for o in origins if (o["reply"], o["call"]) == key), None)
-        if not origin or not origin.get("readable") or origin.get("removed"):
+        if not origin or not origin.get("readable"):
             return ""
         text = tool_result.output
         if not isinstance(text, str):
@@ -175,11 +175,15 @@ class RunOffloader:
         refs = self.add(origin, value, truncated=truncated)
         if refs:
             self.offloaded.add(key)
-            origin["removed"] = True
-            for fact in self.retention.facts:
-                if fact["origin"]["id"] == origin["id"]:
-                    fact["origin"]["removed"] = True
         return ",".join(refs)
+
+    def discard_since(self, index):
+        """A proposed replacement must make progress before it becomes readable."""
+        for entry in self.retention.refs[index:]:
+            origin = entry["origin"]
+            self.offloaded.discard((origin["reply"], origin["call"]))
+            del self.pending[entry["ref"]]
+        del self.retention.refs[index:]
 
     async def allowed(self, entry, start=None, count=None):
         if not self.enabled:

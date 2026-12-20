@@ -136,13 +136,14 @@ class AnswerShapeTests(TestCase):
                     structured_call({"device_id": "D-1", "alarm_count": 1})]}, "tool_calls")
             if turn[0] == 2:
                 return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
-            if turn[0] == 3:
-                call = {"index": 0, "id": "lookup-1", "type": "function",
+            if turn[0] in (3, 4):
+                call = {"index": 0, "id": f"lookup-{turn[0]}", "type": "function",
                         "function": {"name": "lookup", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             return model_stream({"content": "no more data"}, "stop")
 
-        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)))
+        # Keep an ordinary lookup before the final, structured-only grace iteration.
+        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)), max_iters=2)
         with with_model(respond, business=business) as client:
             first = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
             good = wait_run(client, first["run_id"])
@@ -157,6 +158,8 @@ class AnswerShapeTests(TestCase):
             self.assertEqual(run["answer"], '{"device_id": "text-json", "alarm_count": 2}')
             self.assertEqual(run["tools"][0]["name"], "lookup")
             self.assertEqual(run["tools"][0]["output"], '{"device_id": "from-tool", "alarm_count": 7}')
+            self.assertNotIn("lookup", str(requests[3]["tools"]))
+            self.assertNotEqual(run["tools"][1]["status"], "success")
             history = client.get(f"/api/sessions/{sid}").json()
             self.assertEqual(history["context_head_run_id"], first["run_id"])
             self.assertEqual(history["runs"][0]["structured_output"], good["structured_output"])

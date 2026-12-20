@@ -39,8 +39,6 @@ def extract(retain, value, context):
 
 
 def covers(msg, origin):
-    if origin.get("removed"):
-        return False
     if "call" in origin:
         return any(b.type == "tool_result" and b.id == origin["call"] for b in msg.content)
     return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
@@ -120,8 +118,6 @@ class Retention:
             return False
         if ref and canonical_json(origin.get("read_context")) != canonical_json(self.context):
             return False
-        if ref and self.context is not None and scope != "session":
-            scope, context = "object", self.context
         source = tuple(origin["source"])
         if source[0] == "output" and source[1] not in self.output_types:
             return False
@@ -231,11 +227,12 @@ class Retention:
     async def supplement(self, messages):
         visible = {msg.id: msg for msg in messages}
         self.sort_facts()
+        removed = {entry["origin"]["id"] for entry in self.refs if "call" in entry["origin"]}
         rows, sources = [], []
         for fact in self.facts:
             origin = fact["origin"]
             msg = visible.get(origin["reply"])
-            if msg and covers(msg, origin):
+            if msg and origin["id"] not in removed and covers(msg, origin):
                 continue
             if not await self.allowed(origin, scope=fact["scope"]):
                 continue
@@ -277,6 +274,9 @@ class Retention:
             if msg.id == state.reply_id:
                 entry["sources"] = self.reply_sources
                 entry["observations"] = [o for o in self.calls.values() if o["reply"] == msg.id]
+            if "observations" in entry:
+                entry["observations"] = [o for o in entry["observations"]
+                                         if (msg.id, o["call"]) not in self.attempt.offloader.offloaded]
             if value is not None and msg.id == state.reply_id:
                 entry["sources"].extend(whole_sources(origin))
         return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),

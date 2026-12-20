@@ -3,11 +3,10 @@ from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
 from ...runtime.contracts import canonical_json
-from ..prompt import model_messages
-from .readback import ReadContext
-
 from ...runtime.errors import IncompleteModelReply
+from ..prompt import model_messages
 from .history import groups, largest, rebuild, summarize
+from .readback import ReadContext
 
 
 def history_groups(state, messages, input_id, protected_ids):
@@ -34,13 +33,16 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     messages = model_messages(attempt, offloader.project(raw), initial, missing)
     messages = await compress(agent, attempt, messages, initial, choice if initial else None)
     size = await agent.model.request_tokens(messages, initial, choice if initial else None)
+    mark = len(attempt.retention.refs)
+    original = messages
     if size > attempt.window.available or (can_offer and offloader.enabled and size >= attempt.window.trigger):
         for msg in messages:
             for block in msg.content:
                 if block.type == "tool_result":
                     await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
-        messages = offloader.project(messages)
-        messages = await attempt.retention.supplement([m for m in messages if m.id not in attempt.retention.supplements])
+        if len(attempt.retention.refs) > mark:
+            projected = offloader.project([m for m in messages if m.id not in attempt.retention.supplements])
+            messages = await attempt.retention.supplement(projected)
     rows = await offloader.directory() if can_offer else []
     if not rows:
         async def fits_without_directory():
@@ -48,7 +50,7 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
 
         await offloader.fit_pages(messages, fits_without_directory)
         return messages, normal, choice if normal else None
-    messages[0] = model_messages(attempt, raw, tools, missing)[0]
+    messages = [model_messages(attempt, raw, tools, missing)[0], *messages[1:]]
     index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
 
     def with_directory(n):
@@ -58,6 +60,15 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     async def fits(n):
         return await agent.model.request_tokens(with_directory(n), tools, choice) <= attempt.window.available
 
+    if len(attempt.retention.refs) > mark and size <= attempt.window.available:
+        proposed = await agent.model.request_tokens(with_directory(1), tools, choice)
+        if proposed >= size:
+            offloader.discard_since(mark)
+            messages = original
+            rows = await offloader.directory()
+            if not rows:
+                return messages, normal, choice if normal else None
+            index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
     await offloader.fit_pages(messages, lambda: fits(1))
     count = await largest(len(rows), fits)
     return with_directory(max(1, count)), tools, choice
