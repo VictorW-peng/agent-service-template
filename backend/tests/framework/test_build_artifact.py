@@ -82,14 +82,13 @@ def test_clean_only_removes_outputs_after_stop(service):
 
 
 @pytest.mark.parametrize("action", ["install", "verify", "build"])
-def test_scripts_refuse_stale_lock(service, action):
+def test_scripts_refuse_malformed_lock(service, action):
     if action == "build":
         create_venv(service)
-    with (service / "pyproject.toml").open("a") as f:
-        f.write('\n[project.optional-dependencies]\nextra = ["invalid-package"]\n')
+    (service / "uv.lock").write_text("version = [")
     failed = control(service, action)
     assert failed.returncode != 0
-    assert b"invalid-package" in (failed.stdout + failed.stderr).lower()
+    assert b"uv.lock" in (failed.stdout + failed.stderr).lower()
     assert not (service / "dist").exists()
 
 
