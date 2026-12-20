@@ -45,7 +45,7 @@ class RunContextMigrationTests(unittest.TestCase):
             ("e", "first", 3, 1, None, None, None), ("deleted", "removed", 99, None, None, None, None),
         ])
         self.assertEqual(self.conn.exec_driver_sql(
-            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0004_run_results")
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0005_context_fragments")
         self.conn.exec_driver_sql("DELETE FROM agent_app.t_run WHERE session_id=3")
 
     def test_invalid_source_rolls_back_columns_and_version(self):
@@ -94,6 +94,7 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
         from app.framework.db.schema import metadata
 
         metadata.create_all(conn)
+        conn.exec_driver_sql("DROP TABLE agent_app.t_context_fragment")
         conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN structured_output")
         conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN output_type")
         conn.exec_driver_sql("CREATE TABLE agent_app.alembic_version (version_num TEXT PRIMARY KEY)")
@@ -140,7 +141,7 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
         command.upgrade(config, "head")
         conn.commit()
         self.assertEqual(conn.exec_driver_sql(
-            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0004_run_results")
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0005_context_fragments")
         self.assertEqual(tuple(conn.exec_driver_sql(
             "SELECT output_type, structured_output FROM agent_app.t_run WHERE id=1").one()), (None, None))
 
