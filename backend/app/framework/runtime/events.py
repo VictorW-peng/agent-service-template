@@ -154,7 +154,8 @@ class Events:
                     sub.end(reason.code)
 
     def close_run(self, sid, rid, reason):
-        self.stop(sid, rid)
+        if output := self.outputs.get((sid, rid)):
+            output.revoke()
         for sub in self.waiters.get(sid, ()):
             sub.end("access_revoked" if reason is AccessDenied else reason.code)
 
@@ -174,11 +175,11 @@ class Events:
                 sub.enqueue(fragment, fragment.size)
 
     @asynccontextmanager
-    async def record(self, sid, rid):
+    async def record(self, sid, rid, *, checks=None):
         key = sid, rid
         if key in self.outputs:
             raise RuntimeError("Run already recording")
-        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview)
+        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview, checks)
         try:
             yield output.emit
         finally:

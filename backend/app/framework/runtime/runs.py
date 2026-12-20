@@ -218,7 +218,7 @@ class UserRuns:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
                                    info["output_type"], access=access)
-            async with self.events.record(sid, rid) as emit:
+            async with self.events.record(sid, rid, checks=checks) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:

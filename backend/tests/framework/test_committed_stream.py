@@ -139,6 +139,37 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 rows = await self.store.events(sid, 2)
                 self.assertEqual("".join(r["text"] for r in rows), piece * limit + "尾")
 
+    async def test_revocation_disables_late_preview_replay_while_output_is_backpressured(self):
+        from app.framework.runtime.errors import AccessDenied, AgentStopped
+        entered, release = asyncio.Event(), asyncio.Event()
+        append = self.store.append
+
+        async def pause(rid, kind, data, **source):
+            if kind == "answer.delta":
+                entered.set()
+                await release.wait()
+            return await append(rid, kind, data, **source)
+
+        sid, rid = self.sid, self.rid
+        with patch.object(self.store, "append", pause), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
+            async with self.events.record(sid, rid) as emit:
+                await emit("run.started", {"_entry_id": "start"})
+                await emit("answer.delta", {"text": "prefix"})
+                blocked = asyncio.create_task(emit("answer.delta", {"text": "late"}))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    self.events.close_run(sid, rid, AccessDenied)
+                    with self.assertRaises(AgentStopped):
+                        await asyncio.wait_for(blocked, 1)
+                    async with aclosing(self.events.subscribe(sid, 2, live=True)) as fresh:
+                        self.assertEqual((await anext(fresh))["type"], "stream.ready")
+                        self.events.notify(sid)
+                        with patch("app.framework.runtime.events.HEARTBEAT", 0.02):
+                            self.assertIsNone(await anext(fresh))
+                finally:
+                    release.set()
+        self.assertEqual([e["text"] for e in await self.store.events(sid, 2)], ["prefix"])
+
     async def test_final_batch_precedes_terminal_for_success_stop_truncation_and_failure(self):
         from app.framework.runtime.contracts import Executor, ReplyReader
         from app.framework.runtime.errors import IncompleteModelReply
