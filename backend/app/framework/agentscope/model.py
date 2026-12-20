@@ -15,13 +15,19 @@ from openai import (
     PermissionDeniedError, UnprocessableEntityError,
 )
 
-from ..runtime.errors import IncompleteModelReply, ModelAccessDenied, ModelRequestRejected
+from ..runtime.errors import ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected
+from .discovery import DiscoverCapabilities
 from .events import active_attempt
 from .prompt import model_messages
 
 logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
+summary_calls = ContextVar("summary_calls", default=None)
 REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
+
+
+class RequestSize(Exception):
+    """Return the input size from the SDK's structured-output builder before transport."""
 
 
 # Decode adjacent escapes together so JSON combines UTF-16 surrogate pairs.
@@ -191,7 +197,14 @@ async def completed_chunks(stream, attempt, budget):
                 if index not in calls:
                     if not call.id or not name:
                         raise IncompleteModelReply("Missing tool call identity")
-                    sdk_id = attempt.sdk_call_id(attempt.reply_ids[-1], call.id)
+                    private_ids = summary_calls.get()
+                    if private_ids is None:
+                        sdk_id = attempt.sdk_call_id(attempt.reply_ids[-1], call.id)
+                    else:
+                        if call.id in private_ids:
+                            raise IncompleteModelReply("Duplicate summary call ID")
+                        private_ids.add(call.id)
+                        sdk_id = call.id
                     calls[index] = call.id, name, sdk_id
                 original, tool_name, sdk_id = calls[index]
                 if (call.id and call.id != original) or (name and name != tool_name):
@@ -212,23 +225,48 @@ class EnvironmentModel(OpenAIChatModel):
         super().__init__(
             credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
                                         base_url=os.environ["OPENAI_BASE_URL"]),
-            model=model, parameters=parameters, stream=True, max_retries=0,
+            model=model, parameters=parameters, stream=True, max_retries=0, context_size=attempt.window.size,
             client_kwargs={"http_client": client, "timeout": timeout, "max_retries": 0},
         )
         self.attempt = attempt
         self.attempt.clients.append(self.client)
 
     async def count_tokens(self, messages, tools):
+        """SDK runtime hints use raw messages. Tool result limits use bare assistant blocks."""
         if messages and messages[0].role == "system":
-            missing = self.attempt.tools.unavailable_capabilities((), None)
-            messages = model_messages(self.attempt, messages, tools, missing)
+            # The SDK asks for a context-length hint before business middleware
+            # has run. Do not count its entire registry or leak it via that hint.
+            names = self.attempt.sent_tools
+            if names is None:
+                names = {DiscoverCapabilities.name}
+            tools = [t for t in tools or () if t["function"]["name"] in names]
+            messages = model_messages(self.attempt, messages, tools)
         return await super().count_tokens(messages, tools)
+
+    async def request_tokens(self, messages, tools, tool_choice):
+        """Measure an assembled request without re-injecting the business prompt."""
+        sdk = await super().count_tokens(messages, tools)
+        payload = {"messages": await self.formatter.format(messages)}
+        functions, choice = self._format_tools(tools, tool_choice)
+        if functions:
+            payload["tools"] = functions
+        if choice is not None:
+            payload["tool_choice"] = choice
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        return max(sdk, (size + 3) // 4)
 
     async def __call__(self, messages, tools=None, tool_choice=None, **kwargs):
         # Structured history compression calls _call_api directly.
         return await super().__call__(messages, tools, tool_choice, **(self.attempt.generation | kwargs))
 
-    async def _call_api(self, *args, **kwargs):
+    async def _call_api(self, model_name, messages, tools=None, tool_choice=None, *, measure_only=False, **kwargs):
+        tokens = await self.request_tokens(messages, tools, tool_choice)
+        if measure_only:
+            raise RequestSize(tokens)
+        if tokens > self.attempt.window.available:
+            self.attempt.failure = ContextCapacityExceeded()
+            raise self.attempt.failure
+        await self.attempt.retention.before_send(messages, summary=summary_calls.get() is not None)
         # SDK compression calls this path directly, bypassing on_model_call.
         # Charge authorization to the run deadline, not the network budget.
         if self.attempt.access is not None:
@@ -238,7 +276,7 @@ class EnvironmentModel(OpenAIChatModel):
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):
-                return await super()._call_api(*args, **kwargs)
+                return await super()._call_api(model_name, messages, tools, tool_choice, **kwargs)
         except Exception as exc:
             self.attempt.failure = exc
             if isinstance(exc, REQUEST_REJECTION_ERRORS):

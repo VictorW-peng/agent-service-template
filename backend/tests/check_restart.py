@@ -1,4 +1,4 @@
-"""Exercise the eight documented hard-stop windows. Run from backend with
+"""Exercise the documented hard-stop windows. Run from backend with
 uv run --locked python tests/check_restart.py.
 Set STORE_TEST_POSTGRESQL_URL only for a dedicated PostgreSQL test database.
 """
@@ -16,7 +16,7 @@ from uuid import uuid4
 
 
 WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed",
-           "delivered", "candidate", "filtered")
+           "delivered", "candidate", "filtered", "measurement", "measurement-pending")
 STRUCTURED_WINDOWS = frozenset(("delivered", "candidate", "filtered"))
 PRIVATE_MARKER = "excluded-private-restart-marker"
 CANDIDATE_MARKER = "candidate-only-restart-marker"
@@ -51,6 +51,9 @@ def exercise(directory, window):
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
         env["POSTGRESQL_DATABASE_URL"] = postgres
+    # The pending investigation also runs failed and stopped retries on the same session.
+    investigation = postgres and window.startswith("measurement")
+    create_timeout = 360 if investigation else (240 if postgres else 90)
     with subprocess.Popen([*script, "--phase", "create"], env=env) as child:
         try:
             def stopped_at_boundary():
@@ -59,14 +62,14 @@ def exercise(directory, window):
                 return (directory / "visible.json").exists()
             # Preparing the history for a crash window can exceed 90 seconds
             # over a remote PostgreSQL connection. Keep each run's own deadline.
-            wait_until(stopped_at_boundary, timeout=240 if postgres else 90)
+            wait_until(stopped_at_boundary, timeout=create_timeout)
         finally:
             child.kill()
             child.wait()
     before = (directory / "calls").read_bytes()
     (directory / "at-crash.calls").write_bytes(before)
     for phase in ("first-restart", "second-restart"):
-        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=90)
+        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=180 if investigation else 90)
         if phase == "first-restart":
             assert (directory / "calls").read_bytes() == before, "Restart replayed an input or tool"
     print(f"PASS {window}", flush=True)
@@ -79,7 +82,7 @@ def worker(directory, window, phase):
     from unittest.mock import patch
     from fastapi.testclient import TestClient
     from pydantic import BaseModel, ConfigDict
-    from support.runs import model_client, model_stream, replay, structured_call
+    from support.runs import find_response, model_client, model_stream, replay, structured_call
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
@@ -174,6 +177,7 @@ def worker(directory, window, phase):
         prompt = user_text(messages)
         log_call("model")
         seen_requests.append(body)
+        available = {t["function"]["name"] for t in body.get("tools", [])}
         if window in STRUCTURED_WINDOWS:
             blob = str(messages)
             if "check-followup" in str(prompt):
@@ -191,6 +195,8 @@ def worker(directory, window, phase):
                     return model_stream({"role": "assistant", "tool_calls": [
         structured_call({"total": 1, "high": 1, "note": CANDIDATE_MARKER}, "structured-restart")]}, "tool_calls")
                 if not any(m.get("role") == "tool" and m.get("tool_call_id") == "records-1" for m in messages):
+                    if "records" not in available:
+                        return find_response("records")
                     call = {"index": 0, "id": "records-1", "type": "function",
                             "function": {"name": "records", "arguments": "{}"}}
                     delta = {"role": "assistant", "tool_calls": [call]}
@@ -206,7 +212,10 @@ def worker(directory, window, phase):
         if armed.is_set() and window == "preview":
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PreviewStream())
         choices = []
-        if armed.is_set() and window == "partial" and "crash-window" in str(prompt) and messages[-1]["role"] != "tool":
+        if (armed.is_set() and window == "partial" and "crash-window" in str(prompt)
+                and not any(m.get("tool_call_id") == "known" for m in messages)):
+            if "lookup" not in available:
+                return find_response("lookup")
             calls = [{"index": i, "id": key, "type": "function",
                       "function": {"name": "lookup", "arguments": json.dumps({"key": key})}}
                      for i, key in enumerate(("known", "pending"))]
@@ -283,13 +292,25 @@ def worker(directory, window, phase):
         return None
 
     async def decide(login, target):
+        if window.startswith("measurement"):
+            # The measurement scenario keeps its original grants across both restarts.
+            if target.kind in ("object", "tool"):
+                return Permit(scope_ref="measurement-scope")
+            if target.kind == "reuse":
+                return Permit() if target.scope_ref == "measurement-scope" else None
         if target.kind == "tool":
             return Permit(scope_ref="report-scope")
         if target.kind == "reuse" and phase != "create":
             return None
         return Permit()
 
-    application = create_app(business=replace(business, access=AccessPolicy(resolve=resolve, decide=decide)))
+    access_policy = AccessPolicy(resolve=resolve, decide=decide)
+    if window.startswith("measurement"):
+        from framework.test_long_session import restart_measurement
+        return restart_measurement(directory, phase, replay_all, pending=window == "measurement-pending",
+                                   access=access_policy, headers=alice)
+
+    application = create_app(business=replace(business, access=access_policy))
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:

@@ -25,6 +25,8 @@ def _valid(source, ancestors):
             return True
         case "tool", ("business" | "model"), ("local" | "direct", _, _):
             return True
+        case "tool", "model", ("skill", _, _):
+            return True
         case "tool", ("business" | "model"), ("static", _, "-", _):
             return True
         case "tool", ("business" | "model"), ("nacos", _, version, _):

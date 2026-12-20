@@ -17,7 +17,7 @@ from app.framework.db.store import Store
 from app.framework.runtime.errors import DatabaseUnavailable, Missing, StorageError
 from support.store_fixture import development_store, instrument_development_runs
 from support.http_fixture import sqlite_database
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import find_response, find_first, model_stream, replay, wait_run, with_model
 
 
 class SQLiteConcurrencyTests(unittest.TestCase):
@@ -83,6 +83,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
             tools.append("lookup")
             return "orchid"
 
+        @find_first("lookup")
         def respond(request):
             history = json.loads(request.content)["messages"]
             messages.append(history)
@@ -144,10 +145,13 @@ class SQLiteConcurrencyTests(unittest.TestCase):
             return label
 
         async def respond(request):
-            history = json.loads(request.content)["messages"]
+            body = json.loads(request.content)
+            if "echo" not in {t["function"]["name"] for t in body.get("tools", [])}:
+                return find_response("echo")
+            history = body["messages"]
             messages.append(str(history))
             key, = [key for key in keys if key in str(history)]
-            if history[-1]["role"] == "tool":
+            if history[-1].get("tool_call_id") == "echo":
                 return model_stream({"content": f"answer {key}"}, "stop")
             await asyncio.wait_for(models.wait(), timeout=5)
             call = {"index": 0, "id": "echo", "type": "function",

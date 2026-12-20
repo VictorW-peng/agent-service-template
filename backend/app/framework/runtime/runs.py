@@ -2,6 +2,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 
 from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
@@ -114,16 +115,16 @@ class UserRuns:
     def subscribe(self, sid, seq, *, live=False, interrupt=None):
         return self.events.subscribe(sid, seq, live=live, interrupt=interrupt)
 
-    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None):
-        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type)
+    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None):
+        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type, recheck)
 
     async def retry_input(self, rid):
         return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None):
-        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type)
+    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None):
+        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck)
 
-    async def _admit(self, command, args, sid, saved, context, output_type):
+    async def _admit(self, command, args, sid, saved, context, output_type, recheck):
         object_type = type(context).__name__ if context is not None else None
         try:
             async with access_timeout(self.access.timeout, deadline=self.admission_deadline):
@@ -133,13 +134,13 @@ class UserRuns:
         except AccessDenied:
             raise ObjectDenied from None
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
-        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit)
+        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck)
 
-    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None):
+    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None):
         sid, rid = ids["session_id"], ids["run_id"]
         access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access))
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck))
         active = self.active[rid] = Active(sid, stopping, task, self.store, access)
 
         def invalidated(reason, admission):
@@ -213,7 +214,7 @@ class UserRuns:
             turns.append((run["input"], run["answer"], run["structured_output"]))
         return self.service.rebuild(info["session_id"], turns)
 
-    async def execute(self, sid, rid, stopping, context, access=None):
+    async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None):
         if access is None:
             access = for_run(self.access, session_id=sid, run_id=rid, context=None, permit=None)
         active = self.active.get(rid)
@@ -238,7 +239,10 @@ class UserRuns:
             if canonical_json(info["context"]) != canonical_json(saved):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
-                                   info["output_type"], access=access)
+                                   info["output_type"], access=access, recheck=recheck,
+                                   base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
+                                   read_fragments=partial(self.store.read_fragments, rid),
+                                   can_read=partial(self.store.can_read, rid))
             async with self.events.record(sid, rid, checks=checks) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
@@ -254,7 +258,8 @@ class UserRuns:
                             active.executing = False
             await access.recheck()
             manifest = encode(access.sources) if self.access.decide is not None else None
-            await self.finish(rid, "completed", state=state, manifest=manifest, check_active=access.check_active)
+            await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments,
+                              manifest=manifest, check_active=access.check_active)
         except UnconfirmedOutput as exc:
             logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)
         except (asyncio.CancelledError, Exception) as exc:

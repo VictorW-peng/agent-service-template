@@ -146,7 +146,9 @@ backend/
 │                   ├── 0002_audit_defaults.py
 │                   ├── 0003_run_context.py
 │                   ├── 0004_run_results.py
-│                   └── 0005_session_access.py
+│                   ├── 0005_context_fragments.py
+│                   ├── 0005_session_access.py
+│                   └── 0006_context_fragments.py
 └── tests/                             框架回归、测试支持和可选业务用例
 ```
 
@@ -377,7 +379,9 @@ application = BusinessApp(
 
 ### 提供本次要求和业务数据
 
-角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。工具名称和用途随中间件与 `ToolChoice` 筛选后的范围变化。MCP 绑定的 `description` 可能用于告知模型哪些业务功能暂不可用，只填写可公开的功能说明。
+角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
+
+`discover_capabilities` 是模板保留名称。业务中间件按名称过滤原生工具列表时，如需自动发现，请保留该入口和允许检索的目标。`ToolChoice(mode="auto", tools=...)` 限定候选范围。`none` 禁止发现，指定工具与 `required` 沿用强制选择语义。脚本和业务工具仍须在执行时通过权限检查。
 
 例如，已按[关联页面对象](#关联页面对象)声明 `sample_id` 时，在已有 `bind(run)` 中加入以下代码，保留原有的 `RunHooks` 返回值。
 
@@ -479,6 +483,7 @@ class Assistant(Agent):
 | `await run.call_local(fn, **args)` | `tool`，`("local", fn.__module__, fn.__qualname__)`，只接受已注册的普通函数 |
 | `await run.call_direct(fn, **args)` | `tool`，`("direct", fn.__module__, fn.__qualname__)`，函数须带 `@direct_tool(...)` |
 | `await run.call_mcp(service, name, args)` | `tool`，静态绑定为 `("static", service, "-", name)`，Nacos 为 `("nacos", service, version, name)` |
+| 模型调用 `run_skill_script` | `tool`，`("skill", skill, script)`，`initiator="model"`。脚本路径相对于包内的 `scripts/`。部署清单须同时允许该包执行脚本。 |
 
 同一个判定函数按 `target.app_id`、登录用户、`target.initiator`（`business` 或 `model`）、来源、对象和 `arguments` 限制操作。公共操作须显式返回 `Permit(public=True)`。受限操作的 `scope_ref` 要能重新定位原对象、行和字段，不含凭据、原始参数或工具结果。未识别的操作返回 `None`。权限复核会重复调用判定函数，不能在其中执行查询或写入。
 
@@ -573,6 +578,31 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。会话历史按应用和用户隔离。失去对象权限后，仍有助手访问权限的本人可回看已交付的回答。重新查询或复用未交付的数据时须核对当前权限。
 
+#### 复核历史来源和回读权限
+
+配置 `ContextPolicy` 后，如需回读已卸载内容，让 `authorize` 返回异步复核函数。下面的 `identify`、`may_use`、`may_read` 由业务实现。只捕获已核实的主体标识，每次复核都查询当前权限。
+
+```python
+from app.extensions import ReadTarget
+
+
+async def authorize(request, context):
+    subject_id = await identify(request)
+    if not await may_use(subject_id, context):
+        raise PermissionError
+
+    async def recheck(target: ReadTarget) -> bool:
+        return await may_read(subject_id, target)
+
+    return recheck
+```
+
+`may_read` 应核对会话、当前运行、来源运行（`origin_run_id`）、来源（`source`）、作用域和对象（`scope`、`context`）。`ref=None` 表示检查来源。有引用且 `start=None` 时检查目录可见性。回读具体页时还要检查从零开始的 `start` 和请求长度 `count`，单位按引用对应的记录数或字符数。仅明确返回 `True` 时放行。引用本身不授予权限。
+
+框架会保存已送达页的引用和范围，在追问、摘要和重试时重新核对派生回答的依据。重试会重新调用 `authorize`。返回 `None` 仍可普通追问并使用已授权的当前对象事实，但会关闭受保护的卸载回读，也不会再向模型提供依赖这些回读页的回答。撤权不改写已经交付的公开历史。
+
+接入 `AccessPolicy` 的应用还要对历史来源判定 `reuse`。例如脚本执行时的来源为 `("skill", "wafer-check", "mean.py")`，复用时为 `("tool", "skill", "wafer-check", "mean.py")`。框架同时核对原运行、当前包的脚本权限和入口。业务侧的 `ReadTarget.source` 仍使用原来的简短来源，按对象和页范围复核。
+
 ### 保存结果与重试
 
 - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
@@ -594,6 +624,8 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 结构化运行期间只允许 AgentScope 自带的 `GenerateStructuredOutput` 工具在本回复内按原始参数执行 Pydantic 严格校验并纠正。该工具不出现在 `GET /api/app` 的 `tools`、模型提示词的能力清单、公开工具事件、运行详情或会话历史中。成功时运行详情与会话查询都返回同一个 `structured_output`；只有对象的回答 `answer` 是空字符串，文字说明仍可实时阅读。正文中的 JSON、业务工具结果、上一轮对象和 SDK 占位文字都不能代替本次校验通过的对象。失败、停止或中断时 `structured_output` 为 `null`，追问起点不推进；`output_type` 保留本次选择，失败时仍可识别，`answer` 始终为字符串。
 
 业务代码可在 `bind(run)` 中按 `run.output_type` 预查并用 `run.update_prompt(...)` 提供本次要求或数据。省略类型的普通追问仍接续最近一次成功运行；模板在下一轮前把上一轮内部输出工具调用替换成标有“上一轮结构化结果”的助手文本，保留真实正文、业务工具结果和其他历史。重试沿用原问题、上下文和类型名，按当前同名结构、授权与预查重新执行；类型已下线时重试返回 409，旧记录仍可原样查看。
+
+要让追问精确保留每条记录的编号，可从 `app.extensions` 导入 `Keep`，给 `OutputType` 设置 `retain=(Keep(scope="session", each="/rows", fields=("/id",)),)`。会话级字段可跨对象使用，仅限当前对象的字段用 `scope="object"`。`each` 按交付对象中的 JSON Pointer 定位数组，例如嵌套路径 `/report/rows`。原对象完整时不重复补入编号，卸载后按权限补入。即使另有 `notes` 数组，只要声明的数组路径唯一，回读该数组就只返回指定行。
 
 #### 统一结果回调与 RunResult
 

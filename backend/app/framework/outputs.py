@@ -7,7 +7,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import SchemaValidator, core_schema
 
-from .extensions import OutputType
+from .extensions import OutputType, validate_retention
 from .runtime.errors import valid_public_text
 
 RESERVED_ROOT_FIELDS = ("_agent_state", "self")
@@ -29,6 +29,8 @@ def compile_output_types(declarations):
         if not isinstance(description, str) or not valid_public_text(description):
             raise ValueError(f"{path}.description must be non-empty text")
         validate_output_schema(declaration.schema, f"{path}.schema")
+        if declaration.retain:
+            validate_retention(declaration.retain, declaration.schema.model_json_schema(mode='serialization'))
         registry[name] = declaration
     return MappingProxyType(registry)
 

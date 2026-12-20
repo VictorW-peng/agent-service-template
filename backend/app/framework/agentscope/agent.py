@@ -1,13 +1,13 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent
-from agentscope.message import ToolResultState
+from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 
+from .context import window
 from .events import active_attempt
-from .history_access import fit_rebuilt_history
 from .prompt import BasePrompt, model_messages
-from .results import record_outcome
+from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
 
@@ -20,16 +20,28 @@ class RunToolBinding(MiddlewareBase):
     async def list_tools(self):
         return []
 
-    async def on_model_call(self, agent, input_kwargs, next_handler):
-        tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
-        messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
-        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
-
     async def on_compress_context(self, agent, input_kwargs, next_handler):
-        if self.attempt.rebuilt_messages:
-            await fit_rebuilt_history(agent, self.attempt.rebuilt_messages)
-            self.attempt.rebuilt_messages = 0
-        await next_handler(**input_kwargs)
+        # Defer until the SDK has injected its hints and business middleware has selected tools.
+        self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
+
+    async def on_model_call(self, agent, input_kwargs, next_handler):
+        tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
+        messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
+                                                       tools, choice)
+        skills = self.attempt.skills
+        if skills.pending:
+            # Budget against all candidates, then grant only the main pages actually delivered.
+            candidates = skills.selected
+            delivered = {(msg.id, block.id) for msg in messages for block in msg.content
+                         if block.type == "tool_result" and (msg.id, block.id) in self.attempt.offloader.pages}
+            skills.sent_selected = skills.sent_selected.union(
+                name for key, name in skills.pending.items() if key in delivered)
+            skills.pending.clear()
+            if skills.sent_selected != candidates:
+                tools, choice = self.toolkit.model_input(tools, choice)
+                messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools)[0]
+        self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
+        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):
         # Bind the live token counter before any tool result reaches the SDK.
@@ -64,6 +76,8 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             middlewares.remove(binding)
             attempt = binding.attempt
             kwargs["toolkit"] = binding.toolkit
+            attempt.offloader.backend = kwargs["offloader"]
+            kwargs["offloader"] = attempt.offloader
             middlewares[:0] = [base, binding.toolkit.call_binding]
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
@@ -84,6 +98,24 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     raise RuntimeError(f"Business Agent replaced service {hook} middleware")
             self._business_run = attempt.run
 
+        async def _split_tool_result_for_compression(self, tool_result):
+            # AgentScope 2.0.12 saves any returned tail and inserts its path in the prompt.
+            # A projected result has already passed the same SDK token check. Never allow
+            # an unexpected second split to turn its JSON into an incomplete object.
+            kept, tail = await super()._split_tool_result_for_compression(tool_result)
+            if tail is None:
+                return kept, None
+            attempt = active_attempt.get()
+            invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_result.id)
+            if (tool_result.name in self.toolkit.private or
+                    attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None):
+                raise ToolResultUnavailable()
+            # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
+            notice = "\n<<<TRUNCATED>>>\n[结果已截断，内容不完整。]"
+            attempt.retention.notice_lengths[self.state.reply_id, tool_result.id] = len(notice)
+            kept.output.append(TextBlock(text=notice))
+            return kept, None
+
         async def _handle_error_tool_call(self, tool_call, message, state):
             # SDK preflight can include raw input in its validation message.
             if (tool_call.name == INTERNAL_TOOL_NAME
@@ -97,7 +129,12 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
             filtered = (rules is not None
                         and rules.for_invocation(self.toolkit.run, invocation) is not None)
-            if filtered or self.toolkit.approved_tool(tool_call.name) is not None:
+            if tool_call.name in self.toolkit.private:
+                message = '{"status":"unavailable"}'
+            elif filtered or self.toolkit.approved_tool(tool_call.name) is not None:
+                # SDK preflight reports unoffered tools as lookup errors.
+                if not self.toolkit.selected(tool_call.name):
+                    state = ToolResultState.DENIED
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation is not None:
                     invocation.audit(status)

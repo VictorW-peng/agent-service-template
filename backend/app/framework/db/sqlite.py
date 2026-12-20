@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from .errors import DatabaseStartupError
 from .schema import metadata
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 
 def _configure(connection, _):

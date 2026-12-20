@@ -7,7 +7,7 @@ import httpx
 
 from app.bootstrap import application
 from app.extensions import DirectCallError, RunHooks, direct_tool
-from support.runs import model_stream, replay, wait_run, with_model
+from support.runs import find_first, model_stream, replay, wait_run, with_model
 
 
 def finish(request):
@@ -125,6 +125,7 @@ class DirectTests(TestCase):
         inputs = ['{"number":1}', '{"number":"1"}', '{}', '{"number":1,"extra":1}', '{bad',
                   '{"number":2}', '{"number":3}', '{"number":4}']
 
+        @find_first("lookup")
         async def respond(request):
             await asyncio.wait_for(opened.wait(), 4)
             requests.append(json.loads(request.content))
@@ -199,6 +200,7 @@ class DirectTests(TestCase):
                         await run.call_direct(lookup, number=8, path=path)
             return RunHooks(after_saved=saved)
 
+        @find_first("lookup", before=(1, 4))
         def respond(request):
             requests.append(json.loads(request.content))
             index = (len(requests) - 1) % 3
@@ -353,6 +355,7 @@ class DirectTests(TestCase):
                         errors.append(exc.kind)
             return RunHooks(after_saved=saved)
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) > 1:

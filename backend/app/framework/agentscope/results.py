@@ -5,7 +5,7 @@ import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction, isfunction, signature
 from typing import Any, Awaitable, Callable
 
@@ -13,14 +13,16 @@ from agentscope.exception import DeveloperOrientedException
 from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError, ToolResultRule
+from ..extensions import DirectCallError, SkillScripts, ToolResultRule
 from ..tools.audit import Invocation, publish_summary
+from .skills.package import valid_segment
 from .tool_access import authorize_function, bind_arguments, check_result
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
 CONVERSION_FAILED_NOTICE = "工具结果转换失败，无法提供。"
 UNAVAILABLE_NOTICE = "工具调用失败。"
+DEFAULT_SCRIPT_RULE = ToolResultRule(model=lambda run, raw: raw["model"])
 
 current_invocation: ContextVar[object | None] = ContextVar("tool_result_invocation", default=None)
 
@@ -53,6 +55,18 @@ class Projection:
     text: str
     ok: bool
     public: PublicResult
+    _complete_kind: str | None = None
+
+    @property
+    def model_complete(self) -> bool:
+        return self._complete_kind is not None
+
+    @property
+    def model_value(self):
+        # Materialize from the already frozen text, independent of mutable public output.
+        if not self.model_complete:
+            return None
+        return self.text if self._complete_kind == "text" else json.loads(self.text)
 
 
 @dataclass(frozen=True)
@@ -68,6 +82,7 @@ class ToolResultIndex:
 
     local: Mapping[int, ToolResultRule]
     remote: Mapping[tuple[str, str], ToolResultRule]
+    scripts: Mapping[str, ToolResultRule] = field(default_factory=dict)
 
     def has_local(self, function) -> bool:
         return id(function) in self.local
@@ -84,6 +99,9 @@ class ToolResultIndex:
         if invocation is None or invocation.initiator != "model":
             return None
         if invocation.source == "local":
+            if invocation.name == getattr(tools, "script_name", None):
+                # Filter from the first event, before the package can be verified.
+                return DEFAULT_SCRIPT_RULE
             return self.for_local(tools.local_tools.get(invocation.name))
         if invocation.source == "mcp":
             return self.for_target(tools.model_targets.get(invocation.name))
@@ -123,16 +141,21 @@ def compile_tool_results(business) -> ToolResultIndex:
     local_ids = {id(function) for function in business.local_tools}
     local: dict[int, ToolResultRule] = {}
     remote: dict[tuple[str, str], ToolResultRule] = {}
+    scripts = {}
     for position, (key, rule) in enumerate(table.items()):
         where = f"app.business.application.tool_results[{position}] ({_key_label(key)})"
         if isinstance(key, tuple):
             if (len(key) != 2 or not all(isinstance(part, str) and part.strip() for part in key)):
                 raise ValueError(f"{where}: tool key must be a (service, tool) pair of non-empty strings")
             slot, lookup = remote, key
+        elif isinstance(key, SkillScripts):
+            if not valid_segment(key.name):
+                raise ValueError(f"{where}: invalid Skill name")
+            slot, lookup = scripts, key.name
         elif isfunction(key) and id(key) in local_ids:
             slot, lookup = local, id(key)
         else:
-            raise ValueError(f"{where}: tool key must be a function from local_tools or a (service, tool) pair")
+            raise ValueError(f"{where}: tool key must be a function from local_tools, a (service, tool) pair or SkillScripts")
         if not isinstance(rule, ToolResultRule):
             raise ValueError(f"{where} must be a ToolResultRule")
         if rule.model is None:
@@ -153,7 +176,7 @@ def compile_tool_results(business) -> ToolResultIndex:
         if lookup in slot:
             raise ValueError(f"{where}: duplicate tool result rule")
         slot[lookup] = rule
-    return ToolResultIndex(local, remote)
+    return ToolResultIndex(local, remote, scripts)
 
 
 def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultIndex:
@@ -170,7 +193,7 @@ def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultInde
         rule = compiled.for_target(target)
         if rule is not None:
             remote[(target.binding.name, target.definition.name)] = rule
-    return ToolResultIndex(local, remote)
+    return ToolResultIndex(local, remote, compiled.scripts)
 
 
 def direct_status(kind: str | None) -> str:
@@ -281,12 +304,12 @@ async def _checked_notice(budget: ResultBudget, text: str) -> str:
     return text
 
 
-async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget) -> str:
+async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget) -> tuple[str, bool]:
     truncated = max_chars is not None and len(text) > max_chars
     prefix = text[:max_chars] if truncated else text
     candidate = prefix + TRUNCATED_NOTICE if truncated else prefix
     if await _count_checked(budget, candidate) <= budget.limit:
-        return candidate
+        return candidate, not truncated
     if await _count_checked(budget, TRUNCATED_NOTICE) > budget.limit:
         raise ToolResultUnavailable()
     low, high = 0, len(prefix)
@@ -296,7 +319,7 @@ async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget
             low = middle
         else:
             high = middle - 1
-    return prefix[:low] + TRUNCATED_NOTICE
+    return prefix[:low] + TRUNCATED_NOTICE, False
 
 
 async def _model_json(compact: str, max_chars: int | None, budget: ResultBudget):
@@ -330,9 +353,10 @@ async def project(rule: ToolResultRule, run, raw, budget: ResultBudget) -> Proje
     if model_failed:
         return Projection(await _checked_notice(budget, CONVERSION_FAILED_NOTICE), False, public)
     if model_value.kind == "text":
-        return Projection(await _fit_model_text(model_value.text, rule.model_max_chars, budget), True, public)
-    text, ok = await _model_json(model_value.text, rule.model_max_chars, budget)
-    return Projection(text, ok, public)
+        text, complete = await _fit_model_text(model_value.text, rule.model_max_chars, budget)
+        return Projection(text, True, public, model_value.kind if complete else None)
+    text, complete = await _model_json(model_value.text, rule.model_max_chars, budget)
+    return Projection(text, complete, public, model_value.kind if complete else None)
 
 
 def _terminal_state(value):
@@ -501,9 +525,14 @@ async def run_local(attempt, function, invocation, arguments, definition):
     return await filtered_chunk(rule, attempt, raw, invocation)
 
 
-async def filtered_chunk(rule, attempt, raw, invocation):
+async def filtered_chunk(rule, attempt, raw, invocation, *, receipt=None):
     """Project a successful result and record its public outcome for this invocation."""
     projection = await project(rule, attempt.run, raw, budget_for(attempt))
     record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
+    if receipt is not None:
+        attempt.script_receipts[invocation.invocation_id] = replace(
+            receipt, model_complete=projection.model_complete, output_status=projection.public.output_status)
+    if hasattr(attempt, "retention"):
+        attempt.retention.record_tool(rule, invocation, projection)
     return ToolChunk(content=[TextBlock(text=projection.text)],
                      state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)

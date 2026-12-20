@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, RunStore, ReplyReader
+from app.framework.runtime.contracts import AcceptedRun, ExecutionState, Executor, Fragment, ReplyReader, RetryInput, RunStore
 from support.run_tasks import development_runs
 
 
@@ -78,7 +78,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.store.finish.side_effect = finish
 
     async def test_admission_dispatches_once_and_commits_returned_state(self):
-        self.executor.execute.return_value = {"history": ["hello"]}
+        parts = (Fragment("ref", 0, 0, 1, "json", "1"),)
+        self.executor.execute.return_value = ExecutionState({"history": ["hello"]}, parts)
         self.assertEqual(await self.runs.accept("hello"), self.ids)
         await asyncio.wait_for(self.finished.wait(), 1)
         self.executor.execute.assert_awaited_once()
@@ -87,8 +88,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
         self.store.finish.assert_awaited_once_with(
-            "r", "completed", state={"history": ["hello"]}, manifest=None,
+            "r", "completed", state={"history": ["hello"]}, fragments=parts, manifest=None,
             check_active=call.kwargs["accepted"].access.check_active)
+        await call.kwargs["accepted"].read_fragments("owner", "ref", 0, 1)
+        self.store.read_fragments.assert_awaited_once_with("r", "owner", "ref", 0, 1)
 
     async def test_long_unobserved_run_cannot_finish_after_revocation_or_fault(self):
         from app.framework.runtime.access import Access
@@ -112,7 +115,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         await asyncio.Event().wait()
                     except asyncio.CancelledError:
-                        return {"late": "success"}
+                        return ExecutionState({"late": "success"})
 
                 self.executor.execute.side_effect = execute
                 runs = self.runs.manager.for_access(Access.development(
@@ -179,7 +182,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         async def block(*args, **kwargs):
             time.sleep(0.03)
-            return {"history": ["late"]}
+            return ExecutionState({"history": ["late"]})
 
         async def translate(*args, **kwargs):
             try:

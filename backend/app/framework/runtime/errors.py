@@ -63,6 +63,10 @@ class IncompleteModelReply(RuntimeError):
     pass
 
 
+class ContextCapacityExceeded(RuntimeError):
+    pass
+
+
 class HookConfigurationError(Exception):
     code = "callback_invalid"
     public_message = "保存后回调必须是可接收一个结果的异步函数。"
@@ -103,6 +107,8 @@ def failure(error):
         return code, message if valid_public_text(message) else BusinessFailure.public_message
     if isinstance(error, TimeoutError):
         return "timeout", "本次请求超时。"
+    if isinstance(error, ContextCapacityExceeded):
+        return "context_capacity_exceeded", "输入超出模型窗口，请缩小本次问题或资料范围，并核对模型窗口配置。"
     if isinstance(error, ModelRequestRejected):
         return "agent_error", "模型端点拒绝了请求，请检查生成参数和工具定义。"
     if isinstance(error, ModelAccessDenied):

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from app.bootstrap import application
 from app.extensions import ContextPolicy, OutputType, RunHooks
 from support.access import TestAccess
-from support.runs import model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_response, model_stream, replay, structured_call, wait_run, with_model
 
 
 class Device(BaseModel):
@@ -107,7 +107,10 @@ class SessionAccessTests(unittest.TestCase):
             return "tool-" + label
 
         async def model(request):
-            messages = str(json.loads(request.content)["messages"])
+            body = json.loads(request.content)
+            if "lookup" not in {t["function"]["name"] for t in body.get("tools", [])}:
+                return find_response("lookup")
+            messages = str(body["messages"])
             user, = [u for u in users if "title-" + u in messages]
             requests[user].append(messages)
             if len(requests[user]) in (1, 3):

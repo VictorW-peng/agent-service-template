@@ -29,6 +29,7 @@ class Attempt:
         self.debug_secrets = debug_secrets
         self.request_sequence = 0
         self.generation = generation or {}
+        self.compression = (None, None)
         self.timeouts = timeouts
         self.expires_at = expires_at
         self.run_id = run_id
@@ -48,6 +49,12 @@ class Attempt:
         self.tools = None
         self.tool_rules = None
         self.tool_outcomes = {}
+        self.call_ids = {}
+        self.script_calls = set()
+        self.script_receipts = {}
+        self.internal_tools = {}
+        self.internal_calls = {}
+        self.sent_tools = None
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -154,13 +161,24 @@ class Attempt:
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_CALL_START":
+                if event.get("tool_call_name") in self.internal_tools:
+                    self.internal_calls[reply, call] = self.internal_tools[event["tool_call_name"]]
+                    return
                 if self.structured is not None and event.get("tool_call_name") == INTERNAL_TOOL_NAME:
                     self.structured.mark_call(reply, call)
                     return
+            elif (reply, call) in self.internal_calls or event.get("tool_call_name") in self.internal_tools:
+                # Suppress all deltas even if the start of an internal call never reached the bus.
+                self.internal_calls.setdefault((reply, call), None)
+                return
             elif self.structured is not None and self.structured.is_internal(reply, call):
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
+                self.script_calls.add((reply, call))
+                self.filtered_invocations.add(invocation.invocation_id)
+            self.call_ids.setdefault(invocation.invocation_id, (reply, call))
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":
@@ -168,7 +186,7 @@ class Attempt:
                         if self.tool_rules is not None else None)
                 if rule is not None:
                     self.filtered_invocations.add(invocation.invocation_id)
-                payload["result_source"] = "public_event" if rule is not None else "sdk"
+                payload["result_source"] = "public_event" if invocation.invocation_id in self.filtered_invocations else "sdk"
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 if invocation.invocation_id not in self.filtered_invocations:
@@ -186,6 +204,8 @@ class Attempt:
                                                      "output_status": outcome.output_status,
                                                      "output": outcome.output})
                 else:
+                    if state == "success" and hasattr(self, "retention") and invocation.source in ("local", "mcp"):
+                        self.retention.record_tool(None, invocation)
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})

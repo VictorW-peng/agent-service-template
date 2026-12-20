@@ -196,7 +196,8 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                         raise IncompleteModelReply()
                     if outcome == "failed":
                         raise RuntimeError()
-                    return {}
+                    from app.framework.runtime.contracts import ExecutionState
+                    return ExecutionState({})
 
                 executor = AsyncMock(spec=Executor)
                 executor.execute.side_effect = execute
@@ -330,7 +331,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         runs = development_runs(self.store, executor, AsyncMock())
         ids = await self.store.accept("in flight")
         runs.manager.begin_shutdown()
-        runs.dispatch(ids, None)
+        runs.dispatch(ids, None, recheck=None)
         await asyncio.sleep(0)
         await runs.manager.close()
         executor.execute.assert_not_awaited()

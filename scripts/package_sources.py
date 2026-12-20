@@ -32,11 +32,15 @@ def package_sources(root, defaults=None):
     return values
 
 
-if __name__ == "__main__":
+def configured_sources(root, config_path):
     import tomllib
 
-    with Path("uv.toml").open("rb") as config:
+    with config_path.open("rb") as config:
         index = next(item["url"] for item in tomllib.load(config)["index"] if item.get("default"))
-    sources = package_sources(Path.cwd(), {"PIP_INDEX_URL": index})
+    return package_sources(root, {"PIP_INDEX_URL": index})
+
+
+if __name__ == "__main__":
+    sources = configured_sources(Path.cwd(), Path("uv.toml"))
     for key in KEYS:
         Path(key).write_text(sources.get(key, ""), encoding="utf-8")

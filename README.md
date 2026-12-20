@@ -4,6 +4,8 @@
 
 参阅[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)和[发布说明 v0.1.0](docs/releases/notes/v0.1.0.md)（路线与 MVP 进度由平台仓统一维护）。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
 
+需要将说明、模板、脚本及其依赖带到离线现场时，参见[制作 Skill 离线包](docs/package-skill.md)、[首次挂载](docs/package-skill.md#首次挂载)和[更新与整包回退](docs/package-skill.md#更新与整包回退)。
+
 ## 本机启动
 
 准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，默认助手只需填写模型参数。环境中同名变量优先，修改后重启后端。
@@ -19,6 +21,18 @@ POSTGRESQL_DATABASE_URL=
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
 示例中的 `development` 只供本机单人调试，所有请求共用固定身份。正式部署请设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。未设置模式时也要求正式认证，未装配策略会导致启动失败。切换存储不会切换认证方式。
+
+### 模型窗口
+
+部署时按端点实际容量填写根目录 `.env`，修改后重启后端。以下三项留空时使用默认值。
+
+| 变量 | 配置规则 |
+| --- | --- |
+| `MODEL_CONTEXT_WINDOW` | 窗口 token 数，正整数，默认 1,000,000 |
+| `MODEL_OUTPUT_RESERVE` | 输出预留，正整数，至少覆盖生效的最大生成长度且小于窗口。默认取窗口的八分之一向下取整，限制在 1 到 8192 之间，再与最大生成长度取较大值 |
+| `MODEL_COMPRESSION_TRIGGER_RATIO` | 默认沿用 Agent 配置（通常为 0.8）。须大于近期保留比例和上下文提示缓冲比例，最高 0.9 |
+
+例如窗口 32,000、输出预留 4,000、比例 0.8 时，输入预算为 28,000，预计达到 22,400 token 开始整理历史。业务请求和摘要均预留输出空间，预留值不会作为生成参数发往端点。估算值与实际用量可能有差异。
 
 ### 选择存储
 
@@ -266,7 +280,7 @@ uv run --locked pytest -q -n 4 --dist worksteal --durations=15
 
 离线测试无需外部凭据、真实模型、PostgreSQL 或 Docker。pytest 收集后端测试前禁用根目录 `.env`，清除[模板运行配置](backend/tests/conftest.py)和 `STORE_TEST_POSTGRESQL_URL`。测试内仍可显式设置超时、模型参数等配置。收集脚本测试前清除 `RUN_IMAGE_RELEASE_TEST`。按改动和验收项选择以下专项，环境变量仅在专项进程中设置。
 
-- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[八个强制退出窗口](backend/tests/check_restart.py)，包括受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。追加 `--window preview` 可单独验证重启后预览末段消失、已保存前缀仍可读。
+- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[十个强制退出窗口](backend/tests/check_restart.py)。前八个覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。追加 `--window preview` 可单独验证重启后预览末段消失、已保存前缀仍可读。
 - **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_business_database framework.test_storage_startup`，验证并发、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
 - **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从仓库根目录运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要构建正式前后端镜像并用 Compose 验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
 - **前端**　在 `frontend/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。

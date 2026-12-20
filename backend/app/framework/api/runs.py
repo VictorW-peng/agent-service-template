@@ -1,3 +1,5 @@
+from inspect import iscoroutinefunction, signature
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -16,7 +18,12 @@ def require_model(request):
 async def authorize(policy, request, context):
     try:
         async with access_timeout(request.state.access.timeout, deadline=request.state.access_deadline):
-            await policy.authorize(request, context)
+            recheck = await policy.authorize(request, context)
+        if recheck is not None:
+            if not (iscoroutinefunction(recheck) or iscoroutinefunction(getattr(recheck, "__call__", None))):
+                raise TypeError("Expected asynchronous recheck")
+            signature(recheck).bind(None)
+        return recheck
     except PermissionError:
         raise ObjectDenied from None
     except Exception:
@@ -40,6 +47,7 @@ def register_runs(app, policy, output_type_names=()):
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         if body.session_id is not None:
             await runs.revision(body.session_id)
+        recheck = None
         context = body.context if policy else None
         saved = None
         if policy:
@@ -48,8 +56,8 @@ def register_runs(app, policy, output_type_names=()):
                     saved = policy.snapshot(context)
                 except Exception:
                     raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
-            await authorize(policy, request, context)
-        return await runs.accept(body.input, body.session_id, saved, context, output_type=body.output_type)
+            recheck = await authorize(policy, request, context)
+        return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck, output_type=body.output_type)
 
     @app.post("/api/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
@@ -59,6 +67,7 @@ def register_runs(app, policy, output_type_names=()):
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         retry_input = await runs.retry_input(rid)
         saved, output_type = retry_input.context, retry_input.output_type
+        recheck = None
         context = None
         if saved is not None:
             if policy is None:
@@ -68,10 +77,11 @@ def register_runs(app, policy, output_type_names=()):
             except Exception:
                 raise ContextChanged from None
         if policy:
-            await authorize(policy, request, context)
+            recheck = await authorize(policy, request, context)
         if output_type is not None and output_type not in output_type_names:
             raise OutputTypeUnavailable(output_type)
-        return await runs.retry(rid, saved, context, output_type=output_type, session_id=retry_input.session_id)
+        return await runs.retry(rid, saved, context, output_type=output_type,
+                                session_id=retry_input.session_id, recheck=recheck)
 
 
 @api.get("/runs/{rid}")

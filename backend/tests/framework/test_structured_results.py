@@ -13,7 +13,7 @@ from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.framework.db.store import STATUS
 from support.store_fixture import development_store, instrument_development_runs
-from support.runs import model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
 
 
 def text(messages):
@@ -129,6 +129,7 @@ class AnswerShapeTests(TestCase):
             """Return a JSON-looking marker."""
             return '{"device_id": "from-tool", "alarm_count": 7}'
 
+        @find_first("lookup", before=(3,))
         def respond(request):
             requests.append(json.loads(request.content))
             turn[0] += 1
@@ -136,16 +137,17 @@ class AnswerShapeTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [
                     structured_call({"device_id": "D-1", "alarm_count": 1})]}, "tool_calls")
             if turn[0] == 2:
-                # The grace turn only allows the internal structured tool.
+                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
+            if turn[0] == 3:
                 self.assertIn("lookup", [t["function"]["name"] for t in requests[-1]["tools"]])
-                call = {"index": 0, "id": "lookup-1", "type": "function",
+            if turn[0] in (3, 4):
+                call = {"index": 0, "id": f"lookup-{turn[0]}", "type": "function",
                         "function": {"name": "lookup", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
-            if turn[0] == 3:
-                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
             return model_stream({"content": "no more data"}, "stop")
 
-        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)))
+        # Keep an ordinary lookup before the final, structured-only grace iteration.
+        business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)), max_iters=3)
         with with_model(respond, business=business) as client:
             first = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
             good = wait_run(client, first["run_id"])
@@ -160,6 +162,8 @@ class AnswerShapeTests(TestCase):
             self.assertEqual(run["answer"], '{"device_id": "text-json", "alarm_count": 2}')
             self.assertEqual(run["tools"][0]["name"], "lookup")
             self.assertEqual(run["tools"][0]["output"], '{"device_id": "from-tool", "alarm_count": 7}')
+            self.assertNotIn("lookup", str(requests[3]["tools"]))
+            self.assertNotEqual(run["tools"][1]["status"], "success")
             history = client.get(f"/api/sessions/{sid}").json()
             self.assertEqual(history["context_head_run_id"], first["run_id"])
             self.assertEqual(history["runs"][0]["structured_output"], good["structured_output"])
@@ -168,7 +172,8 @@ class AnswerShapeTests(TestCase):
             # The structured tool stayed offered for the typed runs and no old object leaked.
             names = [t["function"]["name"] for t in requests[0]["tools"]]
             self.assertIn("GenerateStructuredOutput", names)
-            self.assertIn("lookup", names)
+            self.assertIn("discover_capabilities", names)
+            self.assertNotIn("lookup", names)
             self.assertIn("GenerateStructuredOutput", json.dumps(requests[-1]["tools"]))
 
 
@@ -899,6 +904,7 @@ class FollowUpTests(TestCase):
             """Read a visible business marker."""
             return "业务工具可见结果 MARKER"
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             turn = len(requests)
@@ -1457,6 +1463,7 @@ class RequestSelectionTests(TestCase):
              "    return 'value'", namespace)
         tool = namespace["GenerateStructuredOutput"]
 
+        @find_first("GenerateStructuredOutput")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:

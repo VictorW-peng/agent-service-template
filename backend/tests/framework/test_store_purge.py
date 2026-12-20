@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from support.store_fixture import development_store
-from app.framework.db.schema import events, runs, sessions
+from app.framework.db.schema import events, fragments, runs, sessions
 from app.framework.db.store import Store
 
 
@@ -49,6 +49,10 @@ async def seed(store):
                  status=5, reply_ids=[]) for i in range(2500)
         ])
         history = list(await conn.scalars(sa.select(runs.c.id).where(runs.c.session_id == key).order_by(runs.c.id)))
+        await conn.execute(fragments.insert(), [
+            dict(audit, session_id=key, run_id=history[0], ref="ref", part_no=i, start_at=i,
+                 length=1, kind="json", payload="1") for i in range(1500)
+        ])
         await conn.execute(events.insert(), [
             dict(audit, session_id=key, run_id=rid, seq=seq, event_type="run.ended", payload={"status": "failed"})
             for seq, rid in enumerate(history[1:], start=3)
@@ -95,12 +99,13 @@ class PurgeTests(unittest.TestCase):
 
             counts = """SELECT (SELECT COUNT(*) FROM log_session_event WHERE session_id=?),
                                (SELECT COUNT(*) FROM t_run WHERE session_id=?),
-                               (SELECT COUNT(*) FROM t_session WHERE id=? AND is_deleted=1)"""
-            keys = (key, key, key)
+                               (SELECT COUNT(*) FROM t_session WHERE id=? AND is_deleted=1),
+                               (SELECT COUNT(*) FROM t_context_fragment WHERE session_id=?)"""
+            keys = (key, key, key, key)
             with closing(sqlite3.connect(path)) as observer:
                 remaining = observer.execute(counts, keys).fetchone()
             self.assertTrue(0 < 2502 - remaining[0] <= 1000)
-            self.assertEqual(remaining[1:], (2501, 1))
+            self.assertEqual(remaining[1:], (2501, 1, 1500))
             commits = [remaining]
 
             @asynccontextmanager
@@ -121,7 +126,7 @@ class PurgeTests(unittest.TestCase):
                 restarted.portal.call(store.purge, sid)
                 restarted.portal.call(restarted.app.state.runs.restore)
                 self.assertEqual(restarted.get(kept_url).json(), before)
-            self.assertEqual(commits[-2:], [(0, 0, 1), (0, 0, 0)])
+            self.assertEqual(commits[-2:], [(0, 0, 1, 0), (0, 0, 0, 0)])
             for previous, current in zip(commits, commits[1:]):
                 removed = sum(previous) - sum(current)
                 self.assertTrue(0 < removed <= 1000, (previous, current))

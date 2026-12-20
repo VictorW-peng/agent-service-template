@@ -95,6 +95,37 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute(event_table.delete().where(
                 event_table.c.run_id == run_id, event_table.c.event_type == "run.accepted"))
 
+    async def test_fragment_ranges_are_limited_to_the_active_success_branch(self):
+        from app.framework.runtime.contracts import Fragment, Owner
+        from app.framework.runtime.errors import StorageError
+
+        ids = await self.store.accept("first")
+        sid, owner = ids["session_id"], ids["run_id"]
+        state = dict(version=1, refs=[dict(ref="data", owner_run_id=owner, origin=dict(run_id=owner))])
+        pages = tuple(Fragment("data", i, i, 1, "json", str(i)) for i in range(3))
+        with self.assertRaises(StorageError):
+            await self.store.finish(owner, "completed", state=state, fragments=(*pages, pages[0]))
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        for _ in range(2):
+            self.assertEqual(await self.store.finish(owner, "completed", state=state, fragments=pages), "completed")
+        current = (await self.store.accept("next", sid))["run_id"]
+        query = current, owner, "data", 1, 1
+        self.assertEqual(await self.store.read_fragments(*query), pages[1:2])
+        for other in (development_store(Store(self.engine, "other")),
+                      self.app_store.for_owner(Owner(app_id="test", kind="user", user_id="other"))):
+            self.assertFalse(await other.can_read(current))
+            self.assertEqual(await other.read_fragments(*query), ())
+        await self.store.stop(current)
+        self.assertEqual(await self.store.read_fragments(*query), ())
+        self.assertEqual(await self.store.finish(current, "completed", state=state, fragments=pages), "stopped")
+        branch = (await self.store.retry(owner))["run_id"]
+        other = (await self.store.accept("other"))["run_id"]
+        for run in (branch, other):
+            self.assertEqual(await self.store.read_fragments(run, *query[1:]), ())
+        await self.app_store.recover()
+        await self.store.delete(sid)
+        self.assertEqual(await self.store.read_fragments(*query), ())
+
     async def test_batch_receipt_identifies_the_original_commit_after_a_lost_ack(self):
         from app.framework.runtime.errors import StorageError
 
@@ -578,6 +609,30 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         summaries = await history.sessions()
         self.assertEqual([(row["session_id"], row["title"]) for row in summaries],
                          [(kept["session_id"], "visible title")])
+
+    async def test_detail_reuses_unchanged_snapshot_after_sdk_reads(self):
+        ids = await self.store.accept("question")
+        await self.store.bind(ids["run_id"], reply_id="first")
+        await self.store.finish(ids["run_id"], "completed", state={})
+        self.store.snapshot = AsyncMock(wraps=self.store.snapshot)
+        read = AsyncMock(return_value=[])
+        history = Sessions(self.store, title=AsyncMock(return_value="title"), read_replies=read)
+        view = await history.session(ids["session_id"])
+        self.assertEqual(view["title"], "title")
+        read.assert_awaited_once()
+        self.store.snapshot.assert_awaited_once()
+
+    async def test_detail_reloads_if_another_turn_started_during_sdk_read(self):
+        ids = await self.store.accept("first")
+        await self.store.finish(ids["run_id"], "completed", state={})
+
+        async def title(sid):
+            await self.store.accept("second", sid)
+            return "title"
+
+        view = await Sessions(self.store, title=title).session(ids["session_id"])
+        self.assertEqual([run["input"] for run in view["runs"]], ["first", "second"])
+        self.assertEqual(view["active_run_id"], view["runs"][-1]["run_id"])
 
     async def test_detail_hides_session_deleted_during_title_read(self):
         from app.framework.runtime.errors import Missing

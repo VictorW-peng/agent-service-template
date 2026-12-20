@@ -65,6 +65,23 @@ class Lifecycle(unittest.TestCase):
         self.pending = Path(".git/template-upgrade.json")
         git("switch", "-c", "adopt")
 
+    def test_generated_application_includes_skill_packaging(self):
+        project = Path(__file__).resolve().parents[2]
+        for path in ("scripts/template.py", "scripts/package_skill.py", "scripts/package_sources.py",
+                     "backend/uv.toml", "backend/app/framework/agentscope/skills/package.py",
+                     "backend/app/framework/tools/schema.py", "docs/package-skill.md", ".gitignore"):
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project / path, path)
+        self.create_application(cli=True)
+        help_text = subprocess.check_output([sys.executable, "-B", "scripts/package_skill.py", "--help"], text=True)
+        self.assertIn("--wheelhouse", help_text)
+        guide = Path("docs/package-skill.md").read_text(encoding="utf-8")
+        self.assertIn("python scripts/package_skill.py", guide)
+        self.assertIn("AGENT_SKILLS_DIR", guide)
+        self.assertIn("docker compose -f docker-compose.yaml config --quiet", guide)
+        for path in ("skills/enabled.json", "skills/metrology/r1/vendor/meter.py"):
+            self.assertEqual(git("check-ignore", path), path)
+
     def test_upgrade_keeps_business_trees_across_releases(self):
         roots = ("backend/app/business", "frontend/src/business", "frontend/public/business",
                  "backend/tests/business", "frontend/tests/business")

@@ -1,6 +1,8 @@
 import os
 import json
 import math
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
 
 from dotenv import load_dotenv
@@ -32,6 +34,55 @@ def auth_mode() -> str:
 
 def missing_settings() -> list[str]:
     return [name for name in MODEL_ENV if not os.getenv(name, "").strip()]
+
+
+@dataclass(frozen=True)
+class Window:
+    size: int
+    output_reserve: int
+    trigger_ratio: Decimal
+    recent_tokens: int
+
+    @property
+    def available(self):
+        return self.size - self.output_reserve
+
+    @property
+    def trigger(self):
+        return math.ceil(self.available * self.trigger_ratio)
+
+
+def resolve_window(environ, generation, context_config) -> Window:
+    def positive_integer(name, default):
+        raw = environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            if raw.isdecimal() and (value := int(raw)) > 0:
+                return value
+        except ValueError:
+            pass
+        raise ValueError(f"{name} must be a positive integer")
+
+    size = positive_integer("MODEL_CONTEXT_WINDOW", 1_000_000)
+    field = "max_tokens" if "max_tokens" in generation else "max_completion_tokens"
+    maximum = generation.get(field, 0)
+    reserve = positive_integer("MODEL_OUTPUT_RESERVE", max(maximum, min(8192, max(1, size // 8))))
+    if (field in generation and maximum <= 0) or maximum > reserve or reserve >= size:
+        raise ValueError(f"Expected positive {field} <= MODEL_OUTPUT_RESERVE < MODEL_CONTEXT_WINDOW")
+    raw = environ.get("MODEL_COMPRESSION_TRIGGER_RATIO", "").strip()
+    try:
+        ratio = Decimal(raw or str(context_config.trigger_ratio))
+    except InvalidOperation:
+        ratio = Decimal("NaN")
+    if not ratio.is_finite() or not 0 < ratio <= Decimal("0.9") or "_" in raw:
+        raise ValueError("MODEL_COMPRESSION_TRIGGER_RATIO (ContextConfig.trigger_ratio) must be in (0, 0.9]")
+    conflicts = [f"ContextConfig.{name}" for name in ("reserve_ratio", "context_buffer_ratio")
+                 if not getattr(context_config, name) < float(ratio)]
+    if conflicts:
+        raise ValueError(f"{', '.join(conflicts)} must be smaller than MODEL_COMPRESSION_TRIGGER_RATIO")
+    recent = math.floor((size - reserve) * Decimal(str(context_config.reserve_ratio)))
+    return Window(size, reserve, ratio, recent)
 
 
 def timeout_seconds(name: str, default: float) -> float:

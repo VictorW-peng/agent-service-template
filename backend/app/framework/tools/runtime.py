@@ -36,6 +36,7 @@ class RunTools:
     def __init__(self, catalog, run_id):
         self.catalog = catalog
         self.run_id = run_id
+        self.script_name = None
         self.authorize = None
         self.check_result = None
         self._in_use = Counter()
@@ -136,7 +137,7 @@ class RunTools:
         return invocation
 
     def model_invocation(self, name):
-        if name in self.local_tools:
+        if name in self.local_tools or (self.script_name and name == self.script_name):
             return Invocation(self.run_id, name, "model", "local")
         candidates = self.origins.get(name, ())
         model_tool = self.model_targets.get(name)

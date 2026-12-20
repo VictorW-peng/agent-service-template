@@ -9,8 +9,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.contracts import RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
+from .schema import sessions as s, runs as r, events as e, fragments as parts, active
+from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
     AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
     OutputTypeUnavailable, StorageError,
@@ -128,7 +128,7 @@ class Store(_Database):
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (e, r):
+        for table in (e, parts, r):
             while True:
                 async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)
@@ -440,7 +440,7 @@ class _OwnerStore(_Database):
         # or unsuccessful ancestor) must never turn into a shorter branch.
         completed = sa.select(r.c.id, r.c.run_no, r.c.base_run_id).where(
             r.c.session_id == row["session_id"], r.c.created_by == self.app_id,
-            r.c.status == STATUS["completed"],
+            r.c.is_deleted == 0, r.c.status == STATUS["completed"],
         )
         chain = completed.where(r.c.id == row["base_run_id"]).cte(recursive=True)
         chain = chain.union_all(completed.where(r.c.id == chain.c.base_run_id, r.c.id < chain.c.id))
@@ -453,15 +453,15 @@ class _OwnerStore(_Database):
     async def execution(self, rid):
         async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
-            state = manifest = None
+            state = manifest = base_context = None
             if row["base_run_id"] is not None:
-                base = (await conn.execute(sa.select(r.c.success_state, r.c.access_manifest).where(
+                base = (await conn.execute(sa.select(r.c.success_state, r.c.access_manifest, r.c.business_context).where(
                     r.c.id == row["base_run_id"], r.c.id < row["id"], r.c.session_id == session["id"],
-                    r.c.created_by == self.app_id, r.c.status == STATUS["completed"],
+                    r.c.created_by == self.app_id, r.c.is_deleted == 0, r.c.status == STATUS["completed"],
                 ))).one_or_none()
                 if base is None or base.success_state is None:
                     raise StorageError("Invalid run starting point")
-                state, manifest = base
+                state, manifest, base_context = base
             refs = await self._references(conn, session["id"], (row,))
             return dict(
                 **self._run_ids(row, refs),
@@ -470,15 +470,54 @@ class _OwnerStore(_Database):
                 input_msg_id=row["input_msg_id"],
                 context=row["business_context"],
                 base_state=state,
+                base_context=base_context,
                 base_manifest=manifest,
                 base_branch=await self._base_branch(conn, row) if state is not None else (),
                 output_type=row["output_type"],
                 status=NAMES[row["status"]],
             )
 
+    def _reader(self, rid):
+        return sa.select(r.c.id, r.c.session_id, r.c.base_run_id).join_from(r, s, r.c.session_id == s.c.id).where(
+            r.c.run_no == rid, r.c.created_by == self.app_id, r.c.is_deleted == 0, self._visible,
+            r.c.status.in_((STATUS["accepted"], STATUS["running"])))
+
     @storage_operation
-    async def finish(self, rid, status, *, state=None, manifest=None, error_code=None, error_message=None,
-                     recovery=False, check_active=None):
+    async def can_read(self, rid):
+        async with self.engine.connect() as conn:
+            return await conn.scalar(self._reader(rid)) is not None
+
+    @storage_operation
+    async def read_fragments(self, current_run_id, owner_run_id, ref, first_part, last_part):
+        async with self._read_view() as conn:
+            current = (await conn.execute(self._reader(current_run_id))).mappings().one_or_none()
+            if current is None or current.base_run_id is None or current.base_run_id >= current.id:
+                return ()
+            success = sa.and_(r.c.session_id == current.session_id, r.c.created_by == self.app_id,
+                              r.c.is_deleted == 0, r.c.status == STATUS["completed"])
+            base = await conn.scalar(sa.select(r.c.success_state).where(success, r.c.id == current.base_run_id))
+            if not base or base.get("version") != 1:
+                return ()
+            matches = [entry for entry in base["refs"] if entry["ref"] == ref]
+            if len(matches) != 1 or matches[0]["owner_run_id"] != owner_run_id:
+                return ()
+            # A later run may offload an earlier message on the same branch.
+            origin = matches[0].get("origin", {}).get("run_id")
+            branch = await self._base_branch(conn, current)
+            if owner_run_id not in branch or origin not in branch[:branch.index(owner_run_id) + 1]:
+                return ()
+            owner = sa.select(r.c.id).where(success, r.c.run_no == owner_run_id).scalar_subquery()
+            c = parts.c
+            rows = await conn.execute(
+                sa.select(c.ref, c.part_no, c.start_at, c.length, c.kind, c.payload).where(
+                    c.session_id == current.session_id, c.run_id == owner, c.ref == ref,
+                    c.created_by == self.app_id, c.is_deleted == 0,
+                    c.part_no.between(first_part, last_part)).order_by(c.part_no))
+            return tuple(Fragment(*row) for row in rows)
+
+    @storage_operation
+    async def finish(self, rid, status, *, state=None, manifest=None, fragments=(), error_code=None,
+                     error_message=None, recovery=False, check_active=None):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -514,6 +553,11 @@ class _OwnerStore(_Database):
             if status == "completed":
                 if check_active:
                     check_active()
+                if fragments:
+                    await conn.execute(parts.insert(), [
+                        dict(self._audit, session_id=session["id"], run_id=row["id"], **vars(fragment))
+                        for fragment in fragments
+                    ])
                 changes["success_state"] = state
                 changes["access_manifest"] = manifest
                 await conn.execute(

@@ -4,15 +4,15 @@
 
 准备一个从应用主机或容器可达的 PostgreSQL 14+ 实例，以及支持流式 Chat Completions 的模型端点、模型名和 API Key。Compose 默认启动一个应用容器。使用已有数据库实例时，在其中为本项目和环境建立独立的 UTF8 数据库。仅启用远程 MCP 工具时还需准备 Nacos 配置，见[本机启动](../README.md#本机启动)。
 
-以下示例使用 PostgreSQL 的 `psql`。请将示例库名、用户名和主机替换为实际值。`\password` 会交互式提示输入新密码。创建数据库须在事务块外执行。
-
 ## 登录与历史升级
 
 正式环境使用 `AGENT_AUTH_MODE=required`，在 `BusinessApp.access` 装配身份解析与权限判定。复制本机示例后务必替换 `development`，否则所有请求都会使用同一个开发身份。数据库账号和 AgentScope 服务主体均不能标识员工。上线前分别用两位员工验证会话列表、链接、订阅和操作隔离，核对网关不会记录凭据、查询参数或请求体。
 
 从共享历史版本升级时，先隔离入口并停止所有旧写入进程，备份数据库、工作区和匹配的镜像及配置，再执行下文的迁移和权限核对。`0005_session_access` 保留旧会话的空归属。旧记录不会分给第一个登录者，开发身份也无法访问。切勿让旧版本与新版本同时访问同一库。回退时保持入口隔离，停止新版本写入，成套恢复备份并验证访问范围。旧版本仍按应用共享历史，不能直接恢复多人访问。仅删除归属字段会丢失隔离依据。
 
-本机 SQLite 使用格式 4，旧格式文件不会自动升级。保留原文件备份，另选空工作区启动。切换数据库不搬迁历史。
+本版在 `0006_context_fragments` 合并两条迁移路径。已经运行过 `0005_context_fragments` 的库只补会话归属和授权清单，保留已有片段。已经运行过 `0005_session_access` 的库只补片段表。两者都从 `0004_run_results` 分出，升级时由 Alembic 选择缺失的迁移。不要手工改写版本号。
+
+本机 SQLite 使用格式 5，旧格式文件不会自动升级。保留原文件备份，另选空工作区启动。切换数据库不搬迁历史。
 
 ## 一个数据库、一个应用账号
 
@@ -20,26 +20,26 @@
 
 ### 新建应用库
 
-管理员连接维护库（通常为 `postgres`），为应用准备专用账号和数据库，然后切换到新库创建两个 schema。
+默认助手只需手动创建应用账号和数据库，并将应用账号指定为库的所有者。用管理员账号连接维护库（通常为 `postgres`），替换示例中的账号、密码和库名后，依次执行以下两条 SQL。`CREATE DATABASE` 必须在事务块外执行。
 
 ```sql
-CREATE ROLE app_agent LOGIN;
-\password app_agent
-CREATE DATABASE ai_agent_prod ENCODING 'UTF8' TEMPLATE template0;
-\connect ai_agent_prod
-GRANT CONNECT ON DATABASE ai_agent_prod TO app_agent;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-CREATE SCHEMA agentscope AUTHORIZATION app_agent;
-CREATE SCHEMA agent_app AUTHORIZATION app_agent;
+CREATE ROLE app_agent WITH LOGIN PASSWORD '请替换为实际密码';
+
+CREATE DATABASE ai_agent_prod
+    OWNER app_agent
+    ENCODING 'UTF8'
+    TEMPLATE template0;
 ```
 
-若声明了业务表，还须在同一个库预建对应的业务 schema，例如 `CREATE SCHEMA equipment AUTHORIZATION app_agent;`。没有声明业务表时跳过这一步。
+仅当应用通过 `BusinessApp.database` 声明了业务表时，才需要连接新库，预建对应的业务 schema，例如 `CREATE SCHEMA equipment AUTHORIZATION app_agent;`。
 
-在仓库根目录复制 `.env.example` 为 `.env`（已有文件直接更新）。填写模型配置及下列连接，密码中的保留字符需做 URL 编码。
+在仓库根目录复制 `.env.example` 为 `.env`（已有文件直接更新）。填写模型配置及下列连接，替换为实际账号、密码、主机、端口和库名。密码中的保留字符需做 URL 编码。
 
 ```dotenv
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
+
+将 `POSTGRESQL_DATABASE_URL` 指向新库后，启动或重启后端（使用 Compose 时重新创建应用容器）。首次连接空库时，后端自动创建 `agentscope` 和 `agent_app` 两个 schema，并通过迁移创建表、索引和序列，无需手动执行迁移命令。切换连接不会将旧库的数据复制到新库。
 
 正式部署显式设置 `?ssl=require` 或 `?ssl=verify-full`，后者需配置可信证书并校验主机名。省略参数时应用默认使用 `prefer`。仅在已获准的非 TLS 测试环境使用 `?ssl=disable`。应用会话时区为 `Asia/Shanghai`。
 
@@ -53,7 +53,7 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 本机从 `backend/` 执行 `uv sync --locked` 和 `uv run --locked python -m app.serve`。Compose 从仓库根目录执行 `docker compose up -d --wait`。日志应显示 `Agent storage: PostgreSQL`。服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，可在 `backend/` 运行 `uv run --locked python -m app.migrate`，同样须配置 PostgreSQL。
 
-使用应用账号连接目标库，核对身份和版本。下面两个 schema 应都有 `USAGE`、`CREATE` 权限，版本表分别返回一条当前修订。启用了业务表时，同时核对业务 schema 和版本表。
+如需核对初始化结果，可在启动成功后使用应用账号连接目标库，检查身份和版本。下面两个 schema 应都有 `USAGE`、`CREATE` 权限，版本表分别返回一条当前修订。启用了业务表时，同时核对业务 schema 和版本表。
 
 ```sql
 SELECT current_database(), current_user;

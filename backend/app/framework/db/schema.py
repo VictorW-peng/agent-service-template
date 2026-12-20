@@ -101,3 +101,22 @@ events = sa.Table(
     sa.UniqueConstraint("session_id", "boot_id", "source_entry_id", name="uk_log_session_event_source"),
     comment="已提交的可恢复会话事件",
 )
+
+fragments = sa.Table(
+    "t_context_fragment",
+    metadata,
+    *audit(),
+    sa.Column("session_id", row_id, nullable=False, comment="所属会话行标识"),
+    sa.Column("run_id", row_id, nullable=False, comment="写入运行行标识"),
+    sa.Column("ref", sa.String(64), nullable=False, comment="内部引用"),
+    sa.Column("part_no", sa.Integer, nullable=False, comment="片段序号"),
+    sa.Column("start_at", sa.Integer, nullable=False, comment="起始位置"),
+    sa.Column("length", sa.Integer, nullable=False, comment="字符或记录数"),
+    sa.Column("kind", sa.String(4), nullable=False, comment="片段类型"),
+    sa.Column("payload", sa.Text, nullable=False, comment="获准的单条记录或文本段"),
+    sa.UniqueConstraint("session_id", "run_id", "ref", "part_no", name="uk_t_context_fragment_part"),
+    sa.CheckConstraint("part_no >= 0 AND start_at >= 0 AND length >= 0", name="position"),
+    sa.CheckConstraint("kind IN ('text', 'json')", name="kind"),
+    comment="成功运行卸载的上下文片段",
+)
+sa.Index("idx_t_context_fragment_session_id_id", fragments.c.session_id, fragments.c.id)

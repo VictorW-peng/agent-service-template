@@ -16,6 +16,7 @@ from support.access import TestAccess
 from app.main import create_app
 from app.framework.api.site import AgentSite
 from support.http_fixture import sqlite_database
+from support.runs import find_response
 from support.streaming import StreamProbe
 
 
@@ -122,9 +123,12 @@ async def completion(payload: dict):
         return StreamingResponse(probe.chunks(frame), media_type="text/event-stream")
 
     async def chunks():
-        if question == "LOOKUP_PAIR" and any(m["role"] == "tool" for m in messages):
+        if question == "LOOKUP_PAIR" and any(m.get("tool_call_id") == "jade" for m in messages):
             answer = "tools finished"
         elif question == "LOOKUP_PAIR":
+            if "lookup" not in {t["function"]["name"] for t in payload["tools"]}:
+                yield find_response("lookup").content
+                return
             release.clear()
             calls = [{"index": i, "id": key, "type": "function",
                       "function": {"name": "lookup", "arguments": json.dumps({"key": key})}}

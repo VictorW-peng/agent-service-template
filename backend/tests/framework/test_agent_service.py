@@ -23,7 +23,7 @@ from app.bootstrap import application
 from app.framework.tools.audit import Invocation
 from app.framework.tools.runtime import RunTools
 from app.framework.tools.catalog import open_catalog
-from support.runs import model_client, model_stream
+from support.runs import find_first, model_client, model_stream
 
 
 SID = "a" * 32
@@ -71,11 +71,45 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             reply_id = next(c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound")
             blocks = await service.read_replies(SID, [reply_id])
             self.assertEqual([b["text"] for b in blocks], ["ok"])
-            await service.execute(SID, "run2", "follow up", "input2", state, AsyncMock())
+            await service.execute(SID, "run2", "follow up", "input2", state.snapshot, AsyncMock())
             self.assertIn("marker A", str(requests[-1]["messages"]))
             await service.delete_session(SID)
             self.assertIsNone(await service.title(SID))
             self.assertEqual(await service.read_replies(SID, [reply_id]), [])
+
+    async def test_legacy_output_follows_base_object_but_cannot_grant_other_history(self):
+        from agentscope.message import AssistantMsg, UserMsg
+        from agentscope.state import AgentState
+        from app.framework.runtime.errors import StorageError
+        from pydantic import BaseModel
+
+        class Device(BaseModel):
+            device: str | int | bool
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content)["messages"])
+            return model_stream({"content": "ok"}, "stop")
+
+        reply = AssistantMsg("assistant", "legacy-analysis")
+        old = AgentState(session_id=SID, context=[UserMsg("user", "ordinary-history"), reply])
+        old.reply_id = reply.id
+        old.reply_context.structured_output = {"id": "legacy-evidence"}
+        base = old.model_dump(mode="json")
+        async with self.service(respond) as service:
+            for i, device in enumerate((1, True, "1")):
+                accepted = AcceptedRun("seed", None, Device(device=device), base_context={"device": True},
+                                       base_run_id="seed")
+                result = await service.execute(SID, f"r{i}", "follow", f"i{i}", base, AsyncMock(), accepted=accepted)
+                base = result.snapshot
+                self.assertIn("ordinary-history", str(requests[-1]))
+                for marker in ("legacy-evidence", "legacy-analysis"):
+                    self.assertEqual(str(requests[-1]).count(marker), int(device is True))
+            for bad in ({"version": 2}, {"version": 1}, {"session_id": "foreign"}):
+                with self.assertRaises(StorageError):
+                    await service.execute(SID, "r", "follow", "i", bad, AsyncMock())
+            self.assertEqual(len(requests), 3)
 
     async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
         from datetime import datetime
@@ -181,7 +215,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             with self.assertRaises(StorageError):
                 await service.title(SID)
             with self.assertRaises(StorageError):
-                await service.execute(SID, "retry", "q", "input2", state, AsyncMock())
+                await service.execute(SID, "retry", "q", "input2", state.snapshot, AsyncMock())
 
     async def test_workspace_isolated_by_app_and_session_across_cache_releases(self):
         async with self.service(None) as service:
@@ -283,6 +317,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             return key.upper()
 
         requests = []
+        @find_first("lookup")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -302,11 +337,12 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             emit = AsyncMock()
             access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
             await service.execute(SID, "r", "test", "i", None, emit, accepted=AcceptedRun("r", None, None, access=access))
-            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup"])
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup", "discover_capabilities"])
             replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
             blocks = await service.read_replies(SID, replies)
+            # Raw SDK blocks include private discovery. Only the business calls emit public events.
             self.assertEqual({b["tool_call_id"]: b["output"] for b in blocks if b["type"] == "tool"},
-                             {"one": "ONE", "two": "TWO"})
+                             {"find-0": '{"status":"matched"}', "one": "ONE", "two": "TWO"})
             self.assertEqual({c.args[1]["tool_call_id"] for c in emit.await_args_list if c.args[0] == "tool.finished"},
                              {"one", "two"})
 

@@ -119,6 +119,14 @@ class BoundAccess:
     def sources(self):
         return tuple(dict.fromkeys(source for source, _ in self._used))
 
+    def allows_tool_origin(self, run_id, source):
+        # Development sessions have no persisted access manifest.
+        return self.access.decide is None or any(
+            item.kind == "tool" and item.initiator == "model"
+            and item.origin_run_id == run_id and item.source == source
+            for item in self.sources
+        )
+
     async def require(self, kind, source, *, initiator, arguments, delegated=False):
         target = self.target(kind, source, initiator=initiator, arguments=arguments)
         async with self._batch():

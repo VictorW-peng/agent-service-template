@@ -26,6 +26,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
 function Page({ home, viewer }: Pick<ChatOptions, "home"> & { viewer: Viewer }) {
   const { app, listSessions, deleteSession } = viewer;
   const [sid, setSid] = useState(sessionAtLocation);
+  const [openingInput, setOpeningInput] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [draftKey, setDraftKey] = useState(0);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -64,10 +65,14 @@ function Page({ home, viewer }: Pick<ChatOptions, "home"> & { viewer: Viewer }) 
   }, [viewer, listSessions]);
   const { session, error, deleted, paused, onAccepted } = useSession(sid, revision, loadList);
   useEffect(() => {
+    if (session?.session_id || deleted) setOpeningInput(undefined);
+  }, [session?.session_id, deleted]);
+  useEffect(() => {
     const title = document.title;
     document.title = app.name;
     loadList();
     const back = () => {
+      setOpeningInput(undefined);
       setSid(sessionAtLocation());
       setSearch(false);
       if (narrow.matches) setSide(false);
@@ -85,12 +90,13 @@ function Page({ home, viewer }: Pick<ChatOptions, "home"> & { viewer: Viewer }) 
       narrow.removeEventListener("change", resize);
     };
   }, [loadList]);
-  function navigate(id?: string, replace = false) {
+  function navigate(id?: string, replace = false, input?: string) {
     if (viewer.signal.aborted) return;
     if (id !== sid) {
       const url = id ? "/chat/" + encodeURIComponent(id) : home;
       if (replace) history.replaceState(null, "", url);
       else history.pushState(null, "", url);
+      setOpeningInput(input);
       setSid(id);
     }
     if (!id) setDraftKey((n) => n + 1);
@@ -159,6 +165,7 @@ function Page({ home, viewer }: Pick<ChatOptions, "home"> & { viewer: Viewer }) 
           key={sid ?? "draft-" + draftKey}
           app={app}
           sid={sid}
+          openingInput={openingInput}
           session={session}
           onAccepted={onAccepted}
           readError={error}

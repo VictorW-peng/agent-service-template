@@ -12,7 +12,7 @@ from app.bootstrap import application
 from app.extensions import ContextPolicy, Permit
 from framework.test_session_access import Device
 from support.access import TestAccess
-from support.runs import model_stream, wait_run, with_model
+from support.runs import find_first, model_stream, wait_run, with_model
 
 
 class Grants(TestAccess):
@@ -75,6 +75,7 @@ def test_revoked_scope_rebuilds_the_selected_branch_from_delivered_turns_only(mo
 
     grants, requests = Grants(), []
 
+    @find_first("read_marker")
     def model(request):
         messages = json.loads(request.content)["messages"]
         requests.append(str(messages))
@@ -192,11 +193,12 @@ def test_restart_rechecks_summary_before_compression_or_normal_inference():
 
     grants, requests, summaries = Grants(), [], []
 
+    @find_first("read_marker")
     def model(request):
         body = json.loads(request.content)
         messages = str(body["messages"])
         requests.append(messages)
-        if len(requests) == 1:
+        if len(requests) == 1 and not grants.revoked:
             call = {"index": 0, "id": "marker", "type": "function",
                     "function": {"name": "read_marker", "arguments": "{}"}}
             return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
@@ -206,7 +208,7 @@ def test_restart_rechecks_summary_before_compression_or_normal_inference():
         return model_stream({"content": "history " * 6000 if len(requests) == 2 else "done"}, "stop")
 
     app = compression_app(grants, local_tools=(read_marker,))
-    with model_environment(model, AGENT_AUTH_MODE="required") as db:
+    with model_environment(model, AGENT_AUTH_MODE="required", MODEL_CONTEXT_WINDOW="128000") as db:
         with TestClient(create_app(business=app, database=db)) as client:
             client.headers.update(grants.headers("alice"))
             sid = ask(client, "inspect", context={"name": "A08"})["session_id"]
@@ -232,12 +234,14 @@ def test_rebuild_fits_complete_recent_turns_before_the_first_request(monkeypatch
     grants, requests, summaries = Grants(), [], []
     answers = []
 
-    async def count_tokens(self, messages, tools):
+    async def count_tokens(self, messages, tools, tool_choice=None):
         text = "".join(message.get_text_content() for message in messages)
         return int(self.context_size * (0.05 + 0.30 * text.count("answer-")))
 
     monkeypatch.setattr(EnvironmentModel, "count_tokens", count_tokens)
+    monkeypatch.setattr(EnvironmentModel, "request_tokens", count_tokens)
 
+    @find_first("read_marker")
     def model(request):
         body = json.loads(request.content)
         text = str(body["messages"])
@@ -295,7 +299,7 @@ def test_revocation_during_compression_drops_the_late_summary():
         return model_stream({"content": "history " * 6000 if len(requests) == 1 else "late-answer"}, "stop")
 
     with with_model(model, business=compression_app(grants), AGENT_AUTH_MODE="required",
-                    AGENT_ACCESS_RECHECK_SECONDS="0.08") as client:
+                    MODEL_CONTEXT_WINDOW="128000", AGENT_ACCESS_RECHECK_SECONDS="0.08") as client:
         client.headers.update(grants.headers("alice"))
         first = ask(client, "inspect", context={"name": "A08"})
         sid = first["session_id"]
@@ -326,6 +330,7 @@ def test_old_delivery_survives_schema_and_rule_changes_without_granting_a_new_qu
         calls.append(device)
         return {"raw": "unreleased-private", "model": f"aggregate-{device}", "public": f"details-{device}"}
 
+    @find_first("readings", before=(1, 3, 6, 8, 10))
     def model(request):
         messages = str(json.loads(request.content)["messages"])
         requests.append(messages)
@@ -349,7 +354,10 @@ def test_old_delivery_survives_schema_and_rule_changes_without_granting_a_new_qu
             first = ask(client, "inspect", context={"name": "A08"}, output_type="report")
             sid, rid = first["session_id"], first["run_id"]
             second = ask(client, "switch", context={"name": "B09"}, session_id=sid)
-            assert "aggregate-A08" in requests[2] and calls == ["A08", "B09"]
+            assert "aggregate-A08" in requests[1] and calls == ["A08", "B09"]
+            # The observation shares a reply with an A08-bound structured
+            # output. The entire group is hidden while B09 is selected.
+            assert all(marker not in requests[2] for marker in ("aggregate-A08", "old-conclusion", "high-risk"))
             assert first["structured_output"] == {"name": "high-risk"}
             assert first["answer"] == "old-conclusion" and first["tools"][0]["output"] == "details-A08"
             events = replay(client, sid, headers=headers)
@@ -396,6 +404,7 @@ def test_removed_tool_disallows_reuse_even_if_user_policy_would_allow_it():
 
     grants, requests = Grants(), []
 
+    @find_first("read_marker")
     def model(request):
         requests.append(str(json.loads(request.content)["messages"]))
         if len(requests) == 1:
@@ -444,6 +453,7 @@ def test_revoked_inflight_http_cannot_fill_either_stream_or_saved_history(caplog
         """Get the requested reading."""
         return (await client.get("/" + device, headers={"X-Delegate": current_delegation()})).text
 
+    @find_first("lookup")
     def model(request):
         requests.append(str(json.loads(request.content)["messages"]))
         if len(requests) > 1:
@@ -539,6 +549,7 @@ def test_removed_mcp_binding_blocks_inference_or_commit(phase):
             await wait_for_tools(client.app.state.catalog)
         return Permit(public=True)
 
+    @find_first("status")
     def model(request):
         requests.append(str(json.loads(request.content)["messages"]))
         if len(requests) == 1:

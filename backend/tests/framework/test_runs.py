@@ -15,7 +15,7 @@ from app.extensions import RunHooks
 from app.main import create_app
 from app.framework.runtime.errors import DatabaseUnavailable
 from support.store_fixture import development_store, instrument_development_runs
-from support.runs import model_stream, poll_run, read_marker, replay, wait_run, with_model
+from support.runs import find_first, model_stream, poll_run, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
@@ -75,6 +75,7 @@ class RunTests(unittest.TestCase):
 
         requests = []
 
+        @find_first("read_marker")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -91,7 +92,7 @@ class RunTests(unittest.TestCase):
             run = wait_run(client, rid)
             self.assertEqual(run["status"], "completed")
             self.assertIn("Read the marker before responding.", str(requests[0]["messages"]))
-            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["read_marker"])
+            self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["read_marker", "discover_capabilities"])
             self.assertEqual(run["tools"][0]["source"], "local")
             self.assertEqual(run["tools"][0]["output"], "sample-marker")
             self.assertEqual(agent.model_dump(), original)
@@ -106,6 +107,7 @@ class RunTests(unittest.TestCase):
 
         keys = iter(("one", "two", None))
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content)["messages"])
             key = next(keys)

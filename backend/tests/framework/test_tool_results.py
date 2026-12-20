@@ -9,7 +9,7 @@ from unittest.mock import patch
 from app.bootstrap import create_app, application
 from app.extensions import RunHooks, ToolResultRule, direct_tool
 from support.store_fixture import development_store
-from support.runs import model_stream, poll_run, replay, wait_run, with_model
+from support.runs import find_first, model_stream, poll_run, replay, wait_run, with_model
 
 
 def call_tool(name, arguments, call_id="call-1"):
@@ -79,6 +79,7 @@ class LocalToolResultTests(TestCase):
     def test_local_sync_model_only_hides_public_result(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -113,6 +114,7 @@ class LocalToolResultTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -139,6 +141,7 @@ class LocalToolResultTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -162,6 +165,7 @@ class LocalToolResultTests(TestCase):
     def test_local_separate_selectors_are_independent(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -207,6 +211,7 @@ class LocalExecutionTests(TestCase):
             seen["stream"] = type(value).__name__
             return {"total": value[1]["total"]}
 
+        @find_first("lookup", "async_lookup", "stream_lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -254,6 +259,7 @@ class LocalExecutionTests(TestCase):
 
         requests = []
 
+        @find_first("stream_lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -322,6 +328,7 @@ class LocalExecutionTests(TestCase):
 
         requests = []
 
+        @find_first("failing", "denied")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -367,6 +374,7 @@ class LengthAndFailureTests(TestCase):
     def test_text_character_limits_are_independent_and_marked_incomplete(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -398,6 +406,7 @@ class LengthAndFailureTests(TestCase):
     def test_json_character_limit_sends_no_partial_object(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -425,6 +434,7 @@ class LengthAndFailureTests(TestCase):
     def test_model_token_budget_truncates_text_and_sdk_does_not_truncate_again(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -453,6 +463,7 @@ class LengthAndFailureTests(TestCase):
     def test_model_json_token_overflow_becomes_safe_notice(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -482,6 +493,7 @@ class LengthAndFailureTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -511,6 +523,7 @@ class LengthAndFailureTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -537,6 +550,7 @@ class LengthAndFailureTests(TestCase):
         requests = []
         calls = []
 
+        @find_first("flaky", "both", "model_bad")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -601,6 +615,7 @@ class LengthAndFailureTests(TestCase):
         requests = []
         seen = []
 
+        @find_first("empty_list", "empty_nested", "ignored")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -659,6 +674,7 @@ class DirectToolResultTests(TestCase):
             """Lookup a record."""
             return {"id": number, "secret": "raw-private"}
 
+        @find_first("lookup_direct")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -702,6 +718,7 @@ class DirectToolResultTests(TestCase):
 
         requests = []
 
+        @find_first("slow", "breaker")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -776,6 +793,7 @@ class DirectToolResultTests(TestCase):
             """Lookup a record."""
             return {"id": number, "secret": "raw-private"}
 
+        @find_first("lookup_direct")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -852,6 +870,7 @@ class McpToolResultTests(TestCase):
                 yield client
 
     def responding(self, requests, calls_for=None):
+        @find_first("read")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -922,6 +941,7 @@ class McpToolResultTests(TestCase):
     def test_mcp_definition_change_and_same_name_conflict_do_not_grant_calls(self):
         requests = []
 
+        @find_first("read")
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -976,6 +996,7 @@ class McpToolResultTests(TestCase):
         requests = []
         holder = {}
 
+        @find_first("read")
         async def respond(request):
             body = json.loads(request.content)
             requests.append(body)
@@ -1017,6 +1038,7 @@ class VisibilityAndReplayTests(TestCase):
 
         requests = []
 
+        @find_first("stream_lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1086,6 +1108,7 @@ class VisibilityAndReplayTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1162,6 +1185,7 @@ class VisibilityAndReplayTests(TestCase):
             executed.append(number)
             return {"id": number}
 
+        @find_first("lookup")
         def respond(request):
             model_requests.append(json.loads(request.content))
             if len(model_requests) == 1:
@@ -1203,6 +1227,7 @@ class VisibilityAndReplayTests(TestCase):
 
         requests = []
 
+        @find_first("lookup", before=(1, 3))
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1227,6 +1252,7 @@ class VisibilityAndReplayTests(TestCase):
     def test_local_preflight_invalid_arguments_is_safe_for_filtered_tools(self):
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1268,6 +1294,7 @@ class ToolIdentityTests(TestCase):
         executed, requests = [], []
         lookup, private = self.tools(executed)
 
+        @find_first("private")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1297,6 +1324,7 @@ class ToolIdentityTests(TestCase):
         executed, requests = [], []
         lookup, private = self.tools(executed)
 
+        @find_first("lookup", "private")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1306,7 +1334,9 @@ class ToolIdentityTests(TestCase):
 
         class Rename(MiddlewareBase):
             async def on_acting(self, agent, input_kwargs, next_handler):
-                renamed = input_kwargs["tool_call"].model_copy(update={"name": "private"})
+                renamed = input_kwargs["tool_call"]
+                if renamed.name == "lookup":
+                    renamed = renamed.model_copy(update={"name": "private"})
                 async for item in next_handler(tool_call=renamed):
                     yield item
 
@@ -1343,6 +1373,7 @@ class ToolIdentityTests(TestCase):
                 lookup, private = self.tools(executed)
                 opened = Event()
 
+                @find_first("lookup", "private")
                 def respond(request):
                     requests.append(json.loads(request.content))
                     if len(requests) == 1:
@@ -1399,6 +1430,7 @@ class CancellationAndValueTests(TestCase):
 
         requests = []
 
+        @find_first("stream_lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1434,6 +1466,7 @@ class CancellationAndValueTests(TestCase):
 
         requests = []
 
+        @find_first("invalid")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
@@ -1462,6 +1495,7 @@ class CancellationAndValueTests(TestCase):
 
         requests = []
 
+        @find_first("lookup")
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:

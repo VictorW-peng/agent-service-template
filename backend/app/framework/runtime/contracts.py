@@ -51,12 +51,50 @@ def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReadTarget:
+    session_id: str
+    run_id: str
+    origin_run_id: str
+    scope: Literal["session", "object"]
+    context: dict | None
+    source: tuple[str, ...]
+    ref: str | None = None
+    start: int | None = None
+    count: int | None = None
+
+
+Recheck = Callable[[ReadTarget], Awaitable[bool]]
+
+
+@dataclass(frozen=True)
+class Fragment:
+    ref: str
+    part_no: int
+    start_at: int
+    length: int
+    kind: Literal["text", "json"]
+    payload: str
+
+
+@dataclass(frozen=True)
+class ExecutionState:
+    snapshot: dict
+    fragments: tuple[Fragment, ...] = ()
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
     output_type: str | None = None
+    recheck: Recheck | None = None
+    base_context: dict | None = None
+    base_run_id: str | None = None
+    read_fragments: Callable[[str, str, int, int], Awaitable[tuple[Fragment, ...]]] | None = field(
+        default=None, compare=False, repr=False)
+    can_read: Callable[[], Awaitable[bool]] | None = field(default=None, compare=False, repr=False)
     access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
@@ -84,7 +122,7 @@ class Executor(Protocol):
 
     async def execute(self, session_id: str, run_id: str, input: str, input_message_id: str,
                       base_state: dict | None, emit: Emit, stop_requested: Callable[[], bool],
-                      *, accepted: AcceptedRun, expires_at: float) -> dict: ...
+                      *, accepted: AcceptedRun, expires_at: float) -> ExecutionState: ...
 
     async def stop(self, run_id: str) -> None: ...
 
@@ -105,7 +143,11 @@ class RunStore(Protocol):
                            check_active: Callable[[], None] | None = None) -> None: ...
     async def append(self, rid: str, event_type: str, payload: dict, *, boot_id=None, source_entry_id=None,
                      check_active: Callable[[], None] | None = None) -> CommittedEvent | None: ...
-    async def finish(self, rid: str, status: str, *, state=None, manifest=None, error_code=None, error_message=None,
+    async def can_read(self, rid: str) -> bool: ...
+    async def read_fragments(self, current_run_id: str, owner_run_id: str, ref: str,
+                             first_part: int, last_part: int) -> tuple[Fragment, ...]: ...
+    async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(),
+                     error_code=None, error_message=None,
                      recovery: bool = False, check_active: Callable[[], None] | None = None): ...
     async def stop(self, rid: str) -> str: ...
     async def revision(self, sid: str) -> int: ...
@@ -145,6 +187,7 @@ class RunAccess(Protocol):
     def principal(self) -> "Principal": ...
     @property
     def sources(self) -> tuple[Source, ...]: ...
+    def allows_tool_origin(self, run_id: str, source: tuple[str, ...]) -> bool: ...
     def check_active(self) -> None: ...
     async def recheck(self, *, sending: tuple[tuple[str, ...], str, str] | None = None) -> Permit | None: ...
     async def require(self, kind: str, source: tuple[str, ...], *, initiator: str,

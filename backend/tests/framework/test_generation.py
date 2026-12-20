@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import AliasPath, BaseModel, Field
 
 from app.bootstrap import application, create_app
-from support.runs import model_environment, model_stream, read_marker, wait_run, with_model
+from support.runs import find_response, model_environment, model_stream, read_marker, wait_run, with_model
 from .generation import Thinking
 
 
@@ -81,7 +81,7 @@ class GenerationTests(unittest.TestCase):
                 self.assertIn("请检查生成参数和工具定义", run["error"])
                 self.assertNotIn("private detail", run["error"])
 
-    def test_debug_output_matches_both_tool_steps(self):
+    def test_debug_output_matches_discovery_and_tool_steps(self):
         business = replace(application, local_tools=(read_marker,), generation_defaults={"temperature": 0, "top_k": 3},
                            generation_extensions={"top_k": int})
         requests = []
@@ -89,6 +89,8 @@ class GenerationTests(unittest.TestCase):
         def respond(request):
             requests.append(json.loads(request.content))
             if len(requests) == 3:
+                return find_response("read_marker")
+            if len(requests) == 4:
                 call = {"index": 0, "id": "marker", "type": "function",
                         "function": {"name": "read_marker", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
@@ -110,7 +112,7 @@ class GenerationTests(unittest.TestCase):
             self.assertNotIn(secret, output)
         records = [json.loads(line) for line in output.splitlines() if line.startswith('{"run_id"')]
         records = [record for record in records if record["run_id"] == run["run_id"]]
-        self.assertEqual(len(records), 2)
+        self.assertEqual(len(records), 3)
         for number, record in enumerate(records, 1):
             self.assertEqual((record["run_id"], record["sequence"]), (run["run_id"], number))
             body = requests[number + 1]
@@ -152,7 +154,7 @@ class GenerationTests(unittest.TestCase):
         def respond(request):
             body = json.loads(request.content)
             requests.append(body)
-            if body.get("tools"):
+            if any(tool["function"]["name"] == "generate_structured_output" for tool in body.get("tools", [])):
                 summary = {key: "summary text" for key in ("task_overview", "current_state",
                            "important_discoveries", "next_steps", "context_to_preserve")}
                 call = {"index": 0, "id": "summary", "type": "function",
@@ -160,7 +162,7 @@ class GenerationTests(unittest.TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             return model_stream({"content": "history " * 6000 if len(requests) == 1 else "ok"}, "stop")
 
-        with with_model(respond, business=business) as client:
+        with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="32000") as client:
             first = ask(client)
             self.assertEqual(first["status"], "completed")
             self.assertEqual(ask(client, session_id=first["session_id"])["status"], "completed")

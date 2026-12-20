@@ -12,8 +12,8 @@ from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
-from ..config.settings import TimeoutSettings, service_identity
-from ..runtime.contracts import AcceptedRun
+from ..config.settings import TimeoutSettings, resolve_window, service_identity
+from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
     OutputTypeUnavailable,
@@ -25,9 +25,14 @@ from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results, call_local
 from .storage import SessionStorage
+from .structured import delivered_text, same_json, snapshot
+from .context.retention import Retention
+from .context.readback import RunOffloader
+from .skills.catalog import open_skills, recover_skills
+from .skills.process import cancel_processes
+from .skills.resources import read_asset
 from .workspace import SessionWorkspaceManager
 from .tool_access import bind_remote_access, tool_available
-from .structured import delivered_text, prepare_follow_up, same_json, snapshot
 
 
 def validate_run_hooks(hooks, output_type):
@@ -76,7 +81,7 @@ def verified_structured(record, session_id, attempt):
 
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
-                 debug_model_requests=False, output_types=None, tool_results=None):
+                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None):
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -85,6 +90,8 @@ class AgentService(SessionStorage):
         self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user, self.agent_id = service_identity()
+        self.skills_dir = skills_dir
+        self.skill_workspace = workspace_directory() / ".skill-runs"
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
@@ -95,6 +102,9 @@ class AgentService(SessionStorage):
             policy = self.business.context
             return policy is not None and source.source == (policy.schema.__name__,)
         if source.kind == "tool":
+            if source.source[0] == "skill":
+                # The run-local package is checked by Retention after the snapshot opens.
+                return self.skills_dir is not None
             return tool_available(self.catalog, source)
         # Business prequeries have no catalog. Their named operations must
         # still pass the application policy's explicit reuse check.
@@ -116,10 +126,8 @@ class AgentService(SessionStorage):
                 or not attempt.started.done() or not attempt.queue_id):
             raise RuntimeError("Unexpected SDK input binding")
         active_attempt.set(attempt)
-        if attempt.tools is None:
+        if attempt.tool_rules is None:
             try:
-                attempt.tools = await self.catalog.for_run(attempt.run_id)
-                bind_remote_access(attempt)
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
@@ -130,11 +138,16 @@ class AgentService(SessionStorage):
                 raise RuntimeError("stage=bind result=failed") from None
         return [RunToolBinding(attempt)]
 
-    async def initialize(self, business):
+    async def initialize(self, business, window):
         self.business = business
+        await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
-        data.chat_config.context_config.compression_tool_enabled = False
+        config = data.chat_config.context_config
+        self.window = window or resolve_window(os.environ, self.generation, config)
+        config.trigger_ratio = float(self.window.trigger_ratio)
+        config.compression_tool_enabled = False
+        config.compression_fallback_to_truncation = False
         await self.storage.upsert_agent(self.user, AgentRecord(id=self.agent_id, user_id=self.user, data=data))
 
     async def execute(self, session_id, run_id, input, input_message_id, base_state, emit, stop_requested=None,
@@ -147,6 +160,7 @@ class AgentService(SessionStorage):
         if attempt.access is not None:
             attempt.access.check_active()
         attempt.direct_clients = self.direct_clients
+        attempt.window = self.window
         attempt.isolate_clients = self.business.access is not None
         declaration = None
         if accepted.output_type is not None:
@@ -162,6 +176,7 @@ class AgentService(SessionStorage):
                           _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
+                          _read_asset=lambda name, path: read_asset(attempt.skills, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
@@ -169,20 +184,26 @@ class AgentService(SessionStorage):
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt
+        attempt.exit_stack = AsyncExitStack()
         try:
+            attempt.skills = await attempt.exit_stack.enter_async_context(
+                open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
+            attempt.script_tasks = set()
+            attempt.exit_stack.push_async_callback(cancel_processes, attempt.script_tasks)
             existing = await self.session_record(session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
                                    chat_model_config=ChatModelConfig(type="environment_openai", model=os.environ["OPENAI_MODEL"],
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
-            state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
-            if base_state is not None:
-                if state.session_id != session_id:
-                    raise RuntimeError("Unexpected SDK starting point")
-                if isinstance(base_state, RebuiltState):
-                    attempt.rebuilt_messages = len(state.context)
-                prepare_follow_up(state, self.business.agent.name)
+            attempt.tools = await self.catalog.for_run(attempt.run_id)
+            bind_remote_access(attempt)
+            attempt.retention = Retention(attempt, accepted, self.output_types)
+            attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
+            state = await attempt.retention.restore(base_state, accepted)
+            if isinstance(base_state, RebuiltState):
+                attempt.rebuilt_messages = len(state.context)
+            attempt.check_active()
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
                 raise AgentStopped()
@@ -256,7 +277,8 @@ class AgentService(SessionStorage):
                 structured_value = verified_structured(record, session_id, attempt)
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
-            state = record.state.model_dump(mode="json")
+            state = attempt.retention.save(record.state, declaration, structured_value)
+            receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
             if attempt.output_schema is not None:
@@ -269,11 +291,11 @@ class AgentService(SessionStorage):
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
                     argument = RunResult(output_type=attempt.run.output_type, answer=answer,
-                                         structured_output=structured_value)
+                                         structured_output=structured_value, script_receipts=receipts)
             else:
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
-                    argument = RunResult(output_type=None, answer=answer, structured_output=None)
+                    argument = RunResult(answer=answer, script_receipts=receipts)
                 elif attempt.hooks.after_saved is not None:
                     callback = attempt.hooks.after_saved
                     argument = answer
@@ -306,15 +328,18 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return state
+            return ExecutionState(state, attempt.offloader.fragments)
         finally:
             attempt.closed = True
             if attempt.tools is not None:
                 attempt.tools.finish_model_calls()
             self.active.pop(run_id)
             self.bus.bindings.pop(key)
-            for client in attempt.clients:
-                await client.close()
+            try:
+                await attempt.exit_stack.aclose()
+            finally:
+                for client in attempt.clients:
+                    await client.close()
 
     async def _interrupt_attempt(self, sid, attempt):
         if attempt.task:
@@ -341,13 +366,13 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None):
+                             tool_results=None, window=None, skills_dir=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results)
+                           tool_results=tool_results, skills_dir=skills_dir)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
@@ -355,5 +380,5 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service
-        await service.initialize(business)
+        await service.initialize(business, window)
         yield service
