@@ -155,6 +155,8 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
 
     async def authorize(request, obj):
         async def recheck(target):
+            if access == "denied-session" and target.scope == "session":
+                return False
             if target.start is not None:
                 checks.append(target)
                 if access == "revoked":
@@ -191,12 +193,12 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
         assert first["status"] == "completed", first["error"]
         assert checks and checks[-1].source == ("local", "lookup") and checks[-1].context == options["context"]
         sid = first["session_id"]
-        for access in ("unknown", "path", "wrong", "missing", "session"):
+        for access in ("unknown", "path", "wrong", "missing", "session", "denied-session"):
             run = ask(client, "read", **({} if access == "session" else dict(session_id=sid)),
                       context={"device": "B" if access == "wrong" else "A"})
             assert run["status"] == "completed", (access, run["error"])
         assert all("private-data" not in str(body) for body in requests)
-        assert results == [{"status": "unavailable"}] * 6
+        assert results == [{"status": "unavailable"}] * 7
         assert "read_context" not in str(client.get("/api/sessions/" + sid).json())
 
 

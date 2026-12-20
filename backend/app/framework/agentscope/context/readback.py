@@ -9,6 +9,7 @@ from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
 from ..results import TRUNCATED_NOTICE, budget_for
 from .history import largest
+from .retention import whole_sources
 
 SEGMENT = 4096
 UNAVAILABLE = {"status": "unavailable"}
@@ -103,6 +104,14 @@ async def fit(page, fits):
         return page
     count = await largest(page["returned"], lambda n: fits(prefix(page, n)))
     return prefix(page, count) if count else OVERSIZED
+
+
+def read_sources(origin):
+    source = origin.copy()
+    source.pop("sources", None)
+    if source["scope"] == "session" and source.get("read_context") is not None:
+        yield dict(source, scope="object", object_key=source["read_context"])
+    yield from whole_sources(source)
 
 
 class RunOffloader:
@@ -204,11 +213,10 @@ class RunOffloader:
         options = dict(ref=entry["ref"], start=start, count=count)
         if not await self.retention.permitted(origin.get("sources", ())):
             return False
-        scope = "object" if self.retention.context is not None else origin["scope"]
-        checked = dict(origin, object_key=origin.get("read_context"))
-        if not await self.retention.allowed(checked, scope=scope, **options):
-            return False
-        return not origin.get("mixed") or await self.retention.allowed(origin, scope="session", **options)
+        for source in read_sources(origin):
+            if not await self.retention.allowed(source, **options):
+                return False
+        return True
 
     async def directory(self):
         rows = []
@@ -326,7 +334,4 @@ class RunOffloader:
                     else:
                         origin = entry["origin"]
                         self.retention.reply_sources.extend(origin.get("sources", ()))
-                        source = dict(origin, scope="object" if origin.get("read_context") is not None else origin["scope"],
-                                      object_key=origin.get("read_context"))
-                        source.pop("sources", None)
-                        self.retention.reply_sources.append(source)
+                        self.retention.reply_sources.extend(read_sources(origin))
