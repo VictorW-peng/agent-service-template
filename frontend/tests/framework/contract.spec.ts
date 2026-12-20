@@ -101,6 +101,34 @@ test("viewer changes discard queued previews and reopen deep links as the new vi
   await expect(page.locator("body")).not.toContainText(/第一段会话|分步操作|旧预览/);
 });
 
+test("a pending reconnect and late snapshot cannot restore another viewer's conversation", async ({ page }) => {
+  await page.clock.install();
+  let viewer = "one";
+  let late!: Route;
+  let reads = 0;
+  await page.route("**/api/app", r =>
+    r.fulfill({ json: { viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/sessions", r => r.fulfill({ json: [] }));
+  await page.route("**/api/sessions/S1", r => {
+    reads++;
+    if (reads === 1) return r.fulfill({ json: snapshot });
+    if (reads === 2) late = r;
+    else return r.fulfill({ status: 404, json: {} });
+  });
+  await page.route("**/events?*", r => r.abort());
+  await page.goto("/chat/S1");
+  await expect(page.locator(".answer")).toContainText("分步操作");
+  await expect.poll(() => !!late).toBeTruthy();
+  viewer = "two";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByRole("button", { name: "重新打开助手" }).click();
+  await expect(page.getByRole("alert")).toContainText("会话不存在或已删除");
+  await late.fulfill({ json: snapshot });
+  await page.clock.fastForward(4000);
+  await expect(page.locator("body")).not.toContainText("分步操作");
+  expect(reads).toBe(3);
+});
+
 test("a previous viewer's outstanding submission and list cannot navigate or populate the new page", async ({ page }) => {
   let viewer = "one";
   let post!: Route;
