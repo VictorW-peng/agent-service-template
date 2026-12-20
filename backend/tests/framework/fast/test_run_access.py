@@ -67,3 +67,37 @@ class RunPermissions(unittest.IsolatedAsyncioTestCase):
             await read(other, "fault")
         with self.assertRaises(AccessUnavailable):
             await read(other, "A08")
+
+    async def test_reuse_is_all_or_nothing_and_has_one_deadline(self):
+        mode = "grant"
+
+        async def decide(login, target):
+            if target.kind == "reuse":
+                if mode == "deny" and target.scope_ref == "B":
+                    return None
+                if mode == "stall":
+                    await asyncio.Event().wait()
+                return Permit()
+            if target.kind == "data":
+                return Permit(scope_ref=target.arguments["id"])
+            return Permit()
+
+        def start(rid):
+            return for_run(Access.development("app", decide=decide, timeout=0.1),
+                           session_id="s", run_id=rid, context=None, permit=None)
+
+        original = start("before")
+        for device in ("A", "B"):
+            await original.require("data", ("query",), initiator="business", arguments={"id": device})
+        run = start("after")
+        mode = "deny"
+        self.assertFalse(await run.adopt(original.sources))
+        self.assertEqual(run.sources, ())
+        mode = "grant"
+        self.assertTrue(await run.adopt(original.sources))
+        self.assertEqual(run.sources, original.sources)
+        mode = "stall"
+        with self.assertRaises(AccessUnavailable):
+            await run.recheck()
+        with self.assertRaises(AccessUnavailable):
+            run.check_active()
