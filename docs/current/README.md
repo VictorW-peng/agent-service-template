@@ -40,6 +40,8 @@
 | 0018 | [在宿主机维护本地 Skill，按运行读取](../adr/0018-local-skills-per-run.md) | 任务 06，补充 0012、0014 和 0016。首次提供完整索引的约定由 0020 取代 |
 | 0019 | [会话按用户隔离，已交付的回答可由本人回看](../adr/0019-user-owned-sessions.md) | 现行，取代 0007 的应用内历史共享约定，补充 0015 和 0016 |
 | 0020 | [按用户意图向模型提供工具和 Skill](../adr/0020-intent-based-capability-discovery.md) | 已实现。部分取代 0012、0018，补充 0017。见[规格](../../.scratch/capability-discovery/spec.md)与[设计](../../.scratch/capability-discovery/design.md) |
+| 0021 | [研发同仓、分轨交付，并通过子树三方合并挂载与升级模板](../adr/0021-split-delivery-and-subtree-mounting.md) | 待实现。取代 0001 整仓派生，修订 0004、0007。见[规格](../../.scratch/modular-delivery-structure/spec.md) |
+| 0022 | [Agent 后端采用单服务双轨交付、三环境规范与可配置路由/鉴权协议](../adr/0022-single-service-delivery-and-runtime-contract.md) | 待实现。取代 0014 双镜像绑定，补充 0009、0019。见[规格](../../.scratch/modular-delivery-structure/spec.md) |
 
 ## 模块文档模板
 
