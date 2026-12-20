@@ -83,5 +83,6 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
         attempt.check_active()
         state.context = replace_history(state.context, removed, parts)
         state.summary = summary
+        attempt.retention.summary_sources = attempt.retention.pending_summary_sources
         messages, size = candidate, updated
     return messages

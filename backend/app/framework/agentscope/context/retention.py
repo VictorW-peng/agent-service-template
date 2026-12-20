@@ -43,6 +43,11 @@ def covers(msg, origin):
     return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
 
 
+def distinct(origins):
+    # ReadTarget depends on source, run and scope, not the number of selected fields.
+    return list({(tuple(o["source"]), o["run_id"], o["scope"]): o for o in origins}.values())
+
+
 class Retention:
     def __init__(self, attempt, accepted, output_types):
         self.attempt = attempt
@@ -53,6 +58,11 @@ class Retention:
         self.facts = []
         self.refs = []
         self.calls = {}
+        self.supplements = {}
+        self.reply_sources = []
+        self.summary_sources = []
+        self.pending_summary_sources = []
+        self.hidden_summaries = []
 
     def origin(self, source, reply, identifier, scope):
         return dict(source=source, run_id=self.attempt.run_id, reply=reply, id=identifier,
@@ -114,6 +124,29 @@ class Retention:
         attempt.check_active()
         return result is True
 
+    async def permitted(self, sources):
+        for origin in sources:
+            if not await self.allowed(origin):
+                return False
+        return True
+
+    async def before_send(self, messages, *, summary):
+        """Recheck the actual SDK request, including any derived summaries and analysis."""
+        origins = list(self.summary_sources)
+        for msg in messages:
+            origins.extend(self.history.get(msg.id, {}).get("sources", ()))
+            origins.extend(self.supplements.get(msg.id, ()))
+            origins.extend(o for o in self.calls.values() if o["reply"] == msg.id)
+        if not summary:
+            origins.extend(self.reply_sources)
+        sources = distinct(origins)
+        if not await self.permitted(sources):
+            raise PermissionError("Context authorization changed before model request")
+        if summary:
+            self.pending_summary_sources = sources
+        else:
+            self.reply_sources = sources
+
     async def restore(self, base, accepted, agent_name):
         if base is None:
             return AgentState()
@@ -126,6 +159,16 @@ class Retention:
             state = AgentState.model_validate(base["sdk"])
             self.history = {entry["id"]: entry for entry in base["history"]}
             self.facts, self.refs = base["facts"], base["refs"]
+            summaries = base["hidden_summaries"]
+            if state.summary:
+                summaries.append(dict(text=state.summary, sources=base["summary_sources"]))
+            state.summary = ""
+            for item in summaries:
+                if await self.permitted(item["sources"]):
+                    state.summary = "\n".join(filter(None, (state.summary, item["text"])))
+                    self.summary_sources = distinct([*self.summary_sources, *item["sources"]])
+                else:
+                    self.hidden_summaries.append(item)
         if state.session_id != self.attempt.run.session_id:
             raise StorageError("Invalid context session")
         stored = {msg.id: msg for msg in state.context}
@@ -145,7 +188,7 @@ class Retention:
     async def supplement(self, messages):
         visible = {msg.id: msg for msg in messages}
         self.sort_facts()
-        rows = []
+        rows, sources = [], []
         for fact in self.facts:
             origin = fact["origin"]
             msg = visible.get(origin["reply"])
@@ -153,6 +196,7 @@ class Retention:
                 continue
             if not await self.allowed(origin, scope=fact["scope"]):
                 continue
+            sources.append(dict(origin, scope=fact["scope"], object_key=fact["object_key"]))
             rows.append(dict(source=origin["source"], id=origin["id"], at=origin["at"],
                              kind="已交付分析" if origin["source"][0] == "output" else "工具观测",
                              each=fact["each"], index=fact["index"],
@@ -160,6 +204,7 @@ class Retention:
         if not rows:
             return messages
         facts = AssistantMsg(self.attempt.agent_name, "历史依据（分析推断仍待核实）" + canonical_json(rows))
+        self.supplements[facts.id] = distinct(sources)
         index = next(i for i, msg in enumerate(messages) if msg.id == self.attempt.input_id)
         return [*messages[:index], facts, *messages[index:]]
 
@@ -180,8 +225,10 @@ class Retention:
         self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
         for msg in state.context:
             entry = self.history.setdefault(msg.id, dict(id=msg.id, sources=[]))
-            entry["sources"].extend(origin for origin in self.calls.values() if origin["reply"] == msg.id)
+            if msg.id == state.reply_id:
+                entry["sources"] = self.reply_sources
             if value is not None and msg.id == state.reply_id:
                 entry["sources"].append(origin)
         return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),
-                    facts=self.facts, refs=self.refs)
+                    facts=self.facts, refs=self.refs, summary_sources=self.summary_sources,
+                    hidden_summaries=self.hidden_summaries)

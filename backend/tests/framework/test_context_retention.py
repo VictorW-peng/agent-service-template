@@ -97,7 +97,7 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
         text = all_text(body["messages"])
         if is_summary(body):
             summaries.append(text)
-            return summary_response("已分析")
+            return summary_response("A08-SUMMARY")
         requests.append(text)
         if len(requests) == 1:
             return tool_call("measure")
@@ -106,7 +106,7 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
             return model_stream({"role": "assistant", "tool_calls": [draft]}, "tool_calls")
         if len(requests) == 3:
             return report("INFERENCE-02")
-        return model_stream({"content": "x" * 17400}, "stop")
+        return model_stream({"content": "A08-ANALYSIS" + "x" * 17400 if len(requests) < 6 else "ok"}, "stop")
 
     rule = ToolResultRule(model=choose, public=lambda run, raw: "public-only",
                           retain=(replace(READING, each="/records"),))
@@ -118,9 +118,16 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
         for question in ("展开", "再展开", "依据"):
             run = ask(client, question, session_id=first["session_id"], context={"device": "A08"})
             assert run["status"] == "completed"
+        for obj in ("B09", "A08"):
+            run = ask(client, "切换", session_id=first["session_id"], context={"device": obj})
+            assert run["status"] == "completed"
+            for marker in ("A08-SUMMARY", "INFERENCE-02", "E-001"):
+                assert (marker in requests[-1]) == (obj == "A08"), marker
+            if obj == "B09":
+                assert "A08-ANALYSIS" not in requests[-1]
     assert len(summaries) >= 2
     assert selections == [first["run_id"]]
-    for text in requests[3:]:
+    for text in requests[3:6]:
         for value in ("-0.013", "nm-observed", "E-001", "-1.002", "nm-default", "INFERENCE-02"):
             assert text.count(value) == 1
     for text in requests[3:] + summaries:

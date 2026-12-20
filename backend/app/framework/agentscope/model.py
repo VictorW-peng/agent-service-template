@@ -259,6 +259,7 @@ class EnvironmentModel(OpenAIChatModel):
         if tokens > self.attempt.window.available:
             self.attempt.failure = ContextCapacityExceeded()
             raise self.attempt.failure
+        await self.attempt.retention.before_send(messages, summary=summary_calls.get() is not None)
         budget = ModelBudget(self.attempt)
         token = active_request.set(budget)
         try:
