@@ -75,7 +75,10 @@ class Lifecycle(unittest.TestCase):
         self.create_application(cli=True)
         help_text = subprocess.check_output([sys.executable, "-B", "scripts/package_skill.py", "--help"], text=True)
         self.assertIn("--wheelhouse", help_text)
-        self.assertIn("python scripts/package_skill.py", Path("docs/package-skill.md").read_text(encoding="utf-8"))
+        guide = Path("docs/package-skill.md").read_text(encoding="utf-8")
+        self.assertIn("python scripts/package_skill.py", guide)
+        self.assertIn("AGENT_SKILLS_DIR", guide)
+        self.assertIn("docker compose -f docker-compose.yaml config --quiet", guide)
         for path in ("skills/enabled.json", "skills/metrology/r1/vendor/meter.py"):
             self.assertEqual(git("check-ignore", path), path)
 
