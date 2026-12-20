@@ -9,12 +9,12 @@ import unittest
 import zipfile
 
 
-def write_wheel(folder, name, body, requires=""):
-    info = f"{name}-1.0.dist-info"
-    with zipfile.ZipFile(folder / f"{name}-1.0-py3-none-any.whl", "w") as wheel:
+def write_wheel(folder, name, body, requires="", *, version="1.0"):
+    info = f"{name}-{version}.dist-info"
+    with zipfile.ZipFile(folder / f"{name}-{version}-py3-none-any.whl", "w") as wheel:
         wheel.writestr(name + ".py", body)
         wheel.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        wheel.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{requires}")
+        wheel.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{requires}")
         files = [*wheel.namelist(), f"{info}/RECORD"]
         wheel.writestr(f"{info}/RECORD", "".join(f"{item},,\n" for item in files))
 
