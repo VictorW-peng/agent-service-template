@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0005_context_fragments"
-down_revision = "0004_run_results"
+revision = "0006_context_fragments"
+down_revision = "0005_session_access"
 branch_labels = None
 depends_on = None
 

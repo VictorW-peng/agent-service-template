@@ -15,6 +15,7 @@ from sqlalchemy import event
 from app.extensions import Branding, BusinessApp, RunHooks
 from app.framework.db.store import Store
 from app.framework.runtime.errors import DatabaseUnavailable, Missing, StorageError
+from support.store_fixture import development_store, instrument_development_runs
 from support.http_fixture import sqlite_database
 from support.runs import model_stream, replay, wait_run, with_model
 
@@ -156,7 +157,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
         business = BusinessApp(AgentData(name="helper", system_prompt="Echo the input."),
                                branding=Branding(), local_tools=(echo,))
         with with_model(respond, business=business, default_storage=True) as client, ThreadPoolExecutor(4) as pool:
-            store = client.app.state.runs.store
+            store = instrument_development_runs(client.app.state.runs).store
             finish = store.finish
             attempts = []
 
@@ -197,7 +198,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
                 self.assertEqual(suffix.result(), events[offset:])
                 self.assertEqual({e["run_id"] for e in events}, {rid})
                 self.assertEqual([e["type"] for e in events].count("tool.finished"), 1)
-                committed = client.portal.call(client.app.state.runs.store.events, sid, 0)
+                committed = client.portal.call(development_store(client.app.state.runs.store).events, sid, 0)
                 self.assertEqual([e["seq"] for e in committed], list(range(1, len(events) + 1)))
             self.assertEqual(len(attempts), 3)
             self.assertCountEqual(tools, keys)
@@ -209,7 +210,7 @@ class SQLiteViewTests(unittest.IsolatedAsyncioTestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "runs.db"
         engine, _ = await self.enterAsyncContext(sqlite_database(self.path)())
-        self.store = Store(engine, "test")
+        self.store = development_store(Store(engine, "test"))
         self.engine = engine.sync_engine
 
     async def test_missing_table_is_not_a_retryable_lock_timeout(self):
@@ -258,7 +259,7 @@ class SQLiteViewTests(unittest.IsolatedAsyncioTestCase):
                     staged.set()
                     await release.wait()
 
-        writer = Store(PausedCommit(), "test")
+        writer = development_store(Store(PausedCommit(), "test"))
         async with asyncio.timeout(5):
             write = asyncio.create_task(writer.append(rid, "run.started", {}))
             await staged.wait()

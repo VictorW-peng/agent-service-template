@@ -11,6 +11,7 @@
 准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，默认助手只需填写模型参数。环境中同名变量优先，修改后重启后端。
 
 ```dotenv
+AGENT_AUTH_MODE=development
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
@@ -18,6 +19,8 @@ POSTGRESQL_DATABASE_URL=
 ```
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
+
+示例中的 `development` 只供本机单人调试，所有请求共用固定身份。正式部署请设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。未设置模式时也要求正式认证，未装配策略会导致启动失败。切换存储不会切换认证方式。
 
 ### 模型窗口
 
@@ -51,7 +54,9 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 | `MODEL_CONNECT_TIMEOUT_SECONDS` | 10 | 每次请求等待连接可用，直到可以发送目标请求头。包含代理隧道建立 |
 | `MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS` | 60 | 从连接可用到首个有效增量，包含等待响应头的时间。每次调用模型独立计时 |
 | `MODEL_STREAM_IDLE_TIMEOUT_SECONDS` | 60 | 每次有效增量后等待下一个有效增量或正常结束。只累计等待模型的时间 |
-| `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用单独计时。工具超时沿用工具错误处理，已发出的请求不会自动重放 |
+| `AGENT_ACCESS_TIMEOUT_SECONDS` | 5 | 每批权限核验共用的时限。受理时覆盖登录、准入和对象校验。执行期间核验超时会停止受影响的运行和订阅 |
+| `AGENT_ACCESS_RECHECK_SECONDS` | 15 | 活动运行和 SSE 订阅各自复核权限的间隔。调用前仍须检查，与 SSE 心跳独立 |
+| `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用独立计时，扣除发送前的权限核验时间。工具超时后不会自动重放已发出的请求 |
 | `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
 
 非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
@@ -144,11 +149,13 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。复制地址可在同一部署的另一浏览器继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响网页和 API 的共享历史。
+打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
 
-一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。两个入口使用同一份持久化历史。以下 PowerShell 示例创建会话、等待回答，再提交追问。
+一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。同一用户的网页和 API 共用持久化历史。正式模式下，除健康检查外，访问 API 须携带业务系统可验证的登录或用户委托。身份缺失返回 401，准入被拒返回 403，访问他人会话或运行返回 404，无法核验返回 503。
+
+以下 PowerShell 示例使用本机 `development` 模式，创建会话、等待回答，再提交追问。正式接入时按[业务系统的认证方式](docs/business-agent.md#接入已有登录和权限)为每次请求附带身份。
 
 ```powershell
 $api = 'http://127.0.0.1:15002/api'
@@ -168,22 +175,27 @@ if ($run.status -eq 'completed') {
 
 | 操作 | 路径和语义 |
 | --- | --- |
-| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
-| 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output` 和 `tools[].output_status`。 |
+| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对本人的会话历史再决定是否重试。 |
+| 列表与详情 | `GET /api/sessions` 仅列出当前应用中本人的会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output` 和 `tools[].output_status`。 |
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
-| 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
-| 公开信息 | `GET /api/app` 提供页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。`GET /api/health` 提供应用名、版本及模型配置状态。 |
+| 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
+| 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
+| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本及模型配置状态。 |
 
-运行详情与会话历史返回相同的 `output_type`、`answer` 与 `structured_output`：
+网页在对话请求中用 `X-Chat-Viewer` 回传 `/api/app` 提供的 `viewer_key`。标记与当前身份不符时，后端在写入前返回 409 `viewer_changed`。该标记不能代替认证。普通 API 调用方可省略此头。单次对象拒绝返回 403 `object_denied`，不影响用户读取本人仍有权访问的历史。
+
+运行详情与会话历史返回相同的 `output_type`、`answer` 与 `structured_output`。运行因撤权或核验异常失败时，另有 `error_code`，分别为 `access_revoked` 和 `access_unavailable`。
 
 - 仅 `completed` 的结构化运行返回校验通过的 `structured_output` 对象（`{}` 也是有效对象）；普通文本、未完成、失败、停止或中断时为 `null`。`output_type` 保留本次选择，普通文本为 `null`。成功回答可以同时有说明文字；只有对象时 `answer` 为空字符串。
 - `GET /api/app` 的 `output_types` 按注册顺序列出可选的 `name` 和 `description`，未注册时为 `[]`。`Run.output_type` 可供业务代码读取；输出类型声明和结构化回调见[开发指南](docs/business-agent.md#结构化终稿)。
 - 工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空集合）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 已截断文本、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段为 `null`，旧记录没有展示状态时返回 `null`。规则声明与 `ToolResultRule` 见[工具结果筛选](docs/business-agent.md#分别设置模型和公开工具结果)。
 
-**旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
+**旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。升级后，未记录用户归属的旧会话会保留在原库中，不能通过新接口认领。见[登录与历史升级](docs/first-deployment.md#登录与历史升级)。
 
 ### 订阅与恢复
+
+订阅收到 `access.closed` 时关闭连接并停止自动重连。控制帧没有事件 ID，不能推进游标。`access_denied` 表示准入失效，应清空助手状态。`access_revoked` 表示本次运行使用的权限失效，仍可按当前身份重新查询已交付历史。`access_unavailable` 表示暂时无法核验。连接先断开时先重新验证身份并读取快照，禁止自动重发原问题。
 
 **默认模式**（省略 `live` 或设为 `0`）适合只需已保存内容的客户端。按会话内连续递增的 SSE ID `{sid}:{seq}` 处理已提交事件，跳过重复 ID。每个 `answer.delta` 的 `text` 可以包含多段正文，追加一次即可。重连优先使用请求头 `Last-Event-ID`，其次使用 `after`，两者都没有时从头补读。
 
@@ -197,7 +209,7 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-正式部署必须按[首次部署准备](docs/first-deployment.md)配置 `POSTGRESQL_DATABASE_URL`，并核对启动日志显示 PostgreSQL。漏配时，默认助手会使用卷内的 `/service/workspace/.storage/agent.sqlite3`。修改环境变量后重新创建应用容器。
+正式部署须按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access`，设置 `AGENT_AUTH_MODE=required`，配置 `POSTGRESQL_DATABASE_URL` 并核对启动日志显示 PostgreSQL。示例文件中的 `development` 让所有请求共用同一开发身份。漏配数据库时，默认助手会使用卷内的 `/service/workspace/.storage/agent.sqlite3`。修改环境变量后重新创建应用容器。
 
 ```sh
 docker compose build
@@ -215,7 +227,7 @@ docker compose up -d --wait
 
 两个端口默认绑定 `127.0.0.1`，可用 `BIND_ADDRESS` 修改。启动环境变量优先于根目录 `.env`，修改后重新执行 `docker compose up -d --wait`。本地开发和部署同时运行时，请给 Compose 另选两个空闲端口。端口覆盖仅改变宿主机映射，容器间仍走内部网络。
 
-从旧版升级时，将 `PORT` 的值迁至 `FRONTEND_PORT` 可保留原访问地址。预构建镜像的 `AGENT_IMAGE` 改为 `FRONTEND_IMAGE` 和 `BACKEND_IMAGE`，详见[部署正式镜像](docs/releases/README.md#部署正式镜像)。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定以继续读取原会话。
+从旧版升级时，将 `PORT` 的值迁至 `FRONTEND_PORT` 可保留原访问地址。预构建镜像的 `AGENT_IMAGE` 改为 `FRONTEND_IMAGE` 和 `BACKEND_IMAGE`，详见[部署正式镜像](docs/releases/README.md#部署正式镜像)。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定，并为同一用户提供稳定编号，才能继续读取已有归属的本人会话。
 
 ### 流式输出部署与回退
 
@@ -225,11 +237,11 @@ docker compose up -d --wait
 
 1. **升级**　核对[运行与模型超时](#运行与模型超时)，准备同一版本的两份镜像，确认数据库兼容性后一起更新。
 2. **检查**　在浏览器网络面板确认 `/api/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
-3. **回退**　暂停受理新请求，等待活动运行结束。保留原库、工作区和应用身份，确认数据库兼容后恢复上一版的两份镜像及配置。回退至单镜像版时同时恢复对应的 Compose 文件与 `.env`。
+3. **回退**　暂停受理新请求，等待活动运行结束。保留原库、工作区和应用身份，确认数据库兼容后恢复上一版的两份镜像及配置。回退至单镜像版时同时恢复对应的 Compose 文件与 `.env`。回退到共享历史版本时须先[隔离访问并成套恢复备份](docs/first-deployment.md#登录与历史升级)，避免向多人暴露历史。
 
 ## 定制与验证
 
-参考 [Agent 服务模板架构与开发指南](docs/business-agent.md)了解目录分工和依赖关系，或[按任务查找修改位置](docs/business-agent.md#开发业务-agent)。只配置模型即可聊天。启动、构建、测试和升级都不需要示例目录。
+参考 [Agent 服务模板架构与开发指南](docs/business-agent.md)了解目录分工和依赖关系，或[按任务查找修改位置](docs/business-agent.md#开发业务-agent)。使用本机开发示例时，只需补充模型配置即可聊天。启动、构建、测试和升级都不需要示例目录。
 
 - 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/framework/db/declarations.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/framework/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
 - 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [system.md](backend/app/business/prompts/system.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。

@@ -139,6 +139,10 @@ def is_structured_hint(block):
     return isinstance(source, dict) and source.get("sublabel") == "Structured Output Requirement"
 
 
+def delivered_text(value):
+    return FOLLOW_UP_PREFIX + canonical_json(value)
+
+
 def prepare_follow_up(state):
     """Replace internal output-tool history and return the delivered text block's ID."""
     context = state.reply_context
@@ -156,6 +160,6 @@ def prepare_follow_up(state):
             continue
         kept.append(block)
     message.content = kept
-    delivered = TextBlock(text=FOLLOW_UP_PREFIX + canonical_json(value))
+    delivered = TextBlock(text=delivered_text(value))
     message.content.append(delivered)
     return delivered.id

@@ -15,13 +15,13 @@
 ## 3. 部署、发布与升级
 
 - [模板与业务应用发布](releases/README.md)：交付与升级全流程导航、模板发版、业务派生与基线升级、镜像打包。
-- [首次部署准备](first-deployment.md)：生产环境 PostgreSQL 单账号建库、schema 与权限核对。
+- [首次部署准备](first-deployment.md)覆盖正式登录、旧共享历史隔离、PostgreSQL 单账号建库及权限核对。
 - [存量应用升级](releases/existing-app.md)：旧版应用迁移至目录拆分版与独立业务 schema 的操作步骤。
 - 发布说明：[v0.1.0](releases/notes/v0.1.0.md) · [发布说明模板](releases/template.md)。
 
 ## 4. 现行规格、架构决策与协作
 
 - [现行文档与 ADR 索引](current/README.md)按模块列出已接受的需求、代码范围和架构决策的取代关系。
-- [Agent 服务与运行](current/agent-service.md)：会话、运行、选库规则、SSE 正文订阅与恢复、超时与数据流。
-- [网页对话](current/web-chat.md)：完整页、侧栏和内嵌面板的交互规则与原型说明。
+- [Agent 服务与运行](current/agent-service.md)说明会话归属、工具授权、撤权后的历史与追问、选库规则、SSE 恢复和超时。
+- [网页对话](current/web-chat.md)说明完整页、侧栏和内嵌面板的交互、换人清理、权限提示与原型演示。
 - [协作说明](contributing.md) · [SDD 开发流程](sdd-workflow.md) · [仓库协作契约](../AGENTS.md)。

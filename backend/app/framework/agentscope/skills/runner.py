@@ -7,9 +7,10 @@ from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import ToolBase, ToolChunk
 
-from ...extensions import ScriptReceipt
+from ...extensions import DirectCallError, ScriptReceipt
 from ...runtime.contracts import canonical_json
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
+from ..tool_access import authorize, check_result
 from .catalog import joined
 from .package import IncompatibleTarget, parse_object, script_validator, verify_package
 from .process import OutputLimitExceeded, run_process
@@ -54,8 +55,13 @@ class RunSkillScript(ToolBase):
                                 status="error", model_complete=False, output_status=None)
         started = attempt.loop.time()
         try:
-            raw = await execute(attempt, invocation, skill, path, call["arguments"])
+            raw = await execute(attempt, invocation, skill, script, path, call["arguments"])
+        except DirectCallError:
+            invocation.audit("denied")
+            record_outcome(attempt, invocation, "denied")
+            return ToolChunk(content=[TextBlock(text="无权调用该工具。")], state=ToolResultState.DENIED)
         except Exception as exc:
+            attempt.check_active()
             reason, message = "execution_failed", "脚本执行失败。"
             if isinstance(exc, OutputLimitExceeded):
                 reason, message = "output_limit", "脚本输出超限。"
@@ -71,13 +77,14 @@ class RunSkillScript(ToolBase):
             logger.warning("run=%s invocation=%s skill=%s reason=%s seconds=%.3f",
                            attempt.run_id, invocation.invocation_id, skill, reason, attempt.loop.time() - started)
             return ToolChunk(content=[TextBlock(text=message)], state=ToolResultState.ERROR)
+        await check_result(attempt)
         invocation.audit("success")
         rule = attempt.tool_rules.scripts.get(skill, DEFAULT_SCRIPT_RULE)
         receipt = replace(receipt, status="success")
         return await filtered_chunk(rule, attempt, raw, invocation, receipt=receipt)
 
 
-async def execute(attempt, invocation, skill, path, arguments):
+async def execute(attempt, invocation, skill, script, path, arguments):
     root = attempt.skills.packages[skill].root
     try:
         await joined(asyncio.to_thread(verify_package, root, skill))
@@ -85,7 +92,9 @@ async def execute(attempt, invocation, skill, path, arguments):
         raise
     except ValueError:
         raise InvalidPackage from None
-    attempt.check_active()
+    await authorize(attempt, invocation, ("skill", skill, script), arguments, delegated=False)
+    if resolve(attempt.skills, skill, script, "script") != path:
+        raise DirectCallError("denied")
     work = root.parent.parent / attempt.run_id / invocation.invocation_id
     work.mkdir(parents=True)
     deadline = attempt.loop.time() + SCRIPT_TIMEOUT

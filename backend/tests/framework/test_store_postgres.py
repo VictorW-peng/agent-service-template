@@ -15,27 +15,48 @@ from app.framework.runtime.runs import Runs
 from app.framework.runtime.sessions import Sessions
 from app.framework.runtime.errors import Busy, DatabaseUnavailable, Missing
 from app.framework.db.store import Store
+from support.store_fixture import development_store
 
 
 @unittest.skipUnless(
     os.environ.get("STORE_TEST_POSTGRESQL_URL"), "requires migrated PostgreSQL test database"
 )
 class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_migrated_owner_constraints_and_index(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.connect() as conn:
+            index = await conn.scalar(text(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname='agent_app' "
+                "AND indexname='idx_t_session_owner_updated'"))
+            self.assertIn("(created_by, owner_kind, owner_id, is_deleted, updated_at, id)", index)
+            for kind, user_id in (("user", None), (None, "alice")):
+                with self.assertRaises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(text(
+                            "INSERT INTO agent_app.t_session(created_by,updated_by,session_no,owner_kind,owner_id) "
+                            "VALUES ('test','test',:sid,:kind,:user_id)"
+                        ), dict(sid=uuid4().hex, kind=kind, user_id=user_id))
+
     async def test_lost_commit_receipt_and_deletion_between_replay_pages(self):
         url = os.environ["STORE_TEST_POSTGRESQL_URL"]
         writer, reader = create_engine(url), create_engine(url)
         self.addAsyncCleanup(writer.dispose)
         self.addAsyncCleanup(reader.dispose)
         actor = f"test-{uuid4().hex}"
-        store, peer = Store(writer, actor), Store(reader, actor)
+        app_store = Store(writer, actor)
+        store, peer = development_store(app_store), development_store(Store(reader, actor))
         ids = await store.accept("initial")
         sid, rid = ids["session_id"], ids["run_id"]
 
         async def cleanup():
-            await store.recover()
+            await app_store.recover()
             if sid in await store.visible_sessions():
                 await store.delete(sid)
-            await store.purge(sid)
+            await app_store.purge(sid)
 
         self.addAsyncCleanup(cleanup)
 
@@ -51,7 +72,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         batch = dict(text="甲乙", first=1, through=2)
         source = dict(boot_id=uuid4().hex, source_entry_id=f"text/{rid}/1")
         with self.assertRaises(DatabaseUnavailable):
-            await Store(LostReceipt(), actor).append(rid, "answer.delta", batch, **source)
+            await development_store(Store(LostReceipt(), actor)).append(rid, "answer.delta", batch, **source)
         await peer.stop(rid)
         receipt = await store.append(rid, "answer.delta", batch, **source)
         self.assertEqual(receipt, dict(**ids, **batch, seq=2, type="answer.delta"))
@@ -69,7 +90,8 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
 
         engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
         self.addAsyncCleanup(engine.dispose)
-        store = Store(engine, f"test-{uuid4().hex}")
+        app_store = Store(engine, f"test-{uuid4().hex}")
+        store = development_store(app_store)
         ids = await store.accept("initial")
         sid, rid = ids["session_id"], ids["run_id"]
         try:
@@ -88,9 +110,9 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((head.seq, head.active_run_id, head.through), (2, rid, 2))
                 self.assertEqual([(item["seq"], item["text"]) for item in page], [(2, "甲乙")])
         finally:
-            await store.recover()
+            await app_store.recover()
             await store.delete(sid)
-            await store.purge(sid)
+            await app_store.purge(sid)
 
     async def test_long_business_code_releases_session_for_retry(self):
         class LongCode(BusinessFailure):
@@ -99,10 +121,12 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
 
         engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
         self.addAsyncCleanup(engine.dispose)
-        store = Store(engine, f"test-{uuid4().hex}")
+        app_store = Store(engine, f"test-{uuid4().hex}")
+        store = development_store(app_store)
         service = AsyncMock()
         service.execute.side_effect = LongCode()
-        runs = Runs(store, service, service)
+        from app.framework.runtime.access import Access
+        runs = Runs(app_store, service, service).for_access(Access.development(app_store.app_id))
         ids = await store.accept("report")
         sid, rid = ids["session_id"], ids["run_id"]
         try:
@@ -113,9 +137,9 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
             retry = await store.retry(rid)
             await store.finish(retry["run_id"], "completed", state={})
         finally:
-            await store.recover()
+            await app_store.recover()
             await store.delete(sid)
-            await store.purge(sid)
+            await app_store.purge(sid)
 
     async def test_competing_requests_and_recovery_across_pools(self):
         url = os.environ["STORE_TEST_POSTGRESQL_URL"]
@@ -123,14 +147,15 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         engine = create_engine(url)
         self.addAsyncCleanup(engine.dispose)
         await verify(engine, sdk_schema())
-        store = Store(engine, actor)
+        app_store = Store(engine, actor)
+        store = development_store(app_store)
         first = await store.accept("initial")
         sid, rid = first["session_id"], first["run_id"]
 
         async def cleanup():
-            await store.recover()
+            await app_store.recover()
             await store.delete(sid)
-            await store.purge(sid)
+            await app_store.purge(sid)
 
         self.addAsyncCleanup(cleanup)
 
@@ -152,6 +177,7 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
         restarted = Store(reopened, actor)
         await restarted.recover()
         await restarted.recover()
+        restarted = development_store(restarted)
         view = await Sessions(restarted).session(sid)
         self.assertEqual(view["context_head_run_id"], rid)
         self.assertEqual([run["status"] for run in view["runs"]], ["completed", "interrupted"])

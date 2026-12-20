@@ -9,8 +9,10 @@ from agentscope.state import AgentState
 from ...extensions import ContextPolicy, select
 from ...runtime.contracts import ReadTarget, canonical_json
 from ...runtime.errors import AgentStopped, BusinessFailure, StorageError
+from ...tools.runtime import remote_source
 from ..results import TRUNCATED_NOTICE
 from ..structured import prepare_follow_up
+from ..tool_access import local_source
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +108,24 @@ class Retention:
             self.facts.append(dict(origin=origin, scope=scope, reads=reads,
                                    object_key=self.context if scope == "object" else None, **row))
 
+    def tool_binding(self, source):
+        # Keep the public ReadTarget stable while matching the exact registered
+        # function, MCP binding/version or authorized script in this attempt.
+        tools = self.attempt.tools
+        if source[0] == "local":
+            fn = tools.local_tools.get(source[1])
+            return local_source(fn) if fn is not None else None
+        if source[0] == "mcp":
+            target = tools.model_targets.get(source[2])
+            if target and target.binding.name == source[1] and tools.model_available(source[2]):
+                return remote_source(target)
+        if source[0] == "skill":
+            from ..skills.resources import script_available
+
+            if script_available(self.attempt.skills, source[1], source[2]):
+                return source
+        return None
+
     def record_tool(self, rule, invocation, projection=None):
         key = invocation.invocation_id
         reply, call = self.attempt.call_ids[key]
@@ -118,6 +138,7 @@ class Retention:
         else:
             source = ("mcp", invocation.service, invocation.name)
         origin = self.origin(source, reply, key, "object" if scoped else "session")
+        origin["binding"] = self.tool_binding(source)
         # A later business result may depend on an earlier private page even
         # when no exact fields were declared. Its new references inherit those checks.
         origin["sources"] = [item for item in self.reply_sources if "ref" in item]
@@ -151,15 +172,12 @@ class Retention:
         source = authorization_source(origin)
         if source[0] == "output" and source[1] not in self.output_types:
             return False
-        if source[0] == "local" and source[1] not in attempt.tools.local_tools:
-            return False
-        if source[0] == "skill":
-            package = attempt.skills.packages.get(source[1])
-            if not package or not package.allow_scripts:
+        if source[0] in ("local", "mcp", "skill"):
+            binding = self.tool_binding(source)
+            if binding is None or binding != tuple(origin.get("binding") or ()):
                 return False
-        if source[0] == "mcp":
-            target = attempt.tools.model_targets.get(source[2])
-            if target is None or target.binding.name != source[1] or not attempt.tools.model_available(source[2]):
+            if (origin.get("readable") and attempt.access is not None
+                    and not attempt.access.allows_tool_origin(origin["run_id"], binding)):
                 return False
         if self.recheck is None:
             return True

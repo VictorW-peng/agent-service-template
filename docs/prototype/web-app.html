@@ -320,6 +320,17 @@
       #unavailable button {
         margin-top: 16px;
       }
+      #chat-access {
+        display: grid;
+        min-height: 100dvh;
+        padding: 24px;
+        place-content: center;
+        justify-items: center;
+        gap: 12px;
+      }
+      #paused {
+        padding-block: 16px;
+      }
       #openresult {
         color: var(--green);
         align-self: center;
@@ -832,14 +843,14 @@
   </head>
   <body>
     <div id="app">
-      <nav id="sessions" aria-label="共享会话">
+      <nav id="sessions" aria-label="我的会话">
         <div class="brand">
           <span class="mark" data-symbol="mark"></span><span class="brand-name">Agent 服务模板</span
           ><button id="side-search" aria-label="搜索会话" title="搜索会话" data-symbol="search"></button
           ><button id="navclose" aria-label="收起会话栏" title="收起会话栏" data-symbol="sidebar"></button>
         </div>
         <button id="new" class="new" data-symbol="newChat">开启新对话</button>
-        <div class="history-label">共享会话</div>
+        <div class="history-label">我的会话</div>
         <div id="history"></div>
         <footer id="app-info">
           <button id="about-button" aria-haspopup="dialog">
@@ -880,8 +891,12 @@
                 <div id="prompts" class="prompt-list"></div>
               </section>
               <section id="feed" class="wrap" aria-label="对话记录"></section>
+              <section id="paused" class="wrap" role="alert" hidden>
+                <p>无权继续访问。</p>
+                <button id="reread" class="primary">重新读取会话</button>
+              </section>
             </div>
-            <section id="unavailable" class="wrap" role="status" hidden>
+            <section id="unavailable" class="wrap" role="alert" hidden>
               <h2>会话不存在或已删除</h2>
               <button id="new-from-missing" class="new" data-symbol="plus">新建对话</button>
             </section>
@@ -921,6 +936,10 @@
         </div>
       </main>
     </div>
+    <section id="chat-access" hidden>
+      <p id="access-error" role="alert"></p>
+      <button id="reopen" class="primary">重新打开助手</button>
+    </section>
     <div id="shade" hidden></div>
     <div id="notice" role="status" hidden></div>
     <dialog id="about" aria-labelledby="about-title">
@@ -951,7 +970,15 @@
         <h2>原型演示</h2>
         <button data-dismiss="lab" aria-label="关闭原型演示" data-symbol="x"></button>
       </div>
-      <p class="muted">网页和模拟 API 共用当前浏览器的演示记录。取得会话 ID 后，可在新标签页打开直达链接。</p>
+      <p class="muted">网页和模拟 API 只能查看当前演示用户的会话。可在新标签页打开本人会话的直达链接。</p>
+      <h3>身份与权限 · <span id="viewer"></span></h3>
+      <div class="ops">
+        <button id="switch-viewer">切换演示用户</button>
+        <button id="denied">失去助手准入</button>
+        <button id="unchecked">核验异常</button>
+        <button id="revoked">演示本轮数据撤权</button>
+      </div>
+      <p class="muted">切换用户会同步到同源标签页。重新打开助手可模拟准入恢复。数据撤权使用新样例，重新读取会话后可手动重试。</p>
       <h3>模拟 POST /api/runs</h3>
       <form id="api">
         <label>session_id · 留空新建<input id="sid" autocomplete="off" /></label
@@ -978,7 +1005,7 @@
       </div>
     </dialog>
     <dialog id="confirm">
-      <h2>删除共享会话</h2>
+      <h2>删除会话</h2>
       <p><span id="delete-impact"></span></p>
       <div class="ops">
         <button data-dismiss="confirm" autofocus>取消</button
@@ -1079,8 +1106,13 @@
         }
         return s;
       }
-      const key = "agent-service-template.prototype.web.v1";
-      const recordPrefix = key + ".session.";
+      // Keep the old unowned demo records separate from both example users.
+      const key = "agent-service-template.prototype.web.v2";
+      let viewer = "张三";
+      try {
+        if (localStorage.getItem(key + ".viewer") === "李四") viewer = "李四";
+      } catch {}
+      const recordPrefix = () => key + "." + viewer + ".session.";
       const filePreview = location.protocol === "file:";
       function conversationUrl(id) {
         const url = new URL(location.href);
@@ -1107,10 +1139,11 @@
       let saved;
       try {
         saved = JSON.parse(sessionStorage.getItem(key + ".view"));
+        if (saved?.viewer !== viewer) saved = null;
       } catch {}
       function loadRecords() {
         return Object.keys(localStorage)
-          .filter((k) => k.startsWith(recordPrefix))
+          .filter((k) => k.startsWith(recordPrefix()))
           .map((k) => JSON.parse(localStorage.getItem(k)));
       }
       function samples() {
@@ -1134,7 +1167,6 @@
           ),
         ];
       }
-      let sessions;
       function outlineSample() {
         const s = fixture(
           "怎么组织一次方案评审？",
@@ -1153,24 +1185,20 @@
         s.head = last.id;
         return s;
       }
-      try {
-        if (localStorage.getItem(key + ".initialized") === null) {
-          const seeds = samples();
-          seeds[0].id = "s_release_review";
-          for (const s of seeds) localStorage.setItem(recordPrefix + s.id, JSON.stringify(s));
-          localStorage.setItem(key + ".initialized", "1");
+      function demoRecords() {
+        const seeds = viewer === "张三" ? [...samples(), outlineSample()] : [];
+        if (seeds.length) seeds[0].id = "s_release_review";
+        try {
+          if (seeds.length && !localStorage.getItem(key + ".initialized")) {
+            for (const s of seeds) localStorage.setItem(recordPrefix() + s.id, JSON.stringify(s));
+            localStorage.setItem(key + ".initialized", "1");
+          }
+          return loadRecords();
+        } catch {
+          return seeds;
         }
-        if (!localStorage.getItem(key + ".outline-seeded")) {
-          const s = outlineSample();
-          localStorage.setItem(recordPrefix + s.id, JSON.stringify(s));
-          localStorage.setItem(key + ".outline-seeded", "1");
-        }
-        sessions = loadRecords();
-      } catch {
-        sessions = samples();
-        sessions[0].id = "s_release_review";
-        sessions.push(outlineSample());
       }
+      let sessions = demoRecords();
       let sid = routeId(),
         selected = saved?.sid === sid ? saved.selected : null;
       let drafts = saved?.drafts || {},
@@ -1178,17 +1206,18 @@
         detailVisible = false,
         lastAPI = null,
         returnFocus = null;
-      const current = () => sessions.find((s) => s.id === sid);
+      let pausedHistory = null, generation = 0;
+      const current = () => pausedHistory ?? sessions.find((s) => s.id === sid);
       const chosen = () => current()?.runs.find((r) => r.id === selected) || current()?.runs.at(-1);
       const busy = (s) => s?.runs.find(active);
       function persist() {
         try {
-          sessionStorage.setItem(key + ".view", JSON.stringify({ sid, selected, drafts }));
+          sessionStorage.setItem(key + ".view", JSON.stringify({ viewer, sid, selected, drafts }));
         } catch {}
       }
       function saveRecord(s) {
         try {
-          localStorage.setItem(recordPrefix + s.id, JSON.stringify(s));
+          localStorage.setItem(recordPrefix() + s.id, JSON.stringify(s));
         } catch {
           toast("浏览器未保存此记录，其他标签页可能无法打开");
         }
@@ -1201,11 +1230,12 @@
         toastTimer = setTimeout(() => ($("notice").hidden = true), 2400);
       }
       async function copy(text) {
+        const source = generation;
         try {
           await navigator.clipboard.writeText(text);
-          toast("已复制");
+          if (source === generation) toast("已复制");
         } catch {
-          window.prompt("复制以下内容", text);
+          if (source === generation) window.prompt("复制以下内容", text);
         }
       }
       function contextText(s, id) {
@@ -1338,7 +1368,7 @@
           const n = startRun(s, r.q, r);
           choose(s, n.r);
         });
-        b.disabled = !!busy(s);
+        b.disabled = !!pausedHistory || !!busy(s);
         if (terminal(r)) box.append(b);
         return box;
       }
@@ -1381,7 +1411,7 @@
           if (r) updateArticle(a, s, r);
         }
         for (const b of $("feed").querySelectorAll(".actions button"))
-          if (["重新生成", "重试"].includes(b.textContent)) b.disabled = !!busy(s);
+          if (["重新生成", "重试"].includes(b.textContent)) b.disabled = !!pausedHistory || !!busy(s);
         if (atEnd) sc.scrollTop = sc.scrollHeight;
         updateJump();
       }
@@ -1415,7 +1445,7 @@
               () => {
                 if (!busy(s)) {
                   $("delete-impact").textContent =
-                    "删除「" + s.title + "」会移除当前应用所有使用者可见的共享历史和运行详情。";
+                    "删除「" + s.title + "」会移除该会话的历史记录和运行详情。";
                   $("confirm").showModal();
                 }
               },
@@ -1423,7 +1453,7 @@
             );
             remove.id = "delete";
             remove.disabled = !!busy(s);
-            remove.title = remove.disabled ? "请先停止或等待本轮结束" : "删除共享会话";
+            remove.title = remove.disabled ? "请先停止或等待本轮结束" : "删除会话";
             remove.setAttribute("aria-label", remove.title);
             item.append(remove);
           }
@@ -1665,7 +1695,8 @@
         $("feed").replaceChildren();
         $("unavailable").hidden = !missing;
         $("scroll").hidden = missing;
-        $("composer").hidden = missing;
+        $("paused").hidden = !pausedHistory;
+        $("composer").hidden = missing || !!pausedHistory;
         if (s) for (const r of s.runs) $("feed").append(renderTurn(s, r));
         renderList();
         renderOutline();
@@ -1677,6 +1708,7 @@
         markReadingPosition();
       }
       function showSession(id, runId = null) {
+        if (id !== sid) pausedHistory = null;
         pinnedQuestion = null;
         setOutlineOpen(false);
         drafts[sid || "new"] = $("input").value;
@@ -1702,15 +1734,22 @@
       window.addEventListener("popstate", readLocation);
       if (filePreview) window.addEventListener("hashchange", readLocation);
       window.addEventListener("storage", (e) => {
-        if (!e.key?.startsWith(recordPrefix)) return;
-        const id = e.key.slice(recordPrefix.length),
+        if (e.key === key + ".viewer") {
+          changeViewer(localStorage.getItem(e.key));
+          return;
+        }
+        if ($("app").hidden || !e.key?.startsWith(recordPrefix())) return;
+        const id = e.key.slice(recordPrefix().length),
           index = sessions.findIndex((s) => s.id === id);
         const record = localStorage.getItem(e.key);
         if (record) {
           const s = JSON.parse(record);
           if (index < 0) sessions.push(s);
           else sessions[index] = s;
-        } else if (index >= 0) sessions.splice(index, 1);
+        } else if (index >= 0) {
+          sessions.splice(index, 1);
+          if (id === sid) pausedHistory = null;
+        }
         if (id === sid && !current()) {
           drawer = "";
           detailVisible = false;
@@ -1735,7 +1774,7 @@
       $("quick-new").onclick = $("new-from-missing").onclick = $("new").onclick;
       function sendWeb(q) {
         q = q.trim();
-        if (!q || busy(current()) || (sid !== null && !current())) return;
+        if (!q || pausedHistory || busy(current()) || (sid !== null && !current())) return;
         const info = startRun(current(), q);
         $("input").value = "";
         delete drafts[sid || "new"];
@@ -1774,17 +1813,17 @@
         $("prompts").append(button(q, () => sendWeb(q)));
       }
       $("remove").onclick = () => {
-        const s = current();
+        const s = sessions.find((item) => item.id === sid);
         if (s && !busy(s)) {
           sessions = sessions.filter((x) => x !== s);
           try {
-            localStorage.removeItem(recordPrefix + s.id);
+            localStorage.removeItem(recordPrefix() + s.id);
           } catch {}
           $("input").value = "";
           choose(null, null, "replaceState");
           delete drafts[s.id];
           persist();
-          toast("已删除共享会话");
+          toast("已删除会话");
         }
         $("confirm").close();
       };
@@ -1824,11 +1863,73 @@
       };
       $("labbtn").onclick = () => {
         $("about").close();
+        $("viewer").textContent = viewer;
         $("sid").value = sid || "";
         $("mock-response").textContent = "";
         $("openresult").hidden = true;
         $("fail").disabled = !busy(current());
         $("lab").showModal();
+      };
+      function closeAssistant(reason, runError) {
+        if (runError) {
+          for (const s of sessions) {
+            const r = busy(s);
+            if (!r) continue;
+            finish(s, r, "failed");
+            r.error = runError;
+            saveRecord(s);
+          }
+        }
+        generation++;
+        for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+        $("app").hidden = true;
+        $("notice").hidden = true;
+        $("input").value = $("search-input").value = "";
+        $("api").reset();
+        $("openresult").removeAttribute("href");
+        $("search-results").replaceChildren();
+        $("delete-impact").textContent = $("mock-response").textContent = "";
+        sessions = [];
+        pausedHistory = lastAPI = null;
+        drafts = {};
+        showSession(null);
+        $("access-error").textContent = reason;
+        $("chat-access").hidden = false;
+        $("reopen").focus();
+      }
+      function changeViewer(next) {
+        viewer = next === "李四" ? "李四" : "张三";
+        closeAssistant("身份已变更，请重新打开助手。");
+      }
+      $("switch-viewer").onclick = () => {
+        changeViewer(viewer === "张三" ? "李四" : "张三");
+        try {
+          localStorage.setItem(key + ".viewer", viewer);
+        } catch {}
+      };
+      $("denied").onclick = () => closeAssistant("无权使用助手。", "无权继续访问。");
+      $("unchecked").onclick = () => closeAssistant("暂时无法核验权限。", "暂时无法核验权限，请稍后再试。");
+      $("reopen").onclick = () => {
+        sessions = demoRecords();
+        $("chat-access").hidden = true;
+        $("app").hidden = false;
+        showSession(routeId());
+      };
+      $("revoked").onclick = () => {
+        const s = fixture("发布前先验证什么？", "先验证关键流程，并确认可以回退。");
+        sessions.unshift(s);
+        $("lab").close();
+        choose(s);
+        pausedHistory = { ...s, runs: s.runs.slice() };
+        const r = run("再查一下最新的归档记录。", s.head);
+        Object.assign(r, { status: "failed", error: "无权继续访问。" });
+        s.runs.push(r);
+        saveRecord(s);
+        paint(true);
+      };
+      $("reread").onclick = () => {
+        pausedHistory = null;
+        paint(true);
       };
       $("api").onsubmit = (e) => {
         e.preventDefault();

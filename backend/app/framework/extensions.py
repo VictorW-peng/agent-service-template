@@ -3,7 +3,8 @@ import json
 import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Generic, Literal, TypeVar
 
@@ -16,8 +17,14 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure, valid_public_text
-from .runtime.contracts import ReadTarget, Recheck, canonical_json
+from .runtime.contracts import AccessTarget, Login, Permit, Principal, ReadTarget, Recheck, canonical_json
 from .db.declarations import BusinessSchema, TableGrant
+
+
+@dataclass(frozen=True, kw_only=True)
+class AccessPolicy:
+    resolve: Callable[[Request], Awaitable[Login | None]]
+    decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -193,6 +200,46 @@ def direct_tool(*, http=None, timeout=20, public_result=None):
     return decorate
 
 
+_tool_identity = ContextVar("current_tool_identity", default=None)
+
+
+@contextmanager
+def tool_identity(principal, delegation, check_active):
+    # Copied contexts in background tasks and threads share this revocable binding.
+    binding = _ToolBinding(principal, delegation, check_active)
+    token = _tool_identity.set(binding)
+    try:
+        yield
+    finally:
+        binding.active = False
+        binding.delegation = None
+        _tool_identity.reset(token)
+
+
+@dataclass(repr=False)
+class _ToolBinding:
+    principal: Principal
+    delegation: str | None
+    check_active: Callable[[], None]
+    active: bool = True
+
+
+def _identity() -> _ToolBinding:
+    binding = _tool_identity.get()
+    if binding is None or not binding.active:
+        raise RuntimeError("No active tool invocation")
+    binding.check_active()
+    return binding
+
+
+def current_tool_principal() -> Principal:
+    return _identity().principal
+
+
+def current_delegation() -> str | None:
+    return _identity().delegation
+
+
 class DirectCallError(Exception):
     def __init__(self, kind: str):
         self.kind = kind
@@ -221,8 +268,11 @@ class Run[C]:
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
     _: KW_ONLY
+    principal: "Principal | None" = field(default=None, repr=False)
     output_type: str | None = None
     _read_asset: Callable[[str, str], Awaitable[bytes]] | None = field(default=None, repr=False, compare=False)
+    _authorize_data: Callable | None = field(default=None, repr=False, compare=False)
+    _call_local: Callable | None = field(default=None, repr=False, compare=False)
 
     async def read_skill_asset(self, *, skill: str, path: str) -> bytes:
         """Read an assets/ file from a Skill selected before the current model step."""
@@ -232,6 +282,22 @@ class Run[C]:
         data = await self._read_asset(skill, path)
         self._check_active()
         return data
+
+    async def call_local(self, fn, /, *, summarize=None, **arguments):
+        self._check_active()
+        if self._call_local is None:
+            raise DirectCallError("denied")
+        return await self._call_local(fn, arguments, summarize)
+
+    async def authorize_data(self, name: str, /, **arguments) -> Permit:
+        """Authorize this concrete business operation immediately before fetching data."""
+        self._check_active()
+        if not isinstance(name, str) or not name.strip() or self._authorize_data is None:
+            raise ValueError("A bound data operation is required")
+        permit = await self._authorize_data("data", (name,), initiator="business",
+                                            arguments=json.loads(canonical_json(arguments)))
+        self._check_active()
+        return permit
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
         """Replace supplied fields for subsequent inference. Empty values clear them."""
@@ -270,6 +336,14 @@ class Run[C]:
 async def business_transaction(request: Request) -> AsyncIterator[AsyncConnection]:
     async with request.app.state.business_transaction() as conn:
         yield conn
+
+
+def principal_for(request: Request) -> Principal:
+    """Read the identity verified for this protected request."""
+    access = getattr(request.state, "access", None)
+    if access is None:
+        raise RuntimeError("Request has no authenticated principal")
+    return access.principal
 
 
 def run_for(agent: Agent) -> Run:
@@ -326,3 +400,4 @@ class BusinessApp[C]:
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
+    access: AccessPolicy | None = None

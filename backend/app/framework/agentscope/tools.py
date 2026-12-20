@@ -17,9 +17,10 @@ from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
 from .skills.runner import RunSkillScript
 from .results import (
-    ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
-    filtered_local_tool, record_outcome,
+    ToolResultUnavailable, authorized_local_tool, budget_for, current_invocation, direct_status,
+    filtered_chunk, record_outcome,
 )
+from .tool_access import local_source
 
 
 SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
@@ -70,8 +71,11 @@ class ModelTool(ToolBase):
         except ToolCallError as exc:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(exc.kind))
-            return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
+            state = ToolResultState.DENIED if exc.kind == "denied" else ToolResultState.ERROR
+            return ToolChunk(content=[TextBlock(text=str(exc))], state=state)
         except Exception:
+            if attempt is not None:
+                attempt.check_active()
             if rule is None or invocation is None:
                 raise
             record_outcome(attempt, invocation, "error")
@@ -90,14 +94,18 @@ def local_tool(function, attempt=None):
     permission = PermissionDecision(PermissionBehavior.ALLOW, "Registered local function")
     if hasattr(function, "__direct_tool__"):
         return direct.model_tool(function, attempt, permission)
-    rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
-    if rules is not None and rules.for_local(function) is not None:
-        return filtered_local_tool(function, attempt, permission)
+    if attempt is not None:
+        return authorized_local_tool(function, attempt, permission)
     return FunctionTool(function, permission=permission)
 
 
 def validate_local_tools(functions, tool_results=None):
+    sources = set()
     for index, function in enumerate(functions):
+        source = local_source(function)
+        if source in sources:
+            raise ValueError("Ambiguous local tool source")
+        sources.add(source)
         rule = getattr(function, "__direct_tool__", None)
         if (rule is not None and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):
@@ -146,6 +154,7 @@ class RunToolkit(Toolkit):
     def __init__(self, run, attempt=None, *, structured_enabled=None, skills_enabled=False):
         self.attempt = attempt
         self.call_binding = ToolCallBinding()
+        self.offered = frozenset()
         if structured_enabled is None:
             structured_enabled = bool(getattr(attempt, "structured_enabled", False))
         self.structured_enabled = bool(structured_enabled)
@@ -237,6 +246,7 @@ class RunToolkit(Toolkit):
             if schema["type"] != "function" or self.approved_tool(name) is None:
                 raise RuntimeError("Unapproved model tool")
         mode = choice.mode if choice else "auto"
+        self.offered = frozenset()
         if mode == "none":
             return [], None, []
         selected = set(choice.tools) if choice and choice.tools else None
@@ -263,6 +273,7 @@ class RunToolkit(Toolkit):
         if not tools and mode != "auto":
             raise RuntimeError("Required tool unavailable")
         missing = self.run.unavailable_capabilities(unavailable, selected)
+        self.offered = frozenset(item["function"]["name"] for item in tools)
         return tools, ToolChoice(mode=mode) if choice and tools else None, missing
 
     async def _get_available_tools(self, groups):
@@ -322,8 +333,10 @@ class RunToolkit(Toolkit):
             await super().remove_tool(names)
 
     async def call_tool(self, tool_call, state):
+        if self.attempt is not None:
+            self.attempt.check_active()
         identity = _call_identity(state, tool_call)
-        original = self.call_binding.identity.get(identity) if self.attempt is not None else identity
+        original = self.call_binding.identity.get() if self.attempt is not None else identity
         reply, call_id, name = original
         key = reply, call_id
         if name in self.private or tool_call.name in self.private:
@@ -340,6 +353,7 @@ class RunToolkit(Toolkit):
             budget = budget_for(self.attempt)
             if await budget.count(text) > budget.limit:
                 raise ToolResultUnavailable()
+            self.attempt.check_active()
             chunk = ToolChunk(content=[TextBlock(text=text)], state=ToolResultState.SUCCESS)
             yield chunk
             yield ToolResponse(id=call_id).append_chunk(chunk)
@@ -358,8 +372,9 @@ class RunToolkit(Toolkit):
         invocation = self.run.active_model_call(reply, call_id)
         script_call = self.script and name == RunSkillScript.name
         if (identity != original or internal_name or not self.selected(name)
+                or (self.attempt is not None and (invocation is None or name not in self.offered))
                 or (script_call and (not self.bound_call(state, tool_call) or not self.trusted(name)
-                                    or invocation is None or invocation.dispatched))
+                                    or invocation.dispatched))
                 or (invocation is not None and invocation.name != name)):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
@@ -373,6 +388,7 @@ class RunToolkit(Toolkit):
             return
         if script_call:
             chunk = await self.script.invoke(self.attempt, invocation, tool_call.input)
+            self.attempt.check_active()
             yield chunk
             yield ToolResponse(id=call_id).append_chunk(chunk)
             return
@@ -384,11 +400,11 @@ class RunToolkit(Toolkit):
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
         if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
-            if invocation is not None:
-                invocation.dispatched = True
             token = current_invocation.set(invocation)
             try:
                 async for item in super().call_tool(tool_call, state):
+                    if self.attempt is not None:
+                        self.attempt.check_active()
                     yield item
             finally:
                 current_invocation.reset(token)

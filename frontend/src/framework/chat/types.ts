@@ -22,6 +22,7 @@ export interface Run {
   answer: string;
   status: Status;
   error: string | null;
+  error_code?: string | null;
   base_run_id: string | null;
   retry_of_run_id: string | null;
   original_run_id: string;

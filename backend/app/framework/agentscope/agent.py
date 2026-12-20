@@ -6,6 +6,7 @@ from agentscope.middleware import MiddlewareBase
 
 from .context import window
 from .events import active_attempt
+from .history_access import fit_rebuilt_history
 from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
@@ -21,6 +22,9 @@ class RunToolBinding(MiddlewareBase):
         return []
 
     async def on_compress_context(self, agent, input_kwargs, next_handler):
+        if self.attempt.rebuilt_messages:
+            await fit_rebuilt_history(agent, self.attempt.rebuilt_messages, self.attempt.window.available)
+            self.attempt.rebuilt_messages = 0
         # Defer until the SDK has injected its hints and business middleware has selected tools.
         self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
 
@@ -117,8 +121,6 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             return kept, None
 
         async def _handle_error_tool_call(self, tool_call, message, state):
-            if tool_call.name in self.toolkit.private:
-                message = '{"status":"unavailable"}'
             # SDK preflight can include raw input in its validation message.
             if (tool_call.name == INTERNAL_TOOL_NAME
                     and self.toolkit.structured_run is not None
@@ -131,19 +133,20 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
             filtered = (rules is not None
                         and rules.for_invocation(self.toolkit.run, invocation) is not None)
-            target = self.toolkit.run.model_targets.get(tool_call.name)
-            static_mcp = target is not None and target.binding.version is None
-            if filtered:
+            if tool_call.name in self.toolkit.private:
+                message = '{"status":"unavailable"}'
+            elif filtered or self.toolkit.approved_tool(tool_call.name) is not None:
+                # SDK preflight reports unoffered tools as lookup errors.
+                if not self.toolkit.selected(tool_call.name):
+                    state = ToolResultState.DENIED
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation is not None:
                     invocation.audit(status)
-                    record_outcome(attempt, invocation, status)
+                    if filtered:
+                        record_outcome(attempt, invocation, status)
                 message = "工具不可用。" if status == "denied" else "参数无效。"
-            elif static_mcp or tool_call.name in self.toolkit.direct_names:
-                status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
-                if invocation:
-                    invocation.audit(status)
-                message = "工具不可用。" if status == "denied" else "参数无效。"
+            else:
+                message = "ToolNotFoundError: 工具不可用。"
             async for event in super()._handle_error_tool_call(tool_call, message, state):
                 yield event
 
@@ -153,8 +156,9 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     async for event in stream:
                         yield event
             except Exception as exc:
-                # SDK keeps a completed reply when middleware fails after ReplyEnd.
+                # Preserve the real error even after ReplyEnd, but the SDK logs
+                # the full exception chain of anything escaping this generator.
                 active_attempt.get().failure = exc
-                raise
+                raise RuntimeError("stage=reply result=failed") from None
 
     return TemplateAgent

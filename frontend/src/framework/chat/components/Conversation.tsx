@@ -10,11 +10,12 @@ interface Props extends ConversationActions {
   app?: AppInfo;
   readError: string;
   deleted: boolean;
+  paused: boolean;
   copy: (text: string) => void;
 }
 
 export function Conversation(props: Props) {
-  const { app, sid, session, readError, deleted, navigate, copy } = props;
+  const { app, sid, session, readError, deleted, paused, navigate, copy } = props;
   const { draft, setDraft, pending, active, isStopping, error, sticky, send, control } = useConversation(props);
   const [detail, setDetail] = useState<string>();
   const detailButton = useRef<HTMLButtonElement>(null);
@@ -62,7 +63,7 @@ export function Conversation(props: Props) {
           welcome={welcome}
           copy={copy}
           retry={(id) => void control(id, "retry")}
-          disabled={pending || !!active}
+          disabled={paused || pending || !!active}
           showDetail={(id, button) => {
             detailButton.current = button;
             setDetail(id);
@@ -71,6 +72,7 @@ export function Conversation(props: Props) {
           {(deleted || readError) && (
             <div role="alert">
               <p>{deleted ? "会话不存在或已删除" : readError}</p>
+              {paused && <button onClick={props.refresh}>重新读取会话</button>}
               {deleted && <button onClick={() => navigate()}>新建对话</button>}
             </div>
           )}
@@ -80,7 +82,7 @@ export function Conversation(props: Props) {
             {error}
           </p>
         )}
-        {session && composer}
+        {session && !paused && composer}
       </div>
       {selected && (
         <>

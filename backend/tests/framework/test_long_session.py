@@ -55,7 +55,8 @@ def check_requests(requests):
 
 
 class Measurement:
-    def __init__(self, directory):
+    def __init__(self, directory, *, headers=None):
+        self.headers = headers
         self.directory = directory / "skills"
         self.calls = directory / "calls"
         self.requests = []
@@ -181,7 +182,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         assert entry["total"] == 2 and not entry["truncated"]
         receipt, = self.receipts[-1]
         assert receipt.script == "offset.py" and receipt.model_complete and receipt.status == "success"
-        events = replay(client, sid, after=cursor)
+        events = replay(client, sid, after=cursor, headers=self.headers)
         assert client.get(path).json()["runs"][-1] == report
         assert "public-only" in str(report)
         assert all(value not in str((events, report)) for value in
@@ -244,7 +245,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
                                              observed_at=entry["observed_at"], unit="row", start=1,
                                              returned=1, partial=True, total=2, data=[WAFER])
         assert all(m not in str(self.requests) for m in ("other-wafer", "uncommitted-report", "uncommitted-reading"))
-        public = replay(client, sid, after=cursor), client.get(path).json()
+        public = replay(client, sid, after=cursor, headers=self.headers), client.get(path).json()
         assert all(marker not in str(public) for marker in ("sensor-17", "read_context", entry["ref"], "method-v2"))
         for device, allowed in (("A08", False), ("B09", True)):
             self.allowed = allowed
@@ -283,19 +284,20 @@ def reading_entry(body):
     return entry
 
 
-def restart_measurement(directory, phase, replay_all, *, pending):
+def restart_measurement(directory, phase, replay_all, *, pending, access, headers):
     """Run in the subprocess controlled by check_restart.py."""
     from unittest.mock import patch
 
     from fastapi.testclient import TestClient
     from app.main import create_app
 
-    scene = Measurement(directory)
+    scene = Measurement(directory, headers=headers)
     marker = directory / "visible.json"
     with patch.dict(os.environ, AGENT_SKILLS_DIR=str(scene.directory), **SMALL), patch(
         "app.framework.agentscope.model.DefaultAsyncHttpxClient",
         lambda **kwargs: model_client(scene.respond, **kwargs),
-    ), TestClient(create_app(business=scene.business)) as client:
+    ), TestClient(create_app(business=replace(scene.business, access=access))) as client:
+        client.headers.update(headers)
         backend = client.app.state.runs.store.engine.dialect.name
         assert backend == ("postgresql" if os.getenv("POSTGRESQL_DATABASE_URL") else "sqlite")
         print(f"measurement pending={pending} {phase}: {backend}", flush=True)

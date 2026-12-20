@@ -155,7 +155,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         async def dispatch(endpoint, name, arguments, *, before_send):
             ready.set()
             await release.wait()
-            before_send()
+            await before_send()
             sent.append(arguments)
             return RESULT
 
@@ -173,7 +173,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
             await self.publish({"equipment": replace(self.binding, model_tools=frozenset())})
             await self.wait_for(lambda: self.registry.read_bindings.await_count > reads)
             release.set()
-            self.assertEqual((await pending).state, "error")
+            self.assertEqual((await pending).state, "denied")
             self.assertEqual(await run.call("equipment", "alarms", {"id": 2}), RESULT)
             reads = self.registry.read_bindings.await_count
             await self.publish({"equipment": replace(self.binding, tools=frozenset(), model_tools=None)})
@@ -369,7 +369,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         sent, release = asyncio.Event(), asyncio.Event()
 
         async def dispatch(endpoint, name, arguments, *, before_send):
-            before_send()
+            await before_send()
             sent.set()
             await release.wait()
             return RESULT
@@ -620,7 +620,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_call_timeout_marks_service_offline_and_recovers_without_replay(self):
 
         async def stall(endpoint, name, arguments, *, before_send):
-            before_send()
+            await before_send()
             await asyncio.sleep(0.3)
             return RESULT
 

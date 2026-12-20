@@ -17,8 +17,8 @@ class RunContextMigrationTests(unittest.TestCase):
             sql("ATTACH DATABASE ':memory:' AS agent_app")
             sql("CREATE TABLE agent_app.alembic_version(version_num TEXT PRIMARY KEY)")
             sql("INSERT INTO agent_app.alembic_version VALUES ('0002_audit_defaults')")
-            sql("CREATE TABLE agent_app.t_session(id INTEGER PRIMARY KEY, is_deleted INTEGER)")
-            sql("INSERT INTO agent_app.t_session VALUES (1,0), (2,0), (3,1)")
+            sql("CREATE TABLE agent_app.t_session(id INTEGER PRIMARY KEY, is_deleted INTEGER, created_by TEXT, updated_at TEXT)")
+            sql("INSERT INTO agent_app.t_session(id, is_deleted) VALUES (1,0), (2,0), (3,1)")
             sql("""CREATE TABLE agent_app.t_run(
                 id INTEGER PRIMARY KEY, session_id INTEGER, run_no TEXT, input TEXT, retry_of_run_id INTEGER
             )""")
@@ -45,7 +45,11 @@ class RunContextMigrationTests(unittest.TestCase):
             ("e", "first", 3, 1, None, None, None), ("deleted", "removed", 99, None, None, None, None),
         ])
         self.assertEqual(self.conn.exec_driver_sql(
-            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0005_context_fragments")
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0006_context_fragments")
+        self.assertEqual(self.conn.exec_driver_sql(
+            "SELECT owner_kind, owner_id FROM agent_app.t_session").all(), [(None, None)] * 3)
+        with self.assertRaises(sa.exc.IntegrityError):
+            self.conn.exec_driver_sql("UPDATE agent_app.t_session SET owner_kind='user' WHERE id=1")
         self.conn.exec_driver_sql("DELETE FROM agent_app.t_run WHERE session_id=3")
 
     def test_invalid_source_rolls_back_columns_and_version(self):
@@ -91,17 +95,15 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
         root = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(root) / "agent.sqlite3"
         conn = self._connect(path)
-        from app.framework.db.schema import metadata
+        from support.migrations import history_for
 
-        metadata.create_all(conn)
-        conn.exec_driver_sql("DROP TABLE agent_app.t_context_fragment")
-        conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN structured_output")
-        conn.exec_driver_sql("ALTER TABLE agent_app.t_run DROP COLUMN output_type")
+        history_for("agent_app").get_revision("0001_runs").module.metadata.create_all(conn)
         conn.exec_driver_sql("CREATE TABLE agent_app.alembic_version (version_num TEXT PRIMARY KEY)")
-        conn.exec_driver_sql("INSERT INTO agent_app.alembic_version VALUES ('0003_run_context')")
+        conn.exec_driver_sql("INSERT INTO agent_app.alembic_version VALUES ('0002_audit_defaults')")
         conn.commit()
         config = migration_config("agent_app", sdk_schema())
         config.attributes["connection"] = conn
+        command.upgrade(config, "0003_run_context")
 
         conn.execute(sa.text("""
             INSERT INTO agent_app.t_session
@@ -138,19 +140,71 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
                    "payload": json.dumps(payload, ensure_ascii=False)})
         conn.commit()
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0004_run_results")
         conn.commit()
         self.assertEqual(conn.exec_driver_sql(
-            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0005_context_fragments")
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0004_run_results")
         self.assertEqual(tuple(conn.exec_driver_sql(
             "SELECT output_type, structured_output FROM agent_app.t_run WHERE id=1").one()), (None, None))
 
+        conn.commit()
+        command.upgrade(config, "head")
+        conn.commit()
+        self.assertEqual(conn.exec_driver_sql("SELECT owner_kind, owner_id FROM agent_app.t_session").one(),
+                         (None, None))
+        self.assertEqual(conn.exec_driver_sql("SELECT access_manifest FROM agent_app.t_run").all(),
+                         [(None,), (None,)])
         engine = create_async_engine(
             f"sqlite+aiosqlite:///{path.as_posix()}",
             execution_options={"schema_translate_map": {"agent_app": None}},
         )
         self.addAsyncCleanup(engine.dispose)
-        store = Store(engine, "test")
+        from app.framework.runtime.contracts import Owner
+        from app.framework.runtime.errors import Missing
+
+        from dataclasses import replace
+        from fastapi.testclient import TestClient
+        from app.bootstrap import application, create_app
+        from support.access import TestAccess
+        from support.http_fixture import sqlite_database
+        from support.runs import model_environment
+
+        conn.commit()
+        auth = TestAccess()
+        business = replace(application, access=auth.policy)
+        from app.framework.config.settings import service_identity
+        app_id = service_identity()[1]
+        for table in ("t_session", "t_run", "log_session_event"):
+            conn.exec_driver_sql(f"UPDATE agent_app.{table} SET created_by=?, updated_by=?", (app_id, app_id))
+        conn.commit()
+        app = Store(engine, app_id)
+        with model_environment(None, AGENT_AUTH_MODE="required"):
+            with TestClient(create_app(database=sqlite_database(path), business=business)) as client:
+                self.assertEqual(client.app.state.app_id, app_id)
+                for user in ("alice", "bob"):
+                    client.headers.update(auth.headers(user))
+                    self.assertEqual(client.get("/api/sessions").json(), [])
+                    for method, route, data in (
+                            ("GET", "/sessions/legacy", None), ("GET", "/runs/r1", None),
+                            ("GET", "/sessions/legacy/events?live=1&after=legacy:5", None),
+                            ("POST", "/runs", {"session_id": "legacy", "input": "new"}),
+                            ("POST", "/runs/r2/retry", None),
+                    ):
+                        self.assertEqual(client.request(method, "/api" + route, json=data).status_code, 404)
+
+        for user in ("alice", "bob"):
+            store = app.for_owner(Owner(app_id=app_id, kind="user", user_id=user))
+            self.assertEqual(await store.sessions(), [])
+            for call, args in ((store.snapshot, ("legacy",)), (store.run_snapshot, ("r2",)),
+                               (store.retry, ("r2",)), (store.events, ("legacy", 0)),
+                               (store.accept, ("new", "legacy"))):
+                with self.assertRaises(Missing):
+                    await call(*args)
+        self.assertEqual(conn.exec_driver_sql("SELECT owner_kind, owner_id FROM agent_app.t_session").one(),
+                         (None, None))
+        # Separately emulate a user-owned session with pre-result text and tool payloads.
+        conn.exec_driver_sql("UPDATE agent_app.t_session SET owner_kind='user', owner_id='bob'")
+        conn.commit()
         history = Sessions(store)
         first = await history.run("r1")
         self.assertEqual((first["answer"], first["status"], first["output_type"], first["structured_output"]),

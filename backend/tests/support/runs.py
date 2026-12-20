@@ -45,7 +45,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
         return model_client(respond, connect=connect, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
-        env = {"MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
+        env = {"AGENT_AUTH_MODE": "development", "MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
                "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
                "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
@@ -102,7 +102,7 @@ def poll_run(client, rid, *, deadline=None):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False, headers=None):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"/api/sessions/{sid}/events"
@@ -112,6 +112,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
                  "raw_path": path.encode(), "query_string": query.encode(),
                  "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
                  "client": ("testclient", 1), "server": ("testserver", 80)}
+        scope["headers"].extend((key.lower().encode(), value.encode()) for key, value in (headers or {}).items())
         done = asyncio.Event()
         events = []
 

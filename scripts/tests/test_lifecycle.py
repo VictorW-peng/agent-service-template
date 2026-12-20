@@ -408,6 +408,7 @@ class Lifecycle(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(project / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"FRONTEND_IMAGE={images[0]}\nBACKEND_IMAGE={images[1]}\n"
+                                     "AGENT_AUTH_MODE=development\n"
                                      "FRONTEND_PORT=0\nBACKEND_PORT=0\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
                                      "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
                                      f"POSTGRESQL_DATABASE_URL={database}\n")

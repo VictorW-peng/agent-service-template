@@ -247,6 +247,8 @@ class RunOffloader:
         entry = next((e for e in self.retention.refs if e["ref"] == ref), None)
         if not entry or not await self.allowed(entry, start, count) or not await self.accepted.can_read():
             return UNAVAILABLE
+        if self.accepted.access is not None:
+            await self.accepted.access.recheck()
         unit, total = entry["unit"], entry["total"]
         if start >= total and (start or total):
             return UNAVAILABLE

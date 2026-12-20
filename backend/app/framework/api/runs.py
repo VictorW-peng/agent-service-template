@@ -3,7 +3,8 @@ from inspect import iscoroutinefunction, signature
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from ..runtime.errors import ContextChanged, OutputTypeUnavailable
+from ..runtime.access import access_timeout
+from ..runtime.errors import AccessUnavailable, ContextChanged, ObjectDenied, OutputTypeUnavailable
 from .schemas import RunRequest, public_run
 
 api = APIRouter(prefix="/api")
@@ -16,16 +17,17 @@ def require_model(request):
 
 async def authorize(policy, request, context):
     try:
-        recheck = await policy.authorize(request, context)
+        async with access_timeout(request.state.access.timeout, deadline=request.state.access_deadline):
+            recheck = await policy.authorize(request, context)
         if recheck is not None:
             if not (iscoroutinefunction(recheck) or iscoroutinefunction(getattr(recheck, "__call__", None))):
                 raise TypeError("Expected asynchronous recheck")
             signature(recheck).bind(None)
         return recheck
     except PermissionError:
-        raise HTTPException(403, "无权访问该业务对象。") from None
+        raise ObjectDenied from None
     except Exception:
-        raise HTTPException(503, "业务授权服务暂时不可用。") from None
+        raise AccessUnavailable from None
 
 
 def register_runs(app, policy, output_type_names=()):
@@ -42,7 +44,9 @@ def register_runs(app, policy, output_type_names=()):
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
         require_model(request)
-        runs = request.app.state.runs
+        runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
+        if body.session_id is not None:
+            await runs.revision(body.session_id)
         recheck = None
         context = body.context if policy else None
         saved = None
@@ -60,7 +64,7 @@ def register_runs(app, policy, output_type_names=()):
         if await request.body() or request.query_params:
             raise HTTPException(422, "重试不接受替换参数。")
         require_model(request)
-        runs = request.app.state.runs
+        runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         retry_input = await runs.retry_input(rid)
         saved, output_type = retry_input.context, retry_input.output_type
         recheck = None
@@ -76,15 +80,16 @@ def register_runs(app, policy, output_type_names=()):
             recheck = await authorize(policy, request, context)
         if output_type is not None and output_type not in output_type_names:
             raise OutputTypeUnavailable(output_type)
-        return await runs.retry(rid, saved, context, recheck=recheck, output_type=output_type)
+        return await runs.retry(rid, saved, context, output_type=output_type,
+                                session_id=retry_input.session_id, recheck=recheck)
 
 
 @api.get("/runs/{rid}")
 async def read_run(request: Request, rid: str):
-    return public_run(await request.app.state.runs.history.run(rid))
+    return public_run(await request.app.state.runs.for_access(request.state.access).history.run(rid))
 
 
 @api.post("/runs/{rid}/stop")
 async def stop_run(request: Request, rid: str):
-    status = await request.app.state.runs.stop(rid)
+    status = await request.app.state.runs.for_access(request.state.access).stop(rid)
     return JSONResponse({"run_id": rid, "status": status}, status_code=202 if status == "stopping" else 200)

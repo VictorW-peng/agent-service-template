@@ -179,6 +179,7 @@ async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
     async for chunk in budget.chunks(stream):
+        attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]
             if has_text_delta(choice.delta):
@@ -260,6 +261,11 @@ class EnvironmentModel(OpenAIChatModel):
             self.attempt.failure = ContextCapacityExceeded()
             raise self.attempt.failure
         await self.attempt.retention.before_send(messages, summary=summary_calls.get() is not None)
+        # SDK compression calls this path directly, bypassing on_model_call.
+        # Charge authorization to the run deadline, not the network budget.
+        if self.attempt.access is not None:
+            await self.attempt.access.recheck()
+        self.attempt.check_active()
         budget = ModelBudget(self.attempt)
         token = active_request.set(budget)
         try:

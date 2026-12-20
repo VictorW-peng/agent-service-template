@@ -9,12 +9,12 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
-from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, missing_settings, resolve_window
+from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window
 from .framework.config.paths import site_directory, skills_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
-from .framework.extensions import Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
+from .framework.extensions import AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
 from .framework.outputs import compile_output_types
 from .framework.agentscope.results import compile_tool_results
 
@@ -54,6 +54,17 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.tool_results must be a mapping")
     if not isinstance(business.agent_cls, type) or not issubclass(business.agent_cls, Agent):
         raise ValueError("app.business.application.agent_cls must be an Agent subclass")
+    if (access := business.access) is not None:
+        if not isinstance(access, AccessPolicy):
+            raise ValueError("app.business.application.access must be an AccessPolicy")
+        for name, args in (("resolve", (None,)), ("decide", (None, None))):
+            fn = getattr(access, name)
+            if not iscoroutinefunction(fn):
+                raise ValueError(f"app.business.application.access.{name} must be async")
+            try:
+                signature(fn).bind(*args)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"app.business.application.access.{name} must accept {len(args)} arguments") from exc
     if (policy := business.context) is not None:
         if not isinstance(policy, ContextPolicy):
             raise ValueError("app.business.application.context must be a ContextPolicy")
@@ -107,6 +118,11 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     validate_local_tools(business.local_tools, tool_results)
     @asynccontextmanager
     async def lifespan(app):
+        mode = auth_mode()
+        if mode == "required" and business.access is None:
+            raise ValueError("app.business.application.access is required for formal authentication")
+        if mode == "required" and debug_model_requests:
+            raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
         generation = resolve_generation(business, os.environ)
         window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
         if debug_model_requests:
@@ -138,6 +154,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results,
                                           skills_dir=skills_dir) as service:
+                app.state.app_id = service.agent_id
+                app.state.auth_mode = mode
+                app.state.access_policy = business.access
+                app.state.timeouts = timeouts
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)

@@ -27,13 +27,29 @@ class ReadSkillFile(ToolBase):
 
 
 def resolve(snapshot, skill, relative, purpose):
-    if (not isinstance(skill, str) or skill not in snapshot.sent_selected
-            or not isinstance(relative, str) or "\\" in relative):
+    if not isinstance(skill, str) or skill not in snapshot.sent_selected:
+        raise ValueError
+    return _resolve(snapshot.packages[skill], relative, purpose)
+
+
+def script_available(snapshot, skill, script):
+    """Check a historical source without selecting its package for new execution."""
+    package = snapshot.packages.get(skill)
+    if package is None:
+        return False
+    try:
+        _resolve(package, script, "script")
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _resolve(package, relative, purpose):
+    if not isinstance(relative, str) or "\\" in relative:
         raise ValueError
     parts = relative.split("/")
     if any(not part or part.startswith(".") or ":" in part or ntpath.isreserved(part) for part in parts):
         raise ValueError
-    package = snapshot.packages[skill]
     root = package.root
     if purpose == "script":
         if not package.allow_scripts or not parts[-1].endswith(".py"):
