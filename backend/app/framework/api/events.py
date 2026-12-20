@@ -32,7 +32,6 @@ class EventStream(StreamingResponse):
                 if self.revoked and not self.deadline.expired():
                     self.deadline.reschedule(None)
 
-
         # A broken socket can abort send() while the generator is suspended
         # at yield. Release its subscription before returning to the server.
         async with aclosing(self.body_iterator):

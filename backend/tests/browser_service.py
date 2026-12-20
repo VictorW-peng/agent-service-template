@@ -21,9 +21,12 @@ from support.streaming import StreamProbe
 
 @asynccontextmanager
 async def browser_database():
-    with tempfile.TemporaryDirectory(prefix="browser-") as directory:
+    results = Path(__file__).resolve().parents[2] / "frontend" / "test-results"
+    results.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="browser-", dir=results) as directory:
         os.environ["AGENT_PRINCIPAL_ID"] = Path(directory).name
-        os.environ["AGENT_WORKSPACE_DIR"] = directory
+        # Nested Windows worktrees can exceed MAX_PATH inside a session's SDK workspace.
+        os.environ["AGENT_WORKSPACE_DIR"] = "\\\\?\\" + directory if os.name == "nt" else directory
         database = sqlite_database(Path(directory) / "browser.db")
         if url := os.environ.get("BROWSER_TEST_POSTGRESQL_URL"):
             os.environ["POSTGRESQL_DATABASE_URL"] = url

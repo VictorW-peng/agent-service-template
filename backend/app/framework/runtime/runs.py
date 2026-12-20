@@ -1,9 +1,9 @@
 import asyncio
 import logging
-from dataclasses import dataclass
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
-from .contracts import AcceptedRun, Executor, ReplyReader, ApplicationStore, canonical_json
+from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
 from .errors import AccessDenied, AccessUnavailable, AgentStopped, ObjectDenied, failure
 from .rechecks import Rechecks
 from .run_access import BoundAccess, authorize_object, for_run
@@ -20,7 +20,7 @@ class Active:
     sid: str
     stopping: asyncio.Event
     task: asyncio.Task
-    store: object
+    store: RunStore
     access: BoundAccess
     executing: bool = False
     interrupt: asyncio.Task | None = None
@@ -51,6 +51,7 @@ class Runs:
         return UserRuns(self, access)
 
     def deny_login(self, access, reason):
+        self.events.close_login(access, reason)
         for run in self.active.values():
             identity = run.access.access
             if identity.owner == access.owner and identity.login == access.login:
@@ -138,7 +139,6 @@ class UserRuns:
 
         def invalidated(reason, admission):
             if admission:
-                self.events.close_login(self.access, reason)
                 self.manager.deny_login(self.access, reason)
             self.events.close_run(sid, rid, reason)
             if active.executing:
@@ -153,9 +153,8 @@ class UserRuns:
 
         def finished(task):
             # Keep cancelled runs until close() persists their terminal status.
-            if not self.closing:
-                if self.active.get(rid) is active:
-                    self.active.pop(rid, None)
+            if not self.closing and self.active.get(rid) is active:
+                self.active.pop(rid, None)
             if not task.cancelled() and (error := task.exception()):
                 logger.error("Could not persist run %s (%s)", rid, type(error).__name__)
 
@@ -239,7 +238,10 @@ class UserRuns:
             if self.closing:
                 raise asyncio.CancelledError
             if access.failure:
-                code, message = ("access_revoked", "无权继续访问。") if access.failure is AccessDenied else failure(AccessUnavailable())
+                if access.failure is AccessDenied:
+                    code, message = "access_revoked", "无权继续访问。"
+                else:
+                    code, message = failure(AccessUnavailable())
                 await self.finish(rid, "failed", error_code=code, error_message=message)
             elif isinstance(exc, asyncio.CancelledError):
                 if stopping.is_set():

@@ -18,6 +18,63 @@ class Device(BaseModel):
 
 
 class RevocationTests(TestCase):
+    def test_revoked_queue_claim_is_withdrawn_before_the_first_model_call(self):
+        from unittest.mock import AsyncMock, patch
+
+        auth = TestAccess()
+        queued, withdrawn = Event(), Event()
+
+        async def enqueue(*args):
+            queued.set()
+            return {"id": "pending"}
+
+        async def withdraw(*args):
+            self.assertEqual(args[-1], "pending")
+            withdrawn.set()
+
+        model = AsyncMock()
+        sdk = "app.framework.agentscope.service."
+        with with_model(model, business=replace(application, access=auth.policy),
+                        AGENT_AUTH_MODE="required", AGENT_ACCESS_RECHECK_SECONDS="0.1") as client, \
+             patch(sdk + "enqueue_chat_input", enqueue), patch(sdk + "delete_chat_input", withdraw):
+            client.headers.update(auth.headers("alice"))
+            rid = client.post("/api/runs", json={"input": "queued"}).json()["run_id"]
+            self.assertTrue(queued.wait(4))
+            auth.denied.add(("alice", "agent"))
+            self.assertTrue(withdrawn.wait(3))
+            auth.denied.clear()
+            self.assertEqual(wait_run(client, rid)["error_code"], "access_revoked")
+            model.assert_not_called()
+
+    def test_current_request_observing_lost_admission_interrupts_only_that_login(self):
+        auth = TestAccess()
+        started, cancelled = Event(), Event()
+
+        async def model(request):
+            if b"first-user" in request.content:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return model_stream({"content": "other-user"}, "stop")
+
+        with with_model(model, business=replace(application, access=auth.policy),
+                        AGENT_AUTH_MODE="required", AGENT_ACCESS_RECHECK_SECONDS="60") as client:
+            alice, bob = auth.headers("alice"), auth.headers("bob")
+            client.headers.update(alice)
+            rid = client.post("/api/runs", json={"input": "first-user"}).json()["run_id"]
+            self.assertTrue(started.wait(5))
+            auth.denied.add(("alice", "agent"))
+            self.assertEqual(client.get("/api/app").status_code, 403)
+            self.assertTrue(cancelled.wait(2))
+            other = client.post("/api/runs", headers=bob, json={"input": "second-user"}).json()
+            client.headers.update(bob)
+            self.assertEqual(wait_run(client, other["run_id"])["answer"], "other-user")
+            auth.denied.clear()
+            client.headers.update(alice)
+            self.assertEqual(wait_run(client, rid)["error_code"], "access_revoked")
+
     def test_lost_object_discards_late_success_and_preserves_last_good_turn(self):
         auth = TestAccess()
         calls = []

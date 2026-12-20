@@ -61,9 +61,14 @@ class RunOutput:
         self.owner = asyncio.current_task()
         self.writer = asyncio.create_task(self.write())
 
+    def check_access(self):
+        if self.revoked:
+            raise AgentStopped()
+
     async def append(self, kind, payload, source):
         row = await commit_with_retry(
             self.store.append, self.rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
+            check_active=self.check_access if kind.startswith("tool.") else None,
         )
         if row is None:
             raise AgentStopped()
@@ -125,7 +130,7 @@ class RunOutput:
             if kind == "reply.saved":
                 if data:
                     await commit_with_retry(self.store.stage_output, self.rid,
-                                            data["reply_id"], data["value"])
+                                            data["reply_id"], data["value"], check_active=self.check_access)
                 return
             if kind == "reply.bound":
                 await self.store.bind(self.rid, **data)

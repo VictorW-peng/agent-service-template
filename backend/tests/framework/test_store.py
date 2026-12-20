@@ -222,6 +222,24 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["runs"][0]["answer"], "saved")
         self.assertEqual(view["runs"][1]["input"], "follow up")
 
+    async def test_revocation_before_tool_event_or_staged_result_commit_rolls_back(self):
+        from app.framework.runtime.errors import AccessDenied
+
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        before = await self.store.revision(sid)
+
+        def deny():
+            raise AccessDenied()
+
+        with self.assertRaises(AccessDenied):
+            await self.store.append(rid, "tool.output", {"output": "late"}, check_active=deny)
+        with self.assertRaises(AccessDenied):
+            await self.store.stage_output(rid, "A", {"value": "late"}, check_active=deny)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertEqual(await self.store.finish(rid, "completed", state={}), "failed")
+
     async def test_invalidated_success_rolls_back_state_output_and_terminal_event(self):
         from app.framework.runtime.errors import AccessDenied
 

@@ -222,12 +222,11 @@ class Events:
             if sub.ending:
                 return
             try:
-                await self.access.admit()
-                await self.store.revision(sid)
+                async with asyncio.timeout(self.access.timeout):
+                    await self.access.admit()
+                    await self.store.revision(sid)
             except (AccessDenied, AccessUnavailable) as exc:
-                self.close_login(self.access, type(exc))
-                if self.on_denial:
-                    self.on_denial(self.access, type(exc))
+                (self.on_denial or self.close_login)(self.access, type(exc))
             except Missing:
                 sub.end("session.deleted")
             except Exception:
