@@ -112,6 +112,7 @@ class Run[C]:
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
     _: KW_ONLY
+    principal: "Principal | None" = field(default=None, repr=False)
     output_type: str | None = None
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:

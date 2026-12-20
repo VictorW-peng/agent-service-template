@@ -1,7 +1,7 @@
 """Ports supplied to the runtime by the composition root."""
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
@@ -18,6 +18,7 @@ class AcceptedRun:
     retry_of_run_id: str | None
     context: object | None
     output_type: str | None = None
+    access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -76,3 +77,25 @@ class RunStore(Protocol):
     async def delete(self, sid: str): ...
     async def pending_deletions(self) -> list[str]: ...
     async def purge(self, sid: str): ...
+
+@dataclass(frozen=True, kw_only=True)
+class Source:
+    """Non-secret authority needed to reuse a successful state."""
+    kind: str
+    source: tuple[str, ...]
+    initiator: str | None
+    origin_run_id: str
+    public: bool
+    scope_ref: str | None
+
+
+class RunAccess(Protocol):
+    @property
+    def principal(self) -> "Principal": ...
+    @property
+    def sources(self) -> tuple[Source, ...]: ...
+    def check_active(self) -> None: ...
+    async def recheck(self) -> None: ...
+    async def require(self, kind: str, source: tuple[str, ...], *, initiator: str,
+                      arguments: dict, delegated: bool = False) -> "Permit": ...
+    async def adopt(self, sources: tuple[Source, ...]) -> bool: ...
