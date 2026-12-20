@@ -1,6 +1,6 @@
 # 制作和部署 Skill 离线包
 
-在准备机的应用仓库根目录运行 [package_skill.py](../scripts/package_skill.py)。准备 Python 3.11 或更高版本、Docker CLI、可访问的本机 Docker 引擎，以及与现场一致的本地 Linux 后端镜像。下文以 `agent-service-template-backend:local` 为例，替换为实际镜像名。Windows 上使用 WSL Docker 时，在同一个 WSL 环境运行命令。
+在准备机的后端服务根目录（模板仓 `backend/`、业务单仓默认 `agent/`，独立仓可为 `.`）运行 [package_skill.py](../backend/scripts/package_skill.py)。准备 Python 3.11 或更高版本、Docker CLI、可访问的本机 Docker 引擎，以及与现场一致的本地 Linux 后端镜像。下文以 `agent-service-template-backend:local` 为例，替换为实际镜像名。Windows 上使用 WSL Docker 时，在同一个 WSL 环境运行命令。
 
 ## 准备源目录
 
@@ -29,7 +29,7 @@ python scripts/package_skill.py ./src/diagnosis --image agent-service-template-b
 额外依赖写在该 Skill 的 `requirements.txt`，每行一个普通 Python 依赖声明，建议固定版本，如 `openpyxl==3.1.5`。禁止额外源选项、直接 URL、外部文件、可编辑安装和本机路径。
 
 - 断网准备时，用 `--wheelhouse` 指向只放目标 wheel 的目录，包含直接和传递依赖。该目录以只读方式挂载，容器无网络，pip 不查询索引。
-- 联网准备时省略 `--wheelhouse`。沿用镜像构建的批准源，依次读取环境变量 `PIP_INDEX_URL`、应用根目录的 `build.env`、[backend/uv.toml](../backend/uv.toml) 默认源。源地址禁止包含凭据。
+- 联网准备时省略 `--wheelhouse`。沿用镜像构建的批准源，依次读取环境变量 `PIP_INDEX_URL`、后端服务根目录的 `build.env`、[backend/uv.toml](../backend/uv.toml) 默认源。源地址禁止包含凭据。
 
 传递依赖也必须按名称和版本从所选来源解析，禁止直接引用 URL 或文件。联网时，索引、元数据、wheel 和每次重定向都必须与批准源使用相同的协议、主机和端口。若索引将文件放在其他域名上（例如 `pypi.org` 使用 `files.pythonhosted.org`），请使用获准的同源镜像，或先按流程备齐 wheel 再用 `--wheelhouse`。
 
@@ -43,7 +43,7 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 ## 首次挂载
 
-无 Skill 时沿用默认 [compose.yaml](../compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[同一版本的前后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。将完整配置保存为 `docker-compose.yaml`，只把以下字段合入原 `app` 服务，保留镜像、端口、`env_file`、健康检查、`web` 和顶层卷声明。
+无 Skill 时可沿用[单后端 Compose 示例](../backend/compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production.local` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
 
 ```yaml
 services:
@@ -110,9 +110,9 @@ docker compose -f docker-compose.yaml up -d --no-build --pull never --wait
 SKILL_TEST_IMAGE=agent-service-template-backend:local python -B -m unittest discover -s scripts/tests -p skill_delivery.py -v
 ```
 
-在准备机或获准的本地 Linux Docker 环境从仓库根目录运行下列部署专项（需要 Compose）。两份镜像须已导入。测试先验证默认启动，再合入上面的挂载示例，用内部网络、临时 SQLite 卷和可控模型验证脚本执行、更新、回退和失败提示，结束时移除本次容器及卷。测试不连接正式数据库或模型。
+在准备机或获准的本地 Linux Docker 环境从后端服务源码根目录运行下列部署专项（需要 Compose 和已导入的后端镜像）。测试先验证默认启动，再合入上面的挂载示例，用内部网络、临时 SQLite 卷和可控模型验证脚本执行、更新、回退和失败提示，结束时移除本次容器及卷。测试不连接正式数据库或模型。
 
 ```sh
-SKILL_TEST_IMAGE=agent-service-template-backend:local SKILL_TEST_WEB=agent-service-template-frontend:local \
+SKILL_TEST_IMAGE=agent-service-template-backend:local \
   python3 -B -m unittest discover -s scripts/tests -p skill_deployment.py -v
 ```
