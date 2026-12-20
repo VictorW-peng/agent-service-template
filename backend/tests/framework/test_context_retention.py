@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule
-from support.runs import model_stream, structured_call, with_model
+from support.runs import model_stream, structured_call, wait_run, with_model
 from .test_context_window import ask
 from .test_structured_results import all_text
 
@@ -162,3 +162,110 @@ def test_complete_missing_evidence_fails_only_for_an_applicable_object():
         assert "必保字段" in run["error"]
         assert len(requests) == 3
         assert client.get("/api/sessions/" + first["session_id"]).json()["context_head_run_id"] == first["run_id"]
+
+
+def test_retry_and_failed_archive_only_inherit_their_successful_base():
+    requests, authorized = [], []
+    allowed = True
+
+    async def authorize(request, obj):
+        authorized.append(obj.device)
+
+        async def recheck(target):
+            return target.scope == "session" or allowed
+        return recheck
+
+    def bind(run):
+        async def archive(result):
+            if result.structured_output and result.structured_output["id"] == "failed-record":
+                raise RuntimeError("archive failed")
+        return RunHooks(after_result=archive)
+
+    def respond(request):
+        requests.append(all_text(json.loads(request.content)["messages"]))
+        return report(next(records))
+
+    business = replace(application, output_types=(REPORT,), bind=bind, context=ContextPolicy(Device, authorize))
+    records = iter(("first-record", "middle-record", "failed-record", "later-record", "retry-record", "new-record"))
+    with with_model(respond, business=business) as client:
+        options = dict(output_type="analysis", context={"device": "A08"})
+        first = ask(client, "第一次", **options)
+        options["session_id"] = sid = first["session_id"]
+        middle = ask(client, "中间问题", **options)
+        failed = ask(client, "未完成", **options)
+        assert failed["status"] == "failed" and failed["structured_output"] is None
+        history = client.get("/api/sessions/" + sid).json()
+        assert history["runs"][-1]["structured_output"] is None
+        assert history["context_head_run_id"] == middle["run_id"]
+        later = ask(client, "后来问题", **options)
+        assert later["status"] == "completed"
+        assert "failed-record" not in requests[-1] and "middle-record" in requests[-1]
+
+        for allowed in (True, False):
+            retry = client.post("/api/runs/" + middle["run_id"] + "/retry").json()
+            run = wait_run(client, retry["run_id"])
+            assert run["status"] == "completed"
+            assert run["input"] == "中间问题" and authorized[-1] == "A08"
+            assert run["base_run_id"] == first["run_id"]
+            assert ("first-record" in requests[-1]) is allowed
+            for forbidden in ("middle-record", "failed-record", "later-record", "retry-record", "后来问题"):
+                assert forbidden not in requests[-1]
+        assert client.get("/api/runs/" + middle["run_id"]).json() == middle
+
+
+def test_empty_output_is_restored_once():
+    from .test_structured_results import EMPTY
+
+    requests = []
+
+    def respond(request):
+        requests.append(all_text(json.loads(request.content)["messages"]))
+        if len(requests) == 1:
+            return model_stream({"role": "assistant", "tool_calls": [structured_call({})]}, "tool_calls")
+        return model_stream({"content": "ok"}, "stop")
+
+    with with_model(respond, business=replace(application, output_types=(EMPTY,))) as client:
+        first = ask(client, "空对象", output_type=EMPTY.name)
+        assert first["structured_output"] == {}
+        assert ask(client, "复核", session_id=first["session_id"])["status"] == "completed"
+        assert requests[-1].count("上一轮结构化结果：{}") == 1
+
+
+def test_fresh_reading_requires_new_observation_and_current_access():
+    requests, calls = [], []
+    allowed = True
+
+    async def authorize(request, obj):
+        async def recheck(target):
+            return allowed
+        return recheck
+
+    def measure():
+        """Get current reading."""
+        calls.append(len(calls) + 1)
+        return {"id": f"observation-{len(calls)}", "offset": -len(calls), "unit": "nm"}
+
+    def respond(request):
+        nonlocal allowed
+        requests.append(all_text(json.loads(request.content)["messages"]))
+        if len(requests) == 5:
+            allowed = False
+        if len(requests) % 2:
+            return tool_call("measure")
+        return model_stream({"content": "ok"}, "stop")
+
+    rule = ToolResultRule(model=lambda run, raw: raw, retain=(READING,))
+    business = replace(application, context=ContextPolicy(Device, authorize),
+                       local_tools=(measure,), tool_results={measure: rule})
+    with with_model(respond, business=business) as client:
+        options = dict(context={"device": "A08"})
+        first = ask(client, "当前值", **options)
+        assert first["status"] == "completed"
+        options["session_id"] = first["session_id"]
+        second = ask(client, "重新查询当前值", **options)
+        assert second["status"] == "completed"
+        assert requests[-1].count("observation-1") == requests[-1].count("observation-2") == 1
+        denied = ask(client, "撤权后", **options)
+        assert denied["status"] == "failed"
+        assert calls == [1, 2, 3] and len(requests) == 5
+        assert client.get("/api/sessions/" + first["session_id"]).json()["context_head_run_id"] == second["run_id"]

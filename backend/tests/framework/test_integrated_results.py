@@ -9,7 +9,7 @@ from unittest.mock import patch
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import OutputType, RunHooks, ToolResultRule, direct_tool
+from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule, direct_tool
 from support.runs import model_stream, replay, structured_call, wait_run, with_model
 
 
@@ -29,7 +29,22 @@ class Report(BaseModel):
     note: str
 
 
-REPORT = OutputType(name="report", description="记录报告", schema=Report)
+TOTALS = (Keep(scope="session", fields=("/total", "/high")),)
+REPORT = OutputType(name="report", description="记录报告", schema=Report, retain=TOTALS)
+
+
+class Reference(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    id: str
+
+
+def observe_sources(sources):
+    async def authorize(request, reference):
+        async def recheck(target):
+            sources.add(target.source)
+            return True
+        return recheck
+    return ContextPolicy(Reference, authorize)
 
 
 def tool_call(name, arguments, call_id):
@@ -100,6 +115,11 @@ class StructuredToolIntegrationTests(TestCase):
         remote = endpoint("records/1", "read")
         registry = Registry("records", {"records": {"records": binding}}, {"records/1": [remote]})
         calls, requests, archived = [], [], []
+        sources, selections = set(), []
+
+        def select_local(run, records):
+            selections.append("local")
+            return model_stats(run, records)
 
         def connect(endpoint_):
             @asynccontextmanager
@@ -128,6 +148,7 @@ class StructuredToolIntegrationTests(TestCase):
                 structured_call(EXPECTED)]}, "tool_calls")
 
         def select_remote(run, result):
+            selections.append("mcp")
             self.assertEqual([item.text for item in result.content][0], "supplement " + PRIVATE + "supplement")
             return model_stats(run, result.structured_content["records"])
 
@@ -143,11 +164,11 @@ class StructuredToolIntegrationTests(TestCase):
 
         business = replace(
             application,
-            output_types=(REPORT,),
+            output_types=(REPORT,), context=observe_sources(sources),
             local_tools=(local_records,),
             tool_results={
-                local_records: ToolResultRule(model=model_stats, public=public_items),
-                ("records", "read"): ToolResultRule(model=select_remote, public=public_remote),
+                local_records: ToolResultRule(model=select_local, public=public_items, retain=TOTALS),
+                ("records", "read"): ToolResultRule(model=select_remote, public=public_remote, retain=TOTALS),
             },
             bind=bind,
         )
@@ -159,6 +180,8 @@ class StructuredToolIntegrationTests(TestCase):
                 events = self.assert_structured_run(client, run, created["session_id"],
                                                     tools={"local_records", "read"}, expected=EXPECTED,
                                                     archived=archived)
+        self.assertCountEqual(selections, ["local", "mcp"])
+        self.assertEqual(sources, {("local", "local_records"), ("mcp", "records", "read")})
         by_name = {item["name"]: item for item in run["tools"]}
         self.assertEqual(by_name["local_records"]["output"], {"items": PUBLIC_ITEMS})
         self.assertEqual(by_name["read"]["output"], {"items": [{"id": 12}]})
@@ -189,6 +212,11 @@ class StructuredToolIntegrationTests(TestCase):
         remote = endpoint("records/1", "read")
         registry = Registry("none", {}, {})
         calls, requests, archived = [], [], []
+        sources, selections = set(), []
+
+        def select_local(run, records):
+            selections.append("local")
+            return model_stats(run, records)
 
         def connect(endpoint_):
             @asynccontextmanager
@@ -217,6 +245,7 @@ class StructuredToolIntegrationTests(TestCase):
                 structured_call(EXPECTED)]}, "tool_calls")
 
         def select_remote(run, result):
+            selections.append("mcp")
             return model_stats(run, result.structured_content["records"])
 
         def public_remote(run, result):
@@ -231,11 +260,11 @@ class StructuredToolIntegrationTests(TestCase):
 
         business = replace(
             application,
-            output_types=(REPORT,),
+            output_types=(REPORT,), context=observe_sources(sources),
             local_tools=(direct_records,),
             tool_results={
-                direct_records: ToolResultRule(model=model_stats, public=public_items),
-                ("records", "read"): ToolResultRule(model=select_remote, public=public_remote),
+                direct_records: ToolResultRule(model=select_local, public=public_items, retain=TOTALS),
+                ("records", "read"): ToolResultRule(model=select_remote, public=public_remote, retain=TOTALS),
             },
             bind=bind,
         )
@@ -249,6 +278,8 @@ class StructuredToolIntegrationTests(TestCase):
                 events = self.assert_structured_run(client, run, created["session_id"],
                                                     tools={"direct_records", "read"}, expected=EXPECTED,
                                                     archived=archived)
+        self.assertCountEqual(selections, ["local", "mcp"])
+        self.assertEqual(sources, {("local", "direct_records"), ("mcp", "records", "read")})
         by_name = {item["name"]: item for item in run["tools"]}
         self.assertEqual(by_name["direct_records"]["output"], {"items": PUBLIC_ITEMS})
         self.assertEqual(by_name["read"]["output"], {"items": [{"id": 12}]})
