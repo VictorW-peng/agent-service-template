@@ -1,6 +1,7 @@
 import { request } from "./client";
 
 export interface AppInfo {
+  viewer_key: string;
   name: string;
   welcome: string;
   suggestions: string[];
@@ -15,5 +16,5 @@ export interface Health {
   template_version: string;
 }
 
-export const getAppInfo = () => request<AppInfo>("app");
+export const getAppInfo = (signal: AbortSignal) => request<AppInfo>("app", { signal });
 export const getHealth = () => request<Health>("health");

@@ -6,18 +6,73 @@ import sqlalchemy as sa
 
 from app.framework.db.store import Store
 from app.framework.runtime.contracts import Executor, ReplyReader
-from app.framework.runtime.runs import Runs
+from support.run_tasks import development_runs
 from app.framework.runtime.sessions import Sessions
 from support.run_tasks import active_task
-from support.store_fixture import make_store_engine
+from support.store_fixture import development_store, make_store_engine
 
 
 class StoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = await make_store_engine()
         self.addAsyncCleanup(self.engine.dispose)
-        self.store = Store(self.engine, "test")
+        self.app_store = Store(self.engine, "test")
+        self.store = development_store(self.app_store)
         self.history = Sessions(self.store)
+
+    async def test_same_app_isolation_precedes_busy_and_maintenance_never_claims(self):
+        from app.framework.runtime.contracts import Owner
+        from app.framework.runtime.errors import Missing
+
+        app = Store(self.engine, "test")
+        alice = app.for_owner(Owner(app_id="test", kind="user", user_id="local"))
+        bob = app.for_owner(Owner(app_id="test", kind="user", user_id="Local"))
+        dev = app.for_owner(Owner(app_id="test", kind="development", user_id="local"))
+        with self.assertRaises(ValueError):
+            app.for_owner(Owner(app_id="other", kind="user", user_id="local"))
+        ids = await alice.accept("mine")
+        sid, rid = ids["session_id"], ids["run_id"]
+        for other in (bob, dev):
+            self.assertEqual(await other.visible_sessions(), set())
+            self.assertEqual(await other.sessions(), [])
+            for command, args in [(other.accept, ("bad", sid)), (other.retry, (rid,)), (other.stop, (rid,)),
+                                  (other.delete, (sid,)), (other.execution, (rid,)), (other.revision, (sid,)),
+                                  (other.bind, (rid, "queue")), (other.finish, (rid, "failed")),
+                                  (other.stage_output, (rid, "reply", {})), (other.append, (rid, "run.started", {})),
+                                  (other.event_page, (sid, 0, 1, 1)), (other.tool_starts_at_cursor, (sid, 1))]:
+                with self.subTest(command=command.__name__), self.assertRaises(Missing):
+                    await command(*args)
+        with self.assertRaises(Missing):
+            await app.legacy_deletion(sid)
+        await app.purge(sid)
+        self.assertEqual((await alice.stream_head(sid)).active_run_id, rid)
+        await app.recover()
+        self.assertEqual((await alice.execution(rid))["status"], "interrupted")
+        await alice.delete(sid)
+        self.assertEqual(await app.pending_deletions(), [sid])
+        self.assertFalse(await app.legacy_deletion(sid))
+        await app.purge(sid)
+        self.assertEqual(await app.pending_deletions(), [])
+
+    async def test_execution_rejects_corrupt_cross_session_references(self):
+        from app.framework.db.schema import runs
+        from app.framework.runtime.errors import ContextChanged, StorageError
+
+        foreign = await self.store.accept("other")
+        await self.store.finish(foreign["run_id"], "completed", state={"secret": 1})
+        ids = await self.store.accept("mine", context={"id": 1})
+        rid = ids["run_id"]
+        with self.assertRaises(ContextChanged):
+            await self.store.retry(rid, {"id": True})
+        async with self.engine.connect() as conn:
+            key = await conn.scalar(sa.select(runs.c.id).where(runs.c.run_no == foreign["run_id"]))
+        for column in ("base_run_id", "original_run_id", "retry_of_run_id"):
+            async with self.engine.begin() as conn:
+                changes = dict(base_run_id=None, retry_of_run_id=None, original_run_id=None)
+                changes[column] = key
+                await conn.execute(runs.update().where(runs.c.run_no == rid).values(**changes))
+            with self.subTest(column=column), self.assertRaises(StorageError):
+                await self.store.execution(rid)
 
     async def _write_accepted(self, rid, change):
         from app.framework.db.schema import events as event_table, runs as run_table
@@ -75,8 +130,8 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_executor_releases_session_without_restart(self):
         executor = AsyncMock(spec=Executor)
-        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.manager.close)
 
         async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted, expires_at):
             await emit("run.started", {"_entry_id": "started"})
@@ -100,8 +155,8 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_cancelling_executor_child_ends_as_stopped(self):
         executor = AsyncMock(spec=Executor)
-        runs = Runs(self.store, executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.manager.close)
         started = asyncio.Event()
 
         async def execute(sid, rid, question, input_id, base, emit, stop_requested, *, accepted, expires_at):
@@ -126,17 +181,31 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.history.session(sid))["active_run_id"])
 
     async def test_close_and_restart_interrupt_pending_stops(self):
-        runs = Runs(self.store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
+        runs = development_runs(self.store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
         for shutdown in (True, False):
             ids = await self.store.accept("stop")
             rid = ids["run_id"]
             await self.store.stop(rid)
             if shutdown:
                 runs.dispatch(ids, None)
-                await runs.close()
+                await runs.manager.close()
             else:
-                await self.store.recover()
+                await self.app_store.recover()
             self.assertEqual((await self.history.run(rid))["status"], "interrupted")
+
+    async def test_unsuccessful_attempts_only_project_confirmed_events(self):
+        read = AsyncMock(return_value=[dict(reply_id="A", block_index=0, type="text", text="late")])
+        history = Sessions(self.store, read_replies=read)
+        for status in ("failed", "stopped", "interrupted"):
+            with self.subTest(status=status):
+                ids = await self.store.accept("first")
+                rid, sid = ids["run_id"], ids["session_id"]
+                await self.store.bind(rid, reply_id="A")
+                await self.store.append(rid, "answer.delta", dict(reply_id="A", block_index=0, text="prefix"))
+                await self.store.finish(rid, status)
+                self.assertEqual((await history.run(rid))["answer"], "prefix")
+                self.assertEqual((await history.session(sid))["runs"][0]["answer"], "prefix")
+                read.assert_not_awaited()
 
     async def test_history_refreshes_cursor_after_reply_read(self):
         ids = await self.store.accept("first")
@@ -152,6 +221,56 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["cursor"], await self.store.revision(sid))
         self.assertEqual(view["runs"][0]["answer"], "saved")
         self.assertEqual(view["runs"][1]["input"], "follow up")
+
+    async def test_revocation_before_tool_event_or_staged_result_commit_rolls_back(self):
+        from app.framework.runtime.errors import AccessDenied
+
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        before = await self.store.revision(sid)
+
+        def deny():
+            raise AccessDenied()
+
+        with self.assertRaises(AccessDenied):
+            await self.store.append(rid, "tool.output", {"output": "late"}, check_active=deny)
+        with self.assertRaises(AccessDenied):
+            await self.store.stage_output(rid, "A", {"value": "late"}, check_active=deny)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertEqual(await self.store.finish(rid, "completed", state={}), "failed")
+
+    async def test_invalidated_success_rolls_back_state_output_and_terminal_event(self):
+        from app.framework.runtime.errors import AccessDenied
+
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        await self.store.stage_output(rid, "A", {"value": "draft"})
+        before = await self.store.revision(sid)
+        active = True
+
+        def check():
+            if not active:
+                raise AccessDenied()
+
+        def revoke_during_write(conn, cursor, statement, parameters, context, executemany):
+            nonlocal active
+            if statement.startswith("UPDATE"):
+                active = False
+
+        sa.event.listen(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        try:
+            with self.assertRaises(AccessDenied):
+                await self.store.finish(rid, "completed", state={"private": 1}, check_active=check)
+        finally:
+            sa.event.remove(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        self.assertEqual(await self.store.finish(rid, "failed", error_code="access_revoked"), "failed")
+        self.assertIsNone((await self.history.run(rid))["structured_output"])
+        self.assertEqual(await self.store.finish(rid, "completed", state={}, check_active=check), "failed")
+        self.assertEqual(await self.store.revision(sid), before + 1)
 
     async def test_committed_stop_wins_over_all_online_outcomes(self):
         for status in ("completed", "failed", "interrupted"):
@@ -198,6 +317,9 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution["original_run_id"], b)
         self.assertEqual(execution["retry_of_run_id"], failed)
         await self.store.finish(retry, "completed", state={"history": ["A", "B2"]})
+        follow = (await self.store.accept("D", sid))["run_id"]
+        self.assertEqual((await self.store.execution(follow))["base_branch"], (a, retry))
+        await self.store.finish(follow, "failed")
         self.assertEqual((await self.history.session(sid))["context_head_run_id"], retry)
         snap = await self.history.run(retry)
         self.assertEqual((snap["base_run_id"], snap["retry_of_run_id"]), (a, failed))
@@ -215,8 +337,8 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         await self.store.append(rid, "tool.output", {"tool_call_id": "call", "output": "known"})
         self.assertEqual(await self.store.stop(rid), "stopping")
         await Store(self.engine, "other").recover()
-        await self.store.recover()
-        await self.store.recover()
+        await self.app_store.recover()
+        await self.app_store.recover()
         snap = await self.history.run(rid)
         self.assertEqual((snap["answer"], snap["status"]), ("partial", "interrupted"))
         self.assertEqual((snap["tools"][0]["output"], snap["tools"][0]["status"]), ("known", "unknown"))
@@ -330,7 +452,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         first = await self.store.accept("report", output_type="risk")
         rid, sid = first["run_id"], first["session_id"]
         await self.store.finish(rid, "completed", state={})
-        self.assertEqual(await self.store.retry_input(rid), RetryInput(None, "risk"))
+        self.assertEqual(await self.store.retry_input(rid), RetryInput(None, "risk", session_id=sid))
         retry = await self.store.retry(rid, output_type="risk")
         self.assertEqual((await self.store.execution(retry["run_id"]))["output_type"], "risk")
         await self.store.finish(retry["run_id"], "failed")
@@ -341,7 +463,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len((await self.history.session(sid))["runs"]), 2)
         plain = await self.store.accept("plain")
         await self.store.finish(plain["run_id"], "completed", state={})
-        self.assertEqual(await self.store.retry_input(plain["run_id"]), RetryInput(None, None))
+        self.assertEqual(await self.store.retry_input(plain["run_id"]), RetryInput(None, None, session_id=plain["session_id"]))
 
     async def test_tool_finished_projects_output_status_and_explicit_empty_values(self):
         ids = await self.store.accept("tools")
@@ -498,7 +620,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         await self.store.finish(rid, "failed")
         other = Store(self.engine, "other")
         with self.assertRaises(Missing):
-            await other.delete(sid)
+            await development_store(other).delete(sid)
         await self.store.delete(sid)
         self.assertEqual(await self.store.sessions(), [])
         with self.assertRaises(Missing):
@@ -506,9 +628,9 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Missing):
             await self.store.events(sid, 0)
         self.assertEqual(await other.pending_deletions(), [])
-        self.assertEqual(await self.store.pending_deletions(), [sid])
-        await self.store.purge(sid)
-        self.assertEqual(await self.store.pending_deletions(), [])
+        self.assertEqual(await self.app_store.pending_deletions(), [sid])
+        await self.app_store.purge(sid)
+        self.assertEqual(await self.app_store.pending_deletions(), [])
 
     async def test_finish_translates_only_transient_driver_failures_as_retryable(self):
         from unittest.mock import Mock
@@ -517,7 +639,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         from app.framework.runtime.errors import DatabaseUnavailable, StorageError
 
         engine = Mock()
-        store = Store(engine, "test")
+        store = development_store(Store(engine, "test"))
         for error in (ConnectionRefusedError(), CannotConnectNowError(), OSError("dual stack"),
                       TooManyConnectionsError(), PoolTimeout(),
                       OperationalError(None, None, ConnectionResetError(), connection_invalidated=True)):

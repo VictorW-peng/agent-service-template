@@ -4,19 +4,70 @@ import unittest
 from unittest.mock import AsyncMock
 
 from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, RunStore, ReplyReader
-from app.framework.runtime.runs import Runs
+from support.run_tasks import development_runs
+
+
+class RecheckTests(unittest.IsolatedAsyncioTestCase):
+    def test_recheck_interval_defaults_to_fifteen_seconds_and_must_be_positive_and_finite(self):
+        import os
+        from unittest.mock import patch
+        from app.framework.config.settings import TimeoutSettings
+
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_ACCESS_RECHECK_SECONDS", None)
+            self.assertEqual(TimeoutSettings().access_recheck, 15)
+            os.environ["AGENT_ACCESS_RECHECK_SECONDS"] = "0.25"
+            self.assertEqual(TimeoutSettings().access_recheck, 0.25)
+            for value in ("0", "-1", "nan", "inf", "invalid"):
+                os.environ["AGENT_ACCESS_RECHECK_SECONDS"] = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "AGENT_ACCESS_RECHECK_SECONDS"):
+                    TimeoutSettings()
+
+    async def test_elapsed_intervals_block_delivery_and_coalesce_missed_ticks(self):
+        from unittest.mock import patch
+        from app.framework.runtime.rechecks import Rechecks
+
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        ticks = asyncio.Queue()
+        release = asyncio.Event()
+
+        async def check():
+            ticks.put_nowait(loop.time())
+            await release.wait()
+
+        with patch.object(loop, "time", lambda: now):
+            checks = Rechecks(15, check)
+            try:
+                await asyncio.sleep(0)
+                now += 14
+                await checks.ready()
+                self.assertTrue(ticks.empty())
+                now += 1
+                delivery = asyncio.create_task(checks.ready())
+                self.assertEqual(await ticks.get(), now)
+                now += 40
+                await asyncio.sleep(0)
+                self.assertFalse(delivery.done())
+                self.assertTrue(ticks.empty())
+                release.set()
+                self.assertEqual(await ticks.get(), now)
+                await delivery
+                self.assertTrue(ticks.empty())
+            finally:
+                await checks.close()
 
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.store = AsyncMock(spec=RunStore)
         self.executor = AsyncMock(spec=Executor)
-        self.runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader))
-        self.addAsyncCleanup(self.runs.close)
+        self.runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(self.runs.manager.close)
         self.ids = {"session_id": "s", "run_id": "r"}
         self.store.accept.return_value = self.ids
         self.store.execution.return_value = dict(
-            original_run_id="r", retry_of_run_id=None, status="accepted",
+            session_id="s", run_id="r", original_run_id="r", retry_of_run_id=None, status="accepted",
             context=None, input="hello", input_msg_id="msg", base_state=None, output_type=None,
         )
         self.finished = asyncio.Event()
@@ -35,13 +86,49 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.args[:5], ("s", "r", "hello", "msg", None))
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
-        self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]})
+        self.store.finish.assert_awaited_once_with(
+            "r", "completed", state={"history": ["hello"]}, manifest=None,
+            check_active=call.kwargs["accepted"].access.check_active)
+
+    async def test_long_unobserved_run_cannot_finish_after_revocation_or_fault(self):
+        from app.framework.runtime.access import Access
+        from app.framework.runtime.contracts import Permit
+
+        for code in ("access_revoked", "access_unavailable"):
+            with self.subTest(code=code):
+                entered = asyncio.Event()
+                self.finished.clear()
+                self.store.finish.reset_mock()
+
+                async def decide(login, target):
+                    if entered.is_set():
+                        if code == "access_revoked":
+                            return None
+                        await asyncio.Event().wait()
+                    return Permit()
+
+                async def execute(*args, **kwargs):
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        return {"late": "success"}
+
+                self.executor.execute.side_effect = execute
+                runs = self.runs.manager.for_access(Access.development(
+                    "test", decide=decide, timeout=0.05, recheck_seconds=0.02))
+                await runs.accept("hello")
+                await asyncio.wait_for(self.finished.wait(), 1)
+                self.store.finish.assert_awaited_once()
+                self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
+                self.assertEqual(self.store.finish.await_args.kwargs["error_code"], code)
+                self.store.stop.assert_not_awaited()
 
     async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
         saved = {"id": "X"}
         context = object()
-        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader), dump_context=lambda obj: saved)
+        self.addAsyncCleanup(runs.manager.close)
         self.store.retry_input.return_value = RetryInput(saved, "risk")
         self.store.retry.return_value = self.ids
         self.store.execution.return_value.update(
@@ -111,8 +198,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("run_id=r stage=run elapsed_ms=", str(log.output))
 
     async def test_deadline_fails_blocked_execution(self):
-        runs = Runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
-        self.addAsyncCleanup(runs.close)
+        runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
+        self.addAsyncCleanup(runs.manager.close)
         async def wait(*args, **kwargs):
             await asyncio.Event().wait()
 
@@ -124,7 +211,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_interrupts_even_before_executor_starts(self):
         await self.runs.accept("hello")
-        await self.runs.close()
+        await self.runs.manager.close()
         self.executor.execute.assert_not_awaited()
         self.store.finish.assert_awaited_once_with(
             "r", "interrupted", recovery=True, error_code="service_interrupted", error_message="服务关闭，运行已中断。",

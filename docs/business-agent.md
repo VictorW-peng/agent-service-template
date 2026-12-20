@@ -93,6 +93,7 @@ backend/
 │       │   └── settings.py           配置、环境覆盖、稳定身份与连接参数
 │       ├── api/
 │       │   ├── app.py                健康检查与应用信息
+│       │   ├── access.py             登录解析、应用与助手准入、网页身份标记
 │       │   ├── runs.py               发问、查询、停止、重试和授权
 │       │   ├── sessions.py           列表、详情与删除
 │       │   ├── events.py             SSE 编码、游标与心跳
@@ -101,6 +102,10 @@ backend/
 │       │   └── site.py               静态资源和页面直达
 │       ├── runtime/
 │       │   ├── contracts.py          AcceptedRun、执行、回复读取、存储、事件回调契约
+│       │   ├── access.py             许可校验和核验时限
+│       │   ├── run_access.py         本次运行使用的权限与失效处理
+│       │   ├── rechecks.py           运行和订阅的定期复核
+│       │   ├── manifest.py           成功快照的来源清单与复用校验
 │       │   ├── errors.py             运行异常、BusinessFailure 和公开错误限制
 │       │   ├── content.py            合并已保存的回复、工具调用和事件
 │       │   ├── runs.py               受理、派发、超时、停止、重试、终态与关闭
@@ -114,6 +119,8 @@ backend/
 │       │   ├── model.py              模型客户端、分阶段超时、流式分片和模型异常
 │       │   ├── events.py             RunBus、Attempt 和 SDK 事件转换
 │       │   ├── tools.py              RunToolkit、ModelTool 与 FunctionTool 适配
+│       │   ├── tool_access.py        工具参数、身份与委托绑定
+│       │   ├── history_access.py     重建历史时按窗口保留完整轮次
 │       │   ├── storage.py            SDK 回复、标题、工作区读取及清理
 │       │   └── schema.py             提供 SDK 表清单和官方修订路径
 │       ├── tools/
@@ -137,7 +144,9 @@ backend/
 │               └── versions/         agent_app 修订，已发布版本保持不变
 │                   ├── 0001_runs.py
 │                   ├── 0002_audit_defaults.py
-│                   └── 0003_run_context.py
+│                   ├── 0003_run_context.py
+│                   ├── 0004_run_results.py
+│                   └── 0005_session_access.py
 └── tests/                             框架回归、测试支持和可选业务用例
 ```
 
@@ -180,8 +189,8 @@ frontend/
 │       ├── hooks/useCopy.ts            复制、提示及定时清理
 │       └── chat/
 │           ├── index.ts                对外组件、绑定和类型
-│           ├── ChatProvider.tsx        会话绑定表和工具结果渲染器
-│           ├── ChatPage.tsx            完整对话、共享历史和地址同步
+│           ├── ChatProvider.tsx        身份复核、会话绑定表和工具结果渲染器
+│           ├── ChatPage.tsx            完整对话、本人历史和地址同步
 │           ├── ChatPanel.tsx           按容器宽度布局的内嵌对话
 │           ├── ChatDrawer.tsx          侧栏开合、焦点恢复和面板挂载
 │           ├── api.ts                  会话、运行、停止、重试和 SSE
@@ -226,11 +235,12 @@ frontend/
 
 ```text
 backend/tests/
-├── browser_service.py                  Playwright 后端和可控模型
+├── browser_service.py                  Playwright 后端、测试登录与可控模型
 ├── check_restart.py                    多阶段进程中断与恢复
 ├── support/
 │   ├── __init__.py
 │   ├── http_fixture.py                 HTTP 测试库
+│   ├── access.py                       仅供测试的双用户身份与可调权限
 │   ├── store_fixture.py                会话与运行数据
 │   ├── runs.py                         with_model、model_stream、wait_run、replay
 │   ├── streaming.py                    可控模型分片、暂停正文写入与测量
@@ -268,10 +278,12 @@ sequenceDiagram
     participant R as 运行协调
     participant S as AgentScope 与业务 Agent
     UI->>API: POST /api/runs
-    API->>R: 校验输入和对象权限后受理
+    API->>API: 从登录或委托确认用户，核验应用及助手准入
+    API->>R: 校验输入、会话归属和对象权限后受理
     R-->>API: 返回受理结果
     API-->>UI: 202、session_id、run_id
-    R->>S: 从本次起点执行，绑定本轮扩展
+    R->>R: 复核原范围，选择成功快照或按已交付内容重建
+    R->>S: 从本次起点执行，绑定本轮身份和扩展
     UI->>API: 读取会话快照，按游标订阅 SSE
     loop 运行中的输出
         S-->>R: 正文片段或工具事件
@@ -290,12 +302,14 @@ sequenceDiagram
         S->>S: 执行必要的保存后处理
     end
     S-->>R: 返回结果
-    R->>R: 确认剩余正文已保存，提交终态
+    R->>R: 确认剩余正文已保存，复核权限后提交成功状态和来源清单
     API-->>UI: run.ended
     UI->>API: 读取终稿
 ```
 
-一个 `session_id` 对应一段共享历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
+上图展示成功路径。运行和订阅各自复核权限。失去准入时阻断同一登录的相关运行和订阅。仅本轮使用的数据权限失效时停止该运行及相关订阅，已经发出的下游操作可能完成，但不再交付迟到结果。详见[撤权后的历史与追问](current/agent-service.md#撤权后的历史与追问)。
+
+一个 `session_id` 对应当前应用中一位用户的会话历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
 
 完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
@@ -304,7 +318,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话、`t_run` 运行与起点、`log_session_event` 回放事件 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent
@@ -313,6 +327,7 @@ sequenceDiagram
 
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
+| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、根目录 `.env` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、根目录 `.env` | [生成参数与本地调试](#生成参数与本地调试) |
@@ -328,6 +343,18 @@ sequenceDiagram
 1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
 2. 按[本机启动](../README.md#本机启动)配置模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
 3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
+
+### 接入已有登录和权限
+
+正式部署时，在 `.env` 中设置 `AGENT_AUTH_MODE=required`。Compose 沿用该文件。复制本机配置后必须替换 `development`，它会跳过登录解析，固定使用开发身份 `local`。开发模式下如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
+
+1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
+2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。
+3. `decide(login, target)` 按当前权限判断 `target.app_id` 下的目标。业务 HTTP 路由要求 `kind="app"`，助手及历史还要求 `kind="agent"`。两者可以共用规则。允许时返回 `Permit()`，明确拒绝时返回 `None` 或抛出 `PermissionError`，后端响应 403。核验依赖异常或超时响应 503。业务路由通过 `principal_for(request)` 取得只读身份，自行检查本业务数据的对象和字段权限。对于 `object`、`data` 和 `tool`，须明确给出非空的 `scope_ref` 或 `public=True`，两者互斥。未识别的目标应拒绝。判定函数只做检查，不执行实际业务调用。
+4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。模板的 `app.serve` 和前端 Nginx 默认关闭访问日志。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
+5. 在同一后端分别验证员工网页登录、用户委托和无效凭据。撤销助手准入后，业务页面仍可按应用权限使用。网页可将 `GET /api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 请求头，身份变化后收到 409 `viewer_changed` 时应丢弃旧页面状态。普通 API 客户端可省略该头，仍需携带有效凭据。
+
+恢复历史时，`decide` 会收到 `kind="reuse"`。用 `origin_run_id`、`source`、`initiator` 和原 `scope_ref` 核对当前用户是否仍有权读取原范围内的全部对象、记录和字段。`source` 首项为原目标类别。对受限来源，返回 `Permit()` 表示完整认可原范围。权限已缩小或无法确认完整覆盖时，返回 `None` 或抛出 `PermissionError`。返回新的 `scope_ref` 不会裁剪旧快照。原公共来源仍须明确返回 `Permit(public=True)`。任一来源被拒时，框架丢弃混合快照，只从已交付内容重建对话。核验服务故障时应抛出异常，框架会停止本次运行。
 
 ### 定义助手
 
@@ -442,6 +469,35 @@ class Assistant(Agent):
 
 ### 接入工具
 
+#### 按本次访问授权
+
+在异步钩子里用 `run.principal` 取得已认证用户。页面对象可以为空，聊天正文、模型参数中的用户编号不能指定执行身份。业务代码通过以下入口执行工具，模型只能选择本次请求实际开放的子集。每次调用都会用实际参数复核授权，包括本地函数和直连函数的默认值。
+
+| 入口 | `decide(login, target)` 收到的 `kind` 和 `source` |
+| --- | --- |
+| `await run.authorize_data(name, **args)` | `data`，`(name,)`，操作名由业务代码固定 |
+| `await run.call_local(fn, **args)` | `tool`，`("local", fn.__module__, fn.__qualname__)`，只接受已注册的普通函数 |
+| `await run.call_direct(fn, **args)` | `tool`，`("direct", fn.__module__, fn.__qualname__)`，函数须带 `@direct_tool(...)` |
+| `await run.call_mcp(service, name, args)` | `tool`，静态绑定为 `("static", service, "-", name)`，Nacos 为 `("nacos", service, version, name)` |
+
+同一个判定函数按 `target.app_id`、登录用户、`target.initiator`（`business` 或 `model`）、来源、对象和 `arguments` 限制操作。公共操作须显式返回 `Permit(public=True)`。受限操作的 `scope_ref` 要能重新定位原对象、行和字段，不含凭据、原始参数或工具结果。未识别的操作返回 `None`。权限复核会重复调用判定函数，不能在其中执行查询或写入。
+
+直接调用 Python 函数、打开数据库或发网络请求会绕开工具调度。已注册的普通函数请改用 `run.call_local`。业务自行取数时，紧邻查询前调用 `run.authorize_data`，只用本次获准的参数执行。数据源须按当前用户限制行和字段，缩小或更换目标后重新申请。以下代码放在异步钩子中，`read_remaining` 由业务方实现。
+
+```python
+permit = await run.authorize_data("remaining", sample_id=sample_id, fields=["count"])
+value = await read_remaining(run.principal, sample_id=sample_id, fields=["count"])
+run.update_prompt(data={"remaining": value})
+```
+
+跨服务访问须由业务方确认接收方能验证应用、用户、发起方、接收目标、范围和有效期，再用 `Permit(scope_ref=ref, delegation=grant)` 签发短期委托。仅识别服务账号的下游只能提供已确认公开的操作。受限直连和 MCP 缺少委托时不会发送。自行取数涉及远程访问时由业务代码检查并传递 `permit.delegation`，缺失时自行拒绝。
+
+普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 使用 `tools/call` 的 `_meta["agent-service/delegation"]`，发现及公共调用均不附带委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
+
+业务调用通过 `summarize` 显式发布摘要。首次访问新目标被拒时，模型收到拒绝提示，工具状态为 `denied`。已使用的权限失效或核验异常会结束运行。只有成功返回的空集合才能报告零条。接入后用两个身份交错验证允许、拒绝、依赖不可用及撤权，核对实际调用次数、模型输入、运行详情和日志。
+
+#### 声明本地和远程工具
+
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
 
 ```python
@@ -452,7 +508,7 @@ def count_characters(text: str) -> str:
 
 在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
 
-**HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。相同服务共用一个同步无参工厂，首次有效调用时创建客户端，应用退出时关闭。不同认证分别定义工厂。借用客户端期间请保留其认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
+**HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。同一服务使用同步无参工厂，每次返回新客户端。装配权限策略时每次调用独立创建并关闭客户端，只有未装配策略的单人开发模式复用客户端至应用退出。不同认证分别定义工厂。请保留认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
 
 在 `bind(run)` 返回的异步钩子中，按函数引用调用，无需注册。比如查询失败时终止必需步骤，成功后仅公开状态。
 
@@ -496,7 +552,7 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 - `model(run, value)` 必填，`public` 可为独立选择函数、`"same"` 或省略。省略（`None`）时公开结果隐藏；`"same"` 复用模型侧第一次转换的值，再分别按各自长度限制处理；独立函数分别调用一次。选择函数必须同步、接受 `run` 和原始结果两个参数、只做筛选或摘要，不做网络请求或业务写入；运行中返回非法类型按该侧转换失败处理。
 - 返回值须为非空文本，或只含字符串键、有限数值和合法 Unicode 的 JSON 对象／数组，允许 `[]` 和 `{}`。文本按 Unicode 码点计长，JSON 按紧凑序列化文本计长。`model_max_chars` 和 `public_max_chars` 为正整数或 `None`（`None` 不限制）。模型侧文本仍超限时截取并明确告知内容不完整，JSON 仍超限时提示结果过大；模型侧还会检查 SDK 的上下文令牌预算，安全提示也放不下时终止运行。公开侧文本超限为 `truncated` 并保留前缀，JSON 超限为 `too_large` 且 `output` 为 `null`。
 - 一侧转换失败不影响另一侧：模型侧失败时模型收到安全工具错误，公开侧失败时调用状态仍为 `success` 并记录 `conversion_failed`。两侧都失败也不暴露原值或原始异常；模板不因转换失败自动重调工具。
-- 启用新规则后调用状态仍实时更新，结果收齐并筛选后，公开内容才一次性出现在 `tool.finished`、查询和历史中。未启用规则的工具保留原有流式展示。业务代码主动预查的 `run.call_direct`／`run.call_mcp` 不受影响：仍返回获准的完整结果，默认隐藏该次调用，只有显式 `summarize` 才展示摘要。
+- 启用新规则后调用状态仍实时更新，结果收齐并筛选后，公开内容才一次性出现在 `tool.finished`、查询和历史中。未启用规则的工具保留原有流式展示。业务代码主动预查的 `run.call_local`、`run.call_direct` 和 `run.call_mcp` 仍返回获准的完整结果，默认隐藏该次调用，只有显式 `summarize` 才展示摘要。
 - MCP 选择函数收到 `CallToolResult`，可读取 `content` 与 `structured_content`（协议字段 `structuredContent`）；模板不自动拼接两者，也不透传未经筛选的文本。
 
 工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态。查询成功时仍可能没有可展示内容；无权访问、调用失败或超时使用 `status` 和安全错误区分，不能当成成功的空集合。
@@ -512,10 +568,10 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 ### 关联页面对象
 
 1. 在后端给 `BusinessApp` 设置 `context=ContextPolicy(schema=Reference, authorize=authorize)`。`Reference` 是 Pydantic 模型，只含必要标识（如 `reference: str`），启用 `strict=True`、`frozen=True`、`extra="forbid"`。字段必须能按原名保存为 JSON 并原样恢复。
-2. 实现异步 `authorize(request, context)`。省略对象时收到 `None`，无权访问抛出 `PermissionError`（403），授权服务异常返回 503。实际读写对象时也要检查权限。
+2. 实现异步 `authorize(request, context)`，省略对象时收到 `None`。提供对象且配置了访问策略时，还须通过 `decide` 对 `kind="object"` 的判断。两者与准入共用一次核验时限。对象被拒返回 403 `object_denied`，核验异常返回 503。实际读写对象时仍须[按本次访问授权](#按本次访问授权)。
 3. 页面用 `useChatBinding({ key: reference, context: { reference } })`。对应的 `POST /api/runs` 请求携带 `context`，在 `bind` 中通过 `run.context` 取得已验证的对象。未声明或无法原样保存的引用返回 422。
 
-重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。对象授权仅控制本次操作，应用内的会话历史仍然共享。
+重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。会话历史按应用和用户隔离。失去对象权限后，仍有助手访问权限的本人可回看已交付的回答。重新查询或复用未交付的数据时须核对当前权限。
 
 ### 保存结果与重试
 
@@ -556,7 +612,7 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 ### 增加业务接口和表
 
-- 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。
+- 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。 模板先检查应用准入。路由内通过 `principal_for(request)` 取得用户，按业务规则核对要访问的数据范围。
 - 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。`TableGrant` 只声明运行所需的表和序列权限，模板在启动时检查，不会替账号授予或撤销权限。每个 schema 保持一个迁移头。
 - 在运行中用 `async with run.transaction() as conn`，在路由中用 `async with business_transaction(request) as conn`。短事务在调用外部模型或工具前结束。
 
@@ -569,6 +625,14 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 | 聊天是首页 | 保留 `home: "/"` 和 `<ChatPage />` | 完整页管理历史、搜索和会话地址 |
 | 独立页面搭配侧栏 | 设 `home: "/chat"`，使用 `ChatDrawer` | 业务页面控制入口和开合 |
 | 对话嵌入页面 | 设 `home: "/chat"`，使用 `ChatPanel` | 业务页面分配容器和会话 |
+
+### 登录、退出与切换账号
+
+助手使用同源登录态。若业务系统只接受自定义认证头，请在同源代理完成适配，确保网页请求和 `EventSource` 使用同一登录身份。使用 Cookie 时由业务入口校验变更请求的来源并防止跨站请求。不要在链接、页面对象或本地存储中放置凭据。
+
+从 `../framework/chat` 导入 `resetChatIdentity`。宿主退出或切换账号时，**先同步调用 `resetChatIdentity()`，再变更登录态**，同时清理宿主自行保存的会话选择。多标签页由宿主同步通知其他页面执行相同清理。外部账号变化无法由助手即时感知。整页导航后助手重新初始化。
+
+重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。新身份重新打开助手时，旧链接会重新校验。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `/api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
 
 ### 在首页打开侧栏
 

@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api";
-import { getRun, getSession, subscribe } from "../api";
+import { Identity } from "../context";
+import { subscribe } from "../api";
 import { createStream, events } from "../stream";
 import type { Session } from "../types";
 import { createPainter } from "./paint";
 
 export function useSession(sid: string | undefined, revision: number, changed: () => void) {
+  const viewer = useContext(Identity)!.viewer!;
+  const { getRun, getSession } = viewer;
+  const [paused, setPaused] = useState(false);
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
@@ -13,6 +17,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
   useEffect(() => {
     setError("");
     setDeleted(false);
+    setPaused(false);
     if (!sid) return;
     const sessionId = sid;
     let timer: number | undefined;
@@ -27,30 +32,38 @@ export function useSession(sid: string | undefined, revision: number, changed: (
 
     function reload(delay = 0) {
       disconnect();
-      timer = window.setTimeout(() => void connect(), delay);
+      timer = window.setTimeout(() => void connect(true), delay);
     }
 
-    async function connect() {
+    async function connect(reconnecting = false) {
       // A new signal invalidates even a previous connection to the same session.
       const controller = new AbortController();
       const { signal } = controller;
       disconnect = () => controller.abort();
       try {
+        if (reconnecting) await viewer.verify();
+        if (signal.aborted) return;
         const snapshot = await getSession(sessionId, signal);
         if (signal.aborted) return;
         setSession(snapshot);
         setError("");
+        const failure = snapshot.runs.at(-1)?.error_code;
+        if (reconnecting && !snapshot.active_run_id &&
+            (failure === "access_revoked" || failure === "access_unavailable")) {
+          // A lost control frame must not start a new stream. A user action can.
+          accepted.current = () => reload();
+          return;
+        }
         const stream = createStream(snapshot);
         accepted.current = id => {
           if (!stream.follows(id)) reload();
         };
         const feed = subscribe(sessionId, snapshot.cursor);
-        const painter = createPainter(stream.view, setSession);
+        const painter = createPainter(viewer, signal, stream.view, setSession);
         let closed = false;
         function closeFeed() {
           closed = true;
           accepted.current = undefined;
-          painter.dispose();
           feed.close();
         }
         disconnect = () => {
@@ -58,14 +71,28 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           // A closed feed may already have been replaced by the final run.
           if (!closed) {
             closeFeed();
-            setSession(stream.view(false));
+            setSession(viewer.pending ? stream.publishedPrefix() : stream.view(false));
           }
         };
+        feed.addEventListener("access.closed", (event: MessageEvent<string>) => {
+          if (closed) return;
+          closeFeed();
+          controller.abort();
+          const { code } = JSON.parse(event.data);
+          if (code === "access_revoked") {
+            setSession(snapshot);
+            setError("无权继续访问。");
+            setPaused(true);
+          } else {
+            viewer.close(code === "access_denied" ? "无权使用助手。" : "暂时无法核验权限。");
+          }
+        });
         feed.onerror = () => {
           if (!closed) reload(1000);
         };
 
         async function finish(runId: string) {
+          // Keep the final stream update pending until verification or connection abort.
           closeFeed();
           try {
             const final = await getRun(runId, signal);
@@ -104,14 +131,16 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     }
     void connect();
     return () => {
+      accepted.current = undefined;
       disconnect();
       window.clearTimeout(timer);
     };
-  }, [sid, revision, changed]);
+  }, [sid, revision, changed, viewer]);
   return {
     session: session?.session_id === sid ? session : undefined,
     error,
     deleted,
+    paused,
     onAccepted: (id: string) => accepted.current?.(id),
   };
 }

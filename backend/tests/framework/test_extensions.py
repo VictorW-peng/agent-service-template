@@ -11,7 +11,7 @@ from agentscope.middleware import MiddlewareBase
 
 from app.bootstrap import application
 from app.extensions import RunHooks, run_for
-from support.runs import model_stream, read_marker, wait_run, with_model
+from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
@@ -159,11 +159,16 @@ class ExtensionTests(TestCase):
                 raise RuntimeError("private reason")
 
         app = replace(application, bind=lambda run: RunHooks(middlewares=(Reject(),)))
-        with with_model(lambda _: model_stream({"content": "visible"}, "stop"), business=app) as client:
-            rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
-            result = wait_run(client, rid)
+        with (self.assertLogs("as", level="ERROR") as sdk, self.assertLogs(level="WARNING") as root,
+              with_model(lambda _: model_stream({"content": "visible"}, "stop"), business=app) as client):
+            ids = client.post("/api/runs", json={"input": "test"}).json()
+            result = wait_run(client, ids["run_id"])
             self.assertEqual((result["status"], result["answer"]), ("failed", "visible"))
-            self.assertNotIn("private reason", str(result))
+            history = client.get(f"/api/sessions/{ids['session_id']}").json()
+            events = replay(client, ids["session_id"])
+        self.assertNotIn("private reason", str((result, history, events, sdk.output, root.output)))
+        self.assertIn("stage=reply", str(sdk.output))
+        self.assertIn("RuntimeError", str(root.output))
 
     def test_subclass_cannot_drop_service_bindings(self):
         class Broken(Agent):

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.framework.db.store import STATUS
+from support.store_fixture import development_store, instrument_development_runs
 from support.runs import model_stream, replay, structured_call, wait_run, with_model
 
 
@@ -135,11 +136,13 @@ class AnswerShapeTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [
                     structured_call({"device_id": "D-1", "alarm_count": 1})]}, "tool_calls")
             if turn[0] == 2:
-                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
-            if turn[0] == 3:
+                # The grace turn only allows the internal structured tool.
+                self.assertIn("lookup", [t["function"]["name"] for t in requests[-1]["tools"]])
                 call = {"index": 0, "id": "lookup-1", "type": "function",
                         "function": {"name": "lookup", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+            if turn[0] == 3:
+                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
             return model_stream({"content": "no more data"}, "stop")
 
         business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)))
@@ -739,6 +742,41 @@ def raw_run(client, rid):
 
 
 class DeliveryTests(TestCase):
+    def test_revoked_admission_discards_staged_result_even_if_hook_returns_normally(self):
+        from support.access import TestAccess
+
+        auth = TestAccess()
+        entered, cancelled = Event(), Event()
+
+        def respond(request):
+            return model_stream({"role": "assistant", "content": "confirmed", "tool_calls": [
+                structured_call({"device_id": "unpublished"})]}, "tool_calls")
+
+        async def archive(result):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+
+        business = replace(application, output_types=(DEVICE,), access=auth.policy,
+                           bind=lambda run: RunHooks(after_result=archive))
+        with with_model(respond, business=business, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_RECHECK_SECONDS="0.1") as client:
+            client.headers.update(auth.headers("alice"))
+            ids = client.post("/api/runs", json={"input": "report", "output_type": "device_status"}).json()
+            rid, sid = ids["run_id"], ids["session_id"]
+            self.assertTrue(entered.wait(5))
+            auth.denied.add(("alice", "agent"))
+            self.assertTrue(cancelled.wait(3))
+            auth.denied.clear()
+            run = wait_run(client, rid)
+            self.assertEqual((run["status"], run["error_code"]), ("failed", "access_revoked"))
+            self.assertEqual(raw_run(client, rid), (STATUS["failed"], None))
+            view = client.get(f"/api/sessions/{sid}").json()
+            self.assertIsNone(view["context_head_run_id"])
+            self.assertNotIn("unpublished", str(view))
+
     def test_object_is_hidden_while_the_required_callback_runs_and_delivered_only_after_success(self):
         entered, release = Event(), asyncio.Event()
         results = []
@@ -1043,7 +1081,8 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
 
         self.engine = await make_store_engine()
         self.addAsyncCleanup(self.engine.dispose)
-        self.store = Store(self.engine, "test")
+        self.app_store = Store(self.engine, "test")
+        self.store = development_store(self.app_store)
         self.history = Sessions(self.store)
 
     async def raw(self, rid):
@@ -1145,7 +1184,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         rid, sid = ids["run_id"], ids["session_id"]
         await self.store.bind(rid, reply_id="r1")
         await self.store.stage_output(rid, "r1", {"level": "high"})
-        await self.store.recover()
+        await self.app_store.recover()
         self.assertEqual((await self.history.run(rid))["status"], "interrupted")
         self.assertEqual(await self.raw(rid), (7, None))
         self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
@@ -1182,7 +1221,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         original_write = self.store._write
 
         @asynccontextmanager
-        async def broken():
+        async def broken(check_active=None):
             raise RuntimeError("commit failed")
             yield
 
@@ -1196,7 +1235,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         await self.store.delete(sid)
         with self.assertRaises(Missing):
             await self.history.run(rid)
-        await self.store.purge(sid)
+        await self.app_store.purge(sid)
         async with self.engine.connect() as conn:
             import sqlalchemy as sa
             from app.framework.db.schema import runs
@@ -1291,7 +1330,7 @@ class IncompleteRunTests(TestCase):
         business = replace(application, output_types=(DEVICE,),
                            bind=lambda run: RunHooks(after_result=archive))
         with with_model(respond, business=business) as client:
-            store = client.app.state.runs.store
+            store = instrument_development_runs(client.app.state.runs).store
             with patch.object(store, "stage_output", side_effect=RuntimeError("save failed")):
                 ids = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
                 run = wait_run(client, ids["run_id"])

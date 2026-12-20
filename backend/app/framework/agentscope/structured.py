@@ -138,6 +138,10 @@ def is_structured_hint(block):
     return isinstance(source, dict) and source.get("sublabel") == "Structured Output Requirement"
 
 
+def delivered_text(value):
+    return "上一轮结构化结果：" + canonical_json(value)
+
+
 def prepare_follow_up(state, agent_name):
     """Replace internal output-tool history with the delivered object for the model."""
     context = state.reply_context
@@ -155,5 +159,5 @@ def prepare_follow_up(state, agent_name):
             continue
         kept.append(block)
     message.content = kept
-    text = "上一轮结构化结果：" + canonical_json(value)
+    text = delivered_text(value)
     state.append_context(agent_name, [TextBlock(type="text", text=text)])

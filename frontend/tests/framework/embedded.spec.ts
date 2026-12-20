@@ -12,6 +12,33 @@ async function ask(page: Page, input: string) {
   await button(page, "发送").click();
 }
 
+test("the same viewer continues across page, panel and drawer; changing account clears only chat", async ({ page }) => {
+  await page.goto("/chat");
+  await ask(page, "personal marker");
+  await expect(page.locator("article")).toContainText("已完成");
+  const sid = new URL(page.url()).pathname.split("/").at(-1);
+  for (const entry of ["panel", "drawer"]) {
+    await page.goto(host + "?" + entry + "&sid=" + sid);
+    await positionHost(page);
+    if (entry === "drawer") await button(page, "Open").click();
+    await expect(page.locator(".answer").first()).toHaveText("received personal marker");
+    await ask(page, entry);
+    await expect(page.locator(".answer").last()).toHaveText("received " + entry);
+    await expect(page.locator("article").last()).toContainText("已完成");
+    await button(page, "Health").click();
+    await expect(button(page, "Health ok")).toBeVisible();
+    await button(page, "Switch").click();
+    await expect(button(page, "Health ok")).toBeVisible();
+    await expect(page.locator("article")).toHaveCount(0);
+    await button(page, "重新打开助手").click();
+    await expect(page.getByRole("alert")).toContainText("会话不存在或已删除");
+    await expect(page.locator("body")).not.toContainText("personal marker");
+    await page.context().clearCookies();
+  }
+  await page.goto("/chat/" + sid);
+  await expect(page.locator("article")).toHaveCount(3);
+});
+
 for (const entry of ["page", "panel", "drawer"]) {
   test(entry + " ignores late events after leaving and reopening the same session", async ({ page, request }) => {
     await page.addInitScript(() => {

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from support.store_fixture import development_store
 from app.framework.db.schema import events, runs, sessions
 from app.framework.db.store import Store
 
@@ -63,12 +64,12 @@ class PurgeTests(unittest.TestCase):
         from support.http_fixture import sqlite_database
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(
-            os.environ, {"AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": ""}
+            os.environ, {"AGENT_AUTH_MODE": "development", "AGENT_WORKSPACE_DIR": directory, "NACOS_MCP_POLICY_DATA_ID": ""}
         ):
             path = Path(directory, "sessions.db")
             database = sqlite_database(path)
             with TestClient(create_app(database=database)) as client:
-                store = client.app.state.runs.store
+                store = development_store(client.app.state.runs.store)
                 target, kept, key = client.portal.call(seed, store)
                 sid = target["session_id"]
                 kept_url = "/api/sessions/" + kept["session_id"]

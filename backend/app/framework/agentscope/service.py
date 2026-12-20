@@ -7,8 +7,7 @@ from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
-from agentscope.app.workspace_manager import LocalWorkspaceManager
-from agentscope.message import UserMsg
+from agentscope.message import AssistantMsg, UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
@@ -22,10 +21,13 @@ from ..runtime.errors import (
 from .direct import DirectClients, call_direct
 from .agent import RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
+from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
-from .results import bind_tool_results
+from .results import bind_tool_results, call_local
 from .storage import SessionStorage
-from .structured import prepare_follow_up, same_json, snapshot
+from .workspace import SessionWorkspaceManager
+from .tool_access import bind_remote_access, tool_available
+from .structured import delivered_text, prepare_follow_up, same_json, snapshot
 
 
 def validate_run_hooks(hooks, output_type):
@@ -88,12 +90,36 @@ class AgentService(SessionStorage):
         self.output_types = output_types if output_types is not None else {}
         self.tool_results = tool_results
 
+    def can_reuse(self, source):
+        if source.kind == "object":
+            policy = self.business.context
+            return policy is not None and source.source == (policy.schema.__name__,)
+        if source.kind == "tool":
+            return tool_available(self.catalog, source)
+        # Business prequeries have no catalog. Their named operations must
+        # still pass the application policy's explicit reuse check.
+        return source.kind == "data"
+
+    def rebuild(self, session_id, turns):
+        state = AgentState(session_id=session_id)
+        for question, answer, structured in turns:
+            text = answer
+            if structured is not None:
+                text += delivered_text(structured)
+            state.context.extend([UserMsg("user", question), AssistantMsg(self.business.agent.name, text)])
+        return RebuiltState(state.model_dump(mode="json"))
+
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
+        if ((user_id, agent_id, session_id) != (self.user, self.agent_id, attempt.run.session_id)
+                or self.active.get(attempt.run_id) != (session_id, attempt)
+                or not attempt.started.done() or not attempt.queue_id):
+            raise RuntimeError("Unexpected SDK input binding")
         active_attempt.set(attempt)
         if attempt.tools is None:
             try:
                 attempt.tools = await self.catalog.for_run(attempt.run_id)
+                bind_remote_access(attempt)
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
@@ -101,7 +127,7 @@ class AgentService(SessionStorage):
                 # The SDK's chat_input_failed notice must not hide this binding error.
                 if attempt.failure is None:
                     attempt.failure = exc
-                raise
+                raise RuntimeError("stage=bind result=failed") from None
         return [RunToolBinding(attempt)]
 
     async def initialize(self, business):
@@ -117,7 +143,11 @@ class AgentService(SessionStorage):
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets)
+        attempt.access = accepted.access
+        if attempt.access is not None:
+            attempt.access.check_active()
         attempt.direct_clients = self.direct_clients
+        attempt.isolate_clients = self.business.access is not None
         declaration = None
         if accepted.output_type is not None:
             declaration = self.output_types.get(accepted.output_type)
@@ -128,16 +158,19 @@ class AgentService(SessionStorage):
         attempt.run = Run(input=input, session_id=session_id, run_id=run_id,
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, output_type=accepted.output_type,
+                          principal=accepted.access.principal if accepted.access else None,
+                          _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
+                          _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt
         try:
-            existing = await self.storage.get_session(self.user, self.agent_id, session_id)
+            existing = await self.session_record(session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
                                    chat_model_config=ChatModelConfig(type="environment_openai", model=os.environ["OPENAI_MODEL"],
@@ -145,6 +178,10 @@ class AgentService(SessionStorage):
             config.naming.auto = False
             state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
             if base_state is not None:
+                if state.session_id != session_id:
+                    raise RuntimeError("Unexpected SDK starting point")
+                if isinstance(base_state, RebuiltState):
+                    attempt.rebuilt_messages = len(state.context)
                 prepare_follow_up(state, self.business.agent.name)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
@@ -154,6 +191,8 @@ class AgentService(SessionStorage):
                 item = await enqueue_chat_input(
                     self.bus, self.user, session_id, self.agent_id, UserMsg("user", input, id=input_message_id)
                 )
+                if attempt.queue_id not in (None, item["id"]):
+                    raise RuntimeError("Unexpected SDK queue receipt")
                 attempt.queue_id = item["id"]
                 await emit("queue.bound", {"queue_item_id": attempt.queue_id})
 
@@ -195,7 +234,7 @@ class AgentService(SessionStorage):
                 raise RuntimeError("SDK did not persist a reply")
             texts = []
             for reply in attempt.reply_ids:
-                msg = await self.storage.get_message(self.user, session_id, reply)
+                msg = await self.reply(session_id, reply)
                 if msg is None:
                     raise RuntimeError("SDK reply is missing")
                 if msg.finished_reason == "interrupted":
@@ -209,7 +248,9 @@ class AgentService(SessionStorage):
                     elif block.type == "text":
                         texts.append(block.text)
             answer = "".join(texts)
-            record = await self.storage.get_session(self.user, self.agent_id, session_id)
+            record = await self.session_record(session_id)
+            if record is None or record.state.session_id != session_id:
+                raise IncompleteModelReply("Unexpected SDK state")
             structured_value = None
             if attempt.output_schema is not None:
                 structured_value = verified_structured(record, session_id, attempt)
@@ -303,7 +344,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
                              tool_results=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
-    workspace = LocalWorkspaceManager(str(workspace_directory()))
+    workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
                            tool_results=tool_results)

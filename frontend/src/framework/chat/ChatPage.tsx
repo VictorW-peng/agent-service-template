@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getAppInfo, type AppInfo } from "../api";
+import { ChatGate } from "./ChatProvider";
+import type { Viewer } from "./context";
 import { IconButton } from "../components/Icon";
 import { Modal } from "../components/Modal";
 import { useCopy } from "../hooks/useCopy";
 import { Conversation } from "./components/Conversation";
 import { narrow, Sidebar, Search } from "./components/Navigation";
 import { useSession } from "./hooks/useSession";
-import { listSessions, deleteSession } from "./api";
 import type { ChatOptions, SessionSummary } from "./types";
 
 function sessionAtLocation() {
@@ -20,7 +20,11 @@ function sessionAtLocation() {
 }
 
 export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
-  const [app, setApp] = useState<AppInfo>();
+  return <ChatGate>{viewer => <Page home={home} viewer={viewer} />}</ChatGate>;
+}
+
+function Page({ home, viewer }: Pick<ChatOptions, "home"> & { viewer: Viewer }) {
+  const { app, listSessions, deleteSession } = viewer;
   const [sid, setSid] = useState(sessionAtLocation);
   const [revision, setRevision] = useState(0);
   const [draftKey, setDraftKey] = useState(0);
@@ -34,7 +38,6 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
   }, [side]);
   const [search, setSearch] = useState(false);
   const { notice, setNotice, copy } = useCopy();
-  const [appError, setAppError] = useState("");
   const [listError, setListError] = useState("");
   const [deleting, setDeleting] = useState<SessionSummary>();
   const [deletePending, setDeletePending] = useState(false);
@@ -42,6 +45,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
   const listInFlight = useRef(false);
   const listRefreshQueued = useRef(false);
   const loadList = useCallback(async () => {
+    if (viewer.signal.aborted) return;
     if (listInFlight.current) {
       listRefreshQueued.current = true;
       return;
@@ -53,19 +57,15 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
         setSessions(await listSessions());
         setListError("");
       } catch {
-        setListError("共享会话列表加载失败");
+        setListError("会话列表加载失败");
       }
-    } while (listRefreshQueued.current);
+    } while (!viewer.signal.aborted && listRefreshQueued.current);
     listInFlight.current = false;
-  }, []);
-  const { session, error, deleted, onAccepted } = useSession(sid, revision, loadList);
+  }, [viewer, listSessions]);
+  const { session, error, deleted, paused, onAccepted } = useSession(sid, revision, loadList);
   useEffect(() => {
-    void getAppInfo()
-      .then((info) => {
-        setApp(info);
-        document.title = info.name;
-      })
-      .catch((e) => setAppError(e.message));
+    const title = document.title;
+    document.title = app.name;
     loadList();
     const back = () => {
       setSid(sessionAtLocation());
@@ -77,16 +77,16 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
       if (!document.hidden) loadList();
     }, 10000);
     window.addEventListener("popstate", back);
-    window.addEventListener("focus", loadList);
     narrow.addEventListener("change", resize);
     return () => {
+      document.title = title;
       clearInterval(poll);
       window.removeEventListener("popstate", back);
-      window.removeEventListener("focus", loadList);
       narrow.removeEventListener("change", resize);
     };
   }, [loadList]);
   function navigate(id?: string, replace = false) {
+    if (viewer.signal.aborted) return;
     if (id !== sid) {
       const url = id ? "/chat/" + encodeURIComponent(id) : home;
       if (replace) history.replaceState(null, "", url);
@@ -154,7 +154,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
             <IconButton label="复制会话链接" name="share" onClick={() => void copy(location.href)} />
           )}
         </header>
-        {(appError || listError) && <p role="alert">{appError || listError}</p>}
+        {listError && <p role="alert">{listError}</p>}
         <Conversation
           key={sid ?? "draft-" + draftKey}
           app={app}
@@ -162,6 +162,7 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
           session={session}
           onAccepted={onAccepted}
           readError={error}
+          paused={paused}
           deleted={deleted}
           navigate={navigate}
           refresh={() => setRevision((n) => n + 1)}
@@ -172,12 +173,12 @@ export function ChatPage({ home = "/" }: Pick<Partial<ChatOptions>, "home">) {
       {search && <Search sessions={sessions} navigate={navigate} close={() => setSearch(false)} />}
       {deleting && (
         <Modal
-          title="删除共享会话"
+          title="删除会话"
           close={() => {
             if (!deletePending) setDeleting(undefined);
           }}
         >
-          <p>删除「{deleting.title}」会移除当前应用所有使用者可见的共享历史和运行详情。</p>
+          <p>删除「{deleting.title}」会移除该会话的历史记录和运行详情。</p>
           <button disabled={deletePending} onClick={() => setDeleting(undefined)}>
             取消
           </button>

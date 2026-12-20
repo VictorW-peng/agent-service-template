@@ -41,7 +41,7 @@ def wait_until(check, timeout=45):
 
 
 def exercise(directory, window):
-    env = dict(os.environ, OPENAI_MODEL="restart-check", OPENAI_API_KEY="fixture",
+    env = dict(os.environ, AGENT_AUTH_MODE="required", OPENAI_MODEL="restart-check", OPENAI_API_KEY="fixture",
                OPENAI_BASE_URL="http://fixture.invalid/v1", NACOS_MCP_POLICY_DATA_ID="",
                AGENT_ID="restart-" + uuid4().hex, AGENT_WORKSPACE_DIR=str(directory / "workspace"))
     script = [sys.executable, str(Path(__file__).resolve()), "--worker", str(directory), window]
@@ -83,7 +83,7 @@ def worker(directory, window, phase):
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
-    from app.framework.db.store import Store
+    from app.framework.db.store import _OwnerStore as Store
     from app.bootstrap import application as default_app
     from app.extensions import OutputType, RunHooks, ToolResultRule
 
@@ -134,7 +134,7 @@ def worker(directory, window, phase):
         events, cursor = [], None
         while True:
             cursors = []
-            batch = replay(client, sid, after=cursor, cursors=cursors)
+            batch = replay(client, sid, after=cursor, cursors=cursors, headers=alice)
             assert batch and batch[-1]["type"] == "run.ended", batch
             events.extend(batch)
             cursor = cursors[-1]
@@ -271,14 +271,39 @@ def worker(directory, window, phase):
                            tool_results={records: ToolResultRule(model=model_records, public=public_records)})
     else:
         business = replace(default_app, local_tools=(lookup,), bind=bind)
-    application = create_app(business=business)
+    from app.extensions import AccessPolicy, Login, Permit, Principal
+
+    alice = {"Authorization": "Bearer restart-alpha"}
+    bob = {"Authorization": "Bearer restart-beta"}
+
+    async def resolve(request):
+        for name, headers in (("alice", alice), ("bob", bob)):
+            if request.headers.get("Authorization") == headers["Authorization"]:
+                return Login(principal=Principal(user_id=name))
+        return None
+
+    async def decide(login, target):
+        if target.kind == "tool":
+            return Permit(scope_ref="report-scope")
+        if target.kind == "reuse" and phase != "create":
+            return None
+        return Permit()
+
+    application = create_app(business=replace(business, access=AccessPolicy(resolve=resolve, decide=decide)))
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
          TestClient(application) as client:
+        client.headers.update(alice)
         backend = client.app.state.runs.store.engine.dialect.name
         assert backend == ("postgresql" if os.getenv("POSTGRESQL_DATABASE_URL") else "sqlite")
         print(f"{window} {phase}: {backend}", flush=True)
         if phase == "create":
+            other = client.post("/api/runs", json={"input": "bob-only"}, headers=bob)
+            assert other.status_code == 202, other.text
+            other_sid, other_rid = other.json()["session_id"], other.json()["run_id"]
+            wait_until(lambda: client.get("/api/runs/" + other_rid, headers=bob).json()["status"] == "completed")
+            assert client.get("/api/sessions/" + other_sid).status_code == 404
+            (directory / "other.json").write_text(json.dumps(other.json()), encoding="utf-8")
             first = client.post("/api/runs", json={"input": "baseline"})
             assert first.status_code == 202, first.text
             sid, baseline = first.json()["session_id"], first.json()["run_id"]
@@ -313,7 +338,13 @@ def worker(directory, window, phase):
                 assert visible["status"] == "running" and visible["answer"] == "prefix", visible
 
                 async def preview():
-                    runs = application.state.runs
+                    from app.framework.runtime.access import Access
+                    from app.framework.runtime.contracts import Owner
+
+                    access = Access(owner=Owner(app_id=application.state.app_id, kind="user", user_id="alice"),
+                                    login=Login(principal=Principal(user_id="alice")), decide=decide,
+                                    timeout=5, recheck_seconds=15)
+                    runs = application.state.runs.for_access(access)
                     cursor = await runs.revision(sid)
                     async with asyncio.timeout(10), aclosing(runs.subscribe(sid, cursor, live=True)) as stream:
                         ready = await anext(stream)
@@ -371,6 +402,16 @@ def worker(directory, window, phase):
         else:
             sid, baseline, original, head, rid, visible = json.loads((directory / "visible.json").read_text(encoding="utf-8"))
             snapshot = client.get("/api/sessions/" + sid).json()
+            other = json.loads((directory / "other.json").read_text(encoding="utf-8"))
+            other_path = "/api/sessions/" + other["session_id"]
+            assert client.get(other_path).status_code == 404
+            assert client.get(other_path, headers=bob).json()["runs"][0]["input"] == "bob-only"
+            assert client.get("/api/runs/" + rid, headers=bob).status_code == 404
+            assert client.get("/api/sessions/" + sid, headers=bob).status_code == 404
+            for live in ("0", "1"):
+                response = client.get(f"/api/sessions/{sid}/events", headers=bob,
+                                      params={"after": snapshot["cursor"], "live": live})
+                assert response.status_code == 404
             restored = client.get("/api/runs/" + rid).json()
             assert [r["run_id"] for r in snapshot["runs"]] == [baseline, original, head, rid], snapshot
             assert restored["retry_of_run_id"] == original, restored
@@ -437,7 +478,11 @@ def worker(directory, window, phase):
                 expected_followup = {"delivered": "structured-followup"}.get(
                     window, "regenerated" if window == "committed" else "original")
                 assert wait_until(result) == expected_followup
+                assert "bob-only" not in str(seen_requests)
+                if window == "delivered":
+                    assert "checksum" not in str(seen_requests)
                 assert client.delete("/api/sessions/" + sid).status_code == 204
+                assert client.delete(other_path, headers=bob).status_code == 204
 
 
 if __name__ == "__main__":

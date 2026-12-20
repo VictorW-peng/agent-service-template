@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from functools import partial
 from inspect import Parameter, iscoroutinefunction, signature
 
@@ -8,11 +9,13 @@ import httpx
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError
+from ..extensions import DirectCallError, current_delegation, current_tool_principal
+from ..runtime.contracts import canonical_json
 from ..tools.audit import Invocation, public_copy, publish_summary
 from ..tools.mcp_transport import origin
-from ..tools.policy import checked_validator
+from ..tools.runtime import pause_transport_timeout
 from .results import direct_status, filtered_chunk, record_outcome
+from .tool_access import authorize_function, bind_arguments, check_result, local_source
 
 
 class DirectClients:
@@ -20,7 +23,7 @@ class DirectClients:
         self.stack = stack
         self.clients = {}
 
-    def get(self, factory):
+    def get(self, factory, *, attempt=None, sending=None, timer=None):
         key = id(factory)
         if key not in self.clients:
             client = factory()
@@ -29,9 +32,23 @@ class DirectClients:
             if expected[0] not in {"http", "https"} or not expected[1]:
                 raise ValueError("A fixed HTTP base URL is required")
 
+            checking = asyncio.Lock()
+
             async def check_origin(request):
                 if origin(request.url) != expected:
                     raise ValueError("HTTP origin changed")
+                if attempt is not None:
+                    if current_tool_principal() is not attempt.access.principal:
+                        raise DirectCallError("denied")
+                    # Concurrent requests on this call share one tool timer.
+                    async with checking:
+                        with pause_transport_timeout(timer):
+                            permit = await attempt.access.recheck(sending=sending)
+                        attempt.check_active()
+                    # Only the business adapter knows where it placed the grant.
+                    # A prepared request cannot safely be rewritten after rotation.
+                    if permit is None or permit.delegation != current_delegation():
+                        raise DirectCallError("denied")
 
             client.event_hooks["request"].append(check_origin)
             # Keep the factory alive so its identity cannot be reused.
@@ -85,41 +102,53 @@ async def execute(attempt, fn, arguments, invocation):
             raise DirectCallError(status) from None
 
         status = "invalid_arguments"
-        try:
-            json.dumps(arguments, allow_nan=False)
-            signature(business).bind(**arguments)
-            if arguments.keys() - schema.get("properties", {}).keys():
-                raise ValueError
-            checked_validator(schema).validate(arguments)
-        except Exception:
-            raise DirectCallError(status) from None
+        arguments = bind_arguments(business, schema, arguments)
+        status = "denied"
+        scope = await authorize_function(attempt, invocation, fn, arguments, delegated=True)
+        if getattr(fn, "__direct_tool__", None) is not rule:
+            raise DirectCallError("denied")
 
         status = "failed"
-        limit = None
+        limit = asyncio.timeout(None)
         try:
-            if rule.http is not None:
-                fn = partial(fn, attempt.direct_clients.get(rule.http))
-            attempt.check_active()
-            limit = asyncio.timeout(rule.timeout)
-            invocation.dispatched = True
-            status = "unknown"
-            async with limit:
-                if iscoroutinefunction(fn):
-                    result = await fn(**arguments)
-                else:
-                    result = await asyncio.to_thread(fn, **arguments)
+            async with AsyncExitStack() as stack:
+                if rule.http is not None:
+                    if attempt.isolate_clients:
+                        sending = (local_source(fn), invocation.initiator, canonical_json(arguments))
+                        client = DirectClients(stack).get(rule.http, attempt=attempt, sending=sending, timer=limit)
+                    else:
+                        client = attempt.direct_clients.get(rule.http)
+                    fn = partial(fn, client)
+                attempt.check_active()
+                status = "unknown"
+                async with limit:
+                    limit.reschedule(asyncio.get_running_loop().time() + rule.timeout)
+                    with scope():
+                        invocation.dispatched = True
+                        if iscoroutinefunction(fn):
+                            result = await fn(**arguments)
+                        else:
+                            def invoke():
+                                current_tool_principal()
+                                return fn(**arguments)
+
+                            result = await asyncio.to_thread(invoke)
         except Exception as exc:
             # SDK cleanup may replace cancellation with its own error.
             if attempt.stopping:
                 raise asyncio.CancelledError from None
-            if (limit is not None and limit.expired()) or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            attempt.access.check_active()
+            if isinstance(exc, DirectCallError) and exc.kind == "denied":
+                status = "denied"
+                raise
+            if limit.expired() or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 raise DirectCallError("timeout") from None
             if not isinstance(exc, (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)):
                 status = "failed"
             raise DirectCallError("failed") from None
         if limit.expired():
             raise DirectCallError("timeout")
-        attempt.check_active()
+        await check_result(attempt)
         if invocation.initiator == "model" and not filtered:
             status = "failed"
             try:
@@ -146,10 +175,13 @@ def model_tool(fn, attempt, permission):
         except DirectCallError as error:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(error.kind))
-            return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+            denied = error.kind == "denied"
+            return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(error))],
+                             state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
         except asyncio.CancelledError:
             raise
         except Exception:
+            attempt.check_active()
             if rule is None or invocation is None:
                 raise
             invocation.audit("failed")

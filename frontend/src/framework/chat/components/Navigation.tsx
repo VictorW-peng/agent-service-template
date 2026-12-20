@@ -39,7 +39,7 @@ export function Sidebar({ app, sessions, selected, open, close, navigate, search
   return (
     <>
       <button className="shade sidebar-shade" aria-label="关闭会话栏" onClick={close} />
-      <aside className="sidebar" aria-label="共享会话" onKeyDown={(e) => drawerKeys(e, close)}>
+      <aside className="sidebar" aria-label="我的会话" onKeyDown={(e) => drawerKeys(e, close)}>
         <div className="brand">
           <span className="mark">
             <Icon name="mark" />
@@ -52,7 +52,7 @@ export function Sidebar({ app, sessions, selected, open, close, navigate, search
           <Icon name="newChat" />
           开启新对话
         </button>
-        <small>共享会话</small>
+        <small>我的会话</small>
         <div className="history">
           {sessions.map((item) => (
             <div className="history-item" key={item.session_id}>
@@ -67,7 +67,7 @@ export function Sidebar({ app, sessions, selected, open, close, navigate, search
               </button>
               {selected === item.session_id && (
                 <IconButton
-                  label="删除共享会话"
+                  label="删除会话"
                   name="delete"
                   disabled={!!item.active_run_id}
                   onClick={() => remove(item)}

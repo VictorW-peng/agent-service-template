@@ -1,41 +1,34 @@
+import type { Viewer } from "../context";
 import type { Session } from "../types";
 
 // One subscription owns the pending frame. Read the latest view only when publishing.
-export function createPainter(view: () => Session, publish: (session: Session) => void) {
+export function createPainter(viewer: Viewer, signal: AbortSignal, view: () => Session, publish: (session: Session) => void) {
   let frame: number | undefined;
   let lastRun: string | undefined;
-  let pending = false;
+  let waiting = false;
 
   function cancel() {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
   }
+  signal.addEventListener("abort", cancel, { once: true });
 
-  function flush() {
+  async function flush() {
     cancel();
-    pending = false;
-    publish(view());
+    if (waiting) return;
+    waiting = true;
+    while (viewer.pending) await viewer.pending;
+    waiting = false;
+    if (!signal.aborted && !viewer.signal.aborted) publish(view());
   }
-
-  function visibility() {
-    if (document.hidden) cancel();
-    else if (pending) flush();
-  }
-  document.addEventListener("visibilitychange", visibility);
 
   return {
     answer(runId: string) {
-      pending = true;
       const first = runId !== lastRun;
       lastRun = runId;
-      if (document.hidden) return;
-      if (first) flush();
+      if (first || viewer.pending) void flush();
       else frame ??= requestAnimationFrame(flush);
     },
     flush,
-    dispose() {
-      cancel();
-      document.removeEventListener("visibilitychange", visibility);
-    },
   };
 }

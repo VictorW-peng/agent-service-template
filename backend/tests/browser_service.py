@@ -11,7 +11,8 @@ from pathlib import Path
 from fastapi.responses import StreamingResponse
 
 from app.bootstrap import application, postgres_database
-from app.extensions import BusinessFailure, RunHooks
+from app.extensions import BusinessFailure, Login, Principal, RunHooks
+from support.access import TestAccess
 from app.main import create_app
 from app.framework.api.site import AgentSite
 from support.http_fixture import sqlite_database
@@ -24,7 +25,8 @@ async def browser_database():
     results.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="browser-", dir=results) as directory:
         os.environ["AGENT_PRINCIPAL_ID"] = Path(directory).name
-        os.environ["AGENT_WORKSPACE_DIR"] = directory
+        # Nested Windows worktrees can exceed MAX_PATH inside a session's SDK workspace.
+        os.environ["AGENT_WORKSPACE_DIR"] = "\\\\?\\" + directory if os.name == "nt" else directory
         database = sqlite_database(Path(directory) / "browser.db")
         if url := os.environ.get("BROWSER_TEST_POSTGRESQL_URL"):
             os.environ["POSTGRESQL_DATABASE_URL"] = url
@@ -66,7 +68,17 @@ def bind(run):
     return RunHooks(after_saved=archive)
 
 
-app = create_app(database=browser_database, business=replace(application, local_tools=(lookup,), bind=bind))
+class BrowserAccess(TestAccess):
+    async def resolve(self, request):
+        # Existing single-user browser cases use the test proxy's default session.
+        if "session" not in request.cookies and "Authorization" not in request.headers:
+            return Login(principal=Principal(user_id="alice"), session_ref="ref-alice")
+        return await super().resolve(request)
+
+
+auth = BrowserAccess()
+business = replace(application, local_tools=(lookup,), bind=bind, access=auth.policy)
+app = create_app(database=browser_database, business=business)
 release = asyncio.Event()
 probe = StreamProbe(app)
 
@@ -76,6 +88,14 @@ def frame(delta, reason=None):
     chunk = {"id": "browser-test", "object": "chat.completion.chunk", "created": 1,
              "model": "browser-test", "choices": [choice]}
     return f"data: {json.dumps(chunk)}\n\n"
+
+
+@app.post("/model/admission/{action}")
+async def admission(action: str):
+    if action == "deny":
+        auth.denied.add(("alice", "agent"))
+    else:
+        auth.denied.clear()
 
 
 @app.post("/model/archive/release")

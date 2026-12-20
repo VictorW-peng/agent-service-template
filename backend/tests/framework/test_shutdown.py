@@ -5,12 +5,14 @@ import signal
 import socket
 import unittest
 from contextlib import asynccontextmanager, contextmanager
-from unittest.mock import AsyncMock
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 from urllib.request import urlopen
 
 
 def serve(pipe):
-    from fastapi import FastAPI, Request
+    from fastapi import Depends, FastAPI, Request
+    from app.framework.runtime.access import Access
 
     from app.framework.api.events import api
     from app.framework.db.store import Store
@@ -29,6 +31,7 @@ def serve(pipe):
         try:
             store = Store(engine, "test")
             runs = app.state.runs = Runs(store, AsyncMock(), AsyncMock())
+            store = store.for_owner(access.owner)
             ids = await store.accept("test")
             await store.finish(ids["run_id"], "completed", state={})
             pipe.send(ids["session_id"])
@@ -43,7 +46,12 @@ def serve(pipe):
             await engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
-    app.include_router(api)
+    access = Access.development("test")
+
+    async def identify(request: Request):
+        request.state.access = access
+
+    app.include_router(api, dependencies=[Depends(identify)])
 
     @app.post("/upload")
     async def upload(request: Request):
@@ -62,6 +70,14 @@ def serve(pipe):
 
 
 class ShutdownTests(unittest.TestCase):
+    def test_default_servers_disable_raw_request_access_logs(self):
+        from app.serve import AgentServer
+
+        with patch("uvicorn.Config.configure_logging"):
+            self.assertFalse(AgentServer(object()).config.access_log)
+        nginx = Path(__file__).resolve().parents[3] / "frontend" / "nginx.conf"
+        self.assertRegex(nginx.read_text(encoding="utf-8"), r"(?m)^\s*access_log off;$")
+
     @contextmanager
     def running_server(self):
         context = multiprocessing.get_context("spawn")

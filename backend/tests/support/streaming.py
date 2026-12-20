@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import event, select
 
+from app.framework.runtime.contracts import Owner
 from app.framework.db.schema import runs, sessions
 
 subscription = ContextVar("subscription", default=False)
@@ -92,7 +93,11 @@ class StreamProbe:
 
     async def configure(self, count: int, interval: int, delay: int = 0, pause: bool = False):
         if not hasattr(self, "append"):
-            store = self.app.state.runs.store
+            ports = self.app.state.runs.store
+            bind = ports.for_owner
+            alice = Owner(app_id=ports.app_id, kind="user", user_id="alice")
+            store = bind(alice)
+            ports.for_owner = lambda owner: store if owner == alice else bind(owner)
             self.append = store.append
             store.append = self.write
         self.initial_reads = 0

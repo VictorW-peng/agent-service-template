@@ -119,8 +119,8 @@ class ToolBoundaryTests(TestCase):
                 self.assertEqual(wait_run(client, rid)["status"], "completed")
         self.assertEqual(calls, [])
         self.assertEqual([r.get("tools", []) for r in requests], [[], [], []])
-        for name in ("CompressContext", "unregistered"):
-            self.assertEqual(sum(f"tool={name} status=denied" in line for line in logs.output), 1)
+        self.assertEqual(sum("tool=- status=denied" in line for line in logs.output), 2)
+        self.assertNotIn("unregistered", str(logs.output))
         results = [msg for msg in requests[-1]["messages"] if msg["role"] == "tool"]
         self.assertEqual(len(results), 2)
         for result in results:

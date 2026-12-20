@@ -23,6 +23,13 @@ def service_identity() -> tuple[str, str]:
     return user, uuid5(NAMESPACE_URL, f"template:{len(user)}:{user}:{agent_name}").hex
 
 
+def auth_mode() -> str:
+    mode = os.getenv("AGENT_AUTH_MODE", "required")
+    if mode not in ("required", "development"):
+        raise ValueError("AGENT_AUTH_MODE must be required or development")
+    return mode
+
+
 def missing_settings() -> list[str]:
     return [name for name in MODEL_ENV if not os.getenv(name, "").strip()]
 
@@ -46,6 +53,8 @@ class TimeoutSettings:
         self.first_response = timeout_seconds("MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS", 60)
         self.stream_idle = timeout_seconds("MODEL_STREAM_IDLE_TIMEOUT_SECONDS", 60)
         self.mcp_call = timeout_seconds("MCP_CALL_TIMEOUT_SECONDS", 20)
+        self.access = timeout_seconds("AGENT_ACCESS_TIMEOUT_SECONDS", 5)
+        self.access_recheck = timeout_seconds("AGENT_ACCESS_RECHECK_SECONDS", 15)
         self.run = timeout_seconds("RUN_TIMEOUT_SECONDS", 600)
 
 

@@ -3,6 +3,17 @@ from .content import project
 from .contracts import TERMINAL
 
 
+def needs_replies(run, events):
+    if not run["reply_ids"] or run["status"] not in TERMINAL:
+        return False
+    # Unsuccessful protected attempts may have private SDK blocks written
+    # after their last confirmed public event. Legacy attempts keep their rules.
+    return run["status"] == "completed" or not any(
+        event.event_type == "run.accepted" and event.payload.get("event_only_on_failure")
+        for event in events
+    )
+
+
 class Sessions:
     def __init__(self, store, *, read_replies=None, title=None):
         self.store = store
@@ -32,8 +43,7 @@ class Sessions:
                 run
                 for run in view["runs"]
                 if self.read_replies
-                and run["reply_ids"]
-                and run["status"] in TERMINAL
+                and needs_replies(run, by_run[run["run_id"]])
                 and run["run_id"] not in finals
             ]
             if not pending:
@@ -50,7 +60,7 @@ class Sessions:
         view, events = await self.store.run_snapshot(rid)
         sid = view["session_id"]
         replies = []
-        if self.read_replies and view["status"] in TERMINAL and view["reply_ids"]:
+        if self.read_replies and needs_replies(view, events):
             replies = await self.read_replies(sid, view["reply_ids"])
             # Terminal runs are immutable. A later session revision can add other
             # runs but cannot change this projection. Deletion must still hide it.
