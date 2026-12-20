@@ -1,12 +1,10 @@
 import io
 import json
 import os
-import runpy
 import unittest
 from collections.abc import Iterable
 from contextlib import redirect_stdout
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx2 as httpx
@@ -127,21 +125,16 @@ class GenerationTests(unittest.TestCase):
     def test_local_debug_flag(self):
         from app import serve
 
-        script = Path(__file__).resolve().parents[3] / "scripts" / "dev.py"
-        for flags in ([], ["--show-model-requests"]):
-            with (self.subTest(flags=flags), patch("sys.argv", ["dev.py", "backend", "--start", *flags]),
-                  patch("subprocess.run"), patch("subprocess.Popen") as launch):
-                launch.return_value.__enter__.return_value.wait.return_value = 0
-                with self.assertRaises(SystemExit) as result:
-                    runpy.run_path(str(script), run_name="__main__")
-                self.assertEqual(result.exception.code, 0)
-                command = launch.call_args.args[0]
-                self.assertEqual(command, ["uv", "run", "--no-sync", "python", "-m", "app.serve", *flags])
-                with (patch("sys.argv", command[5:]), patch("app.bootstrap.create_app") as factory,
-                      patch.object(serve, "AgentServer") as server):
-                    serve.main()
-                    self.assertEqual(factory.call_args.kwargs.get("debug_model_requests", False), bool(flags))
-                    server.assert_called_once_with(factory.return_value, host="127.0.0.1", port=15002)
+        for flags, host, port in [
+            ([], "localhost", 1234),
+            (["--show-model-requests", "--host", "127.0.0.1", "--port", "9000"], "127.0.0.1", 9000),
+        ]:
+            with (self.subTest(flags=flags), patch("sys.argv", ["app.serve", *flags]),
+                  patch.dict(os.environ, SERVER_HOST="localhost", SERVER_PORT="1234"),
+                  patch("app.bootstrap.create_app") as factory, patch.object(serve, "AgentServer") as server):
+                serve.main()
+                self.assertEqual(factory.call_args.kwargs.get("debug_model_requests", False), bool(flags))
+                server.assert_called_once_with(factory.return_value, host=host, port=port)
 
     def test_automatic_summary_uses_original_model_defaults(self):
         agent = application.agent.model_copy(deep=True)

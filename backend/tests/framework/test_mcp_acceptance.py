@@ -428,7 +428,7 @@ class AcceptanceTests(TestCase):
             async with self.connect(endpoint) as client:
                 yield client
 
-        root = Path(__file__).resolve().parents[3]
+        root = Path(__file__).resolve().parents[2]
         with TemporaryDirectory(dir=root) as directory, patch(
             "app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(connect)
         ):

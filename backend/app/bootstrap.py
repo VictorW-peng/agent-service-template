@@ -9,7 +9,9 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
-from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window
+from .framework.config.settings import (
+    PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window, server_listener,
+)
 from .framework.config.paths import site_directory, skills_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
@@ -133,9 +135,9 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         suggestions = os.getenv("AGENT_SUGGESTIONS")
         app.state.branding = {
             "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
-            "welcome": os.getenv("AGENT_WELCOME", branding.welcome),
+            "welcome": os.getenv("AGENT_WELCOME") or branding.welcome,
             "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
-                            if suggestions is not None else branding.suggestions),
+                            if suggestions else branding.suggestions),
         }
         static = {} if catalog_factory else load_static(static_mcp_file())
         skills_dir = skills_directory()

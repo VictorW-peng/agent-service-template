@@ -19,11 +19,12 @@ class AgentServer(uvicorn.Server):
 
 
 def main():
-    from .bootstrap import create_app, create_debug_app
+    from .bootstrap import create_app, create_debug_app, server_listener
 
+    host, port = server_listener()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=15002)
+    parser.add_argument("--host", default=host)
+    parser.add_argument("--port", type=int, default=port)
     parser.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
     args = parser.parse_args()
     app = create_debug_app() if args.show_model_requests else create_app()
