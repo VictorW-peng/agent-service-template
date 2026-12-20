@@ -740,6 +740,41 @@ def raw_run(client, rid):
 
 
 class DeliveryTests(TestCase):
+    def test_revoked_admission_discards_staged_result_even_if_hook_returns_normally(self):
+        from support.access import TestAccess
+
+        auth = TestAccess()
+        entered, cancelled = Event(), Event()
+
+        def respond(request):
+            return model_stream({"role": "assistant", "content": "confirmed", "tool_calls": [
+                structured_call({"device_id": "unpublished"})]}, "tool_calls")
+
+        async def archive(result):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+
+        business = replace(application, output_types=(DEVICE,), access=auth.policy,
+                           bind=lambda run: RunHooks(after_result=archive))
+        with with_model(respond, business=business, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_RECHECK_SECONDS="0.1") as client:
+            client.headers.update(auth.headers("alice"))
+            ids = client.post("/api/runs", json={"input": "report", "output_type": "device_status"}).json()
+            rid, sid = ids["run_id"], ids["session_id"]
+            self.assertTrue(entered.wait(5))
+            auth.denied.add(("alice", "agent"))
+            self.assertTrue(cancelled.wait(3))
+            auth.denied.clear()
+            run = wait_run(client, rid)
+            self.assertEqual((run["status"], run["error_code"]), ("failed", "access_revoked"))
+            self.assertEqual(raw_run(client, rid), (STATUS["failed"], None))
+            view = client.get(f"/api/sessions/{sid}").json()
+            self.assertIsNone(view["context_head_run_id"])
+            self.assertNotIn("unpublished", str(view))
+
     def test_object_is_hidden_while_the_required_callback_runs_and_delivered_only_after_success(self):
         entered, release = Event(), asyncio.Event()
         results = []
@@ -1184,7 +1219,7 @@ class CandidateTransactionTests(IsolatedAsyncioTestCase):
         original_write = self.store._write
 
         @asynccontextmanager
-        async def broken():
+        async def broken(check_active=None):
             raise RuntimeError("commit failed")
             yield
 

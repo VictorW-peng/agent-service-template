@@ -5,3 +5,10 @@ export type Entries = Map<string, { sid?: string; pending?: symbol; deleted?: bo
 
 export const Bindings = createContext<[Entries, Dispatch<SetStateAction<Entries>>] | null>(null);
 export const ToolRenderers = createContext<readonly ToolRenderer[]>([]);
+
+export type Viewer = ReturnType<typeof import("./api").chatApi>;
+export const Identity = createContext<{
+  viewer?: Viewer;
+  error: string;
+  open: () => void;
+} | null>(null);

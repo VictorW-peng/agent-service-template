@@ -35,6 +35,7 @@ class BoundAccess:
         self._used = {}
         self.failure = None
         self.invalidated = asyncio.Event()
+        self.on_failure = None
 
     @property
     def principal(self):
@@ -50,10 +51,12 @@ class BoundAccess:
         if self.failure:
             raise self.failure()
 
-    def invalidate(self, reason):
+    def invalidate(self, reason, *, admission=False):
         if not self.failure:
             self.failure = reason
             self.invalidated.set()
+            if self.on_failure:
+                self.on_failure(reason, admission)
 
     def remember(self, target, permit):
         self.check_active()
@@ -65,9 +68,11 @@ class BoundAccess:
         self.check_active()
         async with self._lock:
             self.check_active()
+            admission = True
             try:
                 async with asyncio.timeout(self.access.timeout):
                     await self.access.admit()
+                    admission = False
                     for (source, _), target in tuple(self._used.items()):
                         self.check_active()
                         current = await self.access.require(target)
@@ -76,9 +81,9 @@ class BoundAccess:
                         if target.kind != "reuse" and source.scope_ref != current.scope_ref:
                             raise AccessDenied()
             except AccessDenied:
-                self.invalidate(AccessDenied)
+                self.invalidate(AccessDenied, admission=admission)
             except (AccessUnavailable, TimeoutError):
-                self.invalidate(AccessUnavailable)
+                self.invalidate(AccessUnavailable, admission=admission)
             self.check_active()
 
     @property

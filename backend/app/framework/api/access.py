@@ -88,14 +88,21 @@ async def _admit(request: Request, *, assistant: bool):
                 await access.admit()
             else:
                 await access.require(AccessTarget(app_id=access.owner.app_id, kind="app"))
+    except AccessDenied:
+        request.app.state.runs.deny_login(access, AccessDenied)
+        raise
     except Unauthenticated:
         log.warning("access stage=resolve result=unauthenticated")
         raise
     except AccessUnavailable:
         if stage == "resolve":
             log.warning("access stage=resolve result=access_unavailable")
+        else:
+            request.app.state.runs.deny_login(access, AccessUnavailable)
         raise
     except TimeoutError:
+        if stage == "admit":
+            request.app.state.runs.deny_login(access, AccessUnavailable)
         log.warning("access stage=%s result=access_unavailable", stage)
         raise AccessUnavailable from None
     request.state.access = access

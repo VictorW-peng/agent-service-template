@@ -1,15 +1,16 @@
 import { useContext, useLayoutEffect } from "react";
-import { Bindings } from "../context";
-import { controlRun, startRun } from "../api";
+import { Bindings, Identity } from "../context";
 
 type Selection = { key: string; context?: object; sessionId?: string };
 
 export function useChatBinding({ key, context, sessionId }: Selection) {
   const state = useContext(Bindings);
   if (!state) throw new Error("useChatBinding requires ChatProvider");
+  const { viewer } = useContext(Identity)!;
   const [entries, update] = state;
   const { sid, pending, deleted, generation = 0 } = entries.get(key) ?? {};
   function select(id?: string) {
+    if (viewer?.signal.aborted) return;
     update((previous) => {
       const current = previous.get(key);
       // Rebinding an explicit session must not drop its pending request.
@@ -19,9 +20,10 @@ export function useChatBinding({ key, context, sessionId }: Selection) {
     });
   }
   useLayoutEffect(() => {
-    if (sessionId !== undefined) select(sessionId);
-  }, [key, sessionId]);
+    if (viewer && sessionId !== undefined) select(sessionId);
+  }, [key, sessionId, viewer]);
   async function submit<T extends { run_id: string; session_id?: string }>(request: () => Promise<T>) {
+    if (!viewer || viewer.signal.aborted) throw new Error("请重新打开助手。");
     // Selecting a session replaces the entry and invalidates any earlier acceptance.
     const token = Symbol();
     update((previous) => new Map(previous).set(key, { sid, generation, pending: token }));
@@ -36,8 +38,8 @@ export function useChatBinding({ key, context, sessionId }: Selection) {
         : previous);
     }
   }
-  const start = (input: string) => submit(() => startRun(input, sid, context));
-  const retry = (id: string) => submit(() => controlRun(id, "retry"));
+  const start = (input: string) => submit(() => viewer!.startRun(input, sid, context));
+  const retry = (id: string) => submit(() => viewer!.controlRun(id, "retry"));
   function invalidate() {
     update((previous) => previous.get(key)?.sid === sid
       ? new Map(previous).set(key, { deleted: true, generation: generation + 1 })

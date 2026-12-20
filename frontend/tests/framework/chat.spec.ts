@@ -18,6 +18,21 @@ async function completed(page: Page, answer: string) {
   await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
 }
 
+test("a changed login rejects an old browser submission before creating a run", async ({ page, request }) => {
+  await page.goto("/chat");
+  await expect(page.getByRole("textbox", { name: "本轮问题" })).toBeVisible();
+  await page.evaluate(() => { document.cookie = "session=web-bob; Path=/"; });
+  const posted = page.waitForResponse(r => r.url().endsWith("/api/runs"));
+  await ask(page, "wrong owner");
+  const response = await posted;
+  expect(response.status()).toBe(409);
+  expect((await response.json()).code).toBe("viewer_changed");
+  await expect(page.getByRole("alert")).toContainText("身份已变更");
+  expect(await (await page.request.get("/api/sessions")).json()).toEqual([]);
+  const original = await (await request.get("/api/sessions")).json();
+  expect(JSON.stringify(original)).not.toContain("wrong owner");
+});
+
 test("direct links serve the application and missing resources remain 404", async ({ page, request }) => {
   await page.goto("/chat/missing-session");
   await expect(page.getByRole("alert")).toHaveText(/会话不存在或已删除/);
@@ -48,7 +63,7 @@ test("browser and script continue each other's turns and share deletion", async 
   expect(snapshot.runs).toHaveLength(3);
   expect(snapshot.runs[2].base_run_id).toBe(second.run_id);
   expect(snapshot.runs[2].answer).toBe("browser seed / recall");
-  await page.getByRole("button", { name: "删除共享会话" }).click();
+  await page.getByRole("button", { name: "删除会话" }).click();
   await page.getByRole("button", { name: "确认删除" }).click();
   await expect(page).toHaveURL(/\/$/);
   expect((await request.get("/api/runs/" + second.run_id)).status()).toBe(404);

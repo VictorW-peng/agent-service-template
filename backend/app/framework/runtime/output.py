@@ -38,7 +38,9 @@ class UnconfirmedOutput(Exception):
 
 
 class RunOutput:
-    def __init__(self, store, sid, rid, boot_id, publish, preview):
+    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None):
+        self.checks = checks
+        self.revoked = False
         self.store = store
         self.sid = sid
         self.rid = rid
@@ -59,13 +61,25 @@ class RunOutput:
         self.owner = asyncio.current_task()
         self.writer = asyncio.create_task(self.write())
 
+    def check_access(self):
+        if self.revoked:
+            raise AgentStopped()
+
     async def append(self, kind, payload, source):
         row = await commit_with_retry(
             self.store.append, self.rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
+            check_active=self.check_access if kind.startswith("tool.") else None,
         )
         if row is None:
             raise AgentStopped()
-        self.publish(row)
+        if self.checks:
+            await self.checks.ready()
+        if not self.revoked:
+            self.publish(row)
+
+    def revoke(self):
+        self.revoked = True
+        self.stop()
 
     def stop(self):
         self.closed = True
@@ -76,12 +90,19 @@ class RunOutput:
         self.writer.cancel()
 
     def replay_pending(self, enqueue):
+        if self.revoked:
+            return
         for fragment in self.pending:
             enqueue(fragment, fragment.size)
 
     async def wait_for_progress(self):
         self.progress.clear()
         await self.progress.wait()
+        await self.ready()
+
+    async def ready(self):
+        if self.checks:
+            await self.checks.ready()
         if self.closed:
             raise AgentStopped()
 
@@ -91,8 +112,7 @@ class RunOutput:
         if kind == "queue.bound" and data["queue_item_id"] == self.queue_item_id:
             return
         async with self.lock:
-            if self.closed:
-                raise AgentStopped()
+            await self.ready()
             data = data.copy()
             entry = data.pop("_entry_id", None)
             if kind == "queue.bound":
@@ -110,7 +130,7 @@ class RunOutput:
             if kind == "reply.saved":
                 if data:
                     await commit_with_retry(self.store.stage_output, self.rid,
-                                            data["reply_id"], data["value"])
+                                            data["reply_id"], data["value"], check_active=self.check_access)
                 return
             if kind == "reply.bound":
                 await self.store.bind(self.rid, **data)
@@ -124,6 +144,7 @@ class RunOutput:
         for part, size in split_text(text):
             while len(self.pending) >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
                 await self.wait_for_progress()
+            await self.ready()
             if self.batch and (data != self.block or self.batch_bytes + size > BATCH_BYTES):
                 self.seal()
             if not self.batch:
