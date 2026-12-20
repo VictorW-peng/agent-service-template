@@ -8,6 +8,21 @@ from support.run_tasks import development_runs
 
 
 class RecheckTests(unittest.IsolatedAsyncioTestCase):
+    def test_recheck_interval_defaults_to_fifteen_seconds_and_must_be_positive_and_finite(self):
+        import os
+        from unittest.mock import patch
+        from app.framework.config.settings import TimeoutSettings
+
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_ACCESS_RECHECK_SECONDS", None)
+            self.assertEqual(TimeoutSettings().access_recheck, 15)
+            os.environ["AGENT_ACCESS_RECHECK_SECONDS"] = "0.25"
+            self.assertEqual(TimeoutSettings().access_recheck, 0.25)
+            for value in ("0", "-1", "nan", "inf", "invalid"):
+                os.environ["AGENT_ACCESS_RECHECK_SECONDS"] = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "AGENT_ACCESS_RECHECK_SECONDS"):
+                    TimeoutSettings()
+
     async def test_elapsed_intervals_block_delivery_and_coalesce_missed_ticks(self):
         from unittest.mock import patch
         from app.framework.runtime.rechecks import Rechecks
