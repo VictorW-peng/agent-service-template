@@ -83,7 +83,7 @@ def worker(directory, window, phase):
     import httpx2 as httpx
     from app.framework.agentscope.service import AgentService
     from app.main import create_app
-    from app.framework.db.store import Store
+    from app.framework.db.store import _OwnerStore as Store
     from app.bootstrap import application as default_app
     from app.extensions import OutputType, RunHooks, ToolResultRule
 
