@@ -476,7 +476,9 @@ class RunToolkit(Toolkit):
 
 
 async def public_tools(catalog, *, structured_enabled=False, skills_enabled=False):
-    run = await catalog.for_run("app-info")
+    # Opening the chat and rechecking its viewer must not wait for remote
+    # discovery. Actual runs still refresh policy and tools via for_run().
+    run = catalog.snapshot("app-info")
     toolkit = RunToolkit(run, structured_enabled=structured_enabled, skills_enabled=skills_enabled)
     return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
             for item in await toolkit.get_tool_schemas()]

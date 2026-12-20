@@ -8,7 +8,7 @@ export interface ConversationActions {
   retry?: (id: string) => ReturnType<Viewer["controlRun"]>;
   sending?: boolean;
   session?: Session;
-  navigate: (id?: string, replace?: boolean) => void;
+  navigate: (id?: string, replace?: boolean, input?: string) => void;
   refresh: () => void;
   onAccepted: (id: string) => void;
   changed: () => void;
@@ -32,9 +32,9 @@ export function useConversation({
     };
   }, []);
   const turns = session?.runs;
-  const [accepted, setAccepted] = useState<string>();
+  const [accepted, setAccepted] = useState<{ id: string; input?: string }>();
   const [stopping, setStopping] = useState<string>();
-  const awaitingRun = !!accepted && !turns?.some((r) => r.run_id === accepted);
+  const awaitingRun = !!accepted && !turns?.some((r) => r.run_id === accepted.id);
   async function control(id: string, action: "retry" | "stop") {
     if (sending || posting.current || awaitingRun) return;
     posting.current = true;
@@ -44,7 +44,7 @@ export function useConversation({
       const result = await (action === "retry" && retry ? retry(id) : controlRun(id, action));
       if (alive.current) {
         if (action === "retry") {
-          setAccepted(result.run_id);
+          setAccepted({ id: result.run_id });
           onAccepted(result.run_id);
           sticky.current = true;
         } else {
@@ -76,9 +76,9 @@ export function useConversation({
       setDraft("");
       sticky.current = true;
       if (!sid) {
-        if (!start) navigate(result.session_id, true);
+        if (!start) navigate(result.session_id, true, input);
       } else {
-        setAccepted(result.run_id);
+        setAccepted({ id: result.run_id, input });
         onAccepted(result.run_id);
       }
     } catch (e) {
@@ -94,5 +94,6 @@ export function useConversation({
   }
   const active = session?.active_run_id;
   const isStopping = !!active && (stopping === active || !!turns?.some((run) => run.status === "stopping"));
-  return { draft, setDraft, pending: !!pending || awaitingRun, error, sticky, send, control, active, isStopping };
+  const awaitingInput = awaitingRun ? accepted.input : undefined;
+  return { draft, setDraft, pending: !!pending || awaitingRun, awaitingInput, error, sticky, send, control, active, isStopping };
 }

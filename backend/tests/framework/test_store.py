@@ -610,6 +610,30 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(row["session_id"], row["title"]) for row in summaries],
                          [(kept["session_id"], "visible title")])
 
+    async def test_detail_reuses_unchanged_snapshot_after_sdk_reads(self):
+        ids = await self.store.accept("question")
+        await self.store.bind(ids["run_id"], reply_id="first")
+        await self.store.finish(ids["run_id"], "completed", state={})
+        self.store.snapshot = AsyncMock(wraps=self.store.snapshot)
+        read = AsyncMock(return_value=[])
+        history = Sessions(self.store, title=AsyncMock(return_value="title"), read_replies=read)
+        view = await history.session(ids["session_id"])
+        self.assertEqual(view["title"], "title")
+        read.assert_awaited_once()
+        self.store.snapshot.assert_awaited_once()
+
+    async def test_detail_reloads_if_another_turn_started_during_sdk_read(self):
+        ids = await self.store.accept("first")
+        await self.store.finish(ids["run_id"], "completed", state={})
+
+        async def title(sid):
+            await self.store.accept("second", sid)
+            return "title"
+
+        view = await Sessions(self.store, title=title).session(ids["session_id"])
+        self.assertEqual([run["input"] for run in view["runs"]], ["first", "second"])
+        self.assertEqual(view["active_run_id"], view["runs"][-1]["run_id"])
+
     async def test_detail_hides_session_deleted_during_title_read(self):
         from app.framework.runtime.errors import Missing
 

@@ -8,6 +8,7 @@ import { RunDetails } from "./RunDetails";
 
 interface Props extends ConversationActions {
   app?: AppInfo;
+  openingInput?: string;
   readError: string;
   deleted: boolean;
   paused: boolean;
@@ -16,7 +17,8 @@ interface Props extends ConversationActions {
 
 export function Conversation(props: Props) {
   const { app, sid, session, readError, deleted, paused, navigate, copy } = props;
-  const { draft, setDraft, pending, active, isStopping, error, sticky, send, control } = useConversation(props);
+  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } = useConversation(props);
+  const submitted = session ? awaitingInput : props.openingInput;
   const [detail, setDetail] = useState<string>();
   const detailButton = useRef<HTMLButtonElement>(null);
   function closeDetail() {
@@ -69,6 +71,12 @@ export function Conversation(props: Props) {
             setDetail(id);
           }}
         >
+          {sid && (!session || submitted) && !deleted && !readError && !paused && (
+            <>
+              {submitted && <p className="question">{submitted}</p>}
+              <p role="status">{submitted ? "消息已发送，正在加载对话…" : "正在加载对话…"}</p>
+            </>
+          )}
           {(deleted || readError) && (
             <div role="alert">
               <p>{deleted ? "会话不存在或已删除" : readError}</p>

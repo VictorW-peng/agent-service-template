@@ -35,26 +35,23 @@ class Sessions:
         finals = {}
         while True:
             view, by_run = await self.store.snapshot(sid)
+            read_sdk = needs_title
             if needs_title:
                 title = await self.title(sid)
                 needs_title = False
+            for run in view["runs"]:
+                rid = run["run_id"]
+                if self.read_replies and rid not in finals and needs_replies(run, by_run[rid]):
+                    finals[rid] = await self.read_replies(sid, run["reply_ids"])
+                    read_sdk = True
+            # SDK reads use separate transactions. Recheck ownership and visibility
+            # after those reads, reloading the full event history only on change.
+            if read_sdk and await self.store.revision(sid) != view["cursor"]:
                 continue
-            pending = [
-                run
-                for run in view["runs"]
-                if self.read_replies
-                and needs_replies(run, by_run[run["run_id"]])
-                and run["run_id"] not in finals
-            ]
-            if not pending:
-                for run in view["runs"]:
-                    project(run, by_run[run["run_id"]], finals.get(run["run_id"], []))
-                view["title"] = title or view["title"]
-                return view
-            # SDK owns a separate transaction. Re-read visibility and the cursor
-            # after it returns; immutable terminal runs only need fetching once.
-            for run in pending:
-                finals[run["run_id"]] = await self.read_replies(sid, run["reply_ids"])
+            for run in view["runs"]:
+                project(run, by_run[run["run_id"]], finals.get(run["run_id"], []))
+            view["title"] = title or view["title"]
+            return view
 
     async def run(self, rid):
         view, events = await self.store.run_snapshot(rid)

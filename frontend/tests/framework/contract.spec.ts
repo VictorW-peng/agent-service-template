@@ -74,6 +74,50 @@ async function controlledStream(page: Page) {
   };
 }
 
+test("slow session reads keep the accepted question visible and replace it with the saved turn", async ({ page }) => {
+  await controlledStream(page);
+  let detail!: Route;
+  await page.route("**/api/sessions/S1", r => { detail = r; });
+  await page.route("**/api/runs", r => r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } }));
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "本轮问题" }).fill(run.input);
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => !!detail).toBeTruthy();
+  await expect(page.locator("main .question")).toHaveText(run.input);
+  await expect(page.getByRole("status")).toContainText("消息已发送");
+  await detail.fulfill({ json: snapshot });
+  await expect(page.locator(".answer")).toHaveText("分步操作");
+  await expect(page.locator("main .question")).toHaveCount(1);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "本轮问题" })).toBeVisible();
+  const first = detail;
+  await page.reload();
+  await expect.poll(() => detail !== first).toBeTruthy();
+  await expect(page.getByRole("status")).toContainText("正在加载对话");
+  await expect(page.locator("main .question")).toHaveCount(0);
+  await detail.fulfill({ json: snapshot });
+  await expect(page.locator(".answer")).toHaveText("分步操作");
+});
+
+test("an accepted follow-up remains visible until its stream catches up", async ({ page }) => {
+  const emit = await controlledStream(page);
+  await page.route("**/api/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.route("**/api/runs", r => r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: null, through: 0 });
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("还有哪些步骤");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("status")).toContainText("消息已发送");
+  await expect(page.locator("main .question")).toHaveText([run.input, "还有哪些步骤"]);
+  await emit("run.accepted", {
+    run_id: "R2", original_run_id: "R2", base_run_id: "R1", retry_of_run_id: null, input: "还有哪些步骤",
+  }, 4);
+  await emit("answer.preview", { run_id: "R2", n: 1, text: "下一步" });
+  await expect(page.locator(".answer").last()).toHaveText("下一步");
+  await expect(page.locator("main .question")).toHaveText([run.input, "还有哪些步骤"]);
+  await expect(page.getByText(/消息已发送/)).toHaveCount(0);
+});
+
 for (const changed of [true, false]) {
   test("viewer verification holds previews and list responses until " + (changed ? "409" : "success"), async ({ page }) => {
     const emit = await controlledStream(page);

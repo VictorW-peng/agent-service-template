@@ -7,7 +7,7 @@ from unittest.mock import ANY, AsyncMock, patch
 
 from mcp.types import CallToolResult, Tool
 
-from app.framework.agentscope.tools import RunToolkit
+from app.framework.agentscope.tools import RunToolkit, public_tools
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
 from app.framework.tools.nacos import Binding, Endpoint, RegistryError
@@ -52,6 +52,19 @@ class CatalogTests(IsolatedAsyncioTestCase):
     def fixed(self, name="fixed"):
         names = frozenset({"status", "alarms", "local_lookup", "invalid"})
         return {name: (Binding(name, None, names, names, name), replace(self.endpoint, schemas={}))}
+
+    async def test_app_info_uses_discovered_tools_without_refreshing_run_policy(self):
+        async with self.catalog() as catalog:
+            self.registry.read_bindings.reset_mock()
+            self.transport.list_tools.reset_mock()
+            tools = await public_tools(catalog)
+            self.assertEqual({tool["name"] for tool in tools}, {"alarms", "local_lookup"})
+            self.registry.read_bindings.assert_not_awaited()
+            self.transport.list_tools.assert_not_awaited()
+            self.registry.read_bindings.return_value = {}
+            run = await catalog.for_run("after-change")
+            self.registry.read_bindings.assert_awaited()
+            self.assertFalse(run.remote_model_names)
 
     async def test_static_contract(self):
         self.registry.configured = False

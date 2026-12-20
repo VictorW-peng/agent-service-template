@@ -453,13 +453,16 @@ class Catalog:
                 else:
                     self.refresh(state)
 
+    def snapshot(self, run_id):
+        return RunTools(self, run_id)
+
     async def for_run(self, run_id):
         # A rollback to the SDK listener's previous digest may not emit an event.
         if self.applied_revision:
             await self.verify_policy()
         await asyncio.gather(*(asyncio.shield(self.refresh(state))
                                for state in self.services.values() if state.endpoint is not None))
-        return RunTools(self, run_id)
+        return self.snapshot(run_id)
 
     async def close(self):
         self.closed = True
