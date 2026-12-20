@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatDrawer, ChatPanel, ChatProvider, useChatBinding, type ToolRenderer } from "../../src/framework/chat";
+import { ChatDrawer, ChatPanel, ChatProvider, resetChatIdentity, useChatBinding, type ToolRenderer } from "../../src/framework/chat";
 import { getHealth } from "../../src/framework/api";
 import "../../src/base.css";
 
@@ -22,6 +22,10 @@ function Host() {
       <button onClick={() => setKey("B")}>B</button>
       <button onClick={() => setKey(crypto.randomUUID())}>Fresh</button>
       <button onClick={() => binding.select()}>Clear</button>
+      <button onClick={() => {
+        resetChatIdentity();
+        document.cookie = "session=web-bob; Path=/";
+      }}>Switch</button>
       <button onClick={async () => setHealth((await getHealth()).status)}>Health {health}</button>
       {query.has("drawer") ? (
         <>

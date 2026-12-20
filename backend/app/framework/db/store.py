@@ -68,12 +68,16 @@ class _Database:
         self.app_id = app_id
 
     @asynccontextmanager
-    async def _write(self):
+    async def _write(self, check_active=None):
         async with self.engine.begin() as conn:
             # SQLite ignores FOR UPDATE. Reserve the writer before reading shared state.
             if conn.dialect.name == "sqlite":
                 await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if check_active:
+                check_active()
             yield conn
+            if check_active:
+                check_active()
 
 
 class Store(_Database):
@@ -205,7 +209,7 @@ class _OwnerStore(_Database):
             .returning(r.c.id)
         )
         await self._event(conn, session, row_id, "run.accepted",
-                          {"input": question, "require_tool_start": True})
+                          {"input": question, "require_tool_start": True, "event_only_on_failure": True})
         return {"session_id": session["session_no"], "run_id": rid}
 
     async def _admit(self, *, question=None, sid=None, retry_of=None, context=None, output_type=None):
@@ -458,7 +462,8 @@ class _OwnerStore(_Database):
             )
 
     @storage_operation
-    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None, recovery=False):
+    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None,
+                     recovery=False, check_active=None):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -492,6 +497,8 @@ class _OwnerStore(_Database):
                 error_code=error_code,
             )
             if status == "completed":
+                if check_active:
+                    check_active()
                 changes["success_state"] = state
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
@@ -506,6 +513,8 @@ class _OwnerStore(_Database):
                 "run.ended",
                 {"status": status, "error": error_message, "error_code": error_code},
             )
+            if status == "completed" and check_active:
+                check_active()
             return status
 
     @storage_operation
@@ -538,10 +547,10 @@ class _OwnerStore(_Database):
                 )
 
     @storage_operation
-    async def stage_output(self, rid, reply_id, value):
+    async def stage_output(self, rid, reply_id, value, *, check_active=None):
         if not isinstance(value, dict):
             raise ValueError("Structured output must be a JSON object")
-        async with self._write() as conn:
+        async with self._write(check_active) as conn:
             session, row = await self._locked_run(conn, rid)
             if row["status"] >= STATUS["stopping"]:
                 raise AgentStopped()
@@ -560,12 +569,12 @@ class _OwnerStore(_Database):
             )
 
     @storage_operation
-    async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None):
+    async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None, check_active=None):
         if event_type not in {"run.started", "answer.delta", "tool.started", "tool.output", "tool.finished"}:
             raise ValueError("Unsupported run event")
         if (boot_id is None) != (source_entry_id is None):
             raise ValueError("Source identity requires boot_id and source_entry_id")
-        async with self._write() as conn:
+        async with self._write(check_active) as conn:
             session, row = await self._locked_run(conn, rid)
             sid = session["session_no"]
             if source_entry_id is not None:

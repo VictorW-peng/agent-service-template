@@ -1,3 +1,4 @@
+import asyncio
 import json
 from contextlib import aclosing
 from typing import Literal
@@ -9,11 +10,37 @@ api = APIRouter(prefix="/api")
 
 
 class EventStream(StreamingResponse):
+    sending = False
+    revoked = False
+
+    def interrupt(self):
+        self.revoked = True
+        if self.sending:
+            self.deadline.reschedule(0)
+
     async def stream_response(self, send):
+        async def guarded(message):
+            # Once revoked, only attempt the final control frame if it can
+            # be handed to the socket immediately. Never wait for capacity.
+            self.sending = True
+            if self.revoked:
+                self.deadline.reschedule(0)
+            try:
+                await send(message)
+            finally:
+                self.sending = False
+                if self.revoked and not self.deadline.expired():
+                    self.deadline.reschedule(None)
+
         # A broken socket can abort send() while the generator is suspended
         # at yield. Release its subscription before returning to the server.
         async with aclosing(self.body_iterator):
-            await super().stream_response(send)
+            try:
+                async with asyncio.timeout(None) as self.deadline:
+                    await super().stream_response(guarded)
+            except TimeoutError:
+                if not self.deadline.expired():
+                    raise
 
 
 PUBLIC_FIELDS = {
@@ -34,6 +61,8 @@ TOOL_FIELDS = ("invocation_id", "initiator", "reply_id", "tool_call_id", "name",
 
 def encode_event(event, *, live=False):
     kind = event["type"]
+    if kind == "access.closed":
+        return f"event: access.closed\ndata: {json.dumps({'code': event['code']})}\n\n"
     fields = TOOL_FIELDS if kind.startswith("tool.") else PUBLIC_FIELDS.get(kind, ())
     if live:
         fields += LIVE_FIELDS.get(kind, ())
@@ -53,9 +82,10 @@ async def events(request: Request, sid: str, after: str | None = None, live: Lit
         seq = int(value) if owner == sid and value.isascii() and value.isdigit() and len(value) <= 19 else -1
 
     async def stream():
-        async with aclosing(runs.subscribe(sid, seq, live=live == "1")) as changes:
+        async with aclosing(runs.subscribe(sid, seq, live=live == "1", interrupt=response.interrupt)) as changes:
             async for row in changes:
                 yield encode_event(row, live=live == "1") if row is not None else ": heartbeat\n\n"
 
-    return EventStream(stream(), media_type="text/event-stream",
-                       headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    response = EventStream(stream(), media_type="text/event-stream",
+                           headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return response

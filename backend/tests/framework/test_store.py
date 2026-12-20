@@ -193,6 +193,20 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
                 await self.app_store.recover()
             self.assertEqual((await self.history.run(rid))["status"], "interrupted")
 
+    async def test_unsuccessful_attempts_only_project_confirmed_events(self):
+        read = AsyncMock(return_value=[dict(reply_id="A", block_index=0, type="text", text="late")])
+        history = Sessions(self.store, read_replies=read)
+        for status in ("failed", "stopped", "interrupted"):
+            with self.subTest(status=status):
+                ids = await self.store.accept("first")
+                rid, sid = ids["run_id"], ids["session_id"]
+                await self.store.bind(rid, reply_id="A")
+                await self.store.append(rid, "answer.delta", dict(reply_id="A", block_index=0, text="prefix"))
+                await self.store.finish(rid, status)
+                self.assertEqual((await history.run(rid))["answer"], "prefix")
+                self.assertEqual((await history.session(sid))["runs"][0]["answer"], "prefix")
+                read.assert_not_awaited()
+
     async def test_history_refreshes_cursor_after_reply_read(self):
         ids = await self.store.accept("first")
         sid, rid = ids["session_id"], ids["run_id"]
@@ -207,6 +221,56 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["cursor"], await self.store.revision(sid))
         self.assertEqual(view["runs"][0]["answer"], "saved")
         self.assertEqual(view["runs"][1]["input"], "follow up")
+
+    async def test_revocation_before_tool_event_or_staged_result_commit_rolls_back(self):
+        from app.framework.runtime.errors import AccessDenied
+
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        before = await self.store.revision(sid)
+
+        def deny():
+            raise AccessDenied()
+
+        with self.assertRaises(AccessDenied):
+            await self.store.append(rid, "tool.output", {"output": "late"}, check_active=deny)
+        with self.assertRaises(AccessDenied):
+            await self.store.stage_output(rid, "A", {"value": "late"}, check_active=deny)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertEqual(await self.store.finish(rid, "completed", state={}), "failed")
+
+    async def test_invalidated_success_rolls_back_state_output_and_terminal_event(self):
+        from app.framework.runtime.errors import AccessDenied
+
+        ids = await self.store.accept("first", output_type="report")
+        sid, rid = ids["session_id"], ids["run_id"]
+        await self.store.bind(rid, reply_id="A")
+        await self.store.stage_output(rid, "A", {"value": "draft"})
+        before = await self.store.revision(sid)
+        active = True
+
+        def check():
+            if not active:
+                raise AccessDenied()
+
+        def revoke_during_write(conn, cursor, statement, parameters, context, executemany):
+            nonlocal active
+            if statement.startswith("UPDATE"):
+                active = False
+
+        sa.event.listen(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        try:
+            with self.assertRaises(AccessDenied):
+                await self.store.finish(rid, "completed", state={"private": 1}, check_active=check)
+        finally:
+            sa.event.remove(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
+        self.assertEqual(await self.store.revision(sid), before)
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        self.assertEqual(await self.store.finish(rid, "failed", error_code="access_revoked"), "failed")
+        self.assertIsNone((await self.history.run(rid))["structured_output"])
+        self.assertEqual(await self.store.finish(rid, "completed", state={}, check_active=check), "failed")
+        self.assertEqual(await self.store.revision(sid), before + 1)
 
     async def test_committed_stop_wins_over_all_online_outcomes(self):
         for status in ("completed", "failed", "interrupted"):
