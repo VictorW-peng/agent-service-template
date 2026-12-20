@@ -129,6 +129,13 @@ def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
     root, source, baseline = repos
     put(source / "backend/app/framework/api.py", "first\nmiddle\nlast\n")
     put(source / "frontend-module/components/Chat.tsx", "first\nmiddle\nlast\n")
+    samples = {
+        "backend/app/business/entry.py": "agent/app/business/entry.py",
+        "backend/tests/business/test_app.py": "agent/tests/business/test_app.py",
+        "frontend-module/renderers/Chart.ts": f"{FRONT}/renderers/Chart.ts",
+    }
+    for path in samples:
+        put(source / path, "sample")
     release(source, "0.2.1")
     cli(root, SCRIPT, "init", "chat", "1.0.0", "--from", source.as_posix(), "--tag", "v0.2.1",
         "--frontend-dir", FRONT)
@@ -138,7 +145,15 @@ def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
     neighbors = ["backend/app.py", "algorithm/data", "frontend/src/app.ts", "agent-old/file"]
     for path in neighbors:
         put(root / path, "other service")
+    for source_path, local_path in samples.items():
+        put(source / source_path, "new sample")
+        put(root / local_path, "business")
+    put(root / "agent/.gitignore", ".env.*.local\n")
     start = commit(root)
+    put(root / "agent/.env.test.local", "private")
+    protected = [*samples.values(), "agent/application.json", "agent/.env.test.local"]
+    snapshot = {path: (root / path).read_bytes() for path in protected}
+    index = git(root, "ls-files", "-s", "--", *protected)
     before = read(root / "agent/application.json")
     for path in ("backend/app/framework/api.py", "frontend-module/components/Chat.tsx"):
         put(source / path, "first\nmiddle\nupstream\n")
@@ -149,7 +164,8 @@ def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
         assert (root / path).read_bytes() == b"local\nmiddle\nupstream\n"
     assert not git(root, "diff", "--raw", start, "--", *neighbors)
     assert not git(root, "diff", "--cached", "--raw", start, "--", *neighbors)
-    assert read(root / "agent/application.json") == before
+    assert {path: (root / path).read_bytes() for path in protected} == snapshot
+    assert git(root, "ls-files", "-s", "--", *protected) == index
     pending = root / ".git/template-upgrade.json"
     assert read(pending) == {"branch": "adopt", "start": start, "backend_dir": "agent",
                              "frontend_dir": FRONT, "from": before["baseline"], "target": target}
