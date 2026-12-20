@@ -21,6 +21,7 @@ from ..runtime.errors import (
 from .direct import DirectClients, call_direct
 from .agent import RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
+from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results, call_local
 from .storage import SessionStorage
@@ -106,7 +107,7 @@ class AgentService(SessionStorage):
             if structured is not None:
                 text += delivered_text(structured)
             state.context.extend([UserMsg("user", question), AssistantMsg(self.business.agent.name, text)])
-        return state.model_dump(mode="json")
+        return RebuiltState(state.model_dump(mode="json"))
 
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
@@ -126,7 +127,7 @@ class AgentService(SessionStorage):
                 # The SDK's chat_input_failed notice must not hide this binding error.
                 if attempt.failure is None:
                     attempt.failure = exc
-                raise
+                raise RuntimeError("stage=bind result=failed") from None
         return [RunToolBinding(attempt)]
 
     async def initialize(self, business):
@@ -179,6 +180,8 @@ class AgentService(SessionStorage):
             if base_state is not None:
                 if state.session_id != session_id:
                     raise RuntimeError("Unexpected SDK starting point")
+                if isinstance(base_state, RebuiltState):
+                    attempt.rebuilt_messages = len(state.context)
                 prepare_follow_up(state, self.business.agent.name)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):

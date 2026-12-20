@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from .audit import Invocation, publish_summary
 from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
@@ -23,6 +23,7 @@ class RunTools:
         self.run_id = run_id
         self.authorize = None
         self.check_result = None
+        self._in_use = Counter()
         self._active_calls = {}
         self.tracks_model_events = False
         self.targets = {}
@@ -152,17 +153,26 @@ class RunTools:
                                     binding.name if binding else "-", version)
             invocation.audit()
         status = "denied"
+        key = service, name, initiator
+        tracked = False
+
+        def available():
+            return (target is not None and authorized(self.catalog, target, initiator)
+                    and self.targets.get((service, name)) is target
+                    and (initiator != "model" or self.model_targets.get(name) is target))
+
+        def binding_valid(_source):
+            # Recheck the original target, including its contract, even during transport.
+            return not self._in_use[key] or available()
 
         def check_access():
             nonlocal status
-            if (target is None or not authorized(self.catalog, target, initiator)
-                    or self.targets.get((service, name)) is not target
-                    or initiator == "model" and self.model_targets.get(name) is not target):
+            if not available():
                 status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
 
         async def before_send():
-            nonlocal status
+            nonlocal status, tracked
             check_access()
             delegation = None
             if self.authorize is not None:
@@ -173,13 +183,15 @@ class RunTools:
                 remaining = limit.when() - clock()
                 limit.reschedule(None)
                 try:
-                    delegation = await self.authorize(invocation, remote_source(target), arguments)
+                    delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
                 except ToolCallError:
                     status = "denied"
                     raise
                 finally:
                     limit.reschedule(clock() + remaining)
                 check_access()
+                self._in_use[key] += 1
+                tracked = True
             # No confirmed reply after dispatch means that the operation may have run.
             invocation.dispatched = True
             status = "unknown"
@@ -220,7 +232,7 @@ class RunTools:
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
                                     kind="timeout" if transport_timeout(exc) else "error") from None
             if self.check_result is not None:
-                await self.check_result(remote_source(target), initiator)
+                await self.check_result()
                 check_access()
             if result.is_error:
                 status = "failed"
@@ -231,4 +243,8 @@ class RunTools:
             status = invocation.interrupted_status
             raise
         finally:
+            # A transport failure may take the endpoint offline. Keep the binding
+            # only for other in-flight calls and results still used by this run.
+            if tracked and status != "success":
+                self._in_use[key] -= 1
             invocation.audit(status)

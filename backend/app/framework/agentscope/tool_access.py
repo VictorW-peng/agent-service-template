@@ -35,11 +35,13 @@ def tool_available(catalog, source):
 
 def bind_arguments(business, schema, arguments):
     try:
-        bound = signature(business).bind(**arguments)
+        sig = signature(business)
+        sig.bind(**arguments)
         if arguments.keys() - schema.get("properties", {}).keys():
             raise ValueError
-        bound.apply_defaults()
-        values = deepcopy(bound.arguments)
+        # apply_defaults() also inserts empty *args and **kwargs as named values.
+        defaults = {p.name: p.default for p in sig.parameters.values() if p.default is not p.empty}
+        values = deepcopy(defaults | arguments)
         checked_validator(schema).validate(values)
         canonical_json(values)
         return values
@@ -80,16 +82,13 @@ async def check_result(attempt):
 
 
 def bind_remote_access(attempt):
-    async def before_send(invocation, source, arguments):
+    async def before_send(invocation, source, arguments, available):
         try:
             permit = await authorize(attempt, invocation, source, arguments, delegated=True)
         except DirectCallError:
             raise ToolCallError("无权调用该工具。", kind="denied") from None
+        attempt.access.track_tool(source, invocation.initiator, available)
         return permit.delegation
 
-    async def after_receive(source, initiator):
-        attempt.access.track_tool(source, initiator, partial(tool_available, attempt.tools.catalog))
-        await check_result(attempt)
-
     attempt.tools.authorize = before_send
-    attempt.tools.check_result = after_receive
+    attempt.tools.check_result = partial(check_result, attempt)

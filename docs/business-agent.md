@@ -340,6 +340,8 @@ sequenceDiagram
 4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。模板的 `app.serve` 和前端 Nginx 默认关闭访问日志。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
 5. 在同一后端分别验证员工网页登录、用户委托和无效凭据。撤销助手准入后，业务页面仍可按应用权限使用。网页可将 `GET /api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 请求头，身份变化后收到 409 `viewer_changed` 时应丢弃旧页面状态。普通 API 客户端可省略该头，仍需携带有效凭据。
 
+恢复历史时，`decide` 会收到 `kind="reuse"`。用 `origin_run_id`、`source`、`initiator` 和原 `scope_ref` 核对当前用户是否仍有权读取原范围内的全部对象、记录和字段。`source` 首项为原目标类别。对受限来源，返回 `Permit()` 表示完整认可原范围。权限已缩小或无法确认完整覆盖时，返回 `None` 或抛出 `PermissionError`。返回新的 `scope_ref` 不会裁剪旧快照。原公共来源仍须明确返回 `Permit(public=True)`。任一来源被拒时，框架丢弃混合快照，只从已交付内容重建对话。核验服务故障时应抛出异常，框架会停止本次运行。
+
 ### 定义助手
 
 只改回答风格时，编辑 [prompts/system.md](../backend/app/business/prompts/system.md) 并重启后端。需要定制展示或能力时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。

@@ -132,3 +132,54 @@ class RevocationTests(TestCase):
             self.assertEqual(wait_run(client, follow["run_id"])["base_run_id"], first["run_id"])
             self.assertNotIn(b"hold-", calls[-1])
             self.assertEqual(len(calls), 4)
+
+    def test_same_login_denial_during_stream_opening_blocks_both_replay_modes(self):
+        from unittest.mock import patch
+
+        from app.framework.runtime.runs import UserRuns
+        from support.runs import replay
+
+        auth = TestAccess()
+        business = replace(application, access=auth.policy)
+        with with_model(lambda _: model_stream({"content": "history-marker"}, "stop"),
+                        business=business, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_RECHECK_SECONDS="60") as client:
+            client.headers.update(auth.headers("alice"))
+            ids = client.post("/api/runs", json={"input": "private"}).json()
+            wait_run(client, ids["run_id"])
+            sid = ids["session_id"]
+            original = UserRuns.revision
+
+            async def opening(runs, session):
+                auth.denied.add(("alice", kind))
+                response = await asyncio.to_thread(client.get, "/api/app")
+                self.assertEqual(response.status_code, 403)
+                return await original(runs, session)
+
+            async def consume():
+                done = asyncio.Event()
+                frames = []
+
+                async def receive():
+                    await done.wait()
+                    return {"type": "http.disconnect"}
+
+                async def send(message):
+                    if body := message.get("body"):
+                        frames.append(body.decode())
+                        done.set()
+
+                async with asyncio.timeout(3):
+                    await client.app({"type": "http", "method": "GET", "path": f"/api/sessions/{sid}/events",
+                                      "headers": [(b"authorization", b"Bearer delegated-alice")],
+                                      "query_string": f"live={live}".encode()}, receive, send)
+                return frames
+
+            for kind in ("app", "agent"):
+                for live in (0, 1):
+                    with self.subTest(kind=kind, live=live), patch.object(UserRuns, "revision", opening):
+                        auth.denied.clear()
+                        self.assertEqual(client.portal.call(consume), [
+                            'event: access.closed\ndata: {"code": "access_denied"}\n\n'])
+            auth.denied.clear()
+            self.assertIn("history-marker", str(replay(client, sid, headers=auth.headers("alice"))))

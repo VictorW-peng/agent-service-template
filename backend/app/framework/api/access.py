@@ -1,5 +1,4 @@
 """Resolve the login once, before the protected route reads any resource."""
-import asyncio
 import hmac
 import logging
 import secrets
@@ -8,7 +7,7 @@ from fastapi import Request
 from starlette.datastructures import MutableHeaders
 from starlette.routing import get_route_path
 
-from ..runtime.access import Access
+from ..runtime.access import Access, access_timeout
 from ..runtime.contracts import AccessTarget, Login, Owner, Principal, canonical_json
 from ..runtime.errors import AccessDenied, AccessUnavailable, valid_public_text
 from .errors import Unauthenticated, ViewerChanged, access_failure
@@ -81,7 +80,7 @@ async def resolve(request: Request) -> Access:
 async def _admit(request: Request, *, assistant: bool):
     stage = "resolve"
     try:
-        async with asyncio.timeout(request.app.state.timeouts.access):
+        async with access_timeout(request.app.state.timeouts.access):
             access = await resolve(request)
             stage = "admit"
             if assistant:

@@ -1,8 +1,9 @@
 """Authority held by a single accepted attempt. No HTTP request or bearer token."""
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 
-
+from .access import access_timeout
 from .contracts import AccessTarget, Source, canonical_json
 from .errors import AccessDenied, AccessUnavailable
 
@@ -66,21 +67,23 @@ class BoundAccess:
         self._used[source, canonical_json(target.arguments)] = deepcopy(target)
 
     def track_tool(self, source, initiator, available):
-        # Only returned results depend on a live application binding. A transport
-        # timeout may mark a service offline without revoking user permissions.
         for item in self.sources:
             if (item.kind == "tool" and item.origin_run_id == self.run_id
                     and item.source == source and item.initiator == initiator):
                 self._bindings[item] = available
 
-    async def recheck(self, *, sending=None):
+    @asynccontextmanager
+    async def _batch(self, sending=None):
+        """One deadline covers admission, all in-use sources and the new decision."""
         self.check_active()
-        async with self._lock:
-            self.check_active()
-            admission = True
-            send_permit = None
-            try:
-                async with asyncio.timeout(self.access.timeout):
+        admission = False
+        reviewing = True
+        send_permit = None
+        try:
+            async with access_timeout(self.access.timeout):
+                async with self._lock:
+                    self.check_active()
+                    admission = True
                     await self.access.admit()
                     admission = False
                     for (source, arguments), target in tuple(self._used.items()):
@@ -95,12 +98,22 @@ class BoundAccess:
                     # A catalog notification may arrive during any awaited decision.
                     if any(not available(source) for source, available in self._bindings.items()):
                         raise AccessDenied()
-            except AccessDenied:
+                self.check_active()
+                reviewing = False
+                yield send_permit
+        except AccessDenied:
+            # A first denial of a new target does not revoke previous grants.
+            if reviewing:
                 self.invalidate(AccessDenied, admission=admission)
-            except (AccessUnavailable, TimeoutError):
-                self.invalidate(AccessUnavailable, admission=admission)
+            raise
+        except (AccessUnavailable, TimeoutError):
+            self.invalidate(AccessUnavailable, admission=admission)
             self.check_active()
-            return send_permit
+        self.check_active()
+
+    async def recheck(self, *, sending=None):
+        async with self._batch(sending) as permit:
+            return permit
 
     @property
     def sources(self):
@@ -108,13 +121,8 @@ class BoundAccess:
 
     async def require(self, kind, source, *, initiator, arguments, delegated=False):
         target = self.target(kind, source, initiator=initiator, arguments=arguments)
-        await self.recheck()
-        try:
+        async with self._batch():
             permit = await self.access.require(target)
-        except AccessUnavailable:
-            self.invalidate(AccessUnavailable)
-            raise
-        self.check_active()
         if delegated and not permit.public and not permit.delegation:
             raise AccessDenied()
         self.remember(target, permit)
@@ -122,12 +130,11 @@ class BoundAccess:
 
     async def adopt(self, sources, *, available):
         """Register the whole snapshot only after every original scope passes."""
-        await self.recheck()
-        if not all(map(available, sources)):
-            return False
         pending = {}
         try:
-            async with asyncio.timeout(self.access.timeout):
+            async with self._batch():
+                if not all(map(available, sources)):
+                    return False
                 for source in sources:
                     target = AccessTarget(app_id=self.access.owner.app_id, kind="reuse",
                                           source=(source.kind, *source.source), initiator=source.initiator,
@@ -141,9 +148,6 @@ class BoundAccess:
         except AccessDenied:
             self.check_active()
             return False
-        except (AccessUnavailable, TimeoutError):
-            self.invalidate(AccessUnavailable)
-            raise AccessUnavailable() from None
         if not all(map(available, sources)):
             return False
         self._bindings.update(dict.fromkeys(sources, available))

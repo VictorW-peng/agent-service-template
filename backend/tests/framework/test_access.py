@@ -259,3 +259,42 @@ class AccessTests(TestCase):
                         default_storage=True, AGENT_AUTH_MODE=example["AGENT_AUTH_MODE"]) as client:
             ids = client.post("/api/runs", json={"input": "test"}).json()
             self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+
+    def test_late_login_and_admission_cannot_create_a_run(self):
+        import time
+        from unittest.mock import AsyncMock
+
+        from app.extensions import AccessPolicy, Permit
+
+        auth = TestAccess()
+        model = AsyncMock()
+
+        async def resolve(request):
+            if stage == "login":
+                time.sleep(0.06)
+            return await auth.resolve(request)
+
+        async def decide(login, target):
+            if stage == "batch":
+                time.sleep(0.025)
+            if target.kind == "agent" and stage == "blocking":
+                time.sleep(0.06)
+            if target.kind == "agent" and stage == "cancel":
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return Permit()
+            return Permit()
+
+        policy = AccessPolicy(resolve=resolve, decide=decide)
+        with with_model(model, business=replace(application, access=policy), AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_TIMEOUT_SECONDS="0.04") as client:
+            client.headers.update(auth.headers("alice"))
+            for stage in ("login", "blocking", "cancel", "batch"):
+                with self.subTest(stage=stage):
+                    response = client.post("/api/runs", json={"input": "late"})
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json()["code"], "access_unavailable")
+            stage = "ok"
+            self.assertEqual(client.get("/api/sessions").json(), [])
+            model.assert_not_called()

@@ -58,6 +58,7 @@ class Attempt:
         self.structured = None
         self.structured_enabled = False
         self.output_schema = None
+        self.rebuilt_messages = 0
 
         self.requirements = ""
         self.data_json = ""

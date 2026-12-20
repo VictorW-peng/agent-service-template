@@ -1,8 +1,7 @@
-import asyncio
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from ..runtime.access import access_timeout
 from ..runtime.errors import AccessUnavailable, ContextChanged, ObjectDenied, OutputTypeUnavailable
 from .schemas import RunRequest, public_run
 
@@ -16,7 +15,7 @@ def require_model(request):
 
 async def authorize(policy, request, context):
     try:
-        async with asyncio.timeout(request.state.access.timeout):
+        async with access_timeout(request.state.access.timeout):
             await policy.authorize(request, context)
     except PermissionError:
         raise ObjectDenied from None

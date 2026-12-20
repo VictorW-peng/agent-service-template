@@ -1020,3 +1020,107 @@ class AcceptanceTests(TestCase):
             self.ask(client, "status")
             self.assertEqual(self.visible[-1], set())
             self.assertEqual(self.calls, [])
+
+    def test_revoked_model_binding_closes_stream_while_mcp_call_is_pending(self):
+        arrived, interrupted, returned = Event(), Event(), Event()
+        release = asyncio.Event()
+        connect, requests = self.connect, []
+        self.requested_tools = ["status"]
+        self.tool_text = "late-private-value"
+
+        @asynccontextmanager
+        async def slow_endpoint(endpoint):
+            async with connect(endpoint) as remote:
+                send = remote.session.call_tool
+
+                async def delay(name, arguments):
+                    result = await send(name, arguments)
+                    arrived.set()
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        interrupted.set()
+                        await release.wait()
+                    returned.set()
+                    return result
+
+                remote.session.call_tool = delay
+                yield remote
+
+        def respond(request):
+            requests.append(json.loads(request.content)["messages"])
+            if len(requests) == 1:
+                return self.model_response(request)
+            return model_stream({"content": "done"}, "stop")
+
+        async def revoke():
+            async with asyncio.timeout(5), aclosing(runs.subscribe(sid, 0, live=True)) as stream:
+                rows = []
+                async for row in stream:
+                    rows.append(row)
+                    if row["type"] == "stream.ready":
+                        self.policies["general"]["equipment"] = replace(EQUIPMENT, model_tools=frozenset())
+                        await self.registry.listeners["general"]()
+                        await wait_for_tools(client.app.state.catalog)
+                return rows
+
+        with (patch.dict(os.environ, AGENT_ACCESS_RECHECK_SECONDS="0.08"),
+              patch.object(self, "connect", slow_endpoint), self.agent("general", respond=respond) as client):
+            runs = instrument_development_runs(client.app.state.runs)
+            ids = client.post("/api/runs", json={"input": "lookup"}).json()
+            sid = ids["session_id"]
+            try:
+                self.assertTrue(arrived.wait(5))
+                rows = client.portal.call(revoke)
+                self.assertEqual(rows[-1], {"type": "access.closed", "code": "access_revoked"})
+                self.assertTrue(interrupted.wait(3))
+                self.policies["general"]["equipment"] = EQUIPMENT
+                client.portal.call(self.registry.listeners["general"])
+                client.portal.call(wait_for_tools, client.app.state.catalog, "status", "alarms")
+            finally:
+                client.portal.call(release.set)
+            run = wait_run(client, ids["run_id"])
+            self.assertTrue(returned.is_set())
+            self.assertEqual(run["error_code"], "access_revoked", run)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+            next_run = client.post("/api/runs", json={"input": "resume", "session_id": sid}).json()
+            resumed = wait_run(client, next_run["run_id"])
+            self.assertEqual(resumed["status"], "completed", resumed)
+            self.assertIsNone(resumed["base_run_id"])
+            self.assertNotIn(self.tool_text, str((rows, run, requests, replay(client, sid))))
+
+    def test_recheck_after_mcp_result_rejects_same_version_with_changed_contract(self):
+        from agentscope.middleware import MiddlewareBase
+
+        fixture = self
+        self.requested_tools = ["status"]
+        requests = []
+        key = "equipment/1.2"
+        schema = {**SCHEMA, "properties": {"id": {"type": "string"}}}
+
+        class ChangeContract(MiddlewareBase):
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                if fixture.calls:
+                    fixture.listed[key]["status"] = schema
+                    current = fixture.endpoints[key][0]
+                    fixture.endpoints[key] = [replace(current, schemas={**current.schemas, "status": schema})]
+                    await fixture.registry.listeners[("plant", "equipment", "1.2")]()
+                    state = client.app.state.catalog.services["equipment"]
+                    await state.checking
+                    await state.pending
+                return await next_handler(**input_kwargs)
+
+        def respond(request):
+            requests.append(json.loads(request.content)["messages"])
+            return self.model_response(request)
+
+        business = replace(application, bind=lambda run: RunHooks(middlewares=(ChangeContract(),)))
+        with self.agent("general", business=business, respond=respond) as client:
+            rid = client.post("/api/runs", json={"input": "lookup"}).json()["run_id"]
+            run = wait_run(client, rid)
+            self.assertEqual(run["error_code"], "access_revoked", run)
+            current = client.portal.call(client.app.state.catalog.for_run, "current")
+            self.assertEqual(current.model_targets["status"].definition.input_schema, schema)
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
+            self.assertEqual(len(requests), 1)

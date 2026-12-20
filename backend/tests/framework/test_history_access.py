@@ -223,6 +223,59 @@ def test_restart_rechecks_summary_before_compression_or_normal_inference():
             assert "private-summary" not in str(requests) and "sample-marker" not in str(requests)
 
 
+def test_rebuild_fits_complete_recent_turns_before_the_first_request(monkeypatch):
+    import httpx2
+
+    from app.framework.agentscope.model import EnvironmentModel
+    from support.runs import read_marker
+
+    grants, requests, summaries = Grants(), [], []
+    answers = []
+
+    async def count_tokens(self, messages, tools):
+        text = "".join(message.get_text_content() for message in messages)
+        return int(self.context_size * (0.05 + 0.30 * text.count("answer-")))
+
+    monkeypatch.setattr(EnvironmentModel, "count_tokens", count_tokens)
+
+    def model(request):
+        body = json.loads(request.content)
+        text = str(body["messages"])
+        requests.append(text)
+        if text.count("answer-") > 3:
+            return httpx2.Response(400, json={"error": {"message": "context window exceeded"}})
+        if len(requests) == 1 and not grants.revoked:
+            call = {"index": 0, "id": "marker", "type": "function",
+                    "function": {"name": "read_marker", "arguments": "{}"}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if body["tools"][0]["function"]["name"] == "generate_structured_output":
+            summaries.append(text)
+            return summary_response("safe-summary" if grants.revoked else "private-summary")
+        answers.append(f"answer-{len(answers) + 1}")
+        return model_stream({"content": answers[-1]}, "stop")
+
+    app = replace(application, access=grants.policy, local_tools=(read_marker,),
+                  context=ContextPolicy(Device, authorize))
+    with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(grants.headers("alice"))
+        sid = ask(client, "question-1", context={"name": "A08"})["session_id"]
+        for index in range(2, 7):
+            ask(client, f"question-{index}", session_id=sid)
+        assert "sample-marker" in summaries[0] and "private-summary" in requests[-1]
+        grants.revoked.add("A08")
+        requests.clear()
+        follow = ask(client, "explain", session_id=sid)
+        assert follow["answer"] == "answer-7"
+        assert all(text.count("answer-") <= 3 for text in requests)
+        assert "question-5" in requests[0] and "question-6" in requests[0]
+        for index in range(1, 7):
+            assert (f"question-{index}" in requests[0]) == (f"answer-{index}" in requests[0])
+        with database() as db:
+            state, = db.execute("SELECT success_state FROM t_run WHERE run_no=?", (follow["run_id"],)).fetchone()
+        for marker in ("private-summary", "sample-marker", "answer-1", "question-1"):
+            assert marker not in str(requests) + state
+
+
 def test_revocation_during_compression_drops_the_late_summary():
     import asyncio
 

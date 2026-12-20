@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -9,6 +10,25 @@ from .contracts import AccessTarget, Login, Owner, Permit, Principal
 from .errors import AccessDenied, AccessUnavailable, valid_public_text
 
 log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def access_timeout(seconds):
+    """Enforce the monotonic deadline even if a callback blocks or swallows cancellation."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    timer = asyncio.timeout_at(deadline)
+    async with timer:
+        try:
+            yield
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if timer.expired() or loop.time() >= deadline:
+                raise TimeoutError from None
+            raise
+        if timer.expired() or loop.time() >= deadline:
+            raise TimeoutError
 
 
 def _check_permit(permit, kind):
@@ -51,7 +71,7 @@ class Access:
 
     async def admit(self):
         try:
-            async with asyncio.timeout(self.timeout):
+            async with access_timeout(self.timeout):
                 await self.require(AccessTarget(app_id=self.owner.app_id, kind="app"))
                 await self.require(AccessTarget(app_id=self.owner.app_id, kind="agent"))
         except TimeoutError:
@@ -65,7 +85,7 @@ class Access:
                 raise AccessDenied
             return Permit(public=True)
         try:
-            async with asyncio.timeout(self.timeout):
+            async with access_timeout(self.timeout):
                 decision = await self.decide(self.login, deepcopy(target))
         except PermissionError:
             decision = None

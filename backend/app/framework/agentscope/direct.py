@@ -22,7 +22,7 @@ class DirectClients:
         self.stack = stack
         self.clients = {}
 
-    def get(self, factory, *, attempt=None, sending=None):
+    def get(self, factory, *, attempt=None, sending=None, timer=None):
         key = id(factory)
         if key not in self.clients:
             client = factory()
@@ -31,13 +31,27 @@ class DirectClients:
             if expected[0] not in {"http", "https"} or not expected[1]:
                 raise ValueError("A fixed HTTP base URL is required")
 
+            checking = asyncio.Lock()
+
             async def check_origin(request):
                 if origin(request.url) != expected:
                     raise ValueError("HTTP origin changed")
                 if attempt is not None:
                     if current_tool_principal() is not attempt.access.principal:
                         raise DirectCallError("denied")
-                    permit = await attempt.access.recheck(sending=sending)
+                    # Like MCP, exclude authorization from the transport budget.
+                    # Concurrent requests on this call share one tool timer.
+                    async with checking:
+                        clock = asyncio.get_running_loop().time
+                        remaining = timer.when() - clock()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        timer.reschedule(None)
+                        try:
+                            permit = await attempt.access.recheck(sending=sending)
+                        finally:
+                            timer.reschedule(clock() + remaining)
+                        attempt.check_active()
                     # Only the business adapter knows where it placed the grant.
                     # A prepared request cannot safely be rewritten after rotation.
                     if permit is None or permit.delegation != current_delegation():
@@ -102,20 +116,20 @@ async def execute(attempt, fn, arguments, invocation):
             raise DirectCallError("denied")
 
         status = "failed"
-        limit = None
+        limit = asyncio.timeout(None)
         try:
             async with AsyncExitStack() as stack:
                 if rule.http is not None:
                     if attempt.isolate_clients:
                         sending = (local_source(fn), invocation.initiator, canonical_json(arguments))
-                        client = DirectClients(stack).get(rule.http, attempt=attempt, sending=sending)
+                        client = DirectClients(stack).get(rule.http, attempt=attempt, sending=sending, timer=limit)
                     else:
                         client = attempt.direct_clients.get(rule.http)
                     fn = partial(fn, client)
                 attempt.check_active()
-                limit = asyncio.timeout(rule.timeout)
                 status = "unknown"
                 async with limit:
+                    limit.reschedule(asyncio.get_running_loop().time() + rule.timeout)
                     with scope():
                         invocation.dispatched = True
                         if iscoroutinefunction(fn):
@@ -134,7 +148,7 @@ async def execute(attempt, fn, arguments, invocation):
             if isinstance(exc, DirectCallError) and exc.kind == "denied":
                 status = "denied"
                 raise
-            if (limit is not None and limit.expired()) or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            if limit.expired() or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 raise DirectCallError("timeout") from None
             if not isinstance(exc, (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)):
                 status = "failed"

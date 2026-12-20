@@ -218,14 +218,18 @@ class Events:
             return
         sub = Subscription(sid, seq, live, self.access, interrupt)
 
-        async def review():
-            if sub.ending:
-                return
-            deadline = asyncio.get_running_loop().time() + self.access.timeout
+        async def admit():
             try:
                 await self.access.admit()
             except (AccessDenied, AccessUnavailable) as exc:
                 (self.on_denial or self.close_login)(self.access, type(exc))
+
+        async def review():
+            if sub.ending:
+                return
+            deadline = asyncio.get_running_loop().time() + self.access.timeout
+            await admit()
+            if sub.ending:
                 return
             try:
                 async with asyncio.timeout_at(deadline):
@@ -235,7 +239,7 @@ class Events:
             except Exception:
                 sub.end("access_unavailable")
 
-        checks = Rechecks(self.access.recheck_seconds, review) if self.access else None
+        checks = None
 
         async def permitted():
             if checks:
@@ -244,12 +248,18 @@ class Events:
 
         self.waiters[sid].add(sub)
         try:
-            # No await between registration and capturing the unconfirmed
-            # tail. A subsequent database read can overtake its receipt.
+            # Capture the tail before yielding, then close the gap between
+            # the HTTP admission and registration with close_login().
             if live:
                 for (owner, _), output in self.outputs.items():
                     if owner == sid:
                         output.replay_pending(sub.enqueue)
+            if self.access:
+                await admit()
+                if sub.ending in ACCESS_ENDS:
+                    yield {"type": "access.closed", "code": sub.ending}
+                    return
+                checks = Rechecks(self.access.recheck_seconds, review)
             head = await sub.initialize(self.store)
             initial = True
             while True:

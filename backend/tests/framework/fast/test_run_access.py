@@ -101,3 +101,32 @@ class RunPermissions(unittest.IsolatedAsyncioTestCase):
             await run.recheck()
         with self.assertRaises(AccessUnavailable):
             run.check_active()
+
+    async def test_late_scope_and_reuse_decisions_are_terminal(self):
+        import time
+
+        mode = None
+
+        async def decide(login, target):
+            if target.kind == mode:
+                time.sleep(0.05)
+            if target.kind == "data":
+                return Permit(scope_ref="original")
+            return Permit()
+
+        def start(run_id):
+            return for_run(Access.development("app", decide=decide, timeout=0.03),
+                           session_id="s", run_id=run_id, context=None, permit=None)
+
+        original = start("r1")
+        await original.require("data", ("lookup",), initiator="business", arguments={})
+        mode = "data"
+        with self.assertRaises(AccessUnavailable):
+            await original.recheck()
+        mode = "reuse"
+        follow = start("r2")
+        with self.assertRaises(AccessUnavailable):
+            await follow.adopt(original.sources, available=lambda source: True)
+        self.assertFalse(follow.sources)
+        with self.assertRaises(AccessUnavailable):
+            follow.check_active()

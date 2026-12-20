@@ -1,8 +1,9 @@
 import json
+import logging
 import sys
 import time
 from collections import OrderedDict
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
@@ -12,6 +13,34 @@ from mcp.shared.exceptions import MCPError
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT, MCP_DEFAULT_SSE_READ_TIMEOUT
+from pydantic import ValidationError
+
+
+_session = ContextVar("mcp_transport_session", default=None)
+
+
+@contextmanager
+def transport_logs():
+    # The SDK logs raw frames and validation inputs before raising MCPError.
+    # Scope the filter to this session and the tasks spawned by its client.
+    def safe_record(record):
+        if _session.get() is not safe_record:
+            return True
+        if record.levelno < logging.WARNING:
+            return False
+        invalid = record.exc_info and isinstance(record.exc_info[1], ValidationError)
+        record.msg = "stage=mcp_transport result=%s"
+        record.args = ("invalid_response" if invalid else "transport_error",)
+        record.exc_info = record.exc_text = record.stack_info = None
+        return True
+
+    with ExitStack() as stack:
+        stack.callback(_session.reset, _session.set(safe_record))
+        for name in ("mcp.client.streamable_http", "mcp.client.sse", "mcp.shared.jsonrpc_dispatcher", "client"):
+            logger = logging.getLogger(name)
+            logger.addFilter(safe_record)
+            stack.callback(logger.removeFilter, safe_record)
+        yield
 
 
 def contract(schema):
@@ -173,6 +202,12 @@ class MCPTransport:
 
     @asynccontextmanager
     async def connect(self, endpoint):
+        with transport_logs():
+            async with self._connect(endpoint) as client:
+                yield client
+
+    @asynccontextmanager
+    async def _connect(self, endpoint):
         if timing := _timing.get():
             timing.enter("mcp_session")
         if endpoint.transport == "sse":

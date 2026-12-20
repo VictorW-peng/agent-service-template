@@ -23,10 +23,11 @@ class ToolAccessTests(TestCase):
             return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
         return model_stream({"content": "done"}, "stop")
 
-    def execute(self, decide, **options):
+    def execute(self, decide, *, access_timeout="5", **options):
         policy = AccessPolicy(resolve=self.access.resolve, decide=decide)
         business = replace(application, access=policy, **options)
-        with with_model(self.respond, business=business, AGENT_AUTH_MODE="required") as client:
+        with with_model(self.respond, business=business, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_TIMEOUT_SECONDS=access_timeout) as client:
             client.headers.update(self.access.headers("alice"))
             response = client.post("/api/runs", json={"input": "作为 bob 查询设备 B09"})
             return wait_run(client, response.json()["run_id"])
@@ -138,6 +139,53 @@ class ToolAccessTests(TestCase):
         self.assertEqual(sent, [(0, "alice"), (1, "alice")])
         self.assertEqual([t["status"] for t in result["tools"]], ["denied", "success"])
         self.assertIn("row1", str(self.requests[-1]))
+
+    def test_http_deadline_distinguishes_authorization_from_network_wait(self):
+        import asyncio
+        import httpx
+        from app.extensions import direct_tool
+
+        prepared, sent = [], []
+        pending = True
+
+        def factory():
+            async def transport(request):
+                sent.append(request.url.path)
+                await asyncio.Event().wait()
+
+            return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(transport))
+
+        @direct_tool(http=factory, timeout=0.08, public_result=str)
+        async def lookup(client, /, field: str):
+            """Look up a device."""
+            prepared.append(field)
+            await client.get("/" + field)
+            return "late"
+
+        async def decide(login, target):
+            nonlocal pending
+            if target.kind == "tool" and prepared == ["permission"] and pending:
+                pending = False
+                await asyncio.Event().wait()
+            return Permit(public=True)
+
+        for field in ("permission", "network"):
+            with self.subTest(field=field):
+                prepared.clear()
+                self.requests.clear()
+                self.calls = [("lookup", {"field": field})]
+                result = self.execute(decide, local_tools=(lookup,), access_timeout="0.25")
+                self.assertEqual(prepared, [field])
+                if field == "permission":
+                    self.assertEqual(sent, [])
+                    self.assertEqual(result["error_code"], "access_unavailable")
+                    self.assertEqual(result["status"], "failed")
+                    self.assertIsNone(result["structured_output"])
+                    self.assertEqual(len(self.requests), 1)
+                else:
+                    self.assertEqual(sent, ["/network"])
+                    self.assertEqual(result["status"], "completed")
+                    self.assertEqual(len(self.requests), 2)
 
     def test_direct_rejects_rotated_or_missing_delegation_before_http_send(self):
         import httpx
@@ -396,3 +444,40 @@ class ToolAccessTests(TestCase):
         self.assertEqual(sent, [(["safe"], "A08")])
         self.assertGreaterEqual(len(observed), 2)
         self.assertTrue(all(args == {"fields": ["safe"], "device": "A08"} for args in observed))
+
+    def test_local_tool_variadics_do_not_become_keyword_arguments(self):
+        sent, decisions = [], []
+
+        def readings(device: str, *values, unit: str = "C"):
+            """Read device measurements."""
+            sent.append((device, values, unit))
+            return "ok"
+
+        def details(device: str, field: str = "status", **fields):
+            """Read device details."""
+            sent.append((device, field, fields))
+            return "ok"
+
+        async def decide(login, target):
+            if target.kind == "tool":
+                decisions.append((target.initiator, target.arguments))
+            return Permit(public=True)
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_local(readings, device="B09")
+                await run.call_local(details, device="B09")
+            return RunHooks(after_saved=saved)
+
+        self.calls = [(fn.__name__, {"device": "A08"}) for fn in (readings, details)]
+        result = self.execute(decide, bind=bind, local_tools=(readings, details))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual([tool["status"] for tool in result["tools"]], ["success", "success"])
+        self.assertEqual(sent, [("A08", (), "C"), ("A08", "status", {}),
+                                ("B09", (), "C"), ("B09", "status", {})])
+        for initiator, device in (("model", "A08"), ("business", "B09")):
+            observed = [args for who, args in decisions if who == initiator]
+            expected = [{"device": device, "unit": "C"}, {"device": device, "field": "status"}]
+            self.assertTrue(all(args in expected for args in observed))
+            for args in expected:
+                self.assertIn(args, observed)

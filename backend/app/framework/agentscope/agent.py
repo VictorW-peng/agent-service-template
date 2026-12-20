@@ -5,6 +5,7 @@ from agentscope.message import ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .events import active_attempt
+from .history_access import fit_rebuilt_history
 from .prompt import BasePrompt, model_messages
 from .results import record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
@@ -23,6 +24,12 @@ class RunToolBinding(MiddlewareBase):
         tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+
+    async def on_compress_context(self, agent, input_kwargs, next_handler):
+        if self.attempt.rebuilt_messages:
+            await fit_rebuilt_history(agent, self.attempt.rebuilt_messages)
+            self.attempt.rebuilt_messages = 0
+        await next_handler(**input_kwargs)
 
     async def on_reply(self, agent, input_kwargs, next_handler):
         # Bind the live token counter before any tool result reaches the SDK.
@@ -108,8 +115,9 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     async for event in stream:
                         yield event
             except Exception as exc:
-                # SDK keeps a completed reply when middleware fails after ReplyEnd.
+                # Preserve the real error even after ReplyEnd, but the SDK logs
+                # the full exception chain of anything escaping this generator.
                 active_attempt.get().failure = exc
-                raise
+                raise RuntimeError("stage=reply result=failed") from None
 
     return TemplateAgent
