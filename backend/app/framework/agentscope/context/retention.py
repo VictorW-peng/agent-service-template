@@ -52,9 +52,16 @@ def whole_sources(origin):
         yield dict(origin, scope="session", object_key=None)
 
 
+def authorization_source(origin):
+    # The model sees a message role. Policy checks must identify the individual message.
+    if origin["source"][0] == "message":
+        return "message", origin["id"]
+    return tuple(origin["source"])
+
+
 def distinct(origins):
     # ReadTarget depends on source, run and scope, not the number of selected fields.
-    return list({(tuple(o["source"]), o["run_id"], o["scope"]): o for o in origins}.values())
+    return list({(authorization_source(o), o["run_id"], o["scope"]): o for o in origins}.values())
 
 
 class Retention:
@@ -121,7 +128,7 @@ class Retention:
             return False
         if ref and canonical_json(origin.get("read_context")) != canonical_json(self.context):
             return False
-        source = tuple(origin["source"])
+        source = authorization_source(origin)
         if source[0] == "output" and source[1] not in self.output_types:
             return False
         if source[0] == "local" and source[1] not in attempt.tools.local_tools:

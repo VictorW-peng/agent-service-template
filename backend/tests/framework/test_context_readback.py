@@ -316,9 +316,18 @@ def test_restart_does_not_publish_interrupted_failed_or_stopped_fragments(tmp_pa
 
 
 def test_summarized_text_is_readable_and_retry_cannot_reach_the_later_branch():
+    from app.extensions import ContextPolicy
     from support.runs import wait_run
+    from .test_context_retention import Device
 
-    steps, refs = [], []
+    steps, refs, checked = [], [], []
+
+    async def authorize(request, obj):
+        async def recheck(target):
+            if target.start is not None:
+                checked.append(target.source)
+            return True
+        return recheck
 
     def respond(request):
         body = json.loads(request.content)
@@ -333,13 +342,16 @@ def test_summarized_text_is_readable_and_retry_cannot_reach_the_later_branch():
             return invoke("read_context", ref=refs[0], start=0, count=12)
         return model_stream({"content": "ok"}, "stop")
 
-    with with_model(respond, **SMALL) as client:
+    business = replace(application, context=ContextPolicy(Device, authorize))
+    with with_model(respond, business=business, **SMALL) as client:
         first = ask(client, "base")
         follow = ask(client, "again", session_id=first["session_id"])
         assert follow["status"] == "completed", follow["error"]
         retry = client.post("/api/runs/" + first["run_id"] + "/retry").json()
         assert wait_run(client, retry["run_id"])["status"] == "completed"
         assert tool_result(steps[2])["data"] == "old-evidence"
+        assert checked and all(kind == "message" and identifier not in ("user", "assistant")
+                               and identifier not in str(steps[1]) for kind, identifier in checked)
         assert refs[0] not in str(steps[3]) and tool_result(steps[4]) == {"status": "unavailable"}
 
 
