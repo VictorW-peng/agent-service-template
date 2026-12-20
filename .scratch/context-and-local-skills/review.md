@@ -2,13 +2,13 @@
 
 ## 评审摘要
 
-- 当前轮次　2 / 3，未追加轮次。
-- 本次操作　任务 06 增量复审，2026-12-20。
-- 评审结论　**正式评审通过**，适用于 `codex/context-and-local-skills` 的 `f8c0ab1`。
+- 当前轮次　3 / 3，未追加轮次。
+- 本次操作　2026-12-20，核对上轮以来影响任务 06 的变更，含任务 05 集成及按意图发现对 C02 的调整。
+- 评审结论　**正式评审通过**，适用于 `codex/context-and-local-skills` 的 `a2086e4` 中任务 06 的 MVP 范围。
 - 未解决阻塞项　0 项，待复验 0 项。R01–R11 均已通过。
 - 非阻塞建议　0 项。
-- 必要验收　37 / 37 通过。沿用第 1 轮认可的 24 项，本轮确认其余 13 项。取消、失败、证据缺口均为 0 项。
-- 下一步　结束正式评审。合入、合入后验证和文档同步按项目流程另行处理。
+- 必要验收　31 项规格验收和 6 项设计检查均有通过记录。C02 采用 [CD04 的更新证据](../capability-discovery/spec.md#实施与验证记录)，其余沿用前两轮及集成记录。
+- 下一步　按用户要求在合入前关闭任务 06。合入主线和合入后的验证另行记录。
 
 ## 问题记录
 
@@ -141,3 +141,16 @@ Windows、Python 3.13、AgentScope 2.0.12，使用 `backend/` 既有虚拟环境
 - 本轮 25 项通过，0 项失败，0 项跳过，耗时 32.73 秒。1 条警告来自 Nacos 依赖的 Pydantic 弃用提示。临时目录已清理。`git diff --check 422f8b2 f8c0ab1` 通过。
 - 未扩大测试范围。镜像制包、Compose、SQLite 重启和全量离线结果复用前述实施方交接，PostgreSQL 沿用[工单 08](issues/08-long-session-and-restart.md#验证记录)。本轮没有另启数据库、容器或外部下载。R11 采用受控索引的实测结果，外部索引实下载仅有工单 02 早期记录。
 - [升级说明](../../docs/package-skill.md#选择依赖来源)已说明旧依赖包和回退包缺少 `files` 时需重制。联网制包要求同源托管，也可采用离线 wheel 仓库。R01 的复验针对有页来源记录的成功快照，早期开发快照未记录的页范围无法事后还原。
+
+### 第 3 轮 · MVP 关闭前增量复审（2026-12-20）
+
+第 2 轮在 `f8c0ab1` 正式评审通过，R01–R11 均已解决。以 `git diff f8c0ab1 HEAD` 核对至 `a2086e4`，目标分支 `main` 与交付版本的共同祖先为 `d14dbe7`。复审前工作区干净。仅复核影响任务 06 的增量，未发现新的阻塞项，无待补的必要验收证据。独立的能力发现特性仍按其自身流程交接。
+
+| 范围 | 本轮核对与沿用证据 |
+| --- | --- |
+| A01–A06、I02 | [窗口装配](../../backend/app/framework/agentscope/context/window.py)先缩减可选候选，再整理历史。[最终请求](../../backend/app/framework/agentscope/model.py)仍核对输出预留及权限。复用[能力发现定向回归](../capability-discovery/spec.md#实施与验证记录)中的小窗口、并行结果和长会话用例。 |
+| B01–B09、I03、I04 | [来源复核](../../backend/app/framework/agentscope/context/retention.py)保留回读页范围，并核对运行授权。[片段存储](../../backend/app/framework/db/store.py)按所属会话和成功起点读取。`c8464ac` 记录原复验范围内 19 项通过。`1837713` 补齐[两条迁移路径](../../backend/tests/framework/test_run_context_migration.py)，核对了双父修订和数据保留断言。 |
+| C01–C06、D01–D05、I01、I05 | `1174b4a` 调整首次可见范围。按[新 C02](spec.md#验收清单)核对 [Skill 隔离](../../backend/tests/framework/test_local_skills.py)、[浏览与选用](../../backend/tests/framework/test_capability_discovery.py)及[脚本入口](../../backend/tests/framework/test_skill_scripts.py)。CD04 覆盖选用、正文送达、资源读取和越级拒绝。 |
+| E01–E05、I06 | 制包与交付流程沿用[工单 02](issues/02-offline-skill-package.md#验证记录)和[工单 07](issues/07-offline-deployment-and-rollback.md#验证记录)。[部署探针](../../scripts/tests/skill_probe.py)已将发现步骤加入模拟对话，仍在读取主说明后暂停以验证版本切换。 |
+
+本轮为代码、文档与既有证据核对，未重新运行测试或连接外部服务。[工单 08](issues/08-long-session-and-restart.md#验证记录)的重启实测对应 SQLite 格式 3 和 PostgreSQL `0005_context_fragments`。当前 SQLite 格式 5 和 PostgreSQL `0006_context_fragments` 的同版重启、调整发现流程后的 Compose 专项均未在本轮重跑。
