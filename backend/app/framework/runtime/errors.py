@@ -45,6 +45,11 @@ class AccessDenied(BusinessFailure):
     public_message = "无权访问。"
 
 
+class ObjectDenied(AccessDenied):
+    code = "object_denied"
+    public_message = "无权访问该业务对象。"
+
+
 class AccessUnavailable(BusinessFailure):
     code = "access_unavailable"
     public_message = "暂时无法核验权限，请稍后再试。"

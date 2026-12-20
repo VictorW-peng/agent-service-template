@@ -21,10 +21,9 @@ async def commit_with_retry(command, rid, *args, **kwargs):
 
 
 class Recovery:
-    def __init__(self, store, purge, finish, notify):
+    def __init__(self, store, purge, notify):
         self.store = store
         self.purge = purge
-        self.finish = finish
         self.notify = notify
         self.reconciliations = set()
 
@@ -33,11 +32,11 @@ class Recovery:
             await self.purge(sid)
         await self.store.recover()
 
-    async def admit(self, admission):
+    async def admit(self, admission, finish):
         try:
             ids = await admission
         except AdmissionUnconfirmed as exc:
-            task = asyncio.create_task(self.interrupt_unconfirmed(exc.ids))
+            task = asyncio.create_task(self.interrupt_unconfirmed(exc.ids, finish))
             self.reconciliations.add(task)
             task.add_done_callback(self.reconciliations.discard)
             # Bound the HTTP wait. Reconciliation continues through a database outage.
@@ -45,9 +44,9 @@ class Recovery:
             raise
         return ids
 
-    async def interrupt_unconfirmed(self, ids):
+    async def interrupt_unconfirmed(self, ids, finish):
         try:
-            await self.finish(ids["run_id"], "interrupted", error_code="admission_unconfirmed",
+            await finish(ids["run_id"], "interrupted", error_code="admission_unconfirmed",
                               error_message="提交确认丢失，运行已中断。")
         except Missing:
             return  # The transaction rolled back.

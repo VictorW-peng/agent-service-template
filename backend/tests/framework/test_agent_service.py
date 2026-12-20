@@ -23,6 +23,9 @@ from app.framework.tools.catalog import open_catalog
 from support.runs import model_client, model_stream
 
 
+SID = "a" * 32
+
+
 class AgentServiceTests(IsolatedAsyncioTestCase):
     @asynccontextmanager
     async def service(self, respond, local_tools=()):
@@ -59,17 +62,17 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         async with self.service(respond) as service:
             emit = AsyncMock()
             async with asyncio.timeout(12):
-                state = await service.execute("session1", "run1", "marker A", "input1", None, emit)
+                state = await service.execute(SID, "run1", "marker A", "input1", None, emit)
             self.assertTrue(state)
             self.assertFalse(requests[0].get("tools"))
             reply_id = next(c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound")
-            blocks = await service.read_replies("session1", [reply_id])
+            blocks = await service.read_replies(SID, [reply_id])
             self.assertEqual([b["text"] for b in blocks], ["ok"])
-            await service.execute("session1", "run2", "follow up", "input2", state, AsyncMock())
+            await service.execute(SID, "run2", "follow up", "input2", state, AsyncMock())
             self.assertIn("marker A", str(requests[-1]["messages"]))
-            await service.delete_session("session1")
-            self.assertIsNone(await service.title("session1"))
-            self.assertEqual(await service.read_replies("session1", [reply_id]), [])
+            await service.delete_session(SID)
+            self.assertIsNone(await service.title(SID))
+            self.assertEqual(await service.read_replies(SID, [reply_id]), [])
 
     async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
         from datetime import datetime
@@ -109,7 +112,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         async with self.service(None) as service:
             with patch("app.framework.agentscope.service.enqueue_chat_input", AsyncMock(return_value={"id": "queued"})), \
                  patch("app.framework.agentscope.service.delete_chat_input", new_callable=AsyncMock) as remove:
-                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                run = asyncio.create_task(service.execute(SID, "r", "q", "input", None, emit))
                 try:
                     await asyncio.wait_for(bound.wait(), 1)
                     await service.stop("r")
@@ -142,7 +145,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
 
         async with self.service(held_model) as service:
             with patch("app.framework.agentscope.service.enqueue_chat_input", delayed_receipt):
-                run = asyncio.create_task(service.execute("s", "r", "q", "input", None, emit))
+                run = asyncio.create_task(service.execute(SID, "r", "q", "input", None, emit))
                 try:
                     async with asyncio.timeout(5):
                         await claimed.wait()
@@ -158,18 +161,41 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 self.assertEqual(len(bindings), 2)
                 self.assertEqual(bindings[0], bindings[1])
 
+    async def test_workspace_isolated_by_app_and_session_across_cache_releases(self):
+        async with self.service(None) as service:
+            manager, user, app = service.workspace, service.user, service.agent_id
+            root = Path(os.environ["AGENT_WORKSPACE_DIR"]).resolve()
+            ws = await manager.get_workspace(user, app, SID)
+            expected = root / "sessions" / app / SID
+            self.assertEqual(Path(ws.workdir), expected)
+            self.assertEqual(ws.workspace_id, "session-" + SID)
+            self.assertIs(await manager.get_workspace(user, app, SID, ws.workspace_id), ws)
+            for invalid in ("../s", "", SID.upper()):
+                with self.assertRaises(ValueError):
+                    await manager.get_workspace(user, app, invalid)
+            with self.assertRaises(ValueError):
+                await manager.get_workspace(user, app, "b" * 32, ws.workspace_id)
+            await manager.close_all()
+            other = await manager.get_workspace(user, app, "b" * 32)
+            reopened = await manager.get_workspace(user, app, SID)
+            self.assertEqual(Path(reopened.workdir), expected)
+            self.assertNotEqual(other.workdir, reopened.workdir)
+            await service.delete_session(SID)
+            self.assertFalse(expected.exists())
+            self.assertTrue(Path(other.workdir).is_dir())
+
     async def test_workspace_cleanup_can_resume_after_sdk_record_is_gone(self):
         async with self.service(None) as service:
-            ws = await service.workspace.get_workspace(service.user, service.agent_id, "removed")
+            ws = await service.workspace.get_workspace(service.user, service.agent_id, SID)
             root = Path(ws.workdir) / "sessions"
-            target, other = root / "removed", root / "other"
+            target, other = root / SID, Path(ws.workdir).parent / ("b" * 32)
             target.mkdir(parents=True)
             other.mkdir()
             with patch.object(ws.get_backend(), "delete_path", side_effect=OSError("locked")):
                 with self.assertRaises(OSError):
-                    await service.delete_session("removed")
+                    await service.delete_session(SID)
             self.assertTrue(target.is_dir())
-            await service.delete_session("removed")
+            await service.delete_session(SID)
             self.assertFalse(target.exists())
             self.assertTrue(other.is_dir())
 
@@ -188,7 +214,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ, MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.1"):
             async with self.service(respond) as service:
-                await service.execute("s", "r", "test", "i", None, slow_sink)
+                await service.execute(SID, "r", "test", "i", None, slow_sink)
         self.assertEqual(received, ["first", "last"])
 
     async def test_model_truncation_propagates_to_run(self):
@@ -196,7 +222,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="data: [DONE]\n\n")
         async with self.service(respond) as service:
             with self.assertRaises(IncompleteModelReply):
-                await service.execute("s", "r", "test", "i", None, AsyncMock())
+                await service.execute(SID, "r", "test", "i", None, AsyncMock())
 
     async def test_stop_interrupts_only_the_bound_task_and_closes_client(self):
         reached, released = asyncio.Event(), asyncio.Event()
@@ -209,7 +235,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 released.set()
 
         async with self.service(respond) as service:
-            run = asyncio.create_task(service.execute("s", "r", "test", "i", None, AsyncMock()))
+            run = asyncio.create_task(service.execute(SID, "r", "test", "i", None, AsyncMock()))
             async with asyncio.timeout(8):
                 await reached.wait()
                 await service.stop("old")
@@ -242,10 +268,10 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
 
         async with self.service(respond, [lookup]) as service:
             emit = AsyncMock()
-            await service.execute("s", "r", "test", "i", None, emit)
+            await service.execute(SID, "r", "test", "i", None, emit)
             self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup"])
             replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
-            blocks = await service.read_replies("s", replies)
+            blocks = await service.read_replies(SID, replies)
             self.assertEqual({b["tool_call_id"]: b["output"] for b in blocks if b["type"] == "tool"},
                              {"one": "ONE", "two": "TWO"})
             self.assertEqual({c.args[1]["tool_call_id"] for c in emit.await_args_list if c.args[0] == "tool.finished"},
@@ -295,7 +321,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             with self.subTest(expected=expected):
                 async with self.service(responder) as service:
                     with self.assertRaises(expected) as raised:
-                        await service.execute("s", "r", "question", "i", None, AsyncMock())
+                        await service.execute(SID, "r", "question", "i", None, AsyncMock())
                     self.assertIsInstance(raised.exception.__cause__, cause)
 
     async def test_history_translates_sdk_database_errors(self):
@@ -306,5 +332,5 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             error = OperationalError(None, None, RuntimeError("private"))
             with patch.object(service.storage, "get_session", side_effect=error):
                 with self.assertRaises(StorageError) as raised:
-                    await service.title("s")
+                    await service.title(SID)
                 self.assertIs(raised.exception.__cause__, error)

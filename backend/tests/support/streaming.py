@@ -1,4 +1,5 @@
 """Test-only paced model and storage controls for one browser sample at a time."""
+from support.store_fixture import instrument_development_runs
 import asyncio
 from contextvars import ContextVar
 from time import perf_counter
@@ -92,7 +93,7 @@ class StreamProbe:
 
     async def configure(self, count: int, interval: int, delay: int = 0, pause: bool = False):
         if not hasattr(self, "append"):
-            store = self.app.state.runs.store
+            store = instrument_development_runs(self.app.state.runs).store
             self.append = store.append
             store.append = self.write
         self.initial_reads = 0

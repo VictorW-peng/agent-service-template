@@ -1,3 +1,4 @@
+from support.store_fixture import development_store, instrument_development_runs
 import asyncio
 import json
 import os
@@ -179,7 +180,7 @@ class RunTests(unittest.TestCase):
                     return result
 
                 before = model.call_count
-                store = client.app.state.runs.store
+                store = instrument_development_runs(client.app.state.runs).store
                 finish = store.finish
                 failures = 4 if attempt else 0
 
@@ -210,7 +211,7 @@ class RunTests(unittest.TestCase):
 
         with with_model(lambda _: self.fail("Reading history called the model")) as client:
             runs = client.app.state.runs
-            store, service = runs.store, runs.service
+            store, service = development_store(runs.store), runs.service
             ids = client.portal.call(store.accept, "inspect")
             sid, rid = ids["session_id"], ids["run_id"]
 
@@ -290,7 +291,7 @@ class RunTests(unittest.TestCase):
         archive = AsyncMock()
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
         with with_model(model, business=app) as client:
-            store = client.app.state.runs.store
+            store = instrument_development_runs(client.app.state.runs).store
             finish = store.finish
             attempts = []
             observed = asyncio.Event()
@@ -333,7 +334,7 @@ class RunTests(unittest.TestCase):
         app = replace(application, bind=lambda run: RunHooks(after_saved=archive))
         with with_model(lambda req: model_stream({"content": "ok"}, "stop"), business=app) as client:
             runs = client.app.state.runs
-            with patch.object(runs.store, "finish", offline):
+            with patch.object(instrument_development_runs(runs).store, "finish", offline):
                 ids = client.post("/api/runs", json={"input": "offline"}).json()
                 self.assertTrue(reached.wait(3))
                 client.portal.call(runs.close)
@@ -557,6 +558,7 @@ class RunTests(unittest.TestCase):
         from app.framework.db.schema import events, runs, sessions
 
         with with_model(lambda _: self.fail("model reached")) as client:
+            from app.framework.runtime.runs import UserRuns
             coordinator = client.app.state.runs
             engine = coordinator.store.engine
             client.portal.call(engine.dispose)
@@ -574,7 +576,7 @@ class RunTests(unittest.TestCase):
 
                     event.listen(engine.sync_engine, "do_connect", reject_connection)
                     try:
-                        with patch.object(coordinator, "dispatch", wraps=coordinator.dispatch) as dispatch:
+                        with patch.object(UserRuns, "dispatch", autospec=True) as dispatch:
                             response = client.post("/api/runs", json={"input": "offline"})
                             self.assertEqual(response.status_code, 503)
                             self.assertEqual(response.json(), {"detail": "数据库暂时不可用。"})

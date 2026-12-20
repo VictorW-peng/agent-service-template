@@ -1,3 +1,4 @@
+from support.store_fixture import instrument_development_runs
 import asyncio
 import time
 import unittest
@@ -260,7 +261,7 @@ class TimeoutTests(unittest.TestCase):
             ids = client.post("/api/runs", json={"input": "first"}).json()
             sid, head = ids["session_id"], ids["run_id"]
             self.assertEqual(wait_run(client, head)["status"], "completed")
-            runs = client.app.state.runs
+            runs = instrument_development_runs(client.app.state.runs)
             append = runs.store.append
 
             async def paused(target, kind, data, **kwargs):

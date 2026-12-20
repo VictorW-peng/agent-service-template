@@ -1,3 +1,4 @@
+from support.store_fixture import development_store
 import asyncio
 import multiprocessing
 import os
@@ -68,7 +69,7 @@ class PurgeTests(unittest.TestCase):
             path = Path(directory, "sessions.db")
             database = sqlite_database(path)
             with TestClient(create_app(database=database)) as client:
-                store = client.app.state.runs.store
+                store = development_store(client.app.state.runs.store)
                 target, kept, key = client.portal.call(seed, store)
                 sid = target["session_id"]
                 kept_url = "/api/sessions/" + kept["session_id"]

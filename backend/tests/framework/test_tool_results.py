@@ -1,3 +1,4 @@
+from support.store_fixture import development_store
 import asyncio
 import json
 import time
@@ -1059,7 +1060,7 @@ class VisibilityAndReplayTests(TestCase):
 
     def dump_sdk(self, client, sid, rid):
         service = client.app.state.runs.service
-        store = client.app.state.runs.store
+        store = development_store(client.app.state.runs.store)
 
         async def collect():
             record = await service.storage.get_session(service.user, service.agent_id, sid)

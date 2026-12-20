@@ -2,8 +2,9 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from .contracts import AcceptedRun, Executor, ReplyReader, RunStore
-from .errors import AgentStopped, failure
+from .contracts import AcceptedRun, Executor, ReplyReader, ApplicationStore, canonical_json
+from .errors import AccessDenied, AgentStopped, ObjectDenied, failure
+from .run_access import authorize_object, for_run
 from .events import Events
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
@@ -13,18 +14,17 @@ logger = logging.getLogger(__name__)
 
 
 class Runs:
-    def __init__(self, store: RunStore, service: Executor, reader: ReplyReader, *,
+    def __init__(self, store: ApplicationStore, service: Executor, reader: ReplyReader, *,
                  dump_context=None, timeout=600):
         self.timeout = timeout
         self.store = store
         self.service = service
         self.dump_context = dump_context
-        self.history = Sessions(store, read_replies=reader.read_replies, title=reader.title)
         self.events = Events(store)
         self.active = {}
         self.closing = False
         self.reader = reader
-        self.recovery = Recovery(store, self.purge, self.finish, self.events.notify)
+        self.recovery = Recovery(store, self.purge, self.events.notify)
 
     async def restore(self):
         await self.recovery.restore()
@@ -33,10 +33,57 @@ class Runs:
         await self.reader.delete_session(sid)
         await self.store.purge(sid)
 
+    def for_access(self, access):
+        return UserRuns(self, access)
+
+    def begin_shutdown(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.events.close()
+        for _, _, task, _ in self.active.values():
+            task.cancel()
+
+    async def close(self):
+        self.begin_shutdown()
+        active = self.active.copy()
+        tasks = [task for _, _, task, _ in active.values()]
+        for task in self.recovery.reconciliations:
+            task.cancel()
+            tasks.append(task)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.active.clear()
+
+        # A task cancelled before its first await may never enter execute().
+        for rid, (sid, _, task, store) in active.items():
+            if task.cancelled():
+                try:
+                    await store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
+                                            error_message="服务关闭，运行已中断。")
+                except Exception as exc:
+                    logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
+                self.events.notify(sid)
+
+
+class UserRuns:
+    def __init__(self, manager, access):
+        self.manager = manager
+        self.access = access
+        self.store = manager.store.for_owner(access.owner)
+        self.events = manager.events.for_store(self.store, access)
+        self.history = Sessions(self.store, read_replies=manager.reader.read_replies, title=manager.reader.title)
+        self.active = manager.active
+        self.service = manager.service
+        self.timeout = manager.timeout
+
+    @property
+    def closing(self):
+        return self.manager.closing
+
     async def delete(self, sid):
         await self.store.delete(sid)
         self.events.deleted(sid)
-        await self.purge(sid)
+        await self.manager.purge(sid)
 
     async def revision(self, sid):
         return await self.store.revision(sid)
@@ -45,49 +92,29 @@ class Runs:
         return self.events.subscribe(sid, seq, live=live)
 
     async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None):
-        ids = await self.recovery.admit(self.store.accept(question, sid, saved, output_type=output_type))
-        return self.dispatch(ids, context)
+        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type)
 
     async def retry_input(self, rid):
         return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None, *, output_type=None):
-        ids = await self.recovery.admit(self.store.retry(rid, saved, output_type=output_type))
-        return self.dispatch(ids, context)
+    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None):
+        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type)
 
-    def begin_shutdown(self):
-        if self.closing:
-            return
-        self.closing = True
-        self.events.close()
-        for _, _, task in self.active.values():
-            task.cancel()
+    async def _admit(self, command, args, sid, saved, context, output_type):
+        object_type = type(context).__name__ if context is not None else None
+        try:
+            permit = await authorize_object(self.access, saved, sid, object_type=object_type)
+        except AccessDenied:
+            raise ObjectDenied from None
+        ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
+        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit)
 
-    async def close(self):
-        self.begin_shutdown()
-        active = self.active.copy()
-        tasks = [task for _, _, task in active.values()]
-        for task in self.recovery.reconciliations:
-            task.cancel()
-            tasks.append(task)
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self.active.clear()
-
-        # A task cancelled before its first await may never enter execute().
-        for rid, (sid, _, task) in active.items():
-            if task.cancelled():
-                try:
-                    await self.store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
-                                            error_message="服务关闭，运行已中断。")
-                except Exception as exc:
-                    logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
-                self.events.notify(sid)
-
-    def dispatch(self, ids, context):
+    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None):
         sid, rid = ids["session_id"], ids["run_id"]
+        access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping, context))
-        self.active[rid] = (sid, stopping, task)
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access))
+        self.active[rid] = (sid, stopping, task, self.store)
         if self.closing:
             # Admission may have committed while HTTP requests were draining.
             task.cancel()
@@ -133,15 +160,18 @@ class Runs:
             raise
         check_outcome()
 
-    async def execute(self, sid, rid, stopping, context):
+    async def execute(self, sid, rid, stopping, context, access=None):
         try:
             info = await self.store.execution(rid)
             if info["status"] == "stopping":
                 raise AgentStopped()
-            if info["context"] != (self.dump_context(context) if context is not None else None):
+            if info["session_id"] != sid or info["run_id"] != rid:
+                raise ValueError("Unexpected execution binding")
+            saved = self.manager.dump_context(context) if context is not None else None
+            if canonical_json(info["context"]) != canonical_json(saved):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
-                                   info["output_type"])
+                                   info["output_type"], access=access)
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
@@ -172,7 +202,7 @@ class Runs:
     async def stop(self, rid):
         status = await self.store.stop(rid)
         if status == "stopping" and (active := self.active.get(rid)):
-            sid, stopping, _ = active
+            sid, stopping, _, _ = active
             stopping.set()
             self.events.stop(sid, rid)
             self.events.notify(sid)

@@ -159,7 +159,24 @@ class RunResultsMigrationTests(unittest.IsolatedAsyncioTestCase):
             execution_options={"schema_translate_map": {"agent_app": None}},
         )
         self.addAsyncCleanup(engine.dispose)
-        store = Store(engine, "test")
+        from app.framework.runtime.contracts import Owner
+        from app.framework.runtime.errors import Missing
+
+        app = Store(engine, "test")
+        conn.commit()
+        for user in ("alice", "bob"):
+            store = app.for_owner(Owner(app_id="test", kind="user", user_id=user))
+            self.assertEqual(await store.sessions(), [])
+            for call, args in ((store.snapshot, ("legacy",)), (store.run_snapshot, ("r2",)),
+                               (store.retry, ("r2",)), (store.events, ("legacy", 0)),
+                               (store.accept, ("new", "legacy"))):
+                with self.assertRaises(Missing):
+                    await call(*args)
+        self.assertEqual(conn.exec_driver_sql("SELECT owner_kind, owner_id FROM agent_app.t_session").one(),
+                         (None, None))
+        # Separately emulate a user-owned session with pre-result text and tool payloads.
+        conn.exec_driver_sql("UPDATE agent_app.t_session SET owner_kind='user', owner_id='bob'")
+        conn.commit()
         history = Sessions(store)
         first = await history.run("r1")
         self.assertEqual((first["answer"], first["status"], first["output_type"], first["structured_output"]),

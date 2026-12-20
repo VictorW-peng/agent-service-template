@@ -1,3 +1,4 @@
+from support.store_fixture import development_store
 import os
 import sqlite3
 import tempfile
@@ -84,7 +85,7 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unrecognized_file_format_preserves_history(self):
         async with self.database() as (engine, _):
-            await Store(engine, "test").accept("keep")
+            await development_store(Store(engine, "test")).accept("keep")
         for version in (0, 1, 2, 3, 99):
             with self.subTest(version=version):
                 with closing(sqlite3.connect(self.path)) as db:

@@ -62,18 +62,87 @@ def storage_operation(operation):
     return translated
 
 
-class Store:
+class _Database:
     def __init__(self, engine, app_id):
         self.engine = engine
         self.app_id = app_id
+
+    @asynccontextmanager
+    async def _write(self):
+        async with self.engine.begin() as conn:
+            # SQLite ignores FOR UPDATE. Reserve the writer before reading shared state.
+            if conn.dialect.name == "sqlite":
+                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            yield conn
+
+
+class Store(_Database):
+    """Application maintenance only. User operations require a verified owner."""
+
+    def for_owner(self, owner):
+        if owner.app_id != self.app_id or owner.kind not in ("development", "user") or not owner.user_id:
+            raise ValueError("Invalid owner for application")
+        return _OwnerStore(self.engine, self.app_id, owner.kind, owner.user_id)
+
+    @storage_operation
+    async def recover(self):
+        async with self.engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    sa.select(r.c.run_no, s.c.owner_kind, s.c.owner_id)
+                    .join_from(r, s, r.c.session_id == s.c.id)
+                    .where(active, r.c.created_by == self.app_id, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+                )
+            ).all()
+        for rid, kind, user_id in rows:
+            # A legacy row can only be interrupted here, never exposed via for_owner().
+            binding = _OwnerStore(self.engine, self.app_id, kind, user_id)
+            await binding.finish(
+                rid, "interrupted", recovery=True, error_code="service_interrupted", error_message="服务重启，运行已中断。"
+            )
+
+    @storage_operation
+    async def pending_deletions(self):
+        async with self.engine.connect() as conn:
+            return list(
+                await conn.scalars(
+                    sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 1)
+                )
+            )
+
+    @storage_operation
+    async def purge(self, sid):
+        tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
+        lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
+        for table in (e, r):
+            while True:
+                async with self._write() as conn:
+                    session_id = await conn.scalar(lock_session)
+                    if session_id is None:
+                        return
+                    batch = (sa.select(table.c.id).where(table.c.session_id == session_id)
+                             .order_by(table.c.id).limit(PURGE_BATCH_SIZE))
+                    deleted = await conn.execute(table.delete().where(table.c.id.in_(batch)))
+                if deleted.rowcount < PURGE_BATCH_SIZE:
+                    break
+        async with self._write() as conn:
+            await conn.execute(s.delete().where(tombstone))
+
+
+class _OwnerStore(_Database):
+    def __init__(self, engine, app_id, kind, user_id):
+        super().__init__(engine, app_id)
+        self._owner = dict(owner_kind=kind, owner_id=user_id)
+        self._visible = sa.and_(s.c.created_by == app_id, s.c.is_deleted == 0,
+                                s.c.owner_kind == kind, s.c.owner_id == user_id)
 
     @property
     def _audit(self):
         return {"created_by": self.app_id, "updated_by": self.app_id}
 
-    async def _session(self, conn, sid, *, lock=False, deleted=False):
+    async def _session(self, conn, sid, *, lock=False):
         stmt = sa.select(s).where(
-            s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == int(deleted)
+            s.c.session_no == sid, self._visible
         )
         if lock:
             stmt = stmt.with_for_update()
@@ -102,7 +171,7 @@ class Store:
         return seq
 
     async def _create(self, conn, session, question, base_id, source=None, context=None, *, output_type=None):
-        current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
+        current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], r.c.created_by == self.app_id, active))
         if current:
             raise Busy(current)
         rid = uuid4().hex
@@ -129,21 +198,13 @@ class Store:
                           {"input": question, "require_tool_start": True})
         return {"session_id": session["session_no"], "run_id": rid}
 
-    @asynccontextmanager
-    async def _write(self):
-        async with self.engine.begin() as conn:
-            # SQLite ignores FOR UPDATE. Reserve the writer before reading shared state.
-            if conn.dialect.name == "sqlite":
-                await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            yield conn
-
     async def _admit(self, *, question=None, sid=None, retry_of=None, context=None, output_type=None):
         ids = None
         try:
             async with self._write() as conn:
                 if retry_of is not None:
                     session, row = await self._locked_run(conn, retry_of)
-                    if row["business_context"] != context:
+                    if _canonical_json(row["business_context"]) != _canonical_json(context):
                         raise ContextChanged
                     if row["output_type"] != output_type:
                         raise OutputTypeUnavailable(output_type)
@@ -152,7 +213,7 @@ class Store:
                 else:
                     if sid is None:
                         sid = uuid4().hex
-                        await conn.execute(s.insert().values(**self._audit, session_no=sid))
+                        await conn.execute(s.insert().values(**self._audit, **self._owner, session_no=sid))
                     session = await self._session(conn, sid, lock=True)
                     ids = await self._create(conn, session, question, session["context_head_run_id"], context=context,
                                              output_type=output_type)
@@ -168,8 +229,9 @@ class Store:
     def _event_query(self, session, after=0):
         return (
             sa.select(e.c.seq, e.c.event_type, e.c.payload, r.c.run_no)
-            .join_from(e, r, e.c.run_id == r.c.id)
-            .where(e.c.session_id == session["id"], e.c.seq > after, e.c.seq <= session["revision"])
+            .join_from(e, r, sa.and_(e.c.run_id == r.c.id, e.c.session_id == r.c.session_id))
+            .where(e.c.session_id == session["id"], e.c.seq > after, e.c.seq <= session["revision"],
+                   r.c.created_by == self.app_id, e.c.created_by == self.app_id)
             .order_by(e.c.seq)
         )
 
@@ -190,7 +252,7 @@ class Store:
             session = await self._session(conn, sid)
             seq = session["revision"]
             current = (await conn.execute(
-                sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], active)
+                sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], r.c.created_by == self.app_id, active)
             )).one_or_none()
             if current is None:
                 return StreamHead(seq, None, 0)
@@ -215,7 +277,9 @@ class Store:
             session = await self._session(conn, sid)
             cursor = e.alias("cursor_event")
             return (await conn.scalars(
-                sa.select(e.c.payload).join(cursor, e.c.run_id == cursor.c.run_id).where(
+                sa.select(e.c.payload).join(cursor, e.c.run_id == cursor.c.run_id).join(
+                    r, sa.and_(e.c.run_id == r.c.id, e.c.session_id == r.c.session_id)).where(
+                    r.c.created_by == self.app_id, e.c.created_by == self.app_id,
                     cursor.c.session_id == session["id"], cursor.c.seq == seq, cursor.c.event_type != "run.ended",
                     e.c.session_id == session["id"], e.c.event_type == "tool.started", e.c.seq <= seq,
                 ).order_by(e.c.seq)
@@ -253,8 +317,8 @@ class Store:
             rows = (
                 (
                     await conn.execute(
-                        sa.select(*[c for c in r.c if c.name != "success_state"])
-                        .where(r.c.session_id == session["id"])
+                        sa.select(*[c for c in r.c if c.name not in ("success_state", "access_manifest")])
+                        .where(r.c.session_id == session["id"], r.c.created_by == self.app_id)
                         .order_by(r.c.id)
                     )
                 )
@@ -290,7 +354,7 @@ class Store:
         structured = (row["structured_output"] if row["status"] == STATUS["completed"]
                       and row["output_type"] is not None else None)
         return dict(
-            **Store._run_ids(row, refs),
+            **_OwnerStore._run_ids(row, refs),
             session_id=sid,
             input=row["input"],
             status=NAMES[row["status"]],
@@ -309,7 +373,7 @@ class Store:
         sid = await conn.scalar(
             sa.select(s.c.session_no)
             .join_from(s, r, r.c.session_id == s.c.id)
-            .where(r.c.run_no == rid, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+            .where(r.c.run_no == rid, r.c.created_by == self.app_id, self._visible)
         )
         if sid is None:
             raise Missing(rid)
@@ -320,7 +384,9 @@ class Store:
         row = (
             (
                 await conn.execute(
-                    sa.select(*[c for c in r.c if c.name != "success_state"]).where(r.c.run_no == rid)
+                    sa.select(*[c for c in r.c if c.name not in ("success_state", "access_manifest")])
+                    .where(r.c.run_no == rid, r.c.session_id == session["id"], r.c.created_by == self.app_id)
+                    .with_for_update()
                 )
             )
             .mappings()
@@ -332,12 +398,12 @@ class Store:
     async def retry_input(self, rid):
         async with self.engine.connect() as conn:
             row = (await conn.execute(
-                sa.select(r.c.business_context, r.c.output_type).join_from(r, s, r.c.session_id == s.c.id)
-                .where(r.c.run_no == rid, s.c.created_by == self.app_id, s.c.is_deleted == 0)
+                sa.select(r.c.business_context, r.c.output_type, s.c.session_no).join_from(r, s, r.c.session_id == s.c.id)
+                .where(r.c.run_no == rid, r.c.created_by == self.app_id, self._visible)
             )).one_or_none()
             if row is None:
                 raise Missing(rid)
-            return RetryInput(row.business_context, row.output_type)
+            return RetryInput(row.business_context, row.output_type, session_id=row.session_no)
 
     async def retry(self, rid, context=None, *, output_type=None):
         return await self._admit(retry_of=rid, context=context, output_type=output_type)
@@ -347,15 +413,27 @@ class Store:
                  if row[key] is not None}
         if not links:
             return {}
-        return dict((await conn.execute(
-            sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session_id, r.c.id.in_(links))
+        refs = dict((await conn.execute(
+            sa.select(r.c.id, r.c.run_no).where(
+                r.c.session_id == session_id, r.c.created_by == self.app_id, r.c.id.in_(links))
         )).all())
+        if refs.keys() != links:
+            raise StorageError("Invalid run reference")
+        return refs
 
     @storage_operation
     async def execution(self, rid):
         async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
-            state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
+            state = manifest = None
+            if row["base_run_id"] is not None:
+                base = (await conn.execute(sa.select(r.c.success_state, r.c.access_manifest).where(
+                    r.c.id == row["base_run_id"], r.c.id < row["id"], r.c.session_id == session["id"],
+                    r.c.created_by == self.app_id, r.c.status == STATUS["completed"],
+                ))).one_or_none()
+                if base is None or base.success_state is None:
+                    raise StorageError("Invalid run starting point")
+                state, manifest = base
             refs = await self._references(conn, session["id"], (row,))
             return dict(
                 **self._run_ids(row, refs),
@@ -364,6 +442,7 @@ class Store:
                 input_msg_id=row["input_msg_id"],
                 context=row["business_context"],
                 base_state=state,
+                base_manifest=manifest,
                 output_type=row["output_type"],
                 status=NAMES[row["status"]],
             )
@@ -527,26 +606,11 @@ class Store:
             return "stopping"
 
     @storage_operation
-    async def recover(self):
-        async with self.engine.connect() as conn:
-            ids = (
-                await conn.scalars(
-                    sa.select(r.c.run_no)
-                    .join_from(r, s, r.c.session_id == s.c.id)
-                    .where(active, s.c.created_by == self.app_id, s.c.is_deleted == 0)
-                )
-            ).all()
-        for rid in ids:
-            await self.finish(
-                rid, "interrupted", recovery=True, error_code="service_interrupted", error_message="服务重启，运行已中断。"
-            )
-
-    @storage_operation
     async def sessions(self):
         first = (
-            sa.select(r.c.input).where(r.c.session_id == s.c.id).order_by(r.c.id).limit(1).scalar_subquery()
+            sa.select(r.c.input).where(r.c.session_id == s.c.id, r.c.created_by == self.app_id).order_by(r.c.id).limit(1).scalar_subquery()
         )
-        current = sa.select(r.c.run_no).where(r.c.session_id == s.c.id, active).scalar_subquery()
+        current = sa.select(r.c.run_no).where(r.c.session_id == s.c.id, r.c.created_by == self.app_id, active).scalar_subquery()
         stmt = (
             sa.select(
                 s.c.session_no.label("session_id"),
@@ -554,7 +618,7 @@ class Store:
                 s.c.updated_at,
                 current.label("active_run_id"),
             )
-            .where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
+            .where(self._visible)
             .order_by(s.c.updated_at.desc(), s.c.id.desc())
         )
         async with self.engine.connect() as conn:
@@ -567,43 +631,17 @@ class Store:
     async def visible_sessions(self):
         async with self.engine.connect() as conn:
             return set(await conn.scalars(
-                sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 0)
+                sa.select(s.c.session_no).where(self._visible)
             ))
 
     @storage_operation
     async def delete(self, sid):
         async with self._write() as conn:
             session = await self._session(conn, sid, lock=True)
-            current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], active))
+            current = await conn.scalar(sa.select(r.c.run_no).where(r.c.session_id == session["id"], r.c.created_by == self.app_id, active))
             if current:
                 raise Busy(current)
             await conn.execute(
                 s.update().where(s.c.id == session["id"]).values(is_deleted=1, updated_at=sa.func.now())
             )
 
-    @storage_operation
-    async def pending_deletions(self):
-        async with self.engine.connect() as conn:
-            return list(
-                await conn.scalars(
-                    sa.select(s.c.session_no).where(s.c.created_by == self.app_id, s.c.is_deleted == 1)
-                )
-            )
-
-    @storage_operation
-    async def purge(self, sid):
-        tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
-        lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (e, r):
-            while True:
-                async with self._write() as conn:
-                    session_id = await conn.scalar(lock_session)
-                    if session_id is None:
-                        return
-                    batch = (sa.select(table.c.id).where(table.c.session_id == session_id)
-                             .order_by(table.c.id).limit(PURGE_BATCH_SIZE))
-                    deleted = await conn.execute(table.delete().where(table.c.id.in_(batch)))
-                if deleted.rowcount < PURGE_BATCH_SIZE:
-                    break
-        async with self._write() as conn:
-            await conn.execute(s.delete().where(tombstone))

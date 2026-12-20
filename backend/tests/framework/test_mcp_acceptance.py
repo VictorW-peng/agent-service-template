@@ -1,3 +1,4 @@
+from support.store_fixture import instrument_development_runs
 import asyncio
 import io
 import json
@@ -458,7 +459,7 @@ class AcceptanceTests(TestCase):
             return RunHooks(after_saved=archive)
 
         with self.agent("general", respond=respond, business=replace(application, bind=bind)) as client:
-            runs = client.app.state.runs
+            runs = instrument_development_runs(client.app.state.runs)
             append = runs.store.append
             lose = {"answer.delta", "tool.finished"}
             committed = set()

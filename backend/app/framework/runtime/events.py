@@ -124,7 +124,16 @@ class Events:
         self.waiters = defaultdict(set)
         self.boot_id = uuid4().hex
         self.outputs = {}
-        self.closed = False
+        self.shutdown = asyncio.Event()
+
+    def for_store(self, store, access):
+        bound = Events(store)
+        bound.access = access
+        bound.waiters = self.waiters
+        bound.outputs = self.outputs
+        bound.boot_id = self.boot_id
+        bound.shutdown = self.shutdown
+        return bound
 
     def publish(self, row):
         sid = row["session_id"]
@@ -160,7 +169,7 @@ class Events:
                 del self.outputs[key]
 
     def close(self):
-        self.closed = True
+        self.shutdown.set()
         for output in self.outputs.values():
             output.abort()
         for listeners in self.waiters.values():
@@ -181,7 +190,7 @@ class Events:
 
     async def subscribe(self, sid, seq, *, live=False):
         # The endpoint may still be awaiting its revision check at shutdown.
-        if self.closed:
+        if self.shutdown.is_set():
             return
         sub = Subscription(sid, seq, live)
         self.waiters[sid].add(sub)
