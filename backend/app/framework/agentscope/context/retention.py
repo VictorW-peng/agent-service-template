@@ -33,6 +33,7 @@ def extract(retain, value, context):
                                    fields={p: select(row, p) for p in keep.fields},
                                    evidence={p: select(row, p) for p in keep.evidence}))
         except (KeyError, ValueError, IndexError):
+            logger.warning("Missing required evidence for retain[%s]", number)
             raise RetentionFailed(f"retain[{number}]") from None
     return result
 
@@ -41,6 +42,14 @@ def covers(msg, origin):
     if "call" in origin:
         return any(b.type == "tool_result" and b.id == origin["call"] for b in msg.content)
     return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
+
+
+def whole_sources(origin):
+    # An intact result containing both scopes must pass both checks. A separately
+    # selected field only needs its own scope when the full result is unavailable.
+    yield origin
+    if origin.get("mixed"):
+        yield dict(origin, scope="session", object_key=None)
 
 
 def distinct(origins):
@@ -85,6 +94,7 @@ class Retention:
             source = ("mcp", invocation.service, invocation.name)
         origin = self.origin(source, reply, key, "object" if scoped else "session")
         origin["call"] = call
+        origin["mixed"] = scoped and any(keep.scope == "session" for keep in rule.retain)
         self.calls[key] = origin
         if projection.model_complete:
             try:
@@ -116,7 +126,7 @@ class Retention:
                             ref=ref, start=start, count=count)
         try:
             result = await self.recheck(target)
-        except AgentStopped:
+        except (AgentStopped, TimeoutError):
             raise
         except Exception:
             logger.warning("Read authorization unavailable for run %s", attempt.run_id)
@@ -136,7 +146,9 @@ class Retention:
         for msg in messages:
             origins.extend(self.history.get(msg.id, {}).get("sources", ()))
             origins.extend(self.supplements.get(msg.id, ()))
-            origins.extend(o for o in self.calls.values() if o["reply"] == msg.id)
+            for origin in self.calls.values():
+                if origin["reply"] == msg.id:
+                    origins.extend(whole_sources(origin))
         if not summary:
             origins.extend(self.reply_sources)
         sources = distinct(origins)
@@ -236,6 +248,7 @@ class Retention:
             state.reply_context.structured_schema = None
             origin = self.origin(("output", declaration.name), state.reply_id, state.reply_id,
                                  "object" if self.context is not None else "session")
+            origin["mixed"] = self.context is not None and any(k.scope == "session" for k in declaration.retain)
             self.retain(origin, declaration.retain, value)
         present = {msg.id for msg in state.context}
         self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
@@ -244,7 +257,7 @@ class Retention:
             if msg.id == state.reply_id:
                 entry["sources"] = self.reply_sources
             if value is not None and msg.id == state.reply_id:
-                entry["sources"].append(origin)
+                entry["sources"].extend(whole_sources(origin))
         return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),
                     facts=self.facts, refs=self.refs, summary_sources=self.summary_sources,
                     hidden_summaries=self.hidden_summaries)

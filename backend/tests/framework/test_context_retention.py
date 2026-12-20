@@ -36,12 +36,12 @@ def report(identifier):
 
 def test_output_is_scoped_to_authorized_object_but_session_standard_survives():
     requests, checks = [], []
-    allowed = True
+    allowed = session_allowed = True
 
     async def authorize(request, obj):
         async def recheck(target):
             checks.append(target)
-            return target.scope == "session" or allowed
+            return session_allowed if target.scope == "session" else allowed
         return recheck
 
     def respond(request):
@@ -59,6 +59,10 @@ def test_output_is_scoped_to_authorized_object_but_session_standard_survives():
             assert ask(client, "依据", session_id=first["session_id"], **options)["status"] == "completed"
             assert requests[-1].count("ISO-S06") == 1
             assert requests[-1].count("E-A08") == int(obj == "A08" and allowed)
+        session_allowed = False
+        run = ask(client, "只读取对象", session_id=first["session_id"], context={"device": "A08"})
+        assert run["status"] == "completed"
+        assert "ISO-S06" not in requests[-1] and requests[-1].count("E-A08") == 1
         assert ask(client, "新会话", context={"device": "A08"})["status"] == "completed"
         assert "ISO-S06" not in requests[-1] and "E-A08" not in requests[-1]
     assert any(t.origin_run_id == first["run_id"] and t.context == {"device": "A08"}
