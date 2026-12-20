@@ -171,14 +171,19 @@ class AcceptanceTests(TestCase):
                 self.assertEqual(wait_run(client, first["run_id"])["status"], "completed")
                 client.portal.call(remove_binding)
                 os.environ.pop("MCP_TOKEN")
-                follow = client.post("/api/runs", json={"session_id": first["session_id"], "input": "again"}).json()
+                # Independently exercise redaction after the historical tool result has been revoked.
+                follow = client.post("/api/runs", json={"session_id": first["session_id"],
+                                                        "input": json.dumps({"again": secret})}).json()
                 self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
                 records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
                            if line.startswith('{"run_id"')]
                 self.assertEqual(len(records), 3)
-                for sent, printed in zip(requests[1:], records[1:], strict=True):
-                    tool = next(m for m in sent["messages"] if m["role"] == "tool")
-                    self.assertIn(json.dumps(secret)[1:-1], tool["content"])
+                tool = next(m for m in requests[1]["messages"] if m["role"] == "tool")
+                self.assertIn(json.dumps(secret)[1:-1], tool["content"])
+                self.assertFalse(any(m["role"] == "tool" for m in requests[2]["messages"]))
+                self.assertTrue(any(json.dumps({"again": secret}) in m["content"][0]["text"]
+                                    for m in requests[2]["messages"] if m["role"] == "user"))
+                for printed in records[1:]:
                     self.assertNotIn("private", str(printed))
                     self.assertNotIn("old-token", str(printed))
                     self.assertIn("***", str(printed))
