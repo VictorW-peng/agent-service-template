@@ -1,6 +1,8 @@
 # MVP 任务 05 · 身份、用户隔离与权限扩展
 
-Status: ready-for-agent
+Status: done
+
+2026-12-20 关闭。五张工单均已完成，29 项规格验收与 8 项设计检查全部通过，[正式评审](review.md#评审摘要)无未解决的阻塞项。用户确认人工验证完成，要求在合入 `main` 前关闭规格。
 
 ## Problem Statement
 
@@ -222,7 +224,9 @@ Status: ready-for-agent
 - 开发自审以 `main...d19339d` 为范围。规范检查发现对象鉴权超时、同一登录失效通知和慢复核调度问题。规格检查发现 HTTP 委托轮换、当前轮 MCP 绑定、配置策略的开发身份历史复核及对象鉴权时限问题。`df1b35a` 修复并关闭默认原始 URL 访问日志，10 个关联模块 115 项通过。`6bfeac0` 修复错过周期后的补查，`958eded` 隔离内存库定时提交与补读测试，最终全量通过。
 - `3e1dc9c` 补验原先跳过的专项。使用用户指定的 `POSTGRESQL_DATABASE_URL`，在同库独立 schema 验证 `0004_run_results` 升至 `0005_session_access`，19 项测试和 8 个重启窗口全部通过。原 schema 已在任务 06 的迁移头，未改动。隔离方式与验证范围见 [05 工单](issues/05-history-and-restart.md#验证记录)。
 - 本地 WSL2 CentOS10、Docker 29.9.3，在仓库根目录设置 `AGENT_DOCKER_WSL=1`、`RUN_IMAGE_RELEASE_TEST=1`，不设置 `TEST_IMAGE_REGISTRY` 和 `RUN_FULL_IMAGE_RELEASE_TEST`，运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。小型前后端测试镜像构建、标签、导出和重新加载验证通过，1 项成功，未推送。未运行正式镜像 Compose 或真实外部模型。
-- 29 项验收通过。任务 06 的组合迁移及片段回读由后合入方联验。尚未合入主线或执行正式评审及文档同步，规格状态留待收尾。
+- [第 2 轮增量复审](review.md#评审摘要)确认 `55e5831` 的 R01–R08 全部通过复验，R09 已采纳。`b32d659` 仅补充评审记录。
+- 2026-12-20，用户确认已完成人工验证。验证方案覆盖网页与 API 接续、双用户隔离、网页换人、运行中撤权、恢复授权后不自动续跑及无效身份拒绝。
+- 合入 `main` 后另行验证并执行 `/doc-sync identity-and-access`。任务 06 的组合迁移及片段回读由后合入方[联验](design.md#63-与任务-06-的交接)。
 
 ## Out of Scope
 
