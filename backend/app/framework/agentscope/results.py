@@ -51,8 +51,18 @@ class Projection:
     text: str
     ok: bool
     public: PublicResult
-    model_complete: bool = False
-    model_value: Any = None
+    _complete_kind: str | None = None
+
+    @property
+    def model_complete(self) -> bool:
+        return self._complete_kind is not None
+
+    @property
+    def model_value(self):
+        # Materialize from the already frozen text, independent of mutable public output.
+        if not self.model_complete:
+            return None
+        return self.text if self._complete_kind == "text" else json.loads(self.text)
 
 
 @dataclass(frozen=True)
@@ -331,9 +341,9 @@ async def project(rule: ToolResultRule, run, raw, budget: ResultBudget) -> Proje
         return Projection(await _checked_notice(budget, CONVERSION_FAILED_NOTICE), False, public)
     if model_value.kind == "text":
         text, complete = await _fit_model_text(model_value.text, rule.model_max_chars, budget)
-        return Projection(text, True, public, complete, model_value.value if complete else None)
+        return Projection(text, True, public, model_value.kind if complete else None)
     text, complete = await _model_json(model_value.text, rule.model_max_chars, budget)
-    return Projection(text, complete, public, complete, model_value.value if complete else None)
+    return Projection(text, complete, public, model_value.kind if complete else None)
 
 
 def _terminal_state(value):

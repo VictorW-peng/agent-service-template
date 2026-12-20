@@ -74,10 +74,10 @@ def validate_retention(retain, schema=None):
 
 
 def possible(root, node, parts):
-    if not parts or node is True:
+    if node is False:
+        return False
+    if not parts or node is True or node == {}:
         return True
-    if not node:
-        return node == {}
     if "$ref" in node:
         node = select(root, node["$ref"][1:])
     for union in ("anyOf", "oneOf"):

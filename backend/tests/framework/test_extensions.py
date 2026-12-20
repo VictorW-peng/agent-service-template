@@ -15,6 +15,22 @@ from support.runs import model_stream, read_marker, wait_run, with_model
 
 
 class ExtensionTests(TestCase):
+    def test_invalid_retention_declarations_fail_before_first_request(self):
+        from app.extensions import Keep, ToolResultRule
+        from .test_structured_results import CHECKLIST
+
+        with self.assertRaises(ValueError):
+            Keep(scope="device", fields=("/id",))
+        keep = Keep(scope="session", fields=("/id",))
+        with self.assertRaises(ValueError):
+            ToolResultRule(retain=(keep, keep))
+        for bad in (Keep(scope="session", each="/title", fields=("",)),
+                    Keep(scope="object", each="/items", fields=("/name",), evidence=("/missing",)),
+                    Keep(scope="session", fields=("/items/bad",))):
+            app = replace(application, output_types=(replace(CHECKLIST, retain=(bad,)),))
+            with self.assertRaises(ValueError), with_model(None, business=app):
+                self.fail("Invalid output path accepted")
+
     def test_malformed_system_messages_fail_before_sending(self):
         requests = []
 

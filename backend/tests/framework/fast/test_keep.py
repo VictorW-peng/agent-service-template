@@ -45,3 +45,7 @@ def test_only_complete_model_values_must_have_required_fields():
     raw["v"].clear()
     assert result.model_complete
     assert result.model_value == {"v": [-1, None]}
+    result.public.output["v"].clear()
+    assert result.model_value == {"v": [-1, None]}
+    result.model_value["v"].clear()
+    assert result.model_value == {"v": [-1, None]}
