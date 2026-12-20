@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from package_sources import package_sources
+from template import application_name, tag_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,10 +89,7 @@ def prepare_image(image, tree, labels, remote):
 
 
 def application_release(args):
-    tag = args.tag.rsplit("/", 1)[-1]
-    if not re.fullmatch(r"v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", tag):
-        raise ValueError("Expected tag vX.Y.Z or <prefix>/vX.Y.Z")
-    number = tag[1:]
+    number = tag_version(args.tag.rsplit("/", 1)[-1])
     ref = f"refs/tags/{args.tag}"
     git("check-ref-format", ref)
     commit = git("rev-parse", "--verify", f"{ref}^{{commit}}")
@@ -102,16 +99,17 @@ def application_release(args):
     tree = commit if mount == "." else f"{commit}:{mount}"
     app = json.loads((ROOT / "application.json").read_text(encoding="utf-8"))
     source = json.loads((ROOT / "template.json").read_text(encoding="utf-8"))
-    if app["backend_dir"] != mount or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", app["name"]):
-        raise ValueError("Invalid application name or backend directory")
+    name = application_name(app.get("name"))
+    if app["backend_dir"] != mount:
+        raise ValueError("Invalid backend directory")
     if app["version"] != number or source != {"version": app["baseline"]["version"], "repository": app["template"]}:
         raise ValueError("Application tag, metadata and adopted template must agree")
     labels = {"io.agentos.image.role": "backend",
               "org.opencontainers.image.version": number, "org.opencontainers.image.revision": commit,
-              "org.opencontainers.image.title": app["name"], "io.agentos.template.source": app["template"],
+              "org.opencontainers.image.title": name, "io.agentos.template.source": app["template"],
               "io.agentos.template.version": app["baseline"]["version"],
               "io.agentos.template.revision": app["baseline"]["commit"]}
-    image = f"{args.registry.rstrip('/')}/{app['name']}:{number}"
+    image = f"{args.registry.rstrip('/')}/{name}:{number}"
     remote = inspect_remote(image) if args.push else None
     details = prepare_image(image, tree, labels, remote)
     if args.push and not remote:
@@ -120,7 +118,7 @@ def application_release(args):
         if not published or not matches_remote(details, published):
             raise ValueError(f"Registry does not identify the built image: {image}")
     if args.output:
-        export_image(image, Path(args.output) / f"{app['name']}-{number}.tar.gz")
+        export_image(image, Path(args.output) / f"{name}-{number}.tar.gz")
 
 
 def main():

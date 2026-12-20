@@ -57,7 +57,7 @@ class ImageRelease(unittest.TestCase):
     def application(self, mount, app_name, tag):
         self.root = self.template / mount
         (self.root / "scripts").mkdir(parents=True, exist_ok=True)
-        for script in ("release.py", "package_sources.py"):
+        for script in ("release.py", "package_sources.py", "template.py"):
             shutil.copy2(ROOT / "scripts" / script, self.root / "scripts")
         save(self.root / "template.json", {"repository": self.source, "version": "0.1.0"})
         baseline = {"version": "0.1.0", "commit": self.commit("template")}
@@ -112,7 +112,7 @@ class ImageRelease(unittest.TestCase):
                 with tarfile.open(fileobj=kwargs["stdin"], mode="r|") as archive:
                     self.assertEqual({m.name for m in archive if m.isfile()}, {
                         ".gitignore", "Dockerfile", "scripts/package_sources.py", "scripts/release.py",
-                        "application.json", "template.json"})
+                        "scripts/template.py", "application.json", "template.json"})
                 labels.update(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--label")
                 output = ""
             else:
@@ -147,6 +147,15 @@ class ImageRelease(unittest.TestCase):
         self.assertEqual(labels["org.opencontainers.image.version"], "1.0.0")
         with gzip.open(self.directory / "equipment-agent-1.0.0.tar.gz", "rt") as archive:
             self.assertEqual(archive.read().strip(), image)
+
+    def test_release_cli_rejects_a_missing_application_name_before_building(self):
+        self.application(".", None, "v1.0.0")
+        result = subprocess.run([sys.executable, "-B", "scripts/release.py", "v1.0.0",
+                                 "--registry", "local", "--output", str(self.directory)],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Application name", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_wrong_version_and_dirty_checkout_block_release(self):
         self.application(".", "equipment-agent", "v1.0.0")
