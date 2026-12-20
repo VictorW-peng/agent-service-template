@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import httpx2
 import uvicorn
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
 
@@ -66,8 +66,8 @@ class TransportTests(IsolatedAsyncioTestCase):
                 received = []
 
                 @mcp.tool()
-                def lookup(device: int) -> dict:
-                    received.append(device)
+                def lookup(device: int, ctx: Context) -> dict:
+                    received.append((device, (ctx.request_context.meta or {}).get("agent-service/delegation")))
                     return {"device": device}
 
                 app = mcp.streamable_http_app() if protocol == "streamable_http" else mcp.sse_app()
@@ -90,15 +90,24 @@ class TransportTests(IsolatedAsyncioTestCase):
                             tools = await transport.list_tools(endpoint)
                             self.assertEqual([tool.name for tool in tools], ["lookup"])
                             endpoint.schemas = {"lookup": tools[0].input_schema}
-                            def deny():
+                            async def deny():
                                 raise ToolCallError("revoked")
+
+                            async def allow():
+                                return "request-only"
 
                             with self.assertRaisesRegex(ToolCallError, "revoked"):
                                 await transport.call(endpoint, "lookup", {"device": 7}, before_send=deny)
-                            result = await transport.call(endpoint, "lookup", {"device": 8}, before_send=lambda: None)
-                            self.assertEqual(received, [8])
+                            result = await transport.call(endpoint, "lookup", {"device": 8}, before_send=allow)
+                            self.assertEqual(received, [(8, "request-only")])
                             self.assertFalse(result.is_error)
                             self.assertIn("8", result.content[0].text)
+
+                            async def public():
+                                return None
+
+                            await transport.call(endpoint, "lookup", {"device": 9}, before_send=public)
+                            self.assertEqual(received, [(8, "request-only"), (9, None)])
                             await transport.aclose()
                     finally:
                         server.should_exit = True
