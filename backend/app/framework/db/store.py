@@ -126,7 +126,7 @@ class Store:
             .returning(r.c.id)
         )
         await self._event(conn, session, row_id, "run.accepted",
-                          {"input": question, "require_tool_start": True})
+                          {"input": question, "require_tool_start": True, "event_only_on_failure": True})
         return {"session_id": session["session_no"], "run_id": rid}
 
     @asynccontextmanager

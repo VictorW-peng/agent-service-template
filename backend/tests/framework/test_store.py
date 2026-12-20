@@ -138,6 +138,20 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
                 await self.store.recover()
             self.assertEqual((await self.history.run(rid))["status"], "interrupted")
 
+    async def test_unsuccessful_attempts_only_project_confirmed_events(self):
+        read = AsyncMock(return_value=[dict(reply_id="A", block_index=0, type="text", text="late")])
+        history = Sessions(self.store, read_replies=read)
+        for status in ("failed", "stopped", "interrupted"):
+            with self.subTest(status=status):
+                ids = await self.store.accept("first")
+                rid, sid = ids["run_id"], ids["session_id"]
+                await self.store.bind(rid, reply_id="A")
+                await self.store.append(rid, "answer.delta", dict(reply_id="A", block_index=0, text="prefix"))
+                await self.store.finish(rid, status)
+                self.assertEqual((await history.run(rid))["answer"], "prefix")
+                self.assertEqual((await history.session(sid))["runs"][0]["answer"], "prefix")
+                read.assert_not_awaited()
+
     async def test_history_refreshes_cursor_after_reply_read(self):
         ids = await self.store.accept("first")
         sid, rid = ids["session_id"], ids["run_id"]
