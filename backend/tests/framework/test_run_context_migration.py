@@ -33,6 +33,42 @@ class RunContextMigrationTests(unittest.TestCase):
             self.conn.exec_driver_sql("BEGIN")
             upgrade_schema(self.conn, "agent_app", sdk_schema())
 
+    def upgrade_branch(self, revision):
+        from alembic import command
+
+        from app.framework.db.migrations import migration_config
+
+        config = migration_config("agent_app", sdk_schema())
+        config.attributes["connection"] = self.conn
+        command.upgrade(config, revision)
+
+    def test_upgrade_from_fragments_preserves_payload_and_adds_access(self):
+        sql = self.conn.exec_driver_sql
+        with self.conn.begin():
+            self.upgrade_branch("0005_context_fragments")
+            sql("""INSERT INTO agent_app.t_context_fragment
+                (id, created_by, updated_by, session_id, run_id, ref, part_no, start_at, length, kind, payload)
+                VALUES (1, 'app', 'app', 1, 1, 'ref', 0, 0, 4, 'text', 'kept')""")
+        self.migrate()
+        self.assertEqual(sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
+                         "0006_context_fragments")
+        self.assertEqual(sql("SELECT payload FROM agent_app.t_context_fragment").scalar_one(), "kept")
+        self.assertEqual(sql("SELECT owner_kind, owner_id FROM agent_app.t_session WHERE id=1").one(),
+                         (None, None))
+        self.assertIsNone(sql("SELECT access_manifest FROM agent_app.t_run WHERE id=1").scalar_one())
+
+    def test_upgrade_from_access_preserves_owner_and_adds_fragments(self):
+        sql = self.conn.exec_driver_sql
+        with self.conn.begin():
+            self.upgrade_branch("0005_session_access")
+            sql("UPDATE agent_app.t_session SET owner_kind='user', owner_id='alice' WHERE id=1")
+        self.migrate()
+        self.assertEqual(sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
+                         "0006_context_fragments")
+        self.assertEqual(sql("SELECT owner_kind, owner_id FROM agent_app.t_session WHERE id=1").one(),
+                         ("user", "alice"))
+        self.assertEqual(sql("SELECT count(*) FROM agent_app.t_context_fragment").scalar_one(), 0)
+
     def test_upgrade_preserves_questions_and_backfills_visible_chains_only(self):
         self.migrate()
         rows = self.conn.exec_driver_sql("""

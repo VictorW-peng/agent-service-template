@@ -144,8 +144,8 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(
             history_for("agent_app").get_current_head(), "0006_context_fragments"
         )
-        self.assertEqual(history_for("agent_app").get_revision("0006_context_fragments").down_revision,
-                         "0005_session_access")
+        self.assertCountEqual(history_for("agent_app").get_revision("0006_context_fragments").down_revision,
+                              ("0005_session_access", "0005_context_fragments"))
         self.assertEqual(
             history_for("agentscope").get_current_head(),
             "0005_voice_profiles",

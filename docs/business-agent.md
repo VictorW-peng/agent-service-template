@@ -146,6 +146,7 @@ backend/
 │                   ├── 0002_audit_defaults.py
 │                   ├── 0003_run_context.py
 │                   ├── 0004_run_results.py
+│                   ├── 0005_context_fragments.py
 │                   ├── 0005_session_access.py
 │                   └── 0006_context_fragments.py
 └── tests/                             框架回归、测试支持和可选业务用例
