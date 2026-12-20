@@ -344,20 +344,28 @@ def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_p
     enable(tmp_path, executable("one"))
     steps, requests = [], []
 
+    def lookup():
+        """Read a business status independently of the deployed Skill."""
+        return "business-ready"
+
     def respond(request):
         requests.append(json.loads(request.content))
         return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
 
-    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+    business = replace(application, local_tools=(lookup,))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
         for reason in ("环境不兼容", "依赖"):
             if reason == "依赖":
                 manifest.unlink()
             else:
                 manifest.write_text(json.dumps(data))
-            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args())])
+            steps.extend([invoke("Skill", skill="one"), invoke(TOOL, **args()), invoke("lookup")])
             run = ask(client, "run")
-            assert run["tools"][0]["status"] == "error"
-            assert reason in str(requests[-1]) and "重新制包" in str(requests[-1])
+            assert [t["status"] for t in run["tools"]] == ["error", "success"]
+            assert reason in str(requests[-2]) and "重新制包" in str(requests[-2])
+            assert run["answer"] == "done" and "business-ready" in str(requests[-1])
+            ordinary = ask(client, "chat")
+            assert ordinary["answer"] == "done" and not ordinary["tools"]
     assert not marker.exists()
 
 

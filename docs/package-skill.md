@@ -105,3 +105,10 @@ docker compose -f docker-compose.yaml up -d --no-build --pull never --wait
 ```sh
 SKILL_TEST_IMAGE=agent-service-template-backend:local python -B -m unittest discover -s scripts/tests -p skill_delivery.py -v
 ```
+
+在准备机或获准的本地 Linux Docker 环境从仓库根目录运行下列部署专项（需要 Compose）。两份镜像须已导入。测试先验证默认启动，再合入上面的挂载示例，用内部网络、临时 SQLite 卷和可控模型验证脚本执行、更新、回退和失败提示，结束时移除本次容器及卷。测试不连接正式数据库或模型。
+
+```sh
+SKILL_TEST_IMAGE=agent-service-template-backend:local SKILL_TEST_WEB=agent-service-template-frontend:local \
+  python3 -B -m unittest discover -s scripts/tests -p skill_deployment.py -v
+```

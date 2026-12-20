@@ -45,6 +45,6 @@ if __name__ == "__main__":
         if skill:
             initial, body, guide, result = observations
             assert f"body-{version}" in body and f"guide-{version}" in guide, observations
-            assert (failure or f"script-{version}/dependency-{version}") in result, result
+            assert (failure or f"template-{version}/script-{version}/dependency-{version}") in result, result
             assert not failure or "script-" not in result, result
         print(run["run_id"])

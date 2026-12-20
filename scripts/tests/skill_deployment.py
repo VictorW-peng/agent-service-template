@@ -34,8 +34,11 @@ class SkillDeployment(unittest.TestCase):
                     {"FRONTEND_IMAGE", "BACKEND_IMAGE", "FRONTEND_PORT", "BACKEND_PORT", "BIND_ADDRESS"}}
         self.addCleanup(self.compose, "down", "--volumes")
 
+    def command(self, *args):
+        return ["docker", "compose", "-p", self.project, "-f", self.config, *args]
+
     def compose(self, *args):
-        return subprocess.check_output(["docker", "compose", "-p", self.project, "-f", self.config, *args],
+        return subprocess.check_output(self.command(*args),
                                        cwd=self.site, env=self.env, text=True, timeout=120).strip()
 
     def start(self):
@@ -44,13 +47,17 @@ class SkillDeployment(unittest.TestCase):
         for probe in ("image_probe.py", "skill_probe.py"):
             self.compose("cp", str(Path(__file__).with_name(probe).resolve()), "app:/tmp/" + probe)
 
-    def package(self, name, version):
+    def package(self, name, version, *, prelude=""):
         source = self.site / f"source-{name}-{version}"
         (source / "scripts").mkdir(parents=True)
         (source / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Measure\n---\nbody-{version}")
         (source / "guide.md").write_text(f"guide-{version}")
+        (source / "assets").mkdir()
+        (source / "assets/report.tpl").write_text(f"template-{version}")
         (source / "scripts/measure.py").write_text(
-            f"import json, meter\nprint(json.dumps({{'model': 'script-{version}/' + meter.read()}}))")
+            prelude + "import json, meter\nfrom pathlib import Path\n"
+            "template = (Path(__file__).parents[1] / 'assets/report.tpl').read_text()\n"
+            f"print(json.dumps({{'model': template + '/script-{version}/' + meter.read()}}))")
         (source / "requirements.txt").write_text("meter==1.0")
         wheels = source.with_name("wheels-" + source.name)
         wheels.mkdir()
@@ -70,8 +77,7 @@ class SkillDeployment(unittest.TestCase):
 
     def check_turn(self, skill="", version="", *, switch=None, failure=""):
         args = json.dumps([skill, version, bool(switch), failure])
-        command = ["docker", "compose", "-p", self.project, "-f", self.config, "exec", "-T", "app",
-                   ".venv/bin/python", "-B", "/tmp/skill_probe.py", args]
+        command = self.command("exec", "-T", "app", ".venv/bin/python", "-B", "/tmp/skill_probe.py", args)
         with subprocess.Popen(command, cwd=self.site, env=self.env, text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as probe:
             if switch:
@@ -86,6 +92,36 @@ class SkillDeployment(unittest.TestCase):
         self.assertEqual(len(ids), 2)
         containers = json.loads(subprocess.check_output(["docker", "inspect", *ids]))
         return sorted((c["Id"], c["Image"], c["RestartCount"], c["State"]["StartedAt"]) for c in containers)
+
+    def check_failure(self, release, reason, message, skill="metrology"):
+        self.enable(**{skill: release}, diagnosis="1.0")
+        run_id = self.check_turn(skill, "1.0", failure=message)
+        self.assertRegex(self.compose("logs", "--no-color", "app"),
+                         rf"run={run_id} .*skill={skill} reason={reason}")
+
+    def check_damaged_releases(self):
+        # Another enabled Skill provides the same wheel. The backend also has idna.
+        self.compose("exec", "-T", "app", ".venv/bin/python", "-B", "-c", "import idna")
+        for release in ("file", "transitive", "machine", "abi"):
+            folder = self.skills / "metrology" / release
+            shutil.copytree(self.site / "delivery/metrology/1.0", folder)
+            if release == "file":
+                (folder / "vendor/meter.py").unlink()
+            elif release == "transitive":
+                (folder / "vendor/idna.py").unlink()
+                shutil.rmtree(folder / "vendor/idna-1.0.dist-info")
+            else:
+                manifest = folder / "skill-package.json"
+                data = json.loads(manifest.read_text())
+                data["target"][release] = "incompatible"
+                manifest.write_text(json.dumps(data))
+                self.check_failure(release, "incompatible_target", "环境不兼容")
+                continue
+            self.check_failure(release, "invalid_package", "依赖或清单不完整")
+            self.check_turn("diagnosis", "1.0")
+
+        self.package("native", "1.0", prelude="import ctypes\nctypes.CDLL('libmissing_skill_test.so')\n")
+        self.check_failure("1.0", "execution_failed", "脚本执行失败", skill="native")
 
     def test_offline_deployment(self):
         self.start()
@@ -118,6 +154,7 @@ class SkillDeployment(unittest.TestCase):
         self.check_turn("metrology", "1.0")
         (self.skills / "metrology/1.0").rename(self.site / "retired")
         self.check_turn()
+        self.check_damaged_releases()
         self.assertEqual(self.identity(), identity)
         diff = subprocess.check_output(["docker", "diff", self.compose("ps", "-q", "app")], text=True)
         self.assertNotIn("/service/backend/.venv", diff)
