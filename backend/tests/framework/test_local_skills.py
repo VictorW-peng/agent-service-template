@@ -495,3 +495,32 @@ def test_failed_run_removes_snapshot_even_if_after_result_fails(tmp_path):
         assert ask(client, "fail")["status"] == "failed"
         assert len(seen) == 1 and not seen[0].exists()
         assert (root / "one/SKILL.md").exists()
+
+
+def test_directory_link_excludes_only_its_package(tmp_path):
+    import asyncio
+    import os
+    from app.framework.agentscope.skills.catalog import open_skills
+
+    async def exercise():
+        target = package(tmp_path, "private")
+        package(tmp_path, "safe")
+        link = package(tmp_path, "unsafe") / "references"
+        enable(tmp_path, "safe", "unsafe")
+        if os.name == "nt":
+            # A junction exercises reparse-point rejection without symlink privileges.
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        try:
+            async with open_skills(tmp_path, "run", app_id="test") as snapshot:
+                assert set(snapshot.packages) == {"safe"}
+        finally:
+            if link.is_junction():
+                link.rmdir()
+            elif link.is_symlink():
+                link.unlink()
+        assert (target / "SKILL.md").exists()
+
+    asyncio.run(exercise())
