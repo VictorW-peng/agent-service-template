@@ -102,7 +102,7 @@ def poll_run(client, rid, *, deadline=None):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, headers=None):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"/api/sessions/{sid}/events"
@@ -111,6 +111,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None):
                  "raw_path": path.encode(), "query_string": ("after=" + (after or f"{sid}:0")).encode(),
                  "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
                  "client": ("testclient", 1), "server": ("testserver", 80)}
+        scope["headers"].extend((key.lower().encode(), value.encode()) for key, value in (headers or {}).items())
         done = asyncio.Event()
         events = []
 

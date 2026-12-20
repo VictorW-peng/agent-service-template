@@ -1,9 +1,20 @@
 from fastapi.responses import JSONResponse
 
-from ..runtime.errors import Busy, ContextChanged, Missing, OutputTypeUnavailable, StorageError
+from .access import Unauthenticated
+from ..runtime.errors import AccessDenied, AccessUnavailable, Busy, ContextChanged, Missing, OutputTypeUnavailable, StorageError
 
 
 def register_errors(app):
+    @app.exception_handler(Unauthenticated)
+    async def unauthenticated(request, error):
+        return JSONResponse({"detail": "请重新登录。", "code": "unauthenticated"}, status_code=401)
+
+    @app.exception_handler(AccessDenied)
+    @app.exception_handler(AccessUnavailable)
+    async def access_failure(request, error):
+        status = 403 if isinstance(error, AccessDenied) else 503
+        return JSONResponse({"detail": error.public_message, "code": error.code}, status_code=status)
+
     @app.exception_handler(Missing)
     async def not_found(request, error):
         return JSONResponse({"detail": "会话或运行不存在。"}, status_code=404)

@@ -160,6 +160,14 @@ async def business_transaction(request: Request) -> AsyncIterator[AsyncConnectio
         yield conn
 
 
+def principal_for(request: Request) -> Principal:
+    """Read the identity verified for this protected request."""
+    access = getattr(request.state, "access", None)
+    if access is None:
+        raise RuntimeError("Request has no authenticated principal")
+    return access.principal
+
+
 def run_for(agent: Agent) -> Run:
     run = getattr(agent, "_business_run", None)
     if run is None:
