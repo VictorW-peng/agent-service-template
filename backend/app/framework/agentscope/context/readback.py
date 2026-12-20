@@ -39,15 +39,16 @@ def split_value(value, each):
         fields = [key for key, child in value.items() if isinstance(child, list)]
         if each is None and len(fields) == 1:
             key = fields[0]
-            each = "/" + key.replace("~", "~0").replace("/", "~1")
-        if each:
+            path = "/" + key.replace("~", "~0").replace("/", "~1")
+            yield path, "row", value.pop(key)
+        elif each:
             *parent, key = tokens(each)
             node = value
             for step in parent:
                 node = node[int(step)] if isinstance(node, list) else node[step]
             rows = node.pop(int(key) if isinstance(node, list) else key)
             yield each, "row", rows
-        if value:
+        if value or (not each and not fields):
             yield "", "row", [value]
 
 
@@ -106,7 +107,8 @@ class RunOffloader:
         self.attempt = attempt
         self.retention = attempt.retention
         self.accepted = accepted
-        self.enabled = not protected or accepted.recheck is not None
+        self.enabled = (accepted.can_read is not None and accepted.read_fragments is not None
+                        and (not protected or accepted.recheck is not None))
         self.backend = None
         self.pending = {}
         self.offloaded = set()
@@ -141,10 +143,16 @@ class RunOffloader:
                     origin = record.get("message")
                     if origin:
                         value = block.text
-                        if value.startswith("上一轮结构化结果："):
-                            if not any(s["source"][0] == "output" for s in record["sources"]):
-                                continue
-                            value = json.loads(value.removeprefix("上一轮结构化结果："))
+                        if (value.startswith("上一轮结构化结果：")
+                                and any(s["source"][0] == "output" and s["reply"] == msg.id
+                                        for s in record["sources"])):
+                            # The marker may also be ordinary prose in the same delivered answer.
+                            try:
+                                parsed = json.loads(value.removeprefix("上一轮结构化结果："))
+                            except ValueError:
+                                parsed = None
+                            if isinstance(parsed, dict):
+                                value = parsed
                         refs.extend(self.add(dict(origin, sources=record["sources"]), value))
                 elif block.type == "tool_result":
                     ref = await self.offload_tool_result(session_id, block, reply=msg.id)
@@ -306,5 +314,7 @@ class RunOffloader:
                     else:
                         origin = entry["origin"]
                         self.retention.reply_sources.extend(origin.get("sources", ()))
-                        self.retention.reply_sources.append(dict(origin, scope="object",
-                                                                 object_key=origin.get("read_context")))
+                        source = dict(origin, scope="object" if origin.get("read_context") is not None else origin["scope"],
+                                      object_key=origin.get("read_context"))
+                        source.pop("sources", None)
+                        self.retention.reply_sources.append(source)

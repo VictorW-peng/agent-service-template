@@ -9,10 +9,10 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
+from ..runtime.contracts import canonical_json
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .context.readback import ReadContext, UNAVAILABLE
-from ..runtime.contracts import canonical_json
 from .results import (
     ToolResultUnavailable, budget_for, current_invocation, direct_status, filtered_chunk,
     filtered_local_tool, record_outcome,

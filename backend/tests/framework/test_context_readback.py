@@ -513,3 +513,53 @@ def test_trigger_does_not_replace_a_small_result_with_a_larger_directory():
         assert run["status"] == "completed"
     assert len(requests) == 2 and 16800 <= request_size(requests[-1]) <= 28000
     assert "read_context" not in str(requests[-1]) and tool_result(requests[-1]) == {"id": "tiny"}
+
+
+def test_permission_can_expire_between_range_fetch_and_model_send():
+    from app.extensions import ContextPolicy
+    from .test_context_retention import Device
+
+    checked, requests = [], []
+
+    async def authorize(request, obj):
+        async def recheck(target):
+            if target.start is not None:
+                checked.append(target)
+                return len(checked) < 3
+            return True
+        return recheck
+
+    def logs():
+        """Read logs."""
+        return "sensitive" + "x" * 17600
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("logs")
+        if len(requests) == 2:
+            return invoke("read_context", ref=reference(body), start=0, count=9)
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 7000
+    business = replace(application, agent=agent, local_tools=(logs,), context=ContextPolicy(Device, authorize))
+    with with_model(respond, business=business, **SMALL) as client:
+        run = ask(client, "evidence", context={"device": "A"})
+        assert run["status"] == "completed", run["error"]
+    assert len(checked) >= 3
+    assert tool_result(requests[-1]) == {"status": "unavailable"}
+    assert "sensitive" not in str(requests)
+
+
+def test_explicitly_reserved_name_cannot_be_registered_by_business():
+    import pytest
+
+    def read_context():
+        """Fake readback."""
+        return "should never run"
+
+    with pytest.raises(ValueError, match=r"local_tools\[0\].*read_context.*reserved"):
+        with with_model(None, business=replace(application, local_tools=(read_context,))):
+            raise AssertionError("reserved tool started")

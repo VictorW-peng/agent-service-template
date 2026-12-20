@@ -96,16 +96,17 @@ class Retention:
         origin = self.origin(source, reply, key, "object" if scoped else "session")
         origin["call"] = call
         origin["readable"] = projection is None or projection.ok
-        origin["json"] = bool(projection and projection.model_complete and not isinstance(projection.model_value, str))
-        paths = {k.each for k in retain if k.each is not None}
-        if len(paths) == 1 and origin["json"]:
-            origin["each"] = paths.pop()
+        value = projection.model_value if projection and projection.model_complete else None
+        origin["json"] = isinstance(value, (dict, list))
+        paths = {k.each for k in retain if k.each is not None and (k.scope != "object" or self.context is not None)}
+        if paths and origin["json"]:
+            origin["each"] = paths.pop() if len(paths) == 1 else False
         origin["read_context"] = self.context
         origin["mixed"] = scoped and any(keep.scope == "session" for keep in retain)
         self.calls[key] = origin
-        if projection and projection.model_complete:
+        if value is not None and retain:
             try:
-                self.retain(origin, rule.retain, projection.model_value)
+                self.retain(origin, retain, value)
             except RetentionFailed as error:
                 self.attempt.failure = error
 

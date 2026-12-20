@@ -1,7 +1,7 @@
 import asyncio
-from functools import partial
 import logging
 from contextlib import asynccontextmanager
+from functools import partial
 
 from .contracts import AcceptedRun, Executor, ReplyReader, RunStore, canonical_json
 from .errors import AgentStopped, failure
