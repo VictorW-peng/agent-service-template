@@ -25,8 +25,10 @@ SDD 指规格驱动开发（Spec-Driven Development）。本模板结合 Matt Po
 | 后端快速单元组 | `backend/` | `uv run --locked pytest -q tests/framework/fast` |
 | 后端集成测试示例 | `backend/` | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
 | 持久化与恢复，默认 SQLite | `backend/` | `uv run --locked python tests/check_restart.py` |
-| 前端类型检查与构建 | `frontend/` | `npm run build` |
-| 前端契约测试 | `frontend/` | `npm run test:contract` |
-| 浏览器交互回归 | `frontend/` | `npm run test:e2e` |
+| 服务脚本与挂载升级 | `backend/` | `uv run --locked pytest -q scripts/tests` |
+| 模板仓发版 | `backend/` | `uv run --locked pytest -q ../scripts/tests` |
+| 前端类型检查与构建 | `test-host/` | `npm run build` |
+| 前端契约测试 | `test-host/` | `npm run test:contract` |
+| 浏览器交互回归 | `test-host/` | `npm run test:e2e` |
 
 按需选用表中命令。前端依赖、测试库、真实模型、镜像和 Compose 的准备与验证见[专项验收](../README.md#专项验收)。规格和工单要求的专项逐项验收，完整开发约定见[模板 AGENTS.md](../AGENTS.md)。

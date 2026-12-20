@@ -9,15 +9,15 @@
 
 ## 2. 业务开发与术语
 
-- [架构与业务 Agent 开发指南](business-agent.md)：目录职责、五个受保护 `business/` 目录、前后端扩展入口与验证命令。
+- [架构与业务 Agent 开发指南](business-agent.md)：[单仓与独立仓挂载](business-agent.md#初始化并跑通默认助手)、[宿主前端接入](business-agent.md#开发业务前端)、[升级保护范围](business-agent.md#代码归属与升级保护)、业务扩展与验证命令。
 - [术语表](GLOSSARY.md)：会话、运行、正文预览、恢复游标、模板基线等统一领域用语。
 
 ## 3. 部署、发布与升级
 
-- [模板与业务应用发布](releases/README.md)：交付与升级全流程导航、模板发版、业务派生与基线升级、镜像打包。
+- [模板与业务应用发布](releases/README.md)：模板发版、子树挂载和升级、源码部署包与单后端镜像。
 - [首次部署准备](first-deployment.md)覆盖正式登录、旧共享历史隔离、PostgreSQL 单账号建库及权限核对。
-- [存量应用升级](releases/existing-app.md)：旧版应用迁移至目录拆分版与独立业务 schema 的操作步骤。
-- 发布说明：[v0.1.0](releases/notes/v0.1.0.md) · [发布说明模板](releases/template.md)。
+- [存量应用升级](releases/existing-app.md)：旧版整仓项目迁入新挂载目录和独立业务 schema 的操作步骤。
+- [v0.2.0 发布说明与旧版整仓迁移](releases/notes/v0.2.0.md) · [v0.1.0](releases/notes/v0.1.0.md) · [发布说明模板](releases/template.md)。
 
 ## 4. 现行规格、架构决策与协作
 
