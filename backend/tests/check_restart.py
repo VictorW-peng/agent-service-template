@@ -338,7 +338,13 @@ def worker(directory, window, phase):
                 assert visible["status"] == "running" and visible["answer"] == "prefix", visible
 
                 async def preview():
-                    runs = application.state.runs
+                    from app.framework.runtime.access import Access
+                    from app.framework.runtime.contracts import Owner
+
+                    access = Access(owner=Owner(app_id=application.state.app_id, kind="user", user_id="alice"),
+                                    login=Login(principal=Principal(user_id="alice")), decide=decide,
+                                    timeout=5, recheck_seconds=15)
+                    runs = application.state.runs.for_access(access)
                     cursor = await runs.revision(sid)
                     async with asyncio.timeout(10), aclosing(runs.subscribe(sid, cursor, live=True)) as stream:
                         ready = await anext(stream)
