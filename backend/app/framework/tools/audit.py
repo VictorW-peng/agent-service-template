@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ class Invocation:
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     status: str | None = None
     dispatched: bool = False
+    started: float = field(default_factory=time.monotonic, repr=False)
 
     @property
     def interrupted_status(self):
@@ -29,9 +31,10 @@ class Invocation:
         self.status = status
         name = self.name if self.source != "unknown" and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
         audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s "
-                          "invocation_id=%s phase=%s",
+                          "invocation_id=%s phase=%s elapsed_ms=%.0f",
                           self.run_id, self.initiator, self.source, self.service, self.version, name,
-                          status or "unknown", self.invocation_id, "finished" if status else "started")
+                          status or "unknown", self.invocation_id, "finished" if status else "started",
+                          (time.monotonic() - self.started) * 1000)
 
 
 def public_copy(output):

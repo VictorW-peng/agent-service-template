@@ -90,19 +90,15 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
             filtered = (rules is not None
                         and rules.for_invocation(self.toolkit.run, invocation) is not None)
-            target = self.toolkit.run.model_targets.get(tool_call.name)
-            static_mcp = target is not None and target.binding.version is None
-            if filtered:
+            if filtered or self.toolkit.approved_tool(tool_call.name) is not None:
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation is not None:
                     invocation.audit(status)
-                    record_outcome(attempt, invocation, status)
+                    if filtered:
+                        record_outcome(attempt, invocation, status)
                 message = "工具不可用。" if status == "denied" else "参数无效。"
-            elif static_mcp or tool_call.name in self.toolkit.direct_names:
-                status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
-                if invocation:
-                    invocation.audit(status)
-                message = "工具不可用。" if status == "denied" else "参数无效。"
+            else:
+                message = "ToolNotFoundError: 工具不可用。"
             async for event in super()._handle_error_tool_call(tool_call, message, state):
                 yield event
 
