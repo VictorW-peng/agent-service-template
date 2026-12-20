@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from app.bootstrap import application
 from app.extensions import ContextPolicy, RunHooks, ToolResultRule
-from support.runs import model_stream, replay, structured_call, with_model
+from support.runs import model_stream, replay, structured_call, wait_run, with_model
 from .test_context_readback import directory_entries, tool_result
 from .test_context_retention import Device, READING, REPORT
 from .test_context_window import SMALL, ask, is_summary, request_size, summary_response
@@ -52,6 +52,14 @@ class Measurement:
         self.requests = []
         self.steps = []
         self.receipts = []
+        self.devices = []
+        self.allowed = True
+        if not (directory / "enabled.json").exists():
+            self.install()
+        self.business = self.application()
+
+    def install(self):
+        directory = self.directory
         folder = package(directory, "measure", release="v1", body="method-v1")
         (folder / "table.md").write_text("rule-v1: subtract 1.5 nm")
         (folder / "scripts").mkdir()
@@ -63,6 +71,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         package(directory, "diagnose")
         enable(directory, dict(name="measure", release="v1", allow_scripts=True), "diagnose")
 
+    def application(self):
         def readings():
             """Fetch measurements of the selected wafers."""
             self.log("readings")
@@ -75,8 +84,10 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
             return [{"trace": "y" * 10300}]
 
         async def authorize(request, obj):
+            self.devices.append(obj.device)
+
             async def check(target):
-                return True
+                return self.allowed or target.scope == "session"
             return check
 
         def bind(run):
@@ -95,7 +106,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         }
         agent = application.agent.model_copy(deep=True)
         agent.chat_config.context_config.tool_result_limit = 6500
-        self.business = replace(application, agent=agent, bind=bind, output_types=(REPORT,),
+        return replace(application, agent=agent, bind=bind, output_types=(REPORT,),
                                 context=ContextPolicy(Device, authorize), local_tools=tuple(rules), tool_results=rules)
 
     def log(self, text):
@@ -153,8 +164,70 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         assert "report-A08" not in str(events)
         return report, entry
 
+    def switch(self):
+        package(self.directory, "measure", release="v2", body="method-v2")
+        enable(self.directory, dict(name="measure", release="v2"), "diagnose")
+
+    def follow(self, client, report, entry, invalid_refs):
+        sid, rid = report["session_id"], report["run_id"]
+        path = "/api/sessions/" + sid
+        cursor = client.get(path).json()["cursor"]
+        before = self.calls.read_text().splitlines()
+        self.requests.clear()
+        self.receipts.clear()
+        self.steps = [batch(call("Skill", skill="measure"))]
+        for ref in [*invalid_refs, entry["ref"]]:
+            self.steps.append(batch(call("read_context", ref=ref, start=1, count=1)))
+        self.steps.append(reply("checked-W02"))
+        follow = ask(client, "只核对 W02", session_id=sid, context=TARGET)
+        assert follow["status"] == "completed" and follow["base_run_id"] == rid
+        assert not follow["tools"] and self.receipts == [()]
+        first, chosen, *pages = [body for body in self.requests if not is_summary(body)]
+        for marker in ("待核温度", "-0.125", "measure-17", "-1.25", "nm", "report-A08", entry["ref"]):
+            assert marker in str(first), marker
+        assert all(marker not in str(first) for marker in ("method-v2", "sensor-17", "fab-only", "read_skill_file"))
+        assert "method-v2" in str(chosen) and "run_skill_script" not in names(chosen)
+        assert [tool_result(body) for body in pages[:-1]] == [{"status": "unavailable"}] * len(invalid_refs)
+        assert entry["observed_at"]
+        assert tool_result(pages[-1]) == dict(status="ok", ref=entry["ref"], origin=["local", "readings"],
+                                             observed_at=entry["observed_at"], unit="row", start=1,
+                                             returned=1, partial=True, total=2, data=[WAFER])
+        assert "other-wafer" not in str(self.requests)
+        public = replay(client, sid, after=cursor), client.get(path).json()
+        assert all(marker not in str(public) for marker in ("sensor-17", "read_context", entry["ref"], "method-v2"))
+        for device, self.allowed in (("A08", False), ("B09", True)):
+            self.steps = [batch(call("read_context", ref=entry["ref"], start=1, count=1)), reply("denied")]
+            start = len(self.requests)
+            run = ask(client, "核对依据", session_id=sid, context={"device": device})
+            assert run["status"] == "completed"
+            assert tool_result(self.requests[-1]) == {"status": "unavailable"}
+            assert all(m not in str(self.requests[start:]) for m in ("sensor-17", "measure-17", "report-A08"))
+
+        revised = dict(REPORT_VALUE, id="new-report")
+        self.steps = [batch(call("Skill", skill="measure")), batch(structured_call(revised))]
+        start = len(self.requests)
+        retry = client.post(f"/api/runs/{rid}/retry").json()
+        result = wait_run(client, retry["run_id"], timeout=45)
+        assert self.devices[-2:] == ["B09", "A08"]
+        assert result["status"] == "completed" and result["base_run_id"] == report["base_run_id"]
+        assert result["retry_of_run_id"] == rid and result["structured_output"] == revised
+        assert client.get("/api/runs/" + rid).json() == report
+        initial, final = [b for b in self.requests[start:] if not is_summary(b)]
+        assert QUESTION in str(initial) and "baseline-A08" in str(initial)
+        assert "method-v2" not in str(initial) and "method-v2" in str(final)
+        assert all(marker not in str(self.requests[start:]) for marker in
+                   ("checked-W02", "report-A08", "measure-17", entry["ref"]))
+        assert all(marker not in str(self.requests) for marker in ("method-v1", "rule-v1"))
+        assert not any(self.receipts)
+        check_requests(self.requests)
+        after = self.calls.read_text().splitlines()
+        for name in ("readings", "calibration", "script", "archive:" + rid):
+            assert before.count(name) == after.count(name) > 0
+
 
 def test_measurement_investigation(tmp_path):
     scene = Measurement(tmp_path)
     with with_model(scene.respond, business=scene.business, AGENT_SKILLS_DIR=str(tmp_path), **SMALL) as client:
-        scene.deliver(client)
+        report, entry = scene.deliver(client)
+        scene.switch()
+        scene.follow(client, report, entry, [])
