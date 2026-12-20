@@ -453,6 +453,35 @@ class Assistant(Agent):
 
 ### 接入工具
 
+#### 按本次访问授权
+
+在异步钩子里用 `run.principal` 取得已认证用户。页面对象可以为空，聊天正文、模型参数中的用户编号不能指定执行身份。业务代码通过以下入口执行工具，模型只能选择本次请求实际开放的子集。每次调用都会用实际参数复核授权，包括本地函数和直连函数的默认值。
+
+| 入口 | `decide(login, target)` 收到的 `kind` 和 `source` |
+| --- | --- |
+| `await run.authorize_data(name, **args)` | `data`，`(name,)`，操作名由业务代码固定 |
+| `await run.call_local(fn, **args)` | `tool`，`("local", fn.__module__, fn.__qualname__)`，只接受已注册的普通函数 |
+| `await run.call_direct(fn, **args)` | `tool`，`("direct", fn.__module__, fn.__qualname__)`，函数须带 `@direct_tool(...)` |
+| `await run.call_mcp(service, name, args)` | `tool`，静态绑定为 `("static", service, "-", name)`，Nacos 为 `("nacos", service, version, name)` |
+
+同一个判定函数按 `target.app_id`、登录用户、`target.initiator`（`business` 或 `model`）、来源、对象和 `arguments` 限制操作。公共操作须显式返回 `Permit(public=True)`。受限操作的 `scope_ref` 要能重新定位原对象、行和字段，不含凭据、原始参数或工具结果。未识别的操作返回 `None`。权限复核会重复调用判定函数，不能在其中执行查询或写入。
+
+直接调用 Python 函数、打开数据库或发网络请求会绕开工具调度。已注册的普通函数请改用 `run.call_local`。业务自行取数时，紧邻查询前调用 `run.authorize_data`，只用本次获准的参数执行。数据源须按当前用户限制行和字段，缩小或更换目标后重新申请。以下代码放在异步钩子中，`read_remaining` 由业务方实现。
+
+```python
+permit = await run.authorize_data("remaining", sample_id=sample_id, fields=["count"])
+value = await read_remaining(run.principal, sample_id=sample_id, fields=["count"])
+run.update_prompt(data={"remaining": value})
+```
+
+跨服务访问须由业务方确认接收方能验证应用、用户、发起方、接收目标、范围和有效期，再用 `Permit(scope_ref=ref, delegation=grant)` 签发短期委托。仅识别服务账号的下游只能提供已确认公开的操作。受限直连和 MCP 缺少委托时不会发送。自行取数涉及远程访问时由业务代码检查并传递 `permit.delegation`，缺失时自行拒绝。
+
+普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 使用 `tools/call` 的 `_meta["agent-service/delegation"]`，发现及公共调用均不附带委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
+
+业务调用通过 `summarize` 显式发布摘要。首次访问新目标被拒时，模型收到拒绝提示，工具状态为 `denied`。已使用的权限失效或核验异常会结束运行。只有成功返回的空集合才能报告零条。接入后用两个身份交错验证允许、拒绝、依赖不可用及撤权，核对实际调用次数、模型输入、运行详情和日志。
+
+#### 声明本地和远程工具
+
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
 
 ```python
@@ -463,7 +492,7 @@ def count_characters(text: str) -> str:
 
 在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
 
-**HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。相同服务共用一个同步无参工厂，首次有效调用时创建客户端，应用退出时关闭。不同认证分别定义工厂。借用客户端期间请保留其认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
+**HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。同一服务使用同步无参工厂，每次返回新客户端。装配权限策略时每次调用独立创建并关闭客户端，只有未装配策略的单人开发模式复用客户端至应用退出。不同认证分别定义工厂。请保留认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
 
 在 `bind(run)` 返回的异步钩子中，按函数引用调用，无需注册。比如查询失败时终止必需步骤，成功后仅公开状态。
 
@@ -507,7 +536,7 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 - `model(run, value)` 必填，`public` 可为独立选择函数、`"same"` 或省略。省略（`None`）时公开结果隐藏；`"same"` 复用模型侧第一次转换的值，再分别按各自长度限制处理；独立函数分别调用一次。选择函数必须同步、接受 `run` 和原始结果两个参数、只做筛选或摘要，不做网络请求或业务写入；运行中返回非法类型按该侧转换失败处理。
 - 返回值须为非空文本，或只含字符串键、有限数值和合法 Unicode 的 JSON 对象／数组，允许 `[]` 和 `{}`。文本按 Unicode 码点计长，JSON 按紧凑序列化文本计长。`model_max_chars` 和 `public_max_chars` 为正整数或 `None`（`None` 不限制）。模型侧文本仍超限时截取并明确告知内容不完整，JSON 仍超限时提示结果过大；模型侧还会检查 SDK 的上下文令牌预算，安全提示也放不下时终止运行。公开侧文本超限为 `truncated` 并保留前缀，JSON 超限为 `too_large` 且 `output` 为 `null`。
 - 一侧转换失败不影响另一侧：模型侧失败时模型收到安全工具错误，公开侧失败时调用状态仍为 `success` 并记录 `conversion_failed`。两侧都失败也不暴露原值或原始异常；模板不因转换失败自动重调工具。
-- 启用新规则后调用状态仍实时更新，结果收齐并筛选后，公开内容才一次性出现在 `tool.finished`、查询和历史中。未启用规则的工具保留原有流式展示。业务代码主动预查的 `run.call_direct`／`run.call_mcp` 不受影响：仍返回获准的完整结果，默认隐藏该次调用，只有显式 `summarize` 才展示摘要。
+- 启用新规则后调用状态仍实时更新，结果收齐并筛选后，公开内容才一次性出现在 `tool.finished`、查询和历史中。未启用规则的工具保留原有流式展示。业务代码主动预查的 `run.call_local`、`run.call_direct` 和 `run.call_mcp` 仍返回获准的完整结果，默认隐藏该次调用，只有显式 `summarize` 才展示摘要。
 - MCP 选择函数收到 `CallToolResult`，可读取 `content` 与 `structured_content`（协议字段 `structuredContent`）；模板不自动拼接两者，也不透传未经筛选的文本。
 
 工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态。查询成功时仍可能没有可展示内容；无权访问、调用失败或超时使用 `status` 和安全错误区分，不能当成成功的空集合。
