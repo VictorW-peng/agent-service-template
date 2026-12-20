@@ -60,6 +60,12 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
     (first / "run.txt").write_text(body)
     (first / "bad.py").write_text(body)
     (first / "bad.schema.json").write_text('{"type":"object"}')
+    (first / "external.py").write_text(body)
+    (first / "external.schema.json").write_text(json.dumps({
+        "type": "object", "additionalProperties": False, "properties": {"x": {"$ref": "https://test.invalid/x"}}}))
+    (first / "numbers.py").write_text(body)
+    (first / "numbers.schema.json").write_text(json.dumps({
+        "type": "object", "additionalProperties": False, "properties": {"x": {}}}))
     enable(tmp_path, executable("one"), executable("two"), "preview")
     requests = []
 
@@ -83,6 +89,8 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
                args(str(first / "run.py")), args(command="echo hello"), args(code="print(1)"),
                {**args(), "command": "echo hello"}, {**args(), "arguments": []},
                '{"skill":"two","skill":"one","script":"run.py","arguments":{}}',
+               args("external.py"), args("numbers.py", x=float("nan")), args("numbers.py", x="\ud800"),
+               '{"skill":"one","script":"numbers.py","arguments":{"x":0,"x":1}}',
                json.dumps(args()) + " " * 65536]
     steps = [[("Skill", {"skill": "one"}), (TOOL, args())],
              [("Skill", {"skill": "two"}), *[(TOOL, value) for value in invalid]],
@@ -489,3 +497,58 @@ def test_script_required_evidence_is_checked_after_one_model_selection(tmp_path)
             run = ask(client, "measure")
             assert run["status"] == status and run["tools"][0]["status"] == "success"
     assert values == [{"rows": []}, {"rows": [{"value": 3}]}, {"rows": [{}]}]
+
+
+def test_script_deadline_reports_safe_failure_without_retry(tmp_path, monkeypatch):
+    from app.framework.agentscope.skills import runner
+
+    folder = scripts(tmp_path)
+    enable(tmp_path, executable("one"))
+    marker = tmp_path / "attempts"
+    (folder / "run.py").write_text(f"""import time
+with open({str(marker)!r}, 'a') as f:
+    f.write("x")
+time.sleep(5)
+print('{{"model":"late"}}')
+""")
+    requests = []
+    steps = [invoke("Skill", skill="one"), invoke(TOOL, **args())]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    assert runner.SCRIPT_TIMEOUT == 30
+    monkeypatch.setattr(runner, "SCRIPT_TIMEOUT", 2)
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "probe")
+        assert run["status"] == "completed" and run["tools"][0]["status"] == "error"
+    assert "脚本执行超时" in str(requests[-1]) and marker.read_text() == "x"
+
+
+def test_unreadable_scripts_directory_only_disables_its_package(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    denied = scripts(tmp_path)
+    marker = tmp_path / "unexpected"
+    (denied / "run.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
+    (scripts(tmp_path, "two") / "run.py").write_text("print('{\"model\":\"ok-value\"}')")
+    enable(tmp_path, executable("one"), executable("two"))
+    listing = Path.iterdir
+
+    def deny(path):
+        if path == denied:
+            raise PermissionError
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny)
+    requests = []
+    steps = [invoke("Skill", skill="two"), batch([(TOOL, args()), (TOOL, args(skill="two"))])]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0) if steps else model_stream({"content": "done"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        assert ask(client, "run")["status"] == "completed"
+    assert "use-one" not in str(requests[0]) and "ok-value" in str(requests[-1]) and not marker.exists()

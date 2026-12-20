@@ -12,10 +12,11 @@ from ...runtime.contracts import canonical_json
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
 from .catalog import joined
 from .package import IncompatibleTarget, parse_object, script_validator, verify_package
-from .process import OutputLimitExceeded, cancel_process, run_process
+from .process import OutputLimitExceeded, run_process
 from .resources import resolve
 
 logger = logging.getLogger(__name__)
+SCRIPT_TIMEOUT = 30
 
 
 class InvalidPackage(Exception):
@@ -87,11 +88,12 @@ async def execute(attempt, invocation, skill, path, arguments):
     attempt.check_active()
     work = root.parent.parent / attempt.run_id / invocation.invocation_id
     work.mkdir(parents=True)
-    deadline = attempt.loop.time() + 30
+    deadline = attempt.loop.time() + SCRIPT_TIMEOUT
     if attempt.expires_at is not None:
         deadline = min(deadline, attempt.expires_at)
     invocation.dispatched = True
     async with asyncio.timeout_at(deadline):
         task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode()))
-        attempt.exit_stack.push_async_callback(cancel_process, task)
+        attempt.script_tasks.add(task)
+        task.add_done_callback(attempt.script_tasks.discard)
         return parse_object(await task)

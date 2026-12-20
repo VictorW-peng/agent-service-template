@@ -28,6 +28,7 @@ from .structured import same_json, snapshot
 from .context.retention import Retention
 from .context.readback import RunOffloader
 from .skills.catalog import open_skills, recover_skills
+from .skills.process import cancel_processes
 from .skills.resources import read_asset
 
 
@@ -151,6 +152,8 @@ class AgentService(SessionStorage):
         try:
             attempt.skills = await attempt.exit_stack.enter_async_context(
                 open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
+            attempt.script_tasks = set()
+            attempt.exit_stack.push_async_callback(cancel_processes, attempt.script_tasks)
             existing = await self.storage.get_session(self.user, self.agent_id, session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,

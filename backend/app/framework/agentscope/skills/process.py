@@ -104,7 +104,8 @@ async def run_process(root, path, work, data):
         await joined(stop_tree(start, job, pipes))
 
 
-async def cancel_process(task):
-    if not task.done():
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+async def cancel_processes(tasks):
+    for task in tasks:
+        if not task.cancelling():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
