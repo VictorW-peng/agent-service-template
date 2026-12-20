@@ -208,6 +208,33 @@ def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
     assert 0 < offset < len(body)
 
 
+def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from .test_context_readback import tool_result
+
+    requests = []
+    package(tmp_path, "large", body="文" * 20000)
+    package(tmp_path, "alpha")
+    enable(tmp_path, "large", dict(name="alpha", allow_scripts=True))
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return batch([("Skill", {"skill": "large"}), ("Skill", {"skill": "alpha"})])
+        return model_stream({"content": "done"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 3000
+    with with_model(respond, business=replace(application, agent=agent), AGENT_SKILLS_DIR=str(tmp_path),
+                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000") as client:
+        run = ask(client, "choose")
+        assert run["status"] == "completed", run["error"]
+    assert tool_result(requests[1]) == {"status": "item_too_large"}
+    assert names(requests[1]) == {"Skill", "read_skill_file"}
+    assert "run_skill_script" not in str(requests[1]["messages"][0])
+
+
 def test_only_business_tools_receive_selected_assets_and_results_stay_public(tmp_path):
     import asyncio
     from dataclasses import replace

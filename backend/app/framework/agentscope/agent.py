@@ -6,7 +6,7 @@ from agentscope.middleware import MiddlewareBase
 
 from .context import window
 from .events import active_attempt
-from .prompt import BasePrompt
+from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
@@ -28,8 +28,19 @@ class RunToolBinding(MiddlewareBase):
         tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice, missing)
+        skills = self.attempt.skills
+        if skills.pending:
+            # Budget against all candidates, then grant only the main pages actually delivered.
+            candidates = skills.selected
+            delivered = {(msg.id, block.id) for msg in messages for block in msg.content
+                         if block.type == "tool_result" and (msg.id, block.id) in self.attempt.offloader.pages}
+            skills.sent_selected = skills.sent_selected.union(
+                name for key, name in skills.pending.items() if key in delivered)
+            skills.pending.clear()
+            if skills.sent_selected != candidates:
+                tools, choice, _ = self.toolkit.model_input(tools, choice)
+                messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools, missing)[0]
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
-        self.attempt.skills.sent_selected = frozenset(self.attempt.skills.selected)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):

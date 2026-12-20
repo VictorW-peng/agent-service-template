@@ -27,8 +27,12 @@ class SkillSnapshot:
         self.enabled = enabled
         self.packages: dict[str, Package] = {}
         self.viewer = SkillViewer(self.available)
-        self.selected = set()
+        self.pending = {}
         self.sent_selected = frozenset()
+
+    @property
+    def selected(self):
+        return self.sent_selected.union(self.pending.values())
 
     async def available(self, groups):
         return {name: item.skill for name, item in self.packages.items()}

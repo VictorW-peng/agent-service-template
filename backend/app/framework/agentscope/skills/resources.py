@@ -94,7 +94,7 @@ class SkillReader:
             return UNAVAILABLE
         page = await self.page(result.content[0].text, key, 0, 16384)
         if page["status"] == "ok":
-            self.snapshot.selected.add(name)
+            self.snapshot.pending[key] = name
         return page
 
     async def read(self, args, key, state):

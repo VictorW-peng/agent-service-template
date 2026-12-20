@@ -340,13 +340,17 @@ class RunOffloader:
                 page = self.pages[msg.id, block.id]
                 response = block.model_copy(update={"output": canonical_json(OVERSIZED)})
                 msg.content[i] = response
-                reads.append((response, page))
-        for block, page in reads:
+                reads.append(((msg.id, block.id), response, page))
+        for key, block, page in reads:
             async def page_fits(candidate):
                 block.output = canonical_json(candidate)
                 return await fits()
 
-            block.output = canonical_json(await fit(page, page_fits))
+            fitted = await fit(page, page_fits)
+            block.output = canonical_json(fitted)
+            if fitted["status"] != "ok":
+                self.pages.pop(key)
+                self.readbacks.pop(key, None)
 
     async def before_send(self, messages):
         for msg in messages:
