@@ -16,11 +16,16 @@ class Rechecks:
                 await asyncio.sleep(self.due - self.loop.time())
                 self.idle.clear()
                 await check()
-                # Coalesce missed ticks so a slow check still releases delivery.
                 self.due += interval
                 now = self.loop.time()
                 if self.due <= now:
+                    # Coalesce missed ticks into one immediate check. If that
+                    # also runs late, release delivery before starting a new cycle.
                     self.due = now + interval
+                    await check()
+                    now = self.loop.time()
+                    if self.due <= now:
+                        self.due = now + interval
                 self.idle.set()
         finally:
             self.idle.set()
