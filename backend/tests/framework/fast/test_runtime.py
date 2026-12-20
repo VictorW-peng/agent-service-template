@@ -72,7 +72,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
         self.store.finish.assert_awaited_once_with(
-            "r", "completed", state={"history": ["hello"]}, check_active=call.kwargs["accepted"].access.check_active)
+            "r", "completed", state={"history": ["hello"]}, manifest=None,
+            check_active=call.kwargs["accepted"].access.check_active)
 
     async def test_long_unobserved_run_cannot_finish_after_revocation_or_fault(self):
         from app.framework.runtime.access import Access

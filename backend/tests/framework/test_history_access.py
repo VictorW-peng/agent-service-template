@@ -215,3 +215,38 @@ def test_restart_rechecks_summary_before_compression_or_normal_inference():
             assert len(summaries) == 2 and "history " in summaries[-1]
             assert "safe-summary" in requests[-1]
             assert "private-summary" not in str(requests) and "sample-marker" not in str(requests)
+
+
+def test_revocation_during_compression_drops_the_late_summary():
+    import asyncio
+
+    grants, requests, interrupted = Grants(), [], []
+
+    async def model(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if body.get("tools"):
+            grants.revoked.add("A08")
+            try:
+                async with asyncio.timeout(5):
+                    await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.append(True)
+                return summary_response("late-summary")
+        return model_stream({"content": "history " * 6000 if len(requests) == 1 else "late-answer"}, "stop")
+
+    with with_model(model, business=compression_app(grants), AGENT_AUTH_MODE="required",
+                    AGENT_ACCESS_RECHECK_SECONDS="0.08") as client:
+        client.headers.update(grants.headers("alice"))
+        first = ask(client, "inspect", context={"name": "A08"})
+        sid = first["session_id"]
+        pending = client.post("/api/runs", json={"input": "compress", "session_id": sid}).json()
+        run = wait_run(client, pending["run_id"])
+        assert run["error_code"] == "access_revoked" and interrupted == [True]
+        assert len(requests) == 2 and requests[-1]["tools"][0]["function"]["name"] == "generate_structured_output"
+        history = client.get(f"/api/sessions/{sid}").json()
+        assert history["context_head_run_id"] == first["run_id"]
+        assert "late-summary" not in str(history) and "late-answer" not in str(history)
+        with database() as db:
+            assert db.execute("SELECT success_state, access_manifest FROM t_run WHERE run_no=?",
+                              (pending["run_id"],)).fetchone() == (None, None)
