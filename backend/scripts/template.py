@@ -2,12 +2,13 @@
 import argparse
 import hashlib
 import json
-import stat
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -20,7 +21,7 @@ def git(*args):
 
 
 def version(value):
-    if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", value):
         raise ValueError(f"Expected X.Y.Z, got {value!r}")
     return value
 
@@ -50,11 +51,14 @@ def save(path, data, *, create=False):
 
 
 def fetch_release(repo, number):
+    version(number)
+    if number.startswith("0.1."):
+        raise ValueError("Legacy v0.1.x whole-repository templates require manual migration")
     # Fetch explicitly so the business repository keeps its own vX.Y.Z tags.
-    ref = "refs/template-tags/v" + version(number)
+    ref = "refs/template-tags/v" + number
     git("fetch", "--no-tags", "--", repo, f"refs/tags/v{number}:{ref}")
     commit = git("rev-parse", ref + "^{commit}")
-    if json.loads(git("show", commit + ":template.json")) != {"repository": repo, "version": number}:
+    if json.loads(git("show", commit + ":backend/template.json")) != {"repository": repo, "version": number}:
         raise ValueError("Template declaration and requested release disagree")
     return commit
 
@@ -66,169 +70,279 @@ def project_identity(root: Path) -> tuple[str, str]:
         raise ValueError(f"Expected a regular file: {manifest}")
     data = read(manifest)
     name = data.get("name") if manifest == application else "agent-service-template-backend"
+    return application_name(name), version(data.get("version", ""))
+
+
+def application_name(name):
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise ValueError("Application name must use lowercase words separated by hyphens")
-    return name, version(data.get("version", ""))
+    return name
 
 
-def initialize(name, number):
-    if Path("application.json").exists():
-        raise ValueError("Application is already initialized")
-    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
-        raise ValueError("Application name must use lowercase words separated by hyphens")
-    version(number)
-    source = read("template.json")
-    commit = fetch_release(source["repository"], source["version"])
-    roots = git("rev-list", "--max-parents=0", "HEAD").splitlines()
-    if len(roots) != 1 or git("rev-parse", roots[0] + "^{tree}") != git("rev-parse", commit + "^{tree}"):
-        raise ValueError("Initial application tree does not match the declared template tag")
-    baseline = {"version": source["version"], "commit": commit}
-    save("application.json", {"name": name, "version": number, "template": source["repository"],
-                              "created_from": baseline, "baseline": baseline}, create=True)
+@dataclass(frozen=True)
+class MountSpec:
+    source_prefix: str
+    target_dir: str
+    protected_rel_paths: tuple[str, ...]
+
+    def relative(self, path):
+        prefix = self.path("")
+        return path[len(prefix):] if path.startswith(prefix) else None
+
+    def protected(self, relative):
+        return (relative == "application.json" or private_file(relative)
+                or any(relative.startswith(p + "/") for p in self.protected_rel_paths))
+
+    def path(self, relative):
+        return relative if self.target_dir == "." else f"{self.target_dir}/{relative}"
 
 
-BUSINESS = ("backend/app/business", "frontend/src/business", "frontend/public/business",
-            "backend/tests/business", "frontend/tests/business")
-BUSINESS_PREFIXES = tuple(root + "/" for root in BUSINESS)
+def validate_path(path):
+    if not isinstance(path, str) or not path:
+        raise ValueError(f"Invalid relative path: {path}")
+    for part in path.split("/"):
+        if (not part or part.endswith((".", " ")) or "\\" in part or ":" in part
+                or part.casefold() in (".git", "git~1") or (os.name == "nt" and os.path.isreserved(part))):
+            raise ValueError(f"Unsafe path: {path}")
 
 
-def entries(commit):
-    data = run("git", "ls-tree", "-rz", commit, stdout=subprocess.PIPE).stdout
-    return {os.fsdecode(entry.split(b"\t", 1)[1]): entry for entry in data.split(b"\0") if entry}
+def local_path(path):
+    """Check spelling and links component by component before descending."""
+    item = Path(".")
+    for part in Path(path).parts:
+        if not item.exists():
+            break
+        if not item.is_dir() or (item != Path(".") and (item / ".git").exists()):
+            raise ValueError(f"Local path blocks template change: {item}")
+        matches = [p.name for p in item.iterdir() if p.name.casefold() == part.casefold()]
+        item /= part
+        if (matches or item.exists()) and matches != [part]:
+            raise ValueError(f"Unsafe path spelling: {item}")
+        if item.is_symlink() or item.is_junction():
+            raise ValueError(f"Unsafe local path: {item}")
+    return Path(path)
 
 
-def protected(path):
-    return path.startswith(BUSINESS_PREFIXES)
+def require_empty(target):
+    directory = local_path(target)
+    if directory.exists() and (not directory.is_dir() or any(
+            target != "." or p.name != ".git" for p in directory.iterdir())):
+        raise ValueError(f"Mount path must be empty: {directory}")
 
 
-def validate_tree(tree):
-    for path in tree:
-        folded = path.casefold()
-        for root in BUSINESS:
-            if (root + "/").startswith(folded + "/") or (
-                    folded.startswith(root + "/") and not path.startswith(root + "/")):
-                raise ValueError(f"Unsafe business path: {path}")
+def mounts(backend, frontend):
+    selected = [MountSpec("backend", backend, ("app/business", "tests/business"))]
+    if frontend is not None:
+        selected.append(MountSpec("frontend-module", frontend, ("renderers",)))
+    for mount in selected:
+        if mount.target_dir != ".":
+            validate_path(mount.target_dir)
+    if frontend is not None:
+        a, b = Path(backend.casefold()), Path(frontend.casefold())
+        if a.is_relative_to(b) or b.is_relative_to(a):
+            raise ValueError("Mount paths cannot overlap")
+    return selected
 
 
-def business_snapshot():
-    # Include ignored files, which Git's index and status do not cover.
+def entries(tree):
+    data = run("git", "ls-tree", "-rz", tree, stdout=subprocess.PIPE).stdout
+    for entry in data.split(b"\0"):
+        if entry:
+            metadata, name = entry.split(b"\t", 1)
+            yield os.fsdecode(name), metadata
+
+
+def validate_entry(mount, name, metadata):
+    validate_path(name)
+    folded = name.casefold()
+    if metadata.split()[0] not in (b"100644", b"100755"):
+        raise ValueError(f"Expected a regular template path: {name}")
+    if (folded.split("/")[0] == "application.json" or any(private_file(p) for p in name.split("/"))):
+        raise ValueError(f"Template release touches protected path: {name}")
+    for root in mount.protected_rel_paths:
+        if (root + "/").startswith(folded + "/") or (
+                folded.startswith(root + "/") and not name.startswith(root + "/")):
+            raise ValueError(f"Unsafe protected path: {name}")
+
+
+def mapped_entries(commit, selected):
+    result = {}
+    spellings = {}
+    for mount in selected:
+        for name, metadata in entries(f"{commit}:{mount.source_prefix}"):
+            validate_entry(mount, name, metadata)
+            path = mount.path(name)
+            for part in (Path(path), *Path(path).parents):
+                if spellings.setdefault(part.as_posix().casefold(), part.as_posix()) != part.as_posix():
+                    raise ValueError(f"Conflicting path spellings: {path}")
+            result[path] = metadata
+    return result
+
+
+def temporary_index(tree, command, *args):
+    # Feed the same mapped paths to checkout and merge without changing the real index.
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        records = b"".join(info + b"\t" + os.fsencode(name) + b"\0" for name, info in tree.items())
+        run("git", "update-index", "-z", "--index-info", env=env, input=records)
+        return run("git", command, *args, env=env, stdout=subprocess.PIPE).stdout.decode().strip()
+
+
+def initialize(args):
+    application_name(args.name)
+    version(args.version)
+    selected = mounts(args.dir, args.frontend_dir)
+    for mount in selected:
+        require_empty(mount.target_dir)
+    number = tag_version(args.tag)
+    commit = fetch_release(args.repo, number)
+    temporary_index(mapped_entries(commit, selected), "checkout-index", "--all")
+    baseline = {"version": number, "commit": commit}
+    save(selected[0].path("application.json"), {
+        "name": args.name, "version": args.version, "template": args.repo,
+        "created_from": baseline, "baseline": baseline,
+        "backend_dir": args.dir, "frontend_dir": args.frontend_dir,
+    }, create=True)
+
+
+def recorded_baseline(app):
+    baseline = app["baseline"]
+    commit = fetch_release(app["template"], baseline["version"])
+    if commit != baseline["commit"]:
+        raise ValueError("Recorded baseline and upstream tag disagree")
+    return commit
+
+
+def require_clean(pending):
+    if pending.exists() or git("status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("Start with a clean working tree and no pending upgrade")
+
+
+def add_frontend(manifest, app, target):
+    if app["frontend_dir"] is not None:
+        raise ValueError("Frontend is already mounted")
+    _, frontend = mounts(app["backend_dir"], target)
+    require_empty(target)
+    temporary_index(mapped_entries(recorded_baseline(app), [frontend]), "checkout-index", "--all")
+    save(manifest, dict(app, frontend_dir=target))
+
+
+def private_file(path):
+    name = path.rsplit("/", 1)[-1].casefold()
+    return name == ".env.private" or bool(re.fullmatch(r"\.env\..*\.local", name))
+
+
+def managed(path, selected):
+    """Only shared files inside a mount participate in the template diff."""
+    for mount in selected:
+        relative = mount.relative(path)
+        if relative is not None:
+            return not mount.protected(relative)
+    return False
+
+
+def protected_snapshot(selected):
+    # Include untracked and ignored files, which status and diff cannot see.
     snapshot = {}
-
-    def visit(item):
+    for mount in selected:
+        for rel in mount.protected_rel_paths:
+            root = local_path(mount.path(rel))
+            if root.exists() and not root.is_dir():
+                raise ValueError(f"Unsafe protected path: {root}")
+    data = run("git", "--literal-pathspecs", "ls-files", "-coz", "--",
+               *(m.target_dir for m in selected), stdout=subprocess.PIPE).stdout
+    for entry in data.split(b"\0"):
+        if not entry:
+            continue
+        path = os.fsdecode(entry)
+        if managed(path, selected):
+            continue
+        item = Path(path)
         info = item.lstat()
-        if stat.S_ISLNK(info.st_mode):
+        if item.is_symlink():
             content = os.readlink(item)
-        elif getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError(f"Unsafe business path: {item}")
-        elif stat.S_ISDIR(info.st_mode):
-            for child in item.iterdir():
-                visit(child)
-            return
         elif stat.S_ISREG(info.st_mode):
-            digest = hashlib.blake2b()
             with item.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(65536), b""):
-                    digest.update(chunk)
-            content = digest.digest()
+                content = hashlib.file_digest(stream, "blake2b").digest()
         else:
-            raise ValueError(f"Unsafe business path: {item}")
-        snapshot[item.as_posix()] = (info.st_mode, content)
-
-    for root in BUSINESS:
-        parent = Path(".")
-        for part in root.split("/"):
-            names = [p.name for p in parent.iterdir() if p.name.casefold() == part]
-            if not names:
-                break
-            parent /= part
-            if (names != [part] or parent.is_symlink() or not parent.is_dir()
-                    or getattr(parent.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                raise ValueError(f"Unsafe business path: {parent}")
-        else:
-            visit(parent)
+            raise ValueError(f"Unsafe protected path: {item}")
+        snapshot[path] = (info.st_mode, content)
     return snapshot
 
 
-def check_local_path(path, tracked):
-    item = Path(path)
-    for parent in item.parents:
-        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
-            raise ValueError(f"Local path blocks template change: {parent}")
-    if path not in tracked and (item.exists() or item.is_symlink()):
-        raise ValueError(f"Local path blocks template change: {path}")
+def check_invariants(selected, start, snapshot):
+    if snapshot != protected_snapshot(selected):
+        raise ValueError("Protected files changed unexpectedly")
+    for flags in ([], ["--cached"]):
+        data = run("git", "diff", *flags, "--raw", "-z", "--no-renames", start, "--",
+                   stdout=subprocess.PIPE).stdout
+        for name in data.split(b"\0")[1::2]:
+            if not managed(os.fsdecode(name), selected):
+                raise ValueError(f"Change outside permitted paths: {os.fsdecode(name)}")
 
 
-def merge_input(shared, business):
-    # Build a disposable tree without touching the application's index or history.
-    with tempfile.TemporaryDirectory() as directory:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
-        records = [entry for path, entry in shared.items() if not protected(path)]
-        records.extend(business.values())
-        run("git", "update-index", "-z", "--index-info", env=env, input=b"\0".join(records) + b"\0")
-        return run("git", "write-tree", env=env, stdout=subprocess.PIPE).stdout.decode().strip()
-
-
-def upgrade(tag, pending):
+def upgrade(tag, pending, app, selected):
     number = tag_version(tag)
-    app = read("application.json")
     branch = git("branch", "--show-current")
-    if pending.exists() or git("status", "--porcelain") or branch in ("", "main", "stable"):
-        raise ValueError("Start on a clean upgrade branch with no pending upgrade")
-    old = app["baseline"]
-    if tuple(map(int, number.split("."))) <= tuple(map(int, old["version"].split("."))):
+    if branch in ("", "main", "stable"):
+        raise ValueError("Start on an upgrade branch other than main or stable")
+    old = version(app["baseline"]["version"])
+    if tuple(map(int, number.split("."))) <= tuple(map(int, old.split("."))):
         raise ValueError("Choose a newer template release")
-    base = fetch_release(app["template"], old["version"])
-    if base != old["commit"]:
-        raise ValueError("Recorded baseline and upstream tag disagree")
-    target = fetch_release(app["template"], number)
-    git("merge-base", "--is-ancestor", base, target)
     start = git("rev-parse", "HEAD")
-    current, previous, release = entries(start), entries(base), entries(target)
-    for tree in (current, previous, release):
-        validate_tree(tree)
-    business = {path: entry for path, entry in current.items() if protected(path)}
-    paths = sorted(path for path in previous.keys() | release.keys()
-                   if previous.get(path) != release.get(path))
-    print(f"Review extension changes and migration steps: git show {target}:docs/releases/notes/{tag}.md")
-    for path in paths:
-        if protected(path):
-            status = "added" if path not in previous else "deleted" if path not in release else "modified"
-            print(f"Excluded business sample ({status}): {path}")
-            continue
-        if path == "application.json" or (Path(path).name.startswith(".env") and path != ".env.example"):
-            raise ValueError(f"Template release touches protected path {path}")
-        check_local_path(path, current)
-    snapshot = business_snapshot()
-    old_tree = merge_input(previous, business)
-    new_tree = merge_input(release, business)
-    # Explicit merge base permits a three-way merge across unrelated histories.
-    # Keep upstream commits out of the business branch's own history.
-    state = {"branch": branch, "start": start, "from": old,
+    base = recorded_baseline(app)
+    target = fetch_release(app["template"], number)
+    if subprocess.run(["git", "merge-base", "--is-ancestor", base, target]).returncode:
+        raise ValueError("Recorded baseline must be an ancestor of the target release")
+    previous, release = mapped_entries(base, selected), mapped_entries(target, selected)
+    print(f"Review migration notes: git show {target}:docs/releases/notes/{tag}.md")
+    current = dict(entries(start))
+    for path in sorted(previous.keys() | release.keys()):
+        if not managed(path, selected):
+            if previous.get(path) != release.get(path):
+                print(f"Excluded business sample: {path}")
+            previous.pop(path, None)
+            release.pop(path, None)
+        elif previous.get(path) != release.get(path):
+            item = local_path(path)
+            if path not in current and item.exists():
+                raise ValueError(f"Local path blocks template change: {path}")
+    snapshot = protected_snapshot(selected)
+    unchanged = {path: info for path, info in current.items() if not managed(path, selected)}
+    old_tree = temporary_index(previous | unchanged, "write-tree")
+    new_tree = temporary_index(release | unchanged, "write-tree")
+    state = {"branch": branch, "start": start, "backend_dir": app["backend_dir"],
+             "frontend_dir": app["frontend_dir"], "from": app["baseline"],
              "target": {"version": number, "commit": target}}
     save(pending, state, create=True)
-    result = subprocess.run(["git", "merge-recursive", "--no-renames", old_tree, "--", start, new_tree])
-    if snapshot != business_snapshot() or git("diff", "--cached", "--raw", start, "--", *BUSINESS):
-        raise ValueError("Business files changed unexpectedly; inspect working tree before continuing")
-    if result.returncode and not (result.returncode == 1 and git("ls-files", "-u")):
+    # Use one explicit base for both mounts without joining unrelated Git histories.
+    try:
+        result = subprocess.run(["git", "merge-recursive", "--no-renames", old_tree, "--", start, new_tree])
+        if result.returncode and not (result.returncode == 1 and git("ls-files", "-u")):
+            raise ValueError("Merge failed; inspect working tree before retrying")
+        check_invariants(selected, start, snapshot)
+    except Exception:
         pending.unlink()
-        raise ValueError("Merge failed; inspect working tree before retrying")
+        raise
     if result.returncode:
         raise ValueError("Resolve conflicts, stage resolutions, validate and run finish")
     print("Review the changes, validate and run finish.")
 
 
-def finish(pending):
+def finish(pending, manifest, app):
     state = read(pending)
-    app = read("application.json")
     if (git("branch", "--show-current") != state["branch"] or git("rev-parse", "HEAD") != state["start"]
-            or app["baseline"] != state["from"] or git("ls-files", "-u")):
+            or app["baseline"] != state["from"] or app["backend_dir"] != state["backend_dir"]
+            or app["frontend_dir"] != state["frontend_dir"] or git("ls-files", "-u")):
         raise ValueError("Return to the original upgrade branch and resolve conflicts before committing")
-    target = state["target"]
-    if read("template.json") != {"repository": app["template"], "version": target["version"]}:
-        raise ValueError("Working template declaration does not match upgrade target")
-    app["baseline"] = target
-    save("application.json", app)
-    git("add", "--", "application.json")
+    if git("--literal-pathspecs", "diff", "HEAD", "--", manifest.as_posix()):
+        raise ValueError("Application manifest changed during upgrade")
+    declaration = local_path(manifest.with_name("template.json"))
+    expected = {"repository": app["template"], "version": state["target"]["version"]}
+    if read(declaration) != expected or json.loads(git("show", ":" + declaration.as_posix())) != expected:
+        raise ValueError("Working and staged template declaration must match upgrade target")
+    save(manifest, dict(app, baseline=state["target"]))
+    git("--literal-pathspecs", "add", "--", manifest.as_posix())
     pending.unlink()
 
 
@@ -238,6 +352,11 @@ def main():
     init = commands.add_parser("init")
     init.add_argument("name")
     init.add_argument("version")
+    init.add_argument("--from", required=True, dest="repo")
+    init.add_argument("--tag", required=True)
+    init.add_argument("--dir", default="agent")
+    init.add_argument("--frontend-dir")
+    commands.add_parser("add-frontend").add_argument("--frontend-dir", required=True)
     commands.add_parser("upgrade").add_argument("tag")
     commands.add_parser("finish")
     commands.add_parser("project-name")
@@ -248,11 +367,27 @@ def main():
     os.chdir(git("rev-parse", "--show-toplevel"))
     pending = Path(git("rev-parse", "--git-path", "template-upgrade.json"))
     if args.command == "init":
-        initialize(args.name, args.version)
-    elif args.command == "upgrade":
-        upgrade(args.tag, pending)
+        initialize(args)
+        return
+    installed = Path(__file__).resolve().parents[1]
+    if not installed.is_relative_to(Path.cwd()):
+        raise ValueError("Run the installed service script. Legacy v0.1.x applications require manual migration")
+    service = installed.relative_to(Path.cwd())
+    manifest = local_path(service / "application.json")
+    app = read(manifest)
+    if "backend_dir" not in app or "frontend_dir" not in app:
+        raise ValueError("Legacy v0.1.x whole-repository applications require manual migration")
+    if app["backend_dir"] != service.as_posix():
+        raise ValueError("Expected backend_dir to match the installed script")
+    selected = mounts(service.as_posix(), app["frontend_dir"])
+    if args.command == "finish":
+        finish(pending, manifest, app)
+        return
+    require_clean(pending)
+    if args.command == "add-frontend":
+        add_frontend(manifest, app, args.frontend_dir)
     else:
-        finish(pending)
+        upgrade(args.tag, pending, app, selected)
 
 
 if __name__ == "__main__":
