@@ -1,0 +1,217 @@
+"""Check the durable state contract and actual SDK requests after permission changes."""
+import json
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+from app.bootstrap import application
+from app.extensions import ContextPolicy, Permit
+from framework.test_session_access import Device
+from support.access import TestAccess
+from support.runs import model_stream, wait_run, with_model
+
+
+class Grants(TestAccess):
+    def __init__(self):
+        super().__init__()
+        self.revoked = set()
+        self.outage = False
+
+    async def decide(self, login, target):
+        self.calls.append((login, target))
+        match target.kind:
+            case "object":
+                scope = target.context["name"]
+                return Permit(scope_ref=scope) if scope not in self.revoked else None
+            case "reuse":
+                if self.outage:
+                    raise TimeoutError("secret-outage")
+                return None if target.scope_ref in self.revoked else Permit(public=target.scope_ref is None)
+        return Permit(public=True)
+
+
+async def authorize(request, obj):
+    pass
+
+
+def ask(client, question, **fields):
+    response = client.post("/api/runs", json={"input": question, **fields})
+    response.raise_for_status()
+    run = wait_run(client, response.json()["run_id"])
+    assert run["status"] == "completed", run
+    return run
+
+
+def database():
+    return closing(sqlite3.connect(Path(os.environ["AGENT_WORKSPACE_DIR"]) / "test.db"))
+
+
+def test_success_publishes_only_reusable_scope_and_origin_with_snapshot():
+    grants = Grants()
+    app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize))
+    with with_model(lambda _: model_stream({"content": "done"}, "stop"),
+                    business=app, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(grants.headers("alice"))
+        ask(client, "no sources")
+        first = ask(client, "inspect", context={"name": "A08"})
+        with database() as db:
+            empty, protected = db.execute("SELECT success_state, access_manifest FROM t_run ORDER BY id")
+        assert empty[0] and json.loads(empty[1]) == {"version": 1, "sources": []}
+        assert protected[0] and json.loads(protected[1]) == {
+            "version": 1, "sources": [{"kind": "object", "source": ["Device"], "initiator": None,
+                                        "public": False, "scope_ref": "A08", "origin_run_id": first["run_id"]}]}
+
+
+def test_revoked_scope_rebuilds_the_selected_branch_from_delivered_turns_only():
+    from support.runs import read_marker
+
+    grants, requests = Grants(), []
+
+    def model(request):
+        messages = json.loads(request.content)["messages"]
+        requests.append(str(messages))
+        if len(requests) == 1:
+            call = {"index": 0, "id": "marker", "type": "function",
+                    "function": {"name": "read_marker", "arguments": "{}"}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"content": f"delivered-{len(requests)}"}, "stop")
+
+    app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize),
+                  local_tools=(read_marker,))
+    with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(grants.headers("alice"))
+        first = ask(client, "inspect", context={"name": "A08"})
+        sid = first["session_id"]
+        second = ask(client, "explain", session_id=sid)
+        assert "sample-marker" in requests[-1]
+        assert any(t.kind == "reuse" and t.origin_run_id == first["run_id"] and t.scope_ref == "A08"
+                   for _, t in grants.calls)
+        ask(client, "unrelated-branch", session_id=sid)
+        grants.revoked.add("A08")
+        retry = client.post(f"/api/runs/{second['run_id']}/retry").json()
+        assert wait_run(client, retry["run_id"])["status"] == "completed"
+        assert "inspect" in requests[-1] and "delivered-2" in requests[-1] and "explain" in requests[-1]
+        for absent in ("sample-marker", "read_marker(", "delivered-3", "unrelated-branch", "delivered-4"):
+            assert absent not in requests[-1]
+        grants.outage = True
+        ask(client, "next", session_id=sid)
+        assert "delivered-5" in requests[-1] and "sample-marker" not in requests[-1]
+
+
+def test_unusable_manifest_never_deserializes_private_state(caplog):
+    grants, requests = Grants(), []
+
+    def model(request):
+        requests.append(str(json.loads(request.content)["messages"]))
+        return model_stream({"content": "delivered"}, "stop")
+
+    app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize))
+    with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(grants.headers("alice"))
+        first = ask(client, "original", context={"name": "A08"})
+        with database() as db:
+            manifest = json.loads(db.execute("SELECT access_manifest FROM t_run").fetchone()[0])
+        source, = manifest["sources"]
+        malformed = [
+            None, dict(manifest, version=True), dict(manifest, version=2), dict(manifest, sources=""),
+            dict(manifest, delegated="credential"),
+            *[dict(manifest, sources=[dict(source, **changes)]) for changes in (
+                {"origin_run_id": "other-branch"}, {"kind": "data"}, {"kind": "tool", "initiator": "model"},
+                {"initiator": "business"}, {"public": True}, {"scope_ref": None}, {"source": [None]},
+                {"arguments": {"secret": "credential"}},
+            )],
+        ]
+        follow = ask(client, "follow", session_id=first["session_id"])
+        grants.calls.clear()
+        for bad in malformed:
+            with database() as db, db:
+                db.execute("UPDATE t_run SET success_state='{}', access_manifest=? WHERE run_no=?",
+                           (json.dumps(bad) if bad else None, first["run_id"]))
+            retry = client.post(f"/api/runs/{follow['run_id']}/retry").json()
+            assert wait_run(client, retry["run_id"])["status"] == "completed"
+            assert "original" in requests[-1] and "delivered" in requests[-1]
+        assert "invalid_manifest" in caplog.text and "credential" not in caplog.text
+        assert not any(t.kind == "reuse" for _, t in grants.calls)
+
+
+def test_reuse_outage_blocks_model_and_follow_up_resumes_from_last_success(caplog):
+    grants, requests = Grants(), []
+
+    def model(request):
+        requests.append(str(json.loads(request.content)["messages"]))
+        return model_stream({"content": "known-reading"}, "stop")
+
+    app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize))
+    with with_model(model, business=app, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(grants.headers("alice"))
+        first = ask(client, "past", context={"name": "A08"})
+        sid = first["session_id"]
+        grants.outage = True
+        failed = client.post("/api/runs", json={"input": "never-delivered", "session_id": sid}).json()
+        run = wait_run(client, failed["run_id"])
+        grants.outage = False
+        assert run["status"] == "failed" and "暂时无法核验权限" in run["error"] and len(requests) == 1
+        assert "secret-outage" not in caplog.text + str(run)
+        with database() as db:
+            assert db.execute("SELECT success_state, access_manifest FROM t_run WHERE run_no=?",
+                              (failed["run_id"],)).fetchone() == (None, None)
+        assert ask(client, "current", session_id=sid)["base_run_id"] == first["run_id"]
+        assert len(requests) == 2 and "never-delivered" not in requests[-1]
+        assert "known-reading" in requests[-1] and "当前读数" in requests[-1]
+
+
+def compression_app(grants, **settings):
+    agent = application.agent.model_copy(deep=True)
+    config = agent.chat_config.context_config
+    config.trigger_ratio, config.reserve_ratio, config.context_buffer_ratio = 0.02, 0.005, 0
+    return replace(application, agent=agent, access=grants.policy,
+                   context=ContextPolicy(Device, authorize), **settings)
+
+
+def summary_response(text):
+    summary = {key: text for key in ("task_overview", "current_state", "important_discoveries",
+                                     "next_steps", "context_to_preserve")}
+    call = {"index": 0, "id": "summary", "type": "function",
+            "function": {"name": "generate_structured_output", "arguments": json.dumps(summary)}}
+    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+
+def test_restart_rechecks_summary_before_compression_or_normal_inference():
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from support.runs import model_environment, read_marker
+
+    grants, requests, summaries = Grants(), [], []
+
+    def model(request):
+        body = json.loads(request.content)
+        messages = str(body["messages"])
+        requests.append(messages)
+        if len(requests) == 1:
+            call = {"index": 0, "id": "marker", "type": "function",
+                    "function": {"name": "read_marker", "arguments": "{}"}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if body["tools"][0]["function"]["name"] == "generate_structured_output":
+            summaries.append(messages)
+            return summary_response("private-summary" if not grants.revoked else "safe-summary")
+        return model_stream({"content": "history " * 6000 if len(requests) == 2 else "done"}, "stop")
+
+    app = compression_app(grants, local_tools=(read_marker,))
+    with model_environment(model, AGENT_AUTH_MODE="required") as db:
+        with TestClient(create_app(business=app, database=db)) as client:
+            client.headers.update(grants.headers("alice"))
+            sid = ask(client, "inspect", context={"name": "A08"})["session_id"]
+            ask(client, "second", session_id=sid)
+            assert len(summaries) == 1 and "sample-marker" in summaries[0]
+            assert "private-summary" in requests[-1]
+        grants.revoked.add("A08")
+        requests.clear()
+        with TestClient(create_app(business=app, database=db)) as client:
+            client.headers.update(grants.headers("alice"))
+            ask(client, "third", session_id=sid)
+            assert len(summaries) == 2 and "history " in summaries[-1]
+            assert "safe-summary" in requests[-1]
+            assert "private-summary" not in str(requests) and "sample-marker" not in str(requests)

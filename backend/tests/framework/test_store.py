@@ -253,6 +253,9 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution["original_run_id"], b)
         self.assertEqual(execution["retry_of_run_id"], failed)
         await self.store.finish(retry, "completed", state={"history": ["A", "B2"]})
+        follow = (await self.store.accept("D", sid))["run_id"]
+        self.assertEqual((await self.store.execution(follow))["base_branch"], (a, retry))
+        await self.store.finish(follow, "failed")
         self.assertEqual((await self.history.session(sid))["context_head_run_id"], retry)
         snap = await self.history.run(retry)
         self.assertEqual((snap["base_run_id"], snap["retry_of_run_id"]), (a, failed))

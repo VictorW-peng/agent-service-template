@@ -6,6 +6,7 @@ from .contracts import AcceptedRun, Executor, ReplyReader, ApplicationStore, can
 from .errors import AccessDenied, AgentStopped, ObjectDenied, failure
 from .run_access import authorize_object, for_run
 from .events import Events
+from .manifest import decode, encode
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
@@ -161,6 +162,22 @@ class UserRuns:
             raise
         check_outcome()
 
+    async def _starting_point(self, info, access):
+        if info["base_state"] is None or self.access.owner.kind == "development":
+            return info["base_state"]
+        branch = info["base_branch"]
+        sources = decode(info["base_manifest"], branch)
+        if sources is not None and all(map(self.service.can_reuse, sources)) and await access.adopt(sources):
+            access.check_active()
+            return info["base_state"]
+        access.check_active()
+        turns = []
+        for rid in branch:
+            run = await self.history.run(rid)
+            access.check_active()
+            turns.append((run["input"], run["answer"], run["structured_output"]))
+        return self.service.rebuild(info["session_id"], turns)
+
     async def execute(self, sid, rid, stopping, context, access=None):
         try:
             info = await self.store.execution(rid)
@@ -176,7 +193,7 @@ class UserRuns:
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
-                                                       info["base_state"], emit, stopping.is_set,
+                                                       await self._starting_point(info, access), emit, stopping.is_set,
                                                        accepted=accepted, expires_at=expires)
         except UnconfirmedOutput as exc:
             logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)
@@ -196,7 +213,8 @@ class UserRuns:
             logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
             await self.finish(rid, "failed", error_code=code, error_message=message)
         else:
-            await self.finish(rid, "completed", state=state)
+            details = {"manifest": encode(access.sources)} if self.access.owner.kind == "user" else {}
+            await self.finish(rid, "completed", state=state, **details)
         finally:
             self.events.notify(sid)
 

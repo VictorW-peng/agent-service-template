@@ -7,7 +7,7 @@ from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
-from agentscope.message import UserMsg
+from agentscope.message import AssistantMsg, UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
@@ -25,7 +25,7 @@ from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results
 from .storage import SessionStorage
 from .workspace import SessionWorkspaceManager
-from .structured import prepare_follow_up, same_json, snapshot
+from .structured import delivered_text, prepare_follow_up, same_json, snapshot
 
 
 def validate_run_hooks(hooks, output_type):
@@ -87,6 +87,21 @@ class AgentService(SessionStorage):
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
         self.tool_results = tool_results
+
+    def can_reuse(self, source):
+        if source.kind == "object":
+            policy = self.business.context
+            return policy is not None and source.source == (policy.schema.__name__,)
+        return True
+
+    def rebuild(self, session_id, turns):
+        state = AgentState(session_id=session_id)
+        for question, answer, structured in turns:
+            text = answer
+            if structured is not None:
+                text += delivered_text(structured)
+            state.context.extend([UserMsg("user", question), AssistantMsg(self.business.agent.name, text)])
+        return state.model_dump(mode="json")
 
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]

@@ -431,6 +431,20 @@ class _OwnerStore(_Database):
             raise StorageError("Invalid run reference")
         return refs
 
+    async def _base_branch(self, conn, row):
+        # Descending IDs exclude cycles. A dangling link (including a foreign
+        # or unsuccessful ancestor) must never turn into a shorter branch.
+        completed = sa.select(r.c.id, r.c.run_no, r.c.base_run_id).where(
+            r.c.session_id == row["session_id"], r.c.created_by == self.app_id,
+            r.c.status == STATUS["completed"],
+        )
+        chain = completed.where(r.c.id == row["base_run_id"]).cte(recursive=True)
+        chain = chain.union_all(completed.where(r.c.id == chain.c.base_run_id, r.c.id < chain.c.id))
+        rows = (await conn.execute(sa.select(chain).order_by(chain.c.id))).all()
+        if not rows or rows[0].base_run_id is not None:
+            raise StorageError("Invalid run ancestry")
+        return tuple(item.run_no for item in rows)
+
     @storage_operation
     async def execution(self, rid):
         async with self._read_view(lock_run=True) as conn:
@@ -453,12 +467,13 @@ class _OwnerStore(_Database):
                 context=row["business_context"],
                 base_state=state,
                 base_manifest=manifest,
+                base_branch=await self._base_branch(conn, row) if state is not None else (),
                 output_type=row["output_type"],
                 status=NAMES[row["status"]],
             )
 
     @storage_operation
-    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None, recovery=False):
+    async def finish(self, rid, status, *, state=None, manifest=None, error_code=None, error_message=None, recovery=False):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -493,6 +508,7 @@ class _OwnerStore(_Database):
             )
             if status == "completed":
                 changes["success_state"] = state
+                changes["access_manifest"] = manifest
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
                 )
