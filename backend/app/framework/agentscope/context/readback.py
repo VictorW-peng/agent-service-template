@@ -124,6 +124,7 @@ class RunOffloader:
         self.backend = None
         self.pending = {}
         self.offloaded = set()
+        self.offloaded_outputs = {}
         self.pages = {}
         self.readbacks = {}
         self.sent = set()
@@ -198,11 +199,36 @@ class RunOffloader:
             self.offloaded.add(key)
         return ",".join(refs)
 
+    def offload_output(self, msg):
+        """Move only the final block installed by prepare_follow_up, never ordinary prose."""
+        record = self.retention.history.get(msg.id)
+        if not record or not msg.content or msg.id in self.offloaded_outputs:
+            return
+        block = msg.content[-1]
+        if block.type != "text" or not block.text.startswith("上一轮结构化结果："):
+            return
+        for origin in record["sources"]:
+            if origin["source"][0] == "output" and origin["reply"] == msg.id:
+                value = json.loads(block.text.removeprefix("上一轮结构化结果："))
+                self.add(dict(origin, sources=record["sources"], read_context=origin["object_key"]), value)
+                self.offloaded_outputs[msg.id] = block
+                return
+
+    async def include_new_refs(self, index, rows):
+        added = await self.directory(index)
+        if len(added) != len(self.retention.refs) - index:
+            self.discard_since(index)
+        else:
+            rows.extend(added)
+
     def discard_since(self, index):
         """A proposed replacement must make progress before it becomes readable."""
         for entry in self.retention.refs[index:]:
             origin = entry["origin"]
-            self.offloaded.discard((origin["reply"], origin["call"]))
+            if "call" in origin:
+                self.offloaded.discard((origin["reply"], origin["call"]))
+            else:
+                self.offloaded_outputs.pop(origin["reply"], None)
             del self.pending[entry["ref"]]
         del self.retention.refs[index:]
 
@@ -218,9 +244,9 @@ class RunOffloader:
                 return False
         return True
 
-    async def directory(self):
+    async def directory(self, start=0):
         rows = []
-        for entry in self.retention.refs:
+        for entry in self.retention.refs[start:]:
             if await self.allowed(entry):
                 origin = entry["origin"]
                 rows.append(dict(ref=entry["ref"], unit=entry["unit"], total=entry["total"],
@@ -285,7 +311,10 @@ class RunOffloader:
         result = []
         for msg in messages:
             blocks = []
-            for block in msg.content:
+            content = msg.content
+            if content and content[-1] == self.offloaded_outputs.get(msg.id):
+                content = content[:-1]
+            for block in content:
                 if block.type in ("tool_call", "tool_result"):
                     key = msg.id, block.id
                     if key in self.attempt.internal_calls and (save or key in self.sent):

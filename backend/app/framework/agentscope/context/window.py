@@ -34,21 +34,22 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     messages = await compress(agent, attempt, messages, initial, choice if initial else None)
     size = await agent.model.request_tokens(messages, initial, choice if initial else None)
     mark = len(attempt.retention.refs)
+    rows = await offloader.directory() if can_offer else []
     original = messages
     if can_offer and offloader.enabled and size >= attempt.window.trigger:
         for msg in messages:
+            if size > attempt.window.available:
+                start = len(attempt.retention.refs)
+                offloader.offload_output(msg)
+                await offloader.include_new_refs(start, rows)
             for block in msg.content:
                 if block.type == "tool_result":
                     start = len(attempt.retention.refs)
                     await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
-                    for entry in attempt.retention.refs[start:]:
-                        if not await offloader.allowed(entry):
-                            offloader.discard_since(start)
-                            break
+                    await offloader.include_new_refs(start, rows)
         if len(attempt.retention.refs) > mark:
             projected = offloader.project([m for m in messages if m.id not in attempt.retention.supplements])
             messages = await attempt.retention.supplement(projected)
-    rows = await offloader.directory() if can_offer else []
     if not rows:
         async def fits_without_directory():
             return await agent.model.request_tokens(messages, normal, choice if normal else None) <= attempt.window.available

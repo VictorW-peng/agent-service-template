@@ -384,6 +384,44 @@ def test_summarized_text_is_readable_and_retry_cannot_reach_the_later_branch():
         assert refs[0] not in str(steps[3]) and tool_result(steps[4]) == {"status": "unavailable"}
 
 
+def test_smaller_window_offloads_unsummarizable_delivered_object_as_whole_rows(tmp_path):
+    from pydantic import BaseModel, ConfigDict
+    from app.extensions import OutputType
+    from support.runs import structured_call
+
+    class Report(BaseModel):
+        model_config = ConfigDict(strict=True, extra="forbid")
+        rows: list[str]
+
+    requests = []
+    rows = ["x" * 31000, "original-second"]
+
+    def respond(request):
+        body = json.loads(request.content)
+        if is_summary(body):
+            return summary_response()
+        requests.append(body)
+        if len(requests) == 1:
+            call = structured_call({"rows": rows})
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        if len(requests) == 2:
+            entry = next(e for e in directory_entries(body) if e["path"] == "/rows")
+            return invoke("read_context", ref=entry["ref"], start=1, count=1)
+        return model_stream({"content": "ok"}, "stop")
+
+    output = OutputType(name="report", description="Report", schema=Report)
+    options = dict(business=replace(application, output_types=(output,)),
+                   default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path))
+    with with_model(respond, **options) as client:
+        first = ask(client, "generate", output_type="report")
+        assert first["status"] == "completed", first["error"]
+    with with_model(respond, **options, **SMALL) as client:
+        follow = ask(client, "read row", session_id=first["session_id"])
+        assert follow["status"] == "completed", follow["error"]
+    assert tool_result(requests[2])["data"] == rows[1:]
+    assert all(request_size(body) <= 28000 for body in requests[1:])
+
+
 def test_array_reference_empty_missing_and_malformed_ranges(tmp_path):
     import sqlite3
     from contextlib import closing
