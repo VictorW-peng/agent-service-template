@@ -26,17 +26,36 @@ def sdk_storage_operation(operation):
 class SessionStorage:
     """SDK-backed session operations shared by the agent service and history reader."""
 
+    async def session_record(self, sid, *, legacy=False):
+        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        if record is not None:
+            if (record.user_id, record.agent_id, record.id) != (self.user, self.agent_id, sid):
+                raise StorageError("Unexpected SDK session")
+            if not legacy and record.config.workspace_id != await self.workspace.assign_workspace_id(
+                self.user, self.agent_id, sid
+            ):
+                raise StorageError("Unexpected SDK workspace")
+        return record
+
+    async def reply(self, sid, reply_id):
+        # SDK SQL reads by (session_id, msg_id). Confirm the decoded payload too.
+        message = await self.storage.get_message(self.user, sid, reply_id)
+        if message is not None and message.id != reply_id:
+            raise StorageError("Unexpected SDK reply")
+        return message
+
     @sdk_storage_operation
     async def title(self, sid):
-        record = await self.storage.get_session(self.user, self.agent_id, sid)
+        record = await self.session_record(sid)
         return record.config.name if record else None
 
     @sdk_storage_operation
-    async def delete_session(self, sid):
-        record = await self.storage.get_session(self.user, self.agent_id, sid)
-        workspace = await self.workspace.get_workspace(
-            self.user, self.agent_id, sid, record.config.workspace_id if record else None
-        )
+    async def delete_session(self, sid, *, legacy=False):
+        record = await self.session_record(sid, legacy=legacy)
+        if legacy:
+            workspace = await self.workspace.legacy_workspace(self.user, self.agent_id, sid)
+        else:
+            workspace = await self.workspace.get_workspace(self.user, self.agent_id, sid)
         await workspace.purge_session(agent_id=self.agent_id, session_id=sid)
         # SDK purge logs file-removal errors. Keep the template tombstone until
         # we can confirm the local session directory has actually disappeared.
@@ -49,7 +68,8 @@ class SessionStorage:
         if record is not None:
             await self._trim_message_batches(sid)
         await self.session_service.delete_session(self.user, self.agent_id, sid)
-        await self.workspace.remove(self.user, self.agent_id, sid)
+        if not legacy:
+            await self.workspace.remove(self.user, self.agent_id, sid)
 
     async def _trim_message_batches(self, sid):
         # SDK 2.0.12 deletes the entire session in one transaction. Leave it one batch.
@@ -67,7 +87,7 @@ class SessionStorage:
     async def read_replies(self, sid, reply_ids):
         blocks = []
         for reply in reply_ids:
-            message = await self.storage.get_message(self.user, sid, reply)
+            message = await self.reply(sid, reply)
             if message is None:
                 continue
             text_index = 0

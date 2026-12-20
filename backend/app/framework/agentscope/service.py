@@ -90,6 +90,10 @@ class AgentService(SessionStorage):
 
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
+        if ((user_id, agent_id, session_id) != (self.user, self.agent_id, attempt.run.session_id)
+                or self.active.get(attempt.run_id) != (session_id, attempt)
+                or not attempt.started.done() or not attempt.queue_id):
+            raise RuntimeError("Unexpected SDK input binding")
         active_attempt.set(attempt)
         if attempt.tools is None:
             try:
@@ -117,6 +121,9 @@ class AgentService(SessionStorage):
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets)
+        attempt.access = accepted.access
+        if attempt.access is not None:
+            attempt.access.check_active()
         attempt.direct_clients = self.direct_clients
         declaration = None
         if accepted.output_type is not None:
@@ -138,7 +145,7 @@ class AgentService(SessionStorage):
         self.active[run_id] = (session_id, attempt)
         self.bus.bindings[key] = attempt
         try:
-            existing = await self.storage.get_session(self.user, self.agent_id, session_id)
+            existing = await self.session_record(session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
                                    chat_model_config=ChatModelConfig(type="environment_openai", model=os.environ["OPENAI_MODEL"],
@@ -146,6 +153,8 @@ class AgentService(SessionStorage):
             config.naming.auto = False
             state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
             if base_state is not None:
+                if state.session_id != session_id:
+                    raise RuntimeError("Unexpected SDK starting point")
                 prepare_follow_up(state, self.business.agent.name)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
@@ -155,6 +164,8 @@ class AgentService(SessionStorage):
                 item = await enqueue_chat_input(
                     self.bus, self.user, session_id, self.agent_id, UserMsg("user", input, id=input_message_id)
                 )
+                if attempt.queue_id not in (None, item["id"]):
+                    raise RuntimeError("Unexpected SDK queue receipt")
                 attempt.queue_id = item["id"]
                 await emit("queue.bound", {"queue_item_id": attempt.queue_id})
 
@@ -196,7 +207,7 @@ class AgentService(SessionStorage):
                 raise RuntimeError("SDK did not persist a reply")
             texts = []
             for reply in attempt.reply_ids:
-                msg = await self.storage.get_message(self.user, session_id, reply)
+                msg = await self.reply(session_id, reply)
                 if msg is None:
                     raise RuntimeError("SDK reply is missing")
                 if msg.finished_reason == "interrupted":
@@ -210,7 +221,9 @@ class AgentService(SessionStorage):
                     elif block.type == "text":
                         texts.append(block.text)
             answer = "".join(texts)
-            record = await self.storage.get_session(self.user, self.agent_id, session_id)
+            record = await self.session_record(session_id)
+            if record is None or record.state.session_id != session_id:
+                raise IncompleteModelReply("Unexpected SDK state")
             structured_value = None
             if attempt.output_schema is not None:
                 structured_value = verified_structured(record, session_id, attempt)

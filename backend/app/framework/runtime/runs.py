@@ -30,7 +30,8 @@ class Runs:
         await self.recovery.restore()
 
     async def purge(self, sid):
-        await self.reader.delete_session(sid)
+        legacy = await self.store.legacy_deletion(sid)
+        await self.reader.delete_session(sid, legacy=legacy)
         await self.store.purge(sid)
 
     def for_access(self, access):
@@ -59,7 +60,7 @@ class Runs:
             if task.cancelled():
                 try:
                     await store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
-                                            error_message="服务关闭，运行已中断。")
+                                       error_message="服务关闭，运行已中断。")
                 except Exception as exc:
                     logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
                 self.events.notify(sid)

@@ -161,6 +161,25 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 self.assertEqual(len(bindings), 2)
                 self.assertEqual(bindings[0], bindings[1])
 
+    async def test_mismatched_sdk_workspace_and_message_binding_never_reused(self):
+        from app.framework.runtime.errors import StorageError
+
+        async with self.service(lambda _: model_stream({"content": "ok"}, "stop")) as service:
+            emit = AsyncMock()
+            state = await service.execute(SID, "r", "q", "input", None, emit)
+            reply = next(c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound")
+            message = await service.storage.get_message(service.user, SID, reply)
+            with patch.object(service.storage, "get_message", return_value=message):
+                with self.assertRaises(StorageError):
+                    await service.read_replies(SID, ["another-reply"])
+            record = await service.storage.get_session(service.user, service.agent_id, SID)
+            record.config.workspace_id = "session-" + "b" * 32
+            await service.storage.upsert_session(service.user, service.agent_id, record.config, record.state, SID)
+            with self.assertRaises(StorageError):
+                await service.title(SID)
+            with self.assertRaises(StorageError):
+                await service.execute(SID, "retry", "q", "input2", state, AsyncMock())
+
     async def test_workspace_isolated_by_app_and_session_across_cache_releases(self):
         async with self.service(None) as service:
             manager, user, app = service.workspace, service.user, service.agent_id
@@ -183,6 +202,16 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             await service.delete_session(SID)
             self.assertFalse(expected.exists())
             self.assertTrue(Path(other.workdir).is_dir())
+
+    async def test_legacy_tombstone_removes_only_old_session_offloads(self):
+        async with self.service(None) as service:
+            root = Path(os.environ["AGENT_WORKSPACE_DIR"]) / service.agent_id / "sessions"
+            target, peer = root / SID, root / ("b" * 32)
+            target.mkdir(parents=True)
+            peer.mkdir()
+            await service.delete_session(SID, legacy=True)
+            self.assertFalse(target.exists())
+            self.assertTrue(peer.exists())
 
     async def test_workspace_cleanup_can_resume_after_sdk_record_is_gone(self):
         async with self.service(None) as service:

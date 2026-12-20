@@ -1,4 +1,3 @@
-from support.store_fixture import development_store
 import asyncio
 import json
 import time
@@ -9,6 +8,7 @@ from unittest.mock import patch
 
 from app.bootstrap import create_app, application
 from app.extensions import RunHooks, ToolResultRule, direct_tool
+from support.store_fixture import development_store
 from support.runs import model_stream, poll_run, replay, wait_run, with_model
 
 
@@ -1122,7 +1122,7 @@ class VisibilityAndReplayTests(TestCase):
 
         with with_model(lambda _: self.fail("Reading history must not call the model")) as client:
             runs = client.app.state.runs
-            store, service = runs.store, runs.service
+            store, service = development_store(runs.store), runs.service
             ids = client.portal.call(store.accept, "inspect")
             sid, rid = ids["session_id"], ids["run_id"]
 

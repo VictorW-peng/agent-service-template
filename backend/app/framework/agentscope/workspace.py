@@ -36,6 +36,11 @@ class SessionWorkspaceManager(LocalWorkspaceManager):
         # The local SDK uses agent_id only as a relative directory here.
         return await super().get_workspace(user_id, str(path.relative_to(self.root)), session_id, expected)
 
+    async def legacy_workspace(self, user, agent_id, sid):
+        # Never consult an old workspace binding for current user operations.
+        self.directory(user, agent_id, sid, legacy=True)
+        return await super().get_workspace(user, agent_id, sid, "legacy-" + agent_id)
+
     async def remove(self, user, agent_id, sid):
         await self.close("session-" + sid)
         path = self.directory(user, agent_id, sid)

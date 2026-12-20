@@ -1,5 +1,4 @@
 """Structured final results through the real AgentScope streaming service (ticket 02)."""
-from support.store_fixture import development_store, instrument_development_runs
 import json
 import asyncio
 from dataclasses import FrozenInstanceError, replace
@@ -13,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.bootstrap import application
 from app.extensions import OutputType, RunHooks
 from app.framework.db.store import STATUS
+from support.store_fixture import development_store, instrument_development_runs
 from support.runs import model_stream, replay, structured_call, wait_run, with_model
 
 

@@ -1,4 +1,3 @@
-from support.store_fixture import instrument_development_runs
 import asyncio
 import io
 import json
@@ -22,6 +21,7 @@ from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
 from app.framework.tools.nacos import Binding, RegistryError
+from support.store_fixture import instrument_development_runs
 from support.runs import model_stream, wait_run, with_model, replay
 from support.mcp import SCHEMA, Registry, catalog_factory, endpoint, wait_for_tools
 

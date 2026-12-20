@@ -1,4 +1,3 @@
-from support.store_fixture import development_store
 import os
 import sqlite3
 import tempfile
@@ -11,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import MetaData, Table, Column, Integer, event
 
 from app.main import create_app
+from support.store_fixture import development_store
 from support.runs import model_client, model_stream, replay, wait_run
 
 from app.framework.agentscope.schema import sdk_schema

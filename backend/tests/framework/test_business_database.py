@@ -1,4 +1,3 @@
-from support.store_fixture import development_store
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +6,7 @@ from unittest.mock import patch
 
 from sqlalchemy import Column, Integer, MetaData, Table
 
+from support.store_fixture import development_store
 from app.framework.agentscope.schema import sdk_schema
 from app.extensions import BusinessSchema, TableGrant
 

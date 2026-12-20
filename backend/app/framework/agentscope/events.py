@@ -33,6 +33,7 @@ class Attempt:
         self.expires_at = expires_at
         self.run_id = run_id
         self.input_id = input_id
+        self.access = None
         self.queue_id = None
         self.sink = emit
         self.loop = asyncio.get_running_loop()
@@ -77,6 +78,8 @@ class Attempt:
     def check_active(self):
         # Synchronous business code can reach another entry point before
         # cancellation runs. Use the same clock as the owning run.
+        if self.access is not None:
+            self.access.check_active()
         expired = self.expires_at is not None and self.loop.time() >= self.expires_at
         if self.closed or self.stopping or expired:
             raise RuntimeError("Run is no longer active")
@@ -120,6 +123,12 @@ class Attempt:
             ):
                 return
             if name == "chat_input_started":
+                if value["message_ids"] != [self.input_id] or self.queue_id not in (None, value["queue_item_id"]):
+                    self.failure = RuntimeError("Unexpected SDK input claim")
+                    if not self.started.done():
+                        self.started.set_exception(self.failure)
+                    raise self.failure
+                self.queue_id = value["queue_item_id"]
                 self.task = asyncio.current_task()
                 self.started.set_result(self.task)
                 await emit("queue.bound", {"queue_item_id": value["queue_item_id"]})
