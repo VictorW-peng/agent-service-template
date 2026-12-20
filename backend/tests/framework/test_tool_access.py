@@ -32,6 +32,8 @@ class ToolAccessTests(TestCase):
             return wait_run(client, response.json()["run_id"])
 
     def test_prequery_uses_login_without_page_context_and_rejects_unscoped_data(self):
+        from agentscope.middleware import MiddlewareBase
+
         observed = []
 
         async def decide(login, target):
@@ -42,14 +44,17 @@ class ToolAccessTests(TestCase):
             return Permit()
 
         def bind(run):
-            async def saved(answer):
-                try:
-                    await run.authorize_data("lookup", equipment="B09", user="bob")
-                except BusinessFailure as error:
-                    observed.append(error.code)
-                else:
-                    observed.append("sent")
-            return RunHooks(after_saved=saved)
+            class Query(MiddlewareBase):
+                async def on_reply(self, agent, input_kwargs, next_handler):
+                    try:
+                        await run.authorize_data("lookup", equipment="B09", user="bob")
+                    except BusinessFailure as error:
+                        observed.append(error.code)
+                    else:
+                        observed.append("sent")
+                    async for event in next_handler(**input_kwargs):
+                        yield event
+            return RunHooks(middlewares=(Query(),))
 
         result = self.execute(decide, bind=bind)
         self.assertEqual(observed, [("alice", ("lookup",), "business",
@@ -316,3 +321,44 @@ class ToolAccessTests(TestCase):
         self.assertEqual(received, [("alice", "grant-alice"), ("bob", "grant-bob"), ("bob", "grant-bob")])
         self.assertEqual(summaries, [])
         self.assertNotIn("grant-", str((self.requests, result)))
+
+    def test_unfiltered_local_preflight_never_exposes_bad_input_or_exception_details(self):
+        def lookup(number: int):
+            """Query equipment."""
+            raise RuntimeError("private-raw")
+
+        self.calls = [("lookup", {"number": "private-input"}), ("lookup", {"number": 1})]
+        result = self.execute(self.access.decide, local_tools=(lookup,))
+        self.assertEqual(result["status"], "completed")
+        self.assertNotIn("private-", str(result))
+        self.assertNotIn("private-", str(self.requests[1]["messages"][-1]))
+        self.assertNotIn("private-raw", str(self.requests[-1]))
+
+    def test_changing_business_arguments_while_policy_waits_cannot_expand_access(self):
+        from app.extensions import direct_tool
+
+        fields = ["safe"]
+        sent, observed = [], []
+
+        @direct_tool()
+        async def read(fields: list[str], device: str = "A08"):
+            """Read selected fields."""
+            sent.append((fields, device))
+
+        async def decide(login, target):
+            if target.kind == "tool":
+                observed.append(target.arguments)
+                fields.append("private")
+                return Permit(scope_ref="read", delegation="grant")
+            return Permit()
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_direct(read, fields=fields)
+            return RunHooks(after_saved=saved)
+
+        result = self.execute(decide, bind=bind)
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(sent, [(["safe"], "A08")])
+        self.assertGreaterEqual(len(observed), 2)
+        self.assertTrue(all(args == {"fields": ["safe"], "device": "A08"} for args in observed))

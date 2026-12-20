@@ -97,30 +97,38 @@ _tool_identity = ContextVar("current_tool_identity", default=None)
 @contextmanager
 def tool_identity(principal, delegation, check_active):
     # Copied contexts in background tasks and threads share this revocable binding.
-    binding = [principal, delegation, check_active]
+    binding = _ToolBinding(principal, delegation, check_active)
     token = _tool_identity.set(binding)
     try:
         yield
     finally:
-        binding.clear()
+        binding.active = False
+        binding.delegation = None
         _tool_identity.reset(token)
 
 
-def _identity():
+@dataclass(repr=False)
+class _ToolBinding:
+    principal: Principal
+    delegation: str | None
+    check_active: Callable[[], None]
+    active: bool = True
+
+
+def _identity() -> _ToolBinding:
     binding = _tool_identity.get()
-    if not binding:
+    if binding is None or not binding.active:
         raise RuntimeError("No active tool invocation")
-    principal, delegation, check_active = binding
-    check_active()
-    return principal, delegation
+    binding.check_active()
+    return binding
 
 
 def current_tool_principal() -> Principal:
-    return _identity()[0]
+    return _identity().principal
 
 
 def current_delegation() -> str | None:
-    return _identity()[1]
+    return _identity().delegation
 
 
 class DirectCallError(Exception):
