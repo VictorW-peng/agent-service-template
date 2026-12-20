@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -101,6 +102,16 @@ def test_formal_environments_forbid_development_identity(name):
     )
     assert result.returncode != 0
     assert "AGENT_AUTH_MODE" in result.stderr and name in result.stderr
+
+
+def test_listener_preflight_rejects_an_occupied_address_until_released():
+    with socket.create_server(("127.0.0.1", 0)) as occupied:
+        host, port = occupied.getsockname()
+        command = [sys.executable, "-m", "scripts.listener", "--check-bind", host, str(port)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode != 0
+        assert f"Cannot bind {host}:{port}" in result.stderr
+    subprocess.run(command, check=True)
 
 
 def test_listener_defaults_and_bounds(monkeypatch):

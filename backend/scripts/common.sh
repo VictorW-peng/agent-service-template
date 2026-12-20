@@ -104,15 +104,19 @@ prepare_start() {
 }
 
 start_service() {
-  local pid
+  local pid listener="${LISTENER[0]} ${LISTENER[2]}"
   if [ -f "$PID_FILE" ]; then
     pid="$(<"$PID_FILE")"
     managed_process "$pid" || { echo "PID identity mismatch or stale record. Run stop.sh." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "APP_ENV=$APP_ENV" >/dev/null ||
       { echo "Use restart to switch environment." >&2; exit 1; }
+    tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
+      { echo "Use restart to switch listener or API prefix." >&2; exit 1; }
   else
+    "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
     [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
-    setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" "${VENV_PYTHON}" -m app.serve \
+    setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
+      "${VENV_PYTHON}" -m app.serve \
       --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
       >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
     pid="$!"
