@@ -140,6 +140,8 @@ def test_cancel_joins_copy_before_cleanup(tmp_path, monkeypatch):
 
 
 def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
     from .test_context_readback import invoke, tool_result
 
     requests = []
@@ -147,6 +149,10 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
         folder = package(tmp_path, name)
         (folder / "guide.md").write_text(f"🧪规则-{name}-secret", encoding="utf-8-sig")
     enable(tmp_path, "one", "two")
+
+    def calculate():
+        """Compute the result."""
+        return "computed-value"
 
     def respond(request):
         requests.append(json.loads(request.content))
@@ -156,21 +162,73 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
             (tmp_path / "one" / "guide.md").write_bytes(b"replacement")
             enable(tmp_path, "two")
             return invoke("read_skill_file", skill="one", path="guide.md", start=1, count=6)
+        if len(requests) == 3:
+            return invoke("calculate")
         return model_stream({"content": "ok"}, "stop")
 
-    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+    business = replace(application, local_tools=(calculate,))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
         first = ask(client, "choose")
         assert first["status"] == "completed", first
         assert ask(client, "again", session_id=first["session_id"])["status"] == "completed"
-    initial, selected, page, follow = requests
-    assert names(initial) == {"Skill"} and all(f"use-{name}" in str(initial) for name in ("one", "two"))
+    initial, selected, page, result, follow = requests
+    assert names(initial) == {"Skill", "calculate"} and all(f"use-{name}" in str(initial) for name in ("one", "two"))
     assert "body-" not in str(initial)
-    assert names(selected) == {"Skill", "read_skill_file"}
+    assert names(selected) == {"Skill", "read_skill_file", "calculate"}
     assert "body-one" in str(selected) and "规则" not in str(selected)
     assert tool_result(page) == dict(status="ok", data="规则-one", start=1, returned=6, partial=True, next=7, total=14)
+    for request in (page, result):
+        for marker in ("body-one", "规则-one"):
+            assert str(request["messages"]).count(marker) == 1
+    assert "computed-value" in str(result["messages"])
     assert all(marker not in str(requests) for marker in ("secret", "body-two", "replacement", tmp_path.name))
-    assert names(follow) == {"Skill"}
+    assert names(follow) == {"Skill", "calculate"} and "computed-value" in str(follow)
     assert all(marker not in str(follow) for marker in ("use-one", "body-", "规则"))
+
+
+def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from .test_context_readback import invoke, tool_result
+    from .test_context_window import request_size
+
+    requests = []
+    folder = package(tmp_path, "one", body="original" + "x" * 6400)
+    (folder / "guide.md").write_text("guide-page" + "y" * 7500)
+    enable(tmp_path, "one")
+
+    def calculate():
+        """Compute a value."""
+        return "computed-value"
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return batch([("Skill", {"skill": "one"}), ("calculate", {})])
+        if len(requests) == 2:
+            (folder / "SKILL.md").write_text("replacement")
+            return invoke("read_skill_file", skill="one", path="guide.md")
+        if len(requests) == 3:
+            return invoke("read_skill_file", skill="one", path="SKILL.md", count=8)
+        return model_stream({"content": "done"}, "stop")
+
+    business = replace(application, local_tools=(calculate,))
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path),
+                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000",
+                    MODEL_COMPRESSION_TRIGGER_RATIO="0.6") as client:
+        run = ask(client, "choose")
+        assert run["status"] == "completed", run
+    _, selected, guide, reread = requests
+    assert "original" in str(selected) and "original" not in str(guide)
+    assert tool_result(guide)["data"].startswith("guide-page")
+    assert tool_result(reread)["data"] == "original" and "guide-page" not in str(reread)
+    for request in (guide, reread):
+        messages = request["messages"]
+        calls = [c for m in messages for c in m.get("tool_calls", [])]
+        results = [m for m in messages if m["role"] == "tool"]
+        assert [c["function"]["name"] for c in calls] == ["calculate", "read_skill_file"]
+        assert [c["id"] for c in calls] == [r["tool_call_id"] for r in results]
+        assert "computed-value" in results[0]["content"] and request_size(request) <= 4 * 3000
 
 
 def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
@@ -330,7 +388,7 @@ def test_same_batch_selection_paths_and_narrowed_tools_cannot_grant_access(tmp_p
     from agentscope.tool import ToolChoice
     from app.bootstrap import application
     from app.extensions import RunHooks
-    from .test_context_readback import invoke
+    from .test_context_readback import invoke, tool_result
 
     requests, calls = [], []
     root = package(tmp_path, "one", body="call restricted")
@@ -379,7 +437,9 @@ def test_same_batch_selection_paths_and_narrowed_tools_cannot_grant_access(tmp_p
     assert len(results) == len(invalid)
     assert all(json.loads(m["content"]) == {"status": "unavailable"} for m in results)
     assert names(requests[2]) == {"read_skill_file"} and "use-one" not in str(requests[2]["messages"][0])
-    assert "call restricted" not in str(requests[3]) and "unavailable" in str(requests[3])
+    # The first authorized selection remains visible, but the new selection was denied.
+    assert str(requests[3]["messages"]).count("call restricted") == 1
+    assert tool_result(requests[3]) == {"status": "unavailable"}
 
 
 def test_summary_and_public_history_exclude_reads_and_retry_reselects(tmp_path):

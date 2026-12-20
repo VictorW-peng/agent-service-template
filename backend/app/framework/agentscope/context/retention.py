@@ -42,7 +42,7 @@ def extract(retain, value, context):
 def covers(msg, origin):
     if "call" in origin:
         return any(b.type == "tool_result" and b.id == origin["call"] for b in msg.content)
-    return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
+    return any(b.type == "text" and b.id == origin.get("block_id") for b in msg.content)
 
 
 def whole_sources(origin):
@@ -61,8 +61,9 @@ def authorization_source(origin):
 
 
 def distinct(origins):
-    # ReadTarget depends on source, run and scope, not the number of selected fields.
-    return list({(authorization_source(o), o["run_id"], o["scope"]): o for o in origins}.values())
+    # Two pages of the same source can have independent permissions.
+    return list({(authorization_source(o), o["run_id"], o["scope"], o.get("ref"),
+                  o.get("start"), o.get("count")): o for o in origins}.values())
 
 
 def object_bound(sources):
@@ -93,9 +94,16 @@ class Retention:
                     object_key=self.context if scope == "object" else None)
 
     def retain(self, origin, declarations, value):
+        paths = {k.each for k in declarations if k.each is not None and
+                 (k.scope != "object" or self.context is not None)}
+        if paths:
+            origin["each"] = paths.pop() if len(paths) == 1 else False
+        # A field extracted from a derived answer must not bypass a revoked read
+        # when the original answer has been filtered out of the restored history.
+        reads = [source for source in self.reply_sources if "ref" in source]
         for row in extract(declarations, value, self.context):
             scope = row.pop("scope")
-            self.facts.append(dict(origin=origin, scope=scope,
+            self.facts.append(dict(origin=origin, scope=scope, reads=reads,
                                    object_key=self.context if scope == "object" else None, **row))
 
     def record_tool(self, rule, invocation, projection=None):
@@ -118,9 +126,6 @@ class Retention:
             origin["notice_chars"] = len(TRUNCATED_NOTICE)
         value = projection.model_value if projection and projection.model_complete else None
         origin["json"] = isinstance(value, (dict, list))
-        paths = {k.each for k in retain if k.each is not None and (k.scope != "object" or self.context is not None)}
-        if paths and origin["json"]:
-            origin["each"] = paths.pop() if len(paths) == 1 else False
         origin["read_context"] = self.context
         origin["mixed"] = scoped and any(keep.scope == "session" for keep in retain)
         self.calls[key] = origin
@@ -130,14 +135,15 @@ class Retention:
             except RetentionFailed as error:
                 self.attempt.failure = error
 
-    async def allowed(self, origin, *, scope=None, ref=None, start=None, count=None):
+    async def allowed(self, origin, *, scope=None):
         attempt = self.attempt
         attempt.check_active()
         scope = scope or origin["scope"]
         context = origin["object_key"] if scope == "object" else None
         if scope == "object" and canonical_json(context) != canonical_json(self.context):
             return False
-        if ref and canonical_json(origin.get("read_context")) != canonical_json(self.context):
+        if "ref" in origin and (not attempt.offloader.enabled or
+                                canonical_json(origin.get("read_context")) != canonical_json(self.context)):
             return False
         source = authorization_source(origin)
         if source[0] == "output" and source[1] not in self.output_types:
@@ -157,7 +163,7 @@ class Retention:
         target = ReadTarget(session_id=attempt.run.session_id, run_id=attempt.run_id,
                             origin_run_id=origin["run_id"], scope=scope,
                             context=json.loads(canonical_json(context)), source=source,
-                            ref=ref, start=start, count=count)
+                            ref=origin.get("ref"), start=origin.get("start"), count=origin.get("count"))
         try:
             result = await self.recheck(target)
         except (AgentStopped, TimeoutError):
@@ -262,8 +268,10 @@ class Retention:
             msg = visible.get(origin["reply"])
             if msg and origin["id"] not in removed and covers(msg, origin):
                 continue
-            if not await self.allowed(origin, scope=fact["scope"]):
+            reads = fact.get("reads", ())
+            if not await self.permitted(reads) or not await self.allowed(origin, scope=fact["scope"]):
                 continue
+            sources.extend(reads)
             sources.append(dict(origin, scope=fact["scope"], object_key=fact["object_key"]))
             rows.append(dict(source=origin["source"], id=origin["id"], at=origin["at"],
                              kind="已交付分析" if origin["source"][0] == "output" else "工具观测",
@@ -283,11 +291,13 @@ class Retention:
     def save(self, state, declaration, value):
         self.sort_facts()
         if value is not None:
-            prepare_follow_up(state)
+            block_id = prepare_follow_up(state)
             state.reply_context.structured_output = None
             state.reply_context.structured_schema = None
             origin = self.origin(("output", declaration.name), state.reply_id, state.reply_id,
                                  "object" if self.context is not None else "session")
+            origin["block_id"] = block_id
+            origin["read_context"] = self.context
             origin["mixed"] = self.context is not None and any(k.scope == "session" for k in declaration.retain)
             self.retain(origin, declaration.retain, value)
         state.context = self.attempt.offloader.project(state.context, save=True)

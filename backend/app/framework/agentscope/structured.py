@@ -15,6 +15,7 @@ from ..runtime.errors import IncompleteModelReply
 from ..runtime.contracts import canonical_json
 
 INTERNAL_TOOL_NAME = _GenerateStructuredOutput.name
+FOLLOW_UP_PREFIX = "上一轮结构化结果："
 _CALL_PARAMETERS = inspect.signature(_GenerateStructuredOutput.call).parameters
 RESERVED_ARGUMENTS = frozenset(name for name in _CALL_PARAMETERS if name != "kwargs")
 
@@ -139,7 +140,7 @@ def is_structured_hint(block):
 
 
 def prepare_follow_up(state):
-    """Replace internal output-tool history with the delivered object for the model."""
+    """Replace internal output-tool history and return the delivered text block's ID."""
     context = state.reply_context
     value = context.structured_output
     if value is None:
@@ -155,5 +156,6 @@ def prepare_follow_up(state):
             continue
         kept.append(block)
     message.content = kept
-    text = "上一轮结构化结果：" + canonical_json(value)
-    message.content.append(TextBlock(type="text", text=text))
+    delivered = TextBlock(text=FOLLOW_UP_PREFIX + canonical_json(value))
+    message.content.append(delivered)
+    return delivered.id

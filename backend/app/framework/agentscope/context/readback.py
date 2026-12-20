@@ -8,6 +8,7 @@ from agentscope.tool import ToolBase
 from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
 from ..results import budget_for
+from ..structured import FOLLOW_UP_PREFIX
 from .history import largest
 from .retention import whole_sources
 
@@ -106,8 +107,8 @@ async def fit(page, fits):
     return prefix(page, count) if count else OVERSIZED
 
 
-def read_sources(origin):
-    source = origin.copy()
+def read_sources(origin, ref, start=None, count=None):
+    source = dict(origin, ref=ref, start=start, count=count)
     source.pop("sources", None)
     if source["scope"] == "session" and source.get("read_context") is not None:
         yield dict(source, scope="object", object_key=source["read_context"])
@@ -123,11 +124,13 @@ class RunOffloader:
                         and (not protected or accepted.recheck is not None))
         self.backend = None
         self.pending = {}
-        self.offloaded = set()
-        self.offloaded_outputs = {}
+        self.offloaded = {}
+        self.hidden_refs = set()
+        self.offloaded_text = {}
         self.pages = {}
         self.readbacks = {}
-        self.sent = set()
+        self.sent = {}
+        self.trimmed = set()
 
     @property
     def fragments(self):
@@ -154,20 +157,10 @@ class RunOffloader:
             for block in msg.content:
                 if block.type == "text" and block.text:
                     record = self.retention.history.get(msg.id, {})
-                    origin = record.get("message")
-                    if origin:
-                        value = block.text
-                        if (value.startswith("上一轮结构化结果：")
-                                and any(s["source"][0] == "output" and s["reply"] == msg.id
-                                        for s in record["sources"])):
-                            # The marker may also be ordinary prose in the same delivered answer.
-                            try:
-                                parsed = json.loads(value.removeprefix("上一轮结构化结果："))
-                            except ValueError:
-                                parsed = None
-                            if isinstance(parsed, dict):
-                                value = parsed
-                        refs.extend(self.add(dict(origin, sources=record["sources"]), value))
+                    if origin := self.output_origin(msg, block):
+                        refs.extend(self.add_output(origin, block))
+                    elif origin := record.get("message"):
+                        refs.extend(self.add(dict(origin, sources=record["sources"]), block.text))
                 elif block.type == "tool_result":
                     ref = await self.offload_tool_result(session_id, block, reply=msg.id)
                     if ref:
@@ -196,39 +189,40 @@ class RunOffloader:
         value = json.loads(text) if origin.get("json") else text
         refs = self.add(origin, value, truncated=bool(notice_chars))
         if refs:
-            self.offloaded.add(key)
+            self.offloaded[key] = refs
         return ",".join(refs)
 
-    def offload_output(self, msg):
-        """Move only the final block installed by prepare_follow_up, never ordinary prose."""
-        record = self.retention.history.get(msg.id)
-        if not record or not msg.content or msg.id in self.offloaded_outputs:
-            return
-        block = msg.content[-1]
-        if block.type != "text" or not block.text.startswith("上一轮结构化结果："):
-            return
-        for origin in record["sources"]:
-            if origin["source"][0] == "output" and origin["reply"] == msg.id:
-                value = json.loads(block.text.removeprefix("上一轮结构化结果："))
-                self.add(dict(origin, sources=record["sources"], read_context=origin["object_key"]), value)
-                self.offloaded_outputs[msg.id] = block
-                return
+    def output_origin(self, msg, block):
+        if block.type != "text":
+            return None
+        record = self.retention.history.get(msg.id, {})
+        return next((o for o in record.get("sources", ()) if o["source"][0] == "output"
+                     and o["reply"] == msg.id and o.get("block_id") == block.id), None)
 
-    async def include_new_refs(self, index, rows):
-        added = await self.directory(index)
-        if len(added) != len(self.retention.refs) - index:
-            self.discard_since(index)
+    def add_output(self, origin, block):
+        sources = self.retention.history[origin["reply"]]["sources"]
+        value = json.loads(block.text.removeprefix(FOLLOW_UP_PREFIX))
+        return self.add(dict(origin, sources=sources), value)
+
+    def offload_history_block(self, msg, block):
+        """Move a whole prior answer block when even the summary request cannot fit."""
+        record = self.retention.history[msg.id]
+        if origin := self.output_origin(msg, block):
+            refs = self.add_output(origin, block)
+        elif block.text and (origin := record.get("message")):
+            refs = self.add(dict(origin, sources=record["sources"]), block.text)
         else:
-            rows.extend(added)
+            return
+        for ref in refs:
+            self.offloaded_text[ref] = (msg.id, block.id)
 
     def discard_since(self, index):
         """A proposed replacement must make progress before it becomes readable."""
         for entry in self.retention.refs[index:]:
             origin = entry["origin"]
             if "call" in origin:
-                self.offloaded.discard((origin["reply"], origin["call"]))
-            else:
-                self.offloaded_outputs.pop(origin["reply"], None)
+                self.offloaded.pop((origin["reply"], origin["call"]), None)
+            self.offloaded_text.pop(entry["ref"], None)
             del self.pending[entry["ref"]]
         del self.retention.refs[index:]
 
@@ -236,13 +230,9 @@ class RunOffloader:
         if not self.enabled:
             return False
         origin = entry["origin"]
-        options = dict(ref=entry["ref"], start=start, count=count)
         if not await self.retention.permitted(origin.get("sources", ())):
             return False
-        for source in read_sources(origin):
-            if not await self.retention.allowed(source, **options):
-                return False
-        return True
+        return await self.retention.permitted(read_sources(origin, entry["ref"], start, count))
 
     async def directory(self, start=0):
         rows = []
@@ -306,23 +296,37 @@ class RunOffloader:
         return (await self.accepted.can_read()
                 and await self.allowed(entry, args["start"], args["count"]))
 
+    def trim_reads(self, messages):
+        """At the compression threshold, drop delivered pairs but keep new reads and adjacent business blocks."""
+        if not self.sent:
+            return messages
+        self.trimmed.update(self.sent)
+        for key in self.sent:
+            self.readbacks.pop(key, None)
+        self.sent.clear()
+        return self.project(messages)
+
     def project(self, messages, *, save=False):
         # Leave SDK messages used by public history intact. Only shorten the model view and success snapshot.
         result = []
         for msg in messages:
             blocks = []
-            content = msg.content
-            if content and content[-1] == self.offloaded_outputs.get(msg.id):
-                content = content[:-1]
-            for block in content:
+            for block in msg.content:
+                if block.type == "text" and (msg.id, block.id) in self.offloaded_text.values():
+                    continue
                 if block.type in ("tool_call", "tool_result"):
                     key = msg.id, block.id
-                    if key in self.attempt.internal_calls and (save or key in self.sent):
+                    if key in self.attempt.internal_calls and (save or key in self.trimmed):
                         continue
+                    if key in self.sent and block.type == "tool_result":
+                        # The SDK keeps the original page, which may exceed what actually fit on first delivery.
+                        block = block.model_copy(update={"output": self.sent[key]})
                     if key in self.attempt.script_calls and block.type == "tool_call":
                         block = block.model_copy(update={"input": "{}"})
                     if key in self.offloaded and block.type == "tool_result":
-                        block = block.model_copy(update={"output": "已卸载", "metadata": {}})
+                        refs = [ref for ref in self.offloaded[key] if ref not in self.hidden_refs]
+                        marker = "已卸载" if save or not refs else "已卸载 " + ",".join(refs)
+                        block = block.model_copy(update={"output": marker, "metadata": {}})
                 blocks.append(block)
             if blocks or not msg.content:
                 result.append(msg.model_copy(update={"content": blocks}))
@@ -358,13 +362,15 @@ class RunOffloader:
                 if block.type != "tool_result":
                     continue
                 key = msg.id, block.id
-                if key in self.attempt.internal_calls:
-                    self.sent.add(key)
                 if key in self.readbacks:
                     entry, args = self.readbacks[key]
                     if not await self.authorized_page(entry, args):
                         block.output = canonical_json(UNAVAILABLE)
+                        self.readbacks.pop(key, None)
                     else:
                         origin = entry["origin"]
                         self.retention.reply_sources.extend(origin.get("sources", ()))
-                        self.retention.reply_sources.extend(read_sources(origin))
+                        self.retention.reply_sources.extend(read_sources(origin, **args))
+                if key in self.attempt.internal_calls:
+                    self.sent[key] = block.output
+                    self.pages.pop(key, None)

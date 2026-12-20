@@ -517,6 +517,29 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 
 重试时服务恢复原对象并重新鉴权。变更字段时同步迁移历史引用，无法恢复的旧引用返回 409。对象授权仅控制本次操作，应用内的会话历史仍然共享。
 
+#### 复核历史来源和回读权限
+
+配置 `ContextPolicy` 后，如需回读已卸载内容，让 `authorize` 返回异步复核函数。下面的 `identify`、`may_use`、`may_read` 由业务实现。只捕获已核实的主体标识，每次复核都查询当前权限。
+
+```python
+from app.extensions import ReadTarget
+
+
+async def authorize(request, context):
+    subject_id = await identify(request)
+    if not await may_use(subject_id, context):
+        raise PermissionError
+
+    async def recheck(target: ReadTarget) -> bool:
+        return await may_read(subject_id, target)
+
+    return recheck
+```
+
+`may_read` 应核对会话、当前运行、来源运行（`origin_run_id`）、来源（`source`）、作用域和对象（`scope`、`context`）。`ref=None` 表示检查来源。有引用且 `start=None` 时检查目录可见性。回读具体页时还要检查从零开始的 `start` 和请求长度 `count`，单位按引用对应的记录数或字符数。仅明确返回 `True` 时放行。引用本身不授予权限。
+
+框架会保存已送达页的引用和范围，在追问、摘要和重试时重新核对派生回答的依据。重试会重新调用 `authorize`。返回 `None` 仍可普通追问并使用已授权的当前对象事实，但会关闭受保护的卸载回读，也不会再向模型提供依赖这些回读页的回答。撤权不改写已经交付的公开历史。
+
 ### 保存结果与重试
 
 - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
@@ -538,6 +561,8 @@ application = BusinessApp(..., local_tools=(records,), tool_results={records: ru
 结构化运行期间只允许 AgentScope 自带的 `GenerateStructuredOutput` 工具在本回复内按原始参数执行 Pydantic 严格校验并纠正。该工具不出现在 `GET /api/app` 的 `tools`、模型提示词的能力清单、公开工具事件、运行详情或会话历史中。成功时运行详情与会话查询都返回同一个 `structured_output`；只有对象的回答 `answer` 是空字符串，文字说明仍可实时阅读。正文中的 JSON、业务工具结果、上一轮对象和 SDK 占位文字都不能代替本次校验通过的对象。失败、停止或中断时 `structured_output` 为 `null`，追问起点不推进；`output_type` 保留本次选择，失败时仍可识别，`answer` 始终为字符串。
 
 业务代码可在 `bind(run)` 中按 `run.output_type` 预查并用 `run.update_prompt(...)` 提供本次要求或数据。省略类型的普通追问仍接续最近一次成功运行；模板在下一轮前把上一轮内部输出工具调用替换成标有“上一轮结构化结果”的助手文本，保留真实正文、业务工具结果和其他历史。重试沿用原问题、上下文和类型名，按当前同名结构、授权与预查重新执行；类型已下线时重试返回 409，旧记录仍可原样查看。
+
+要让追问精确保留每条记录的编号，可从 `app.extensions` 导入 `Keep`，给 `OutputType` 设置 `retain=(Keep(scope="session", each="/rows", fields=("/id",)),)`。会话级字段可跨对象使用，仅限当前对象的字段用 `scope="object"`。`each` 按交付对象中的 JSON Pointer 定位数组，例如嵌套路径 `/report/rows`。原对象完整时不重复补入编号，卸载后按权限补入。即使另有 `notes` 数组，只要声明的数组路径唯一，回读该数组就只返回指定行。
 
 #### 统一结果回调与 RunResult
 

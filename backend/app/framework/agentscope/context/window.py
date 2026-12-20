@@ -3,7 +3,7 @@ from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
 from ...runtime.contracts import canonical_json
-from ...runtime.errors import IncompleteModelReply
+from ...runtime.errors import ContextCapacityExceeded
 from ..prompt import model_messages
 from .history import groups, largest, rebuild, summarize
 from .readback import ReadContext
@@ -25,63 +25,109 @@ def replace_history(messages, removed, remaining):
     return [kept.get(msg.id, msg) for msg in messages if msg.id not in removed or msg.id in kept]
 
 
+class RequestBudget:
+    """Price each replacement with its actual capability prompt and minimum directory."""
+
+    def __init__(self, agent, attempt, raw, tools, choice, missing):
+        self.agent = agent
+        self.attempt = attempt
+        self.tools = tools
+        self.normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
+        self.can_offer = len(tools) != len(self.normal) and attempt.offloader.enabled
+        self.choice = choice
+        self.base = model_messages(attempt, raw, self.normal, missing)
+        self.prompt = model_messages(attempt, raw, tools, missing)[0] if self.can_offer else None
+        self.rows = []
+        self.new_directory = False
+
+    def assemble(self, messages, count):
+        if not count:
+            return messages, self.normal, self.choice if self.normal else None
+        index = next(i for i, msg in enumerate(messages) if msg.id == self.attempt.input_id)
+        directory = UserMsg("history", "历史引用，仅作核对依据" + canonical_json(self.rows[-count:]))
+        return [self.prompt, *messages[1:index], directory, *messages[index:]], self.tools, self.choice
+
+    async def size(self, messages, count=1):
+        return await self.agent.model.request_tokens(*self.assemble(messages, min(count, len(self.rows))))
+
+    async def accept(self, messages, mark, previous):
+        offloader = self.attempt.offloader
+        before = len(self.rows)
+        if self.can_offer and len(self.attempt.retention.refs) > mark:
+            added = await offloader.directory(mark)
+            if len(added) != len(self.attempt.retention.refs) - mark:
+                offloader.discard_since(mark)
+                return None
+            self.rows.extend(added)
+        updated = await self.size(messages)
+        if updated < previous:
+            self.new_directory |= len(self.rows) > before
+            return updated
+        del self.rows[before:]
+        offloader.discard_since(mark)
+        return None
+
+
 async def prepare(agent, attempt, raw, tools, choice, missing):
+    budget = RequestBudget(agent, attempt, raw, tools, choice, missing)
     offloader = attempt.offloader
-    can_offer = any(t["function"]["name"] == ReadContext.name for t in tools)
-    normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
-    rows = await offloader.directory() if can_offer else []
-    initial = tools if rows else normal
-    messages = model_messages(attempt, offloader.project(raw), initial, missing)
-    messages = await compress(agent, attempt, messages, initial, choice if initial else None)
-    size = await agent.model.request_tokens(messages, initial, choice if initial else None)
-    mark = len(attempt.retention.refs)
-    rows = await offloader.directory() if can_offer else []
-    original = messages
-    if can_offer and offloader.enabled and size >= attempt.window.trigger:
-        for msg in messages:
-            if size > attempt.window.available:
-                start = len(attempt.retention.refs)
-                offloader.offload_output(msg)
-                await offloader.include_new_refs(start, rows)
-            for block in msg.content:
-                if block.type == "tool_result":
-                    start = len(attempt.retention.refs)
-                    await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
-                    await offloader.include_new_refs(start, rows)
-        if len(attempt.retention.refs) > mark:
-            projected = offloader.project([m for m in messages if m.id not in attempt.retention.supplements])
-            messages = await attempt.retention.supplement(projected)
-    if not rows:
-        async def fits_without_directory():
-            return await agent.model.request_tokens(messages, normal, choice if normal else None) <= attempt.window.available
+    if budget.can_offer:
+        budget.rows = await offloader.directory()
+    offloader.hidden_refs = {entry["ref"] for entry in attempt.retention.refs} - {row["ref"] for row in budget.rows}
+    budget.base = offloader.project(budget.base)
+    messages = await compress(agent, attempt, budget)
+    if budget.can_offer:
+        messages = await reduce_observations(attempt, budget, messages)
 
-        await offloader.fit_pages(messages, fits_without_directory)
-        return messages, normal, choice if normal else None
-    messages = [model_messages(attempt, raw, tools, missing)[0], *messages[1:]]
-    index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
+    async def fits(count):
+        return await budget.size(messages, count) <= attempt.window.available
 
-    def with_directory(n):
-        directory = UserMsg("history", "历史引用，仅作核对依据" + canonical_json(rows[-n:]))
-        return [*messages[:index], directory, *messages[index:]]
-
-    async def fits(n):
-        return await agent.model.request_tokens(with_directory(n), tools, choice) <= attempt.window.available
-
-    if len(attempt.retention.refs) > mark and size <= attempt.window.available:
-        proposed = await agent.model.request_tokens(with_directory(1), tools, choice)
-        if proposed >= size:
-            offloader.discard_since(mark)
-            messages = original
-            rows = await offloader.directory()
-            if not rows:
-                return messages, normal, choice if normal else None
-            index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
-    await offloader.fit_pages(messages, lambda: fits(1))
-    count = await largest(len(rows), fits)
-    return with_directory(max(1, count)), tools, choice
+    # A returned page already carries its reference. Prefer its contents over repeating the index.
+    minimum = 0 if offloader.readbacks and not budget.new_directory else 1
+    await offloader.fit_pages(messages, lambda: fits(minimum))
+    count = await largest(len(budget.rows), fits)
+    # Never send a newly shortened request without the means to recover the removed data.
+    if budget.new_directory and not count:
+        raise ContextCapacityExceeded()
+    return budget.assemble(messages, count)
 
 
-async def compress(agent, attempt, messages, tools, choice):
+def candidates(attempt, messages):
+    for msg in messages:
+        for block in msg.content:
+            if block.type == "tool_result" and (msg.id, block.id) not in attempt.internal_calls:
+                yield len(str(block.output)), msg, block
+            elif block.type == "text" and msg.role == "assistant" and msg.id in attempt.retention.history:
+                yield len(block.text), msg, block
+
+
+async def reduce_observations(attempt, budget, messages):
+    """Try the largest whole results first. Keep small results when their references cost more."""
+    offloader = attempt.offloader
+    retention = attempt.retention
+    size = await budget.size(messages)
+    if size < attempt.window.trigger:
+        return messages
+    for _, msg, block in sorted(candidates(attempt, messages), key=lambda item: item[0], reverse=True):
+        mark = len(retention.refs)
+        if block.type == "tool_result":
+            await offloader.offload_tool_result(attempt.run.session_id, block, reply=msg.id)
+        elif size > attempt.window.available:
+            offloader.offload_history_block(msg, block)
+        if len(retention.refs) == mark:
+            continue
+        projected = offloader.project([m for m in messages if m.id not in retention.supplements])
+        candidate = await retention.supplement(projected)
+        updated = await budget.accept(candidate, mark, size)
+        if updated is not None:
+            messages, size = candidate, updated
+            if size < attempt.window.trigger:
+                break
+    return messages
+
+
+async def compress(agent, attempt, budget):
+    messages = budget.base
     current = [m for m in messages if m.id == attempt.input_id]
     if len(current) != 1 or current[0].role != "user" or current[0].get_text_content() != attempt.run.input:
         raise ValueError("Expected the original user input exactly once")
@@ -92,7 +138,11 @@ async def compress(agent, attempt, messages, tools, choice):
         raise attempt.failure
     original = messages
     messages = await attempt.retention.supplement(original)
-    size = await agent.model.request_tokens(messages, tools, choice)
+    size = await budget.size(messages)
+    if size >= window.trigger and attempt.offloader.sent:
+        original = attempt.offloader.trim_reads(original)
+        messages = await attempt.retention.supplement(original)
+        size = await budget.size(messages)
     if size < window.trigger:
         return messages
 
@@ -141,9 +191,8 @@ async def compress(agent, attempt, messages, tools, choice):
         except StructuredOutputError:
             if attempt.failure is not None:
                 raise attempt.failure
-            if size <= window.available:
-                break
-            raise IncompleteModelReply("Could not summarize history") from None
+            # Keep the old groups intact. A reversible move may still make the request fit.
+            break
         if result is None:
             start = end
             continue
@@ -155,12 +204,13 @@ async def compress(agent, attempt, messages, tools, choice):
         candidate = replace_history(original, removed, proposed)
         candidate.insert(insert_at, UserMsg("user", combined))
         candidate = await attempt.retention.supplement(candidate)
-        updated = await agent.model.request_tokens(candidate, tools, choice)
-        if updated >= size:
+        mark = len(retention.refs)
+        await attempt.offloader.offload_context(attempt.run.session_id, consumed)
+        updated = await budget.accept(candidate, mark, size)
+        if updated is None:
             start = end
             continue
         attempt.check_active()
-        await attempt.offloader.offload_context(attempt.run.session_id, consumed)
         parts = proposed
         state.context = replace_history(state.context, removed, parts)
         state.summary = combined
