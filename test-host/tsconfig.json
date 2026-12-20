@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": [
+      "vite/client"
+    ],
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "react/*": [
+        "./node_modules/@types/react/*"
+      ],
+      "react-dom": [
+        "./node_modules/@types/react-dom"
+      ],
+      "antd": [
+        "./node_modules/antd"
+      ],
+      "react-markdown": [
+        "./node_modules/react-markdown"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "../frontend-module",
+    "vite.config.ts"
+  ]
+}
