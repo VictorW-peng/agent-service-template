@@ -6,7 +6,7 @@
 
 ## 业务规则
 
-- 默认首页 `/` 展示完整对话。业务自定义首页时，将 `chatOptions.home` 设为 `/chat`，让完整页的新对话回到 `/chat`。完整页首次发送受理后，地址替换为 `/chat/{session_id}`。直达、刷新和前进后退只读取记录。
+- 测试宿主首页 `/` 展示完整对话。首次发送受理后地址替换为 `/chat/{session_id}`。业务宿主可用 `<ChatPage home="/tools/chat" />` 让新对话回到 `/tools/chat`，已建会话地址为 `/tools/chat/{session_id}`。直达、刷新和前进后退只读取记录。
 - [侧栏与内嵌面板](../business-agent.md#开发业务前端)复用同一套对话逻辑，保留宿主地址、标题和滚动位置。收起侧栏会还原焦点，运行仍继续。重新打开时，正在等待受理的重试仍禁止重复提交。
 - `useChatBinding` 通过稳定的 `key` 选择会话。跨整页刷新由宿主传回 `sessionId`。`context` 只指定本次提问的对象，重试恢复原引用。关联键只决定打开哪段对话，不能授予读取权限。
 - 本人可在另一浏览器登录同一应用，打开复制的链接继续提问。也可以从「运行详情」复制会话 ID 供受托 API 使用。其他用户即使有相同业务权限，也看不到这段历史。
@@ -27,7 +27,7 @@
 
 ### 身份变化与权限提示
 
-[ChatProvider](../../frontend/src/framework/chat/ChatProvider.tsx) 在首次打开助手时请求 `/api/app`。业务页面可以独立使用。网页将返回的 `viewer_key` 随后续对话请求放入 `X-Chat-Viewer`，供后端识别旧请求。SSE 使用同源登录态，链接中不带凭据。切换账号或退出前，宿主须[先调用 `resetChatIdentity()`](../business-agent.md#登录退出与切换账号)，同步通知其他标签页并清理宿主保存的会话选择。
+[ChatProvider](../../frontend-module/core/provider.tsx) 在首次打开助手时请求 `{baseUrl}/app`。业务页面可以独立使用。网页将返回的 `viewer_key` 随后续对话请求放入 `X-Chat-Viewer`，供后端识别旧请求。普通请求和 [fetch SSE](../../frontend-module/core/transport.ts) 共用 `baseUrl`、`getAuthHeaders` 和 `credentials`，支持[同源 Cookie 与 Bearer Token](../business-agent.md#代理与鉴权)。每次重连重新取得鉴权头，链接中不带凭据。切换账号或退出前，宿主须[先调用 `resetChatIdentity()`](../business-agent.md#登录退出与切换账号)，同步通知其他标签页并清理宿主保存的会话选择。
 
 | 情况 | 页面行为 | 如何继续 |
 | --- | --- | --- |
@@ -38,14 +38,14 @@
 
 ## 关键数据流
 
-[完整页](../../frontend/src/framework/chat/ChatPage.tsx)在身份确认后读取本人会话列表，打开搜索、导航、提交或删除时按需刷新。页面可见期间每 10 秒刷新一次，多个刷新请求合并执行。
+[完整页](../../frontend-module/components/ChatPage.tsx)在身份确认后读取本人会话列表，打开搜索、导航、提交或删除时按需刷新。页面可见期间每 10 秒刷新一次，多个刷新请求合并执行。
 
 完整页、侧栏和内嵌面板共用以下流程。
 
-1. [读取会话](../../frontend/src/framework/chat/hooks/useSession.ts)时先取快照，再从对应游标订阅 `live=1`。在线追问收到 `run.accepted` 后直接加入新一轮，正常出字期间无需反复加载历史。
-2. [合并正文](../../frontend/src/framework/chat/stream.ts)时将已保存前缀与待确认末段分开。预览可以先显示，保存确认只替换覆盖到的片段。正文预览和 SSE 心跳均不推进[恢复游标](agent-service.md#正文订阅与恢复)。
-3. [按帧更新](../../frontend/src/framework/chat/hooks/paint.ts)只展示当前已收到的内容。复用未变化的历史回答。长回答的 [Markdown 渲染](../../frontend/src/framework/chat/components/Answer.tsx)超过一帧时，先保留已排版的前缀，新增部分暂以纯文本展示，再用完整正文校准列表、标题和代码块。复制取原文，保留 Markdown 标记。
-4. 后台标签页仍可接收内容。页面恢复可见或重新获得焦点时先复核身份，[对话请求](../../frontend/src/framework/chat/api.ts)返回的结果与待绘制内容暂缓显示。最新一次核验确认身份未变后才继续更新，身份变化时丢弃旧结果。收到 `run.ended` 后查询单次运行终稿，再刷新快照和追问起点。
+1. [读取会话](../../frontend-module/core/hooks/useSession.ts)时先取快照，再从对应游标订阅 `live=1`。在线追问收到 `run.accepted` 后直接加入新一轮，正常出字期间无需反复加载历史。
+2. [合并正文](../../frontend-module/core/stream.ts)时将已保存前缀与待确认末段分开。预览可以先显示，保存确认只替换覆盖到的片段。正文预览和 SSE 心跳均不推进[恢复游标](agent-service.md#正文订阅与恢复)。
+3. [按帧更新](../../frontend-module/core/hooks/paint.ts)只展示当前已收到的内容。复用未变化的历史回答。长回答的 [Markdown 渲染](../../frontend-module/components/Answer.tsx)超过一帧时，先保留已排版的前缀，新增部分暂以纯文本展示，再用完整正文校准列表、标题和代码块。复制取原文，保留 Markdown 标记。
+4. 后台标签页仍可接收内容。页面恢复可见或重新获得焦点时先复核身份，[对话请求](../../frontend-module/core/api.ts)返回的结果与待绘制内容暂缓显示。最新一次核验确认身份未变后才继续更新，身份变化时丢弃旧结果。收到 `run.ended` 后查询单次运行终稿，再刷新快照和追问起点。
 5. 普通断线、游标缺口或 `reset` 会撤下未确认的预览。重连先复核身份再读取快照。若权限关闭帧丢失，快照显示最近一轮因撤权或核验异常结束且没有活动运行，页面停止自动订阅。切换会话、收起侧栏或重连后，旧回调不能覆盖新内容。页面不会自动重发问题。
 
 ### 走查原型

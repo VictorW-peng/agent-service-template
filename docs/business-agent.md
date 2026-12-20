@@ -4,12 +4,10 @@
 
 ## 模板概览
 
-模板自带一个可运行的聊天助手。派生应用沿用两个入口。
+业务仓根据正式版标签挂载服务，保留产品唯一的宿主前端。
 
-- **后端**在 [agent.py](../backend/app/business/agent.py) 用 AgentScope 定义 Agent，将工具、运行规则等声明组合成一个 `BusinessApp`，导出为 `application`。
-- **前端**在 [App.tsx](../frontend/src/business/App.tsx) 选择聊天首页，或在独立业务页面中嵌入助手。
-
-前后端分开开发和构建，交付同一版本的网页与 HTTP API 两份镜像。
+- **后端**在 [agent.py](../backend/app/business/agent.py) 用 AgentScope 定义 Agent，将工具、运行规则等声明组合成一个 `BusinessApp`，导出为 `application`。服务可交付源码部署包或单后端镜像。
+- **前端**按需从[对话模块](../frontend-module/index.ts)引入完整页、侧栏或内嵌面板。页面随宿主构建和发布。纯 API 应用可跳过前端。
 
 | 能力 | 模板提供 | 业务团队决定 |
 | --- | --- | --- |
@@ -32,26 +30,18 @@ flowchart LR
 
 ### 仓库入口
 
-以下路径相对仓库根目录。标为可选的目录由派生项目按需创建。
+下表从模板仓出发。后文的 `backend/` 在单仓中通常替换为 `agent/`，独立仓则是 `.`。后端接口示例使用默认前缀 `/api`，宿主页面示例使用代理前缀 `/api/agent`。
 
-```text
-backend/                    Python 服务、Agent 定义和后端测试
-frontend/                   React 应用、对话组件和浏览器测试
-scripts/
-├── template.py             初始化应用、升级模板、确认升级基线
-├── dev.py                  安装锁定依赖、启动开发服务
-├── package_sources.py      构建依赖源配置
-├── release.py              发布与镜像交付
-└── tests/                  模板生命周期、构建源和镜像验证
-template.json               模板身份和版本
-application.json            初始化后生成，记录应用身份、版本和模板基线
-.env.example                运行配置样板，复制为本机 .env
-build.env.example           可选的构建依赖源配置样板
-Dockerfile、compose.yaml    双镜像构建与部署
-docs/                       使用指南、现行文档、架构决策和发布说明
-.scratch/                   规格、设计与工单
-examples/                   可选参考资料，运行和构建均不依赖示例
-```
+| 模板路径 | 业务单仓示例 | 作用 |
+| --- | --- | --- |
+| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、三环境配置及 Linux 和 Windows 脚本 |
+| [backend/scripts/](../backend/scripts/) | `agent/scripts/` | 挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
+| [backend/template.json](../backend/template.json) | `agent/template.json` | 模板来源和版本。初始化另生成 `agent/application.json` 记录业务身份和基线 |
+| [frontend-module/](../frontend-module/index.ts) | `frontend/src/modules/agent/` | 可选的白盒模块，依赖和构建配置由宿主统一维护 |
+| [test-host/](../test-host/src/main.tsx) | 不挂载 | 测试宿主、开发代理、导入检查及浏览器回归 |
+| `scripts/`、`docs/`、`.scratch/`、`examples/` | 不挂载 | 模板发版、文档、规格、工单与参考示例 |
+
+业务单仓根目录维护自己的协作规则和工单，服务内的 [AGENTS.md](../backend/AGENTS.md) 只描述局部技术约定。
 
 ### 后端
 
@@ -89,7 +79,7 @@ backend/
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
 │       ├── config/
-│       │   ├── paths.py              项目根、清单、应用和资源路径
+│       │   ├── paths.py              服务根、清单、应用和资源路径
 │       │   └── settings.py           配置、环境覆盖、稳定身份与连接参数
 │       ├── api/
 │       │   ├── app.py                健康检查与应用信息
@@ -98,8 +88,7 @@ backend/
 │       │   ├── sessions.py           列表、详情与删除
 │       │   ├── events.py             SSE 编码、游标与心跳
 │       │   ├── schemas.py            请求模型和公开字段
-│       │   ├── errors.py             HTTP 状态与安全文案
-│       │   └── site.py               静态资源和页面直达
+│       │   └── errors.py             HTTP 状态与安全文案
 │       ├── runtime/
 │       │   ├── contracts.py          AcceptedRun、执行、回复读取、存储、事件回调契约
 │       │   ├── access.py             许可校验和核验时限
@@ -156,81 +145,21 @@ backend/
 
 ### 前端
 
-[main.tsx](../frontend/src/main.tsx) 装配 `ChatProvider`、标准聊天路由和业务首页。业务页面按需使用两个公开入口。
+宿主从 [index.ts](../frontend-module/index.ts) 导入组件、会话绑定和类型，同时加载模块样式。可参考[测试宿主装配](../test-host/src/main.tsx)和[嵌入示例](../test-host/src/Host.tsx)。依赖方向由[导入检查](../test-host/scripts/check-imports.mjs)验证。
 
-| `frontend/src/` 下的模块 | 职责与依赖 |
+| `frontend-module/` 下的文件 | 职责与依赖 |
 | --- | --- |
-| `business/` | 定义首页、嵌入位置和展示规则。独立页面可以只使用通用 API。 |
-| [framework/chat/](../frontend/src/framework/chat/index.ts) | 导出对话组件、会话绑定和类型。完整页和面板共用 `Conversation`，侧栏承载面板。 |
-| [framework/api/](../frontend/src/framework/api/index.ts) | 导出 `request`、`ApiError`、`getAppInfo` 和 `getHealth`。对话专用协议留在 `framework/chat/`。 |
-| `framework/components/`、`framework/hooks/` | 框架内部共用的基础组件和 Hooks，和通用 API 一样不依赖聊天或业务模块。 |
-
-<details>
-<summary>展开前端文件树与各文件职责</summary>
-
-```text
-frontend/
-├── package.json、package-lock.json     脚本、依赖和锁定版本
-├── index.html、vite.config.ts          页面入口和开发代理
-├── tsconfig.json                       类型检查范围
-├── playwright*.config.ts               浏览器与契约测试配置
-├── public/business/                    可选，受保护的静态资源
-├── src/
-│   ├── main.tsx                        应用挂载、装配与标准路由
-│   ├── base.css                        字体、主题变量和基础样式
-│   ├── chat/index.ts                   兼容旧导入
-│   ├── business/App.tsx                受保护，默认导出 App 与具名 chatOptions
-│   └── framework/
-│       ├── api/
-│       │   ├── index.ts                公开请求、错误与应用信息接口
-│       │   ├── client.ts               请求前缀、响应和 ApiError
-│       │   └── app.ts                  AppInfo、应用信息与健康检查
-│       ├── components/
-│       │   ├── Icon.tsx                图标与图标按钮
-│       │   └── Modal.tsx               通用弹窗与关闭交互
-│       ├── hooks/useCopy.ts            复制、提示及定时清理
-│       └── chat/
-│           ├── index.ts                对外组件、绑定和类型
-│           ├── ChatProvider.tsx        身份复核、会话绑定表和工具结果渲染器
-│           ├── ChatPage.tsx            完整对话、本人历史和地址同步
-│           ├── ChatPanel.tsx           按容器宽度布局的内嵌对话
-│           ├── ChatDrawer.tsx          侧栏开合、焦点恢复和面板挂载
-│           ├── api.ts                  会话、运行、停止、重试和 SSE
-│           ├── stream.ts               合并正文预览与已提交事件，校验连续性
-│           ├── types.ts                运行、会话、工具与公开组件类型
-│           ├── context.ts              绑定表和渲染器上下文
-│           ├── style.css               三种入口的局部样式
-│           ├── hooks/
-│           │   ├── paint.ts            首段展示、按帧更新与标签页恢复
-│           │   ├── useChatBinding.ts   关联键、会话选择与待受理请求
-│           │   ├── useSession.ts       快照、订阅、游标恢复和删除
-│           │   └── useConversation.ts  发送、追问、停止、重试与执行状态
-│           └── components/
-│               ├── Conversation.tsx    组合消息、输入、目录和详情
-│               ├── MessageList.tsx     历史消息复用、阅读位置与复制
-│               ├── Answer.tsx          流式正文和完整 Markdown 渲染
-│               ├── MessageInput.tsx    输入、发送和停止
-│               ├── Navigation.tsx      会话历史、搜索和删除
-│               ├── Outline.tsx         提问目录与定位
-│               ├── RunDetails.tsx      运行状态和工具调用
-│               └── ToolResult.tsx      自定义展示与文本、JSON 通用展示
-├── scripts/check-imports.mjs           源码依赖检查
-└── tests/                               框架回归和可选业务用例
-```
-
-</details>
+| [core/](../frontend-module/core/index.ts) | 请求、流式订阅、会话状态、身份复核和绑定。仅依赖协议和 React 运行时，不能导入组件、样式、UI 库或 Markdown 渲染库 |
+| [components/](../frontend-module/components/) | 完整页和面板共用 `Conversation`，侧栏承载面板。通过核心层调用协议，不依赖宿主 |
+| [renderers/](../frontend-module/renderers/index.ts) | 维护工具结果展示函数，向宿主导出 `businessToolRenderers` |
+| [style.css](../frontend-module/style.css) | 样式限定在 `.agent-chat-root`，优先读取宿主的 `--app-color-text`、`--app-color-brand`、`--app-font-family-sans` 等变量，缺省时使用内置值 |
 
 ### 代码归属与升级保护
 
-业务定制留在以下五个目录。模板升级会列出这些目录里的样板变化，**由业务团队手动决定是否采纳**。
+[子树升级](adr/0021-split-delivery-and-subtree-mounting.md)只合并清单记录的挂载目录。相邻业务后端、算法服务、宿主路由和静态资源等由业务仓独立维护。
 
-| 用途 | 后端 | 前端 |
-| --- | --- | --- |
-| 应用代码 | `backend/app/business/`，含提示词和业务迁移 | `frontend/src/business/` |
-| 静态资源 | — | `frontend/public/business/` |
-| 业务回归 | `backend/tests/business/`，含 `__init__.py` | `frontend/tests/business/` |
-
-框架不导入业务实现，业务代码只从公开入口使用框架能力。`app.db.errors` 供历史修订使用，`frontend/src/chat/index.ts` 兼容旧导入。依赖清单、锁文件和部署配置仍参与升级合并。具体约定见[业务代码归属决策](adr/0004-business-code-ownership.md)。
+- **升级保护范围**包括服务中的 `app/business/`、`tests/business/`，前端模块的 `renderers/`，以及 `application.json`、`.env.*.local` 和 `.env.private`。业务团队按差异提示决定是否采用样板变化。运行时只自动读取所选环境的标准文件及对应的 `.local` 覆盖文件。
+- **参与三方合并**的文件包括后端框架、依赖和部署文件、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。`app.db.errors` 供历史修订使用。
 
 <details>
 <summary>展开测试目录与用例分工</summary>
@@ -255,18 +184,18 @@ backend/tests/
 │   ├── fast/test_generation_rules.py   生成参数规则
 │   └── test_*.py                       通用回归，含业务扩展契约
 └── business/                           可选，业务自有用例，带 __init__.py
-frontend/tests/
-├── framework/
-│   ├── chat.spec.ts                    浏览器端到端
-│   ├── contract.spec.ts                请求、事件和交互契约
-│   ├── embedded.spec.ts                面板、侧栏与会话切换
-│   ├── reading.spec.ts                 流式阅读、滚动和迟到更新
-│   ├── streaming.spec.ts               网页和 SSE 对照、慢写与长回答
-│   ├── host-navigation.ts              宿主页面导航与加载等待
-│   ├── host.config.ts、host.html、host.tsx  嵌入测试用的宿主页面
-│   ├── imports.mjs                     导入规则回归
-│   └── teardown.ts                     测试收尾
-└── business/                           可选，业务自有用例
+backend/scripts/tests/                 服务脚本、挂载升级与交付
+scripts/tests/                         模板仓发版
+test-host/tests/
+└── framework/
+    ├── chat.spec.ts                    浏览器端到端
+    ├── contract.spec.ts                请求、事件和交互契约
+    ├── embedded.spec.ts                面板、侧栏与会话切换
+    ├── reading.spec.ts                 流式阅读、滚动和迟到更新
+    ├── streaming.spec.ts               网页和 SSE 对照、慢写与长回答
+    ├── host-navigation.ts              宿主页面导航与加载等待
+    ├── imports.mjs                     导入规则回归
+    └── teardown.ts                     测试收尾
 ```
 
 </details>
@@ -325,35 +254,44 @@ sequenceDiagram
 
 ## 开发业务 Agent
 
-下表中的后端文件相对 [backend/app/business/](../backend/app/business/)，前端文件相对 [frontend/src/business/](../frontend/src/business/)。标为“可新建”的文件名只是拆分建议。
+下表中的后端文件相对 [backend/app/business/](../backend/app/business/)，前端示例的模块目录为 `frontend/src/modules/agent/`。标为“可新建”的文件名只是拆分建议。
 
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
-| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、根目录 `.env` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
+| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>.local` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
-| 配置生成参数、切换兼容端点 | `agent.py`、根目录 `.env` | [生成参数与本地调试](#生成参数与本地调试) |
+| 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>.local` | [生成参数与本地调试](#生成参数与本地调试) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
-| 让助手知道当前页面选中的对象 | `App.tsx`、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
+| 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
 | 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
 | 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`、`db/versions/` | [router 与 database](#增加业务接口和表) |
-| 调整首页、嵌入助手或展示工具结果 | `App.tsx` 及同目录组件 | [对话组件与 ToolRenderer](#开发业务前端) |
+| 调整首页、嵌入助手或展示工具结果 | 宿主路由、页面及模块 `renderers/` | [对话组件与 ToolRenderer](#开发业务前端) |
 
 ### 初始化并跑通默认助手
 
-1. 在模板仓库使用 **Use this template**，只复制默认分支。克隆新仓库，先在根目录运行 `python scripts/template.py init <app-name> <app-version>`，提交生成的 `application.json`，再开始定制。已有应用走[存量应用升级](releases/existing-app.md)。
-2. 按[本机启动](../README.md#本机启动)配置模型，[启动前后端](../README.md#启动开发服务)。默认助手没有工具，无需配置 MCP 或创建业务表。
-3. 打开 `/`，让助手记住一个标记。等回答完成，用同一个 `session_id` 按 [HTTP API](../README.md#http-api) 追问标记。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`，刷新网页能看到两轮记录。
+在目标业务 Git 仓库根目录运行。假设相邻的 `../agent-service-template/` 是指定正式版的模板检出目录，示例标签 `v0.2.0` 须已发布。`--from` 要与该版本的 `backend/template.json` 完全一致。挂载路径相对业务仓根目录，用正斜杠分隔，彼此不能重叠，目标必须为空或不存在。
+
+```sh
+python ../agent-service-template/backend/scripts/template.py init sample-agent 1.0.0 --from https://github.com/VictorW-peng/agent-service-template --tag v0.2.0 --frontend-dir frontend/src/modules/agent
+```
+
+- **业务单仓**默认生成 `agent/app/`、`agent/scripts/` 等，和现有 `backend/`、`frontend/`、`algorithm/`、`mcp/` 平级。前端只写入指定的模块目录。将生成的文件连同 `agent/application.json` 一起提交。
+- **纯 API**省略 `--frontend-dir` 及其值。需要页面时，在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent`，按应用清单的当前基线补挂，提交模块和更新后的清单。
+- **独立后端**在仅含 `.git` 的空仓中省略前端参数并增加 `--dir .`。脚本改从 `scripts/template.py` 调用。根目录挂载覆盖整个仓库范围，不能在其内部补挂前端。
+- **旧版整仓项目**按 [v0.2.0 手工迁移指引](releases/notes/v0.2.0.md)处理，不能直接跨结构升级。
+
+按[本机启动](../README.md#本机启动)在服务根目录创建 `.env.local.local`、填写模型配置并[启动服务](../README.md#启动开发服务)。默认助手无需工具或业务表。用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。
 
 ### 接入已有登录和权限
 
-正式部署时，在 `.env` 中设置 `AGENT_AUTH_MODE=required`。Compose 沿用该文件。复制本机配置后必须替换 `development`，它会跳过登录解析，固定使用开发身份 `local`。开发模式下如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
+测试和生产环境强制 `AGENT_AUTH_MODE=required`，须先装配正式认证策略。本机 `local` 默认使用 `development`，会跳过登录解析，固定使用开发身份 `local`。开发模式下如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
 
 1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
 2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。
 3. `decide(login, target)` 按当前权限判断 `target.app_id` 下的目标。业务 HTTP 路由要求 `kind="app"`，助手及历史还要求 `kind="agent"`。两者可以共用规则。允许时返回 `Permit()`，明确拒绝时返回 `None` 或抛出 `PermissionError`，后端响应 403。核验依赖异常或超时响应 503。业务路由通过 `principal_for(request)` 取得只读身份，自行检查本业务数据的对象和字段权限。对于 `object`、`data` 和 `tool`，须明确给出非空的 `scope_ref` 或 `public=True`，两者互斥。未识别的目标应拒绝。判定函数只做检查，不执行实际业务调用。
-4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。模板的 `app.serve` 和前端 Nginx 默认关闭访问日志。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
+4. 默认一次核验共用 5 秒预算，定期复核间隔默认 15 秒。通过 `AGENT_ACCESS_TIMEOUT_SECONDS`、`AGENT_ACCESS_RECHECK_SECONDS` 设置正有限秒数。正式模式禁止 `--show-model-requests`。模板的 `app.serve` 默认关闭访问日志。适配器、HTTP 客户端和网关须自行避免记录原始请求、凭据和异常内容。Cookie 接入方负责变更请求的来源检查和跨站请求防护。禁止将凭据放入 URL、模型参数或页面持久存储。
 5. 在同一后端分别验证员工网页登录、用户委托和无效凭据。撤销助手准入后，业务页面仍可按应用权限使用。网页可将 `GET /api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 请求头，身份变化后收到 409 `viewer_changed` 时应丢弃旧页面状态。普通 API 客户端可省略该头，仍需携带有效凭据。
 
 恢复历史时，`decide` 会收到 `kind="reuse"`。用 `origin_run_id`、`source`、`initiator` 和原 `scope_ref` 核对当前用户是否仍有权读取原范围内的全部对象、记录和字段。`source` 首项为原目标类别。对受限来源，返回 `Permit()` 表示完整认可原范围。权限已缩小或无法确认完整覆盖时，返回 `None` 或抛出 `PermissionError`。返回新的 `scope_ref` 不会裁剪旧快照。原公共来源仍须明确返回 `Permit(public=True)`。任一来源被拒时，框架丢弃混合快照，只从已交付内容重建对话。核验服务故障时应抛出异常，框架会停止本次运行。
@@ -415,7 +353,7 @@ application = BusinessApp(
 
 标准参数为 `temperature`（0 到 2）、`top_p`（大于 0 且不超过 1）和 `max_tokens`（正整数）。扩展名使用端点实际接受的字段，嵌套对象和数组中的对象都要用 Pydantic 模型逐层声明字段。数组请用 `list[T]` 声明。启动时会拒绝延迟校验元素的 `Iterable[T]`（包括嵌套字段）、裸字典、未指定元素类型的列表和跳过中间对象校验的多级别名路径。只声明类型不会发送参数。模型、消息、工具、流式控制、认证和客户端配置等保留字段不能用作扩展。
 
-切换端点时在根目录 `.env` 修改连接配置，按需增加以下两行并重启。进程环境优先。
+切换端点时在服务根目录 `.env.<环境>.local` 修改连接配置，按需增加以下两行并重启。进程环境优先。
 
 ```dotenv
 MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'
@@ -424,7 +362,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
-临时核对请求时，在仓库根目录运行 `python scripts/dev.py backend --start --show-model-requests`。按运行标识和序号对照控制台中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，终端也可能留存输出。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
+临时核对请求时，在服务根目录运行 `bash start.sh local --show-model-requests` 或 `.\windows\start.ps1 local -ShowModelRequests`。按运行标识和序号对照 `.runtime/` 日志中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，停止服务后日志仍会保留。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
 
 ### 扩展原生执行过程
 
@@ -644,37 +582,76 @@ async def authorize(request, context):
 
 ### 增加业务接口和表
 
-- 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。模板挂载到 `/api/business/status`，页面从 `../framework/api` 导入 `request`，调用 `request("business/status")`。 模板先检查应用准入。路由内通过 `principal_for(request)` 取得用户，按业务规则核对要访问的数据范围。
+- 在业务包内定义 FastAPI `APIRouter`，通过 `BusinessApp.router` 注册。路由只写相对路径，如 `/status`。默认不挂载业务路由。注册后路径为 `{AGENT_API_PREFIX}/business/status`，页面通过宿主请求客户端访问同源 `/api/agent/business/status`。模板先检查应用准入。路由内通过 `principal_for(request)` 取得用户，按业务规则核对要访问的数据范围。
 - 有业务表时由管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 注册 `BusinessSchema(name, metadata, versions, grants)`，指定 SQLAlchemy 元数据、业务修订目录和按表声明的 `TableGrant`。`TableGrant` 只声明运行所需的表和序列权限，模板在启动时检查，不会替账号授予或撤销权限。每个 schema 保持一个迁移头。
 - 在运行中用 `async with run.transaction() as conn`，在路由中用 `async with business_transaction(request) as conn`。短事务在调用外部模型或工具前结束。
 
 ## 开发业务前端
 
-[App.tsx](../frontend/src/business/App.tsx) 默认导出首页组件 `App`，具名导出 `chatOptions`。`/chat` 和 `/chat/{session_id}` 始终打开完整对话，其他路径交给 `App`。`chatOptions.home` 决定完整页新建对话时回到哪里。
+### 宿主前端的四处接入点
 
-| 产品入口 | 如何接入 | 页面负责什么 |
-| --- | --- | --- |
-| 聊天是首页 | 保留 `home: "/"` 和 `<ChatPage />` | 完整页管理历史、搜索和会话地址 |
-| 独立页面搭配侧栏 | 设 `home: "/chat"`，使用 `ChatDrawer` | 业务页面控制入口和开合 |
-| 对话嵌入页面 | 设 `home: "/chat"`，使用 `ChatPanel` | 业务页面分配容器和会话 |
+以 `app-service-platform` 的 Python React 宿主为例，模块已挂载到 `frontend/src/modules/agent/`。下面的路径相对于宿主前端。其他宿主可替换路由、认证和路径工具，保留同样的接口约定。
+
+1. **依赖**　在宿主的 `package.json` 和锁文件中管理依赖。复用已有 React、React DOM 和 Ant Design，缺少 Markdown 渲染库时在宿主运行 `npm install --save-exact react-markdown@10.1.0`。版本参考[测试宿主依赖](../test-host/package.json)。
+2. **路由和页面**　在 `src/app/routes/app-routes.tsx` 的路由表加入 `{ path: "/chat/*", lazy: () => import("../../modules/AgentRoute") }`，在 `src/modules/AgentRoute.tsx` 装配下方的提供器。保持原有登录守卫，并让站点支持直接刷新会话地址。
+3. **代理**　在 `vite.config.ts` 和部署网关中优先匹配 `/api/agent/`，再匹配业务后端的 `/api/`。按[代理与鉴权](#代理与鉴权)选择重写或透传。
+4. **身份变化**　在 `src/platform/auth/token-store.ts` 等实际变更登录态的位置同步[重置对话身份](#登录退出与切换账号)，覆盖退出、账号切换及认证失效。
+
+```tsx
+import { AuthGuard } from "../shared/components/auth-guard/AuthGuard";
+import { useAppRuntime } from "../shared/hooks/use-app-runtime";
+import { deploymentPaths } from "../shared/config/deployment-paths";
+import { ChatPage, ChatProvider, businessToolRenderers } from "./agent";
+
+export function Component() {
+  const { auth } = useAppRuntime();
+  const paths = deploymentPaths(import.meta.env.BASE_URL);
+  const getAuthHeaders = (): Record<string, string> => {
+    const token = auth.getToken();
+    return token ? { Authorization: "Bearer " + token } : {};
+  };
+  return (
+    <AuthGuard>
+      <ChatProvider baseUrl={paths.apiBaseUrl + "/agent"} getAuthHeaders={getAuthHeaders}
+                    credentials="same-origin" renderers={businessToolRenderers}>
+        <ChatPage home={paths.base + "chat"} />
+      </ChatProvider>
+    </AuthGuard>
+  );
+}
+```
+
+`ChatPage` 的 `home` 是浏览器实际路径。默认 `/` 作为首页时，会话地址为 `/chat/{session_id}`。部署到 `/tools/` 并指定 `home="/tools/chat"` 时，会话地址为 `/tools/chat/{session_id}`。侧栏或面板也可放在宿主业务页面，把同一套 `ChatProvider` 配置移到它们共同的父节点即可。
+
+### 代理与鉴权
+
+在宿主 Vite 的 `server.proxy` 中将以下规则放在通用 API 规则之前。示例中的 `paths` 与页面采用同一部署路径，根站点的 `paths.apiBaseUrl` 为 `/api`。
+
+```ts
+[paths.apiBaseUrl + "/agent/"]: {
+  target: "http://127.0.0.1:15002",
+  rewrite: (path: string) => "/api/" + path.slice((paths.apiBaseUrl + "/agent/").length),
+},
+```
+
+- **重写**时保留后端默认 `AGENT_API_PREFIX=/api`。根站点的 `/api/agent/health` 转为 `/api/health`。部署在子路径下时，上例同时去掉站点前缀。
+- **透传**时设后端 `AGENT_API_PREFIX=/api/agent`。根站点移除 `rewrite`，子路径站点仅剥离站点前缀。两种模式都需保留查询参数、认证头或 Cookie、`X-Chat-Viewer` 和 `Last-Event-ID`，并按[流式输出部署与回退](../README.md#流式输出部署与回退)关闭 SSE 缓冲与缓存。
+- **Bearer** 使用上例的 `getAuthHeaders`，可同步或异步返回请求头映射。普通请求和 `fetch` SSE 每次建连都读取当前令牌。若宿主只允许令牌认证且不希望携带 Cookie，可设 `credentials="omit"`。
+- **同源 Cookie** 保留 `baseUrl`，省略 `getAuthHeaders`，`credentials` 默认 `"same-origin"`。由宿主校验变更请求来源并防止跨站请求。两种方式都需要后端[接入认证策略](#接入已有登录和权限)。不要把凭据放入链接、页面对象或对话状态。
 
 ### 登录、退出与切换账号
 
-助手使用同源登录态。若业务系统只接受自定义认证头，请在同源代理完成适配，确保网页请求和 `EventSource` 使用同一登录身份。使用 Cookie 时由业务入口校验变更请求的来源并防止跨站请求。不要在链接、页面对象或本地存储中放置凭据。
+在上例的 `token-store.ts` 中写入 `import { resetChatIdentity } from "../../modules/agent/core";`，从核心层导入可以保持页面组件按需加载。宿主退出或切换账号时，**先同步调用 `resetChatIdentity()`，再变更登录态**，同时清理宿主自行保存的会话选择。多标签页由宿主同步通知其他页面执行相同清理。外部账号变化无法由助手即时感知。整页导航后助手重新初始化。
 
-从 `../framework/chat` 导入 `resetChatIdentity`。宿主退出或切换账号时，**先同步调用 `resetChatIdentity()`，再变更登录态**，同时清理宿主自行保存的会话选择。多标签页由宿主同步通知其他页面执行相同清理。外部账号变化无法由助手即时感知。整页导航后助手重新初始化。
-
-重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。新身份重新打开助手时，旧链接会重新校验。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `/api/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
+重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。新身份重新打开助手时，旧链接会重新校验。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `{baseUrl}/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
 
 ### 在首页打开侧栏
 
-以下代码可直接替换默认的 `App.tsx`。根节点已提供 `ChatProvider`，页面只管理开合和会话选择。
+在 `src/modules/` 下添加页面组件，由上层提供 `ChatProvider`。页面只管理开合和会话选择。
 
 ```tsx
 import { useState } from "react";
-import { ChatDrawer, useChatBinding, type ChatOptions } from "../framework/chat";
-
-export const chatOptions = { home: "/chat" } satisfies ChatOptions;
+import { ChatDrawer, useChatBinding } from "./agent";
 
 export default function App() {
   const [open, setOpen] = useState(false);
@@ -698,30 +675,33 @@ export default function App() {
 
 ### 展示工具结果
 
-默认详情支持文本和 JSON。需要定制时，在 `App.tsx` 导入 `type ToolRenderer` 并定义展示函数。以下代码只处理前文的本地计数工具。
+默认详情支持文本和 JSON。需要定制时，在模块的 `renderers/Count.tsx` 定义展示函数。以下代码只处理前文的本地计数工具。
 
 ```tsx
-import type { ToolRenderer } from "../framework/chat";
+import type { ToolRenderer } from "../core";
 
-const renderCount: ToolRenderer = ({ source, name, status, output }) => {
+export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
   if (source !== "local" || name !== "count_characters" || status !== "success") return null;
   if (typeof output !== "string" || !/^\d+$/.test(output)) return null;
   return <strong>共 {output} 个字符</strong>;
 };
 ```
 
-把函数定义放在 `chatOptions` 之前，给现有配置加上 `renderers: [renderCount]`。渲染器只收到 `initiator`、`source`、`name`、`status` 和 `output` 的公开副本。返回 `null` 交给下一项，无匹配或渲染异常时使用默认展示。
+在 `renderers/index.ts` 添加 `import { renderCount } from "./Count";`，把 `businessToolRenderers` 初始值改为 `[renderCount]`。渲染器只收到 `initiator`、`source`、`name`、`status` 和 `output` 的公开副本。返回 `null` 交给下一项，无匹配或渲染异常时使用默认展示。
 
 ## 验证、交付与升级
 
-按改动选择检查项，在业务测试目录补充对应回归。仅在向 `main` 创建非纯文档 PR 前须通过[完整离线测试](../README.md#完整离线测试)。临时集成、组合版本和文档改动沿用[验证范围和 PR 示例](contributing.md#验证范围)。按[专项验收](../README.md#专项验收)准备浏览器或测试库。
+按改动选择检查项，在业务测试目录补充对应回归。业务仓遵循本仓协作规则。模板维护者仅在向 `main` 创建非纯文档 PR 前须通过[完整离线测试](../README.md#完整离线测试)。临时集成、组合版本和文档改动沿用[验证范围和 PR 示例](contributing.md#验证范围)。按[专项验收](../README.md#专项验收)准备浏览器或测试库。
 
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
 | 业务 Agent | 在 `backend/tests/business/` 加入 `__init__.py` 和 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 新用例自动进入全量。模板没有业务用例时无需建目录。 |
 | 工具、运行规则 | 在 `backend/` [选择关联模块](../README.md#日常验证)，如 `uv run --locked pytest -q tests/framework/test_tool_boundary.py` | 按改动核对导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
 | 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
-| 页面与嵌入 | `frontend/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
+| 宿主接入 | 在业务前端运行宿主的类型检查和生产构建，如 `npm run typecheck`、`npm run build` | 验证代理、登录和 SSE。切换账号后旧内容应清空，退出后订阅应关闭。 |
+| 模板页面与嵌入 | `test-host/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 
-- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证网页、同源代理和后端直连 API，再按[发布指南](releases/README.md#发布应用)交付。
-- **升级**时按[创建和升级业务应用](releases/README.md#创建和升级业务应用)在干净分支执行 `upgrade`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，验证旧会话、业务迁移与自定义行为后，提交前执行 `finish`。
+**核对宿主体积预算**　`app-service-platform` 的 Python React 宿主在 `4fc2dfa` 上接入模块后，保留全部系统管理路由时，JavaScript 总量为 1,389,812 B，超过 1,300,000 B 的构建预算。去掉系统管理路由的对照副本总量为 1,021,912 B 并通过原预算。懒加载仍计入总量。请以实际产品路由执行构建，评估依赖体积与预算，单独通过类型检查不能说明构建达标。
+
+- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证后端直连 API，另在宿主验证网页与同源代理，再按[发布指南](releases/README.md)交付。
+- [升级已挂载的子树](releases/README.md#升级已挂载的子树)时，在干净的升级分支（避开 `main`、`stable`）上从业务仓根目录执行 `python agent/scripts/template.py upgrade <目标标签>`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，解决冲突并暂存，再验证旧会话、业务迁移与自定义行为。提交前执行 `python agent/scripts/template.py finish` 更新基线。
