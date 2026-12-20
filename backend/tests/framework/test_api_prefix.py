@@ -56,10 +56,12 @@ def test_prefix_enforces_access_only_inside_api(prefix):
 
 @pytest.mark.parametrize("prefix", ["/api", "/api/agent"])
 def test_explicit_prefix_serves_run_lifecycle_and_live_events(prefix):
+    started = Event()
     retry = Event()
 
     async def respond(request):
         if not retry.is_set():
+            started.set()
             await asyncio.sleep(30)
         return model_stream({"content": "done"}, "stop")
 
@@ -73,6 +75,8 @@ def test_explicit_prefix_serves_run_lifecycle_and_live_events(prefix):
         sid, rid = accepted.json()["session_id"], accepted.json()["run_id"]
         assert client.get(sessions).json()[0]["session_id"] == sid
         path = sessions + "/" + sid
+        # Read the cursor after run.started commits so the live feed has no backlog.
+        assert started.wait(5)
         cursor = client.get(path).json()["cursor"]
         with ThreadPoolExecutor(1) as pool:
             opened = Event()
@@ -80,7 +84,8 @@ def test_explicit_prefix_serves_run_lifecycle_and_live_events(prefix):
             assert opened.wait(5)
             assert client.post(f"{runs}/{rid}/stop").status_code == 202
             frames = live.result()
-        assert frames[0]["type"] == "stream.ready"
+        assert frames[0] == dict(type="stream.ready", session_id=sid, cursor=cursor,
+                                 active_run_id=rid, through=0)
         assert frames[-1]["status"] == "stopped"
         retry.set()
         next_run = client.post(f"{runs}/{rid}/retry")
