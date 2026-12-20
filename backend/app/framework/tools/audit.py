@@ -27,7 +27,7 @@ class Invocation:
         if self.status is not None:
             return
         self.status = status
-        name = self.name if re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
+        name = self.name if self.source != "unknown" and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
         audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s "
                           "invocation_id=%s phase=%s",
                           self.run_id, self.initiator, self.source, self.service, self.version, name,

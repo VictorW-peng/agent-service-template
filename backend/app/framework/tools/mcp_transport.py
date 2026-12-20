@@ -202,7 +202,10 @@ class MCPTransport:
             else:
                 try:
                     # High-level Client.call_tool can relist and replay on a header mismatch.
-                    before_send()
+                    delegation = await before_send()
+                    if delegation is not None:
+                        return await client.session.call_tool(name, arguments,
+                                                              meta={"agent-service/delegation": delegation})
                     return await client.session.call_tool(name, arguments)
                 except ToolCallError as exc:
                     error = exc

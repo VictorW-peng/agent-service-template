@@ -52,7 +52,9 @@ class AcceptanceTests(TestCase):
             tools = [Tool(name=n, input_schema=schema) for n, schema in self.listed[key].items()]
             return SimpleNamespace(tools=tools, next_cursor=None)
 
-        async def call_tool(name, arguments):
+        async def call_tool(name, arguments, *, meta=None):
+            if meta is not None:
+                self.delegations.append(meta)
             self.calls.append((key, name, arguments))
             failed = name in self.failed_calls
             text = "upstream detail" if failed else f"{key}/{name} {arguments['id']}"
@@ -189,6 +191,57 @@ class AcceptanceTests(TestCase):
         fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names)
         return {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
 
+    def test_mcp_authorizes_current_user_after_live_listing_with_request_only_delegation(self):
+        from app.extensions import AccessPolicy, Permit
+        from support.access import TestAccess
+
+        auth = TestAccess()
+        decisions, denied = [], []
+        self.delegations = []
+
+        async def decide(login, target):
+            if target.kind != "tool":
+                return Permit()
+            decisions.append((target.source, target.initiator, target.arguments))
+            if blocked:
+                return None
+            return Permit(scope_ref="row", delegation=f"grant-{target.initiator}")
+
+        def bind(run):
+            async def saved(answer):
+                try:
+                    await run.call_mcp("equipment", "status", {"id": 8})
+                except ToolCallError as error:
+                    denied.append(error.kind)
+            return RunHooks(after_saved=saved)
+
+        business = replace(application, bind=bind, access=AccessPolicy(resolve=auth.resolve, decide=decide))
+        for kind, version in (("static", "-"), ("nacos", "1.2")):
+            options = {"static_bindings": self.static_equipment("status")} if kind == "static" else {}
+            data_id = "none" if kind == "static" else "general"
+            with self.agent(data_id, business=business, **options) as client:
+                if kind == "nacos":
+                    client.portal.call(self.registry.listeners["general"], "disconnected")
+                    self.policies["general"] = RegistryError("disconnected", transient=True)
+                for blocked in (True, False):
+                    decisions.clear()
+                    self.calls.clear()
+                    self.delegations.clear()
+                    denied.clear()
+                    answer = self.ask(client, "status")
+                    source = (kind, "equipment", version, "status")
+                    self.assertIn((source, "model", {"id": 7}), decisions)
+                    self.assertIn((source, "business", {"id": 8}), decisions)
+                    if blocked:
+                        self.assertIn("无权", answer)
+                        self.assertEqual(self.calls, [])
+                        self.assertEqual(denied, ["denied"])
+                    else:
+                        self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": i}) for i in (7, 8)])
+                        self.assertEqual(self.delegations,
+                                         [{"agent-service/delegation": f"grant-{i}"} for i in ("model", "business")])
+                        self.assertNotIn("grant-", answer)
+
     def test_static_drift(self):
         def respond(request):
             reply = self.model_response(request)
@@ -209,6 +262,32 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 2})])
             restored = client.portal.call(client.app.state.catalog.for_run, "restored")
             self.assertIn("status", restored.remote_model_names)
+
+    def test_authorization_outage_does_not_mark_mcp_offline_or_replay(self):
+        from app.extensions import AccessPolicy, Permit
+        from support.access import TestAccess
+
+        auth = TestAccess()
+
+        async def decide(login, target):
+            if target.kind == "tool" and outage:
+                raise ValueError("private-auth-detail")
+            return Permit(public=True)
+
+        business = replace(application, access=AccessPolicy(resolve=auth.resolve, decide=decide))
+        with self.agent("general", business=business) as client:
+            outage = True
+            self.requested_tools = ["status"]
+            with self.assertLogs(level="WARNING") as logs:
+                rid = client.post("/api/runs", json={"input": "go"}).json()["run_id"]
+                result = wait_run(client, rid)
+            self.assertEqual(result["error_code"], "access_unavailable", result)
+            self.assertNotIn("private-auth-detail", str((result, logs.output)))
+            self.assertEqual(self.calls, [])
+            self.assertIn("status", [tool["name"] for tool in client.get("/api/app").json()["tools"]])
+            outage = False
+            self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
+            self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
 
     def test_malformed_contract_isolated_at_dispatch(self):
         options = self.static_equipment("status", "alarms")

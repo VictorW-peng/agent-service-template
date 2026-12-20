@@ -2,7 +2,8 @@
 import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Generic, Literal, TypeVar
 
@@ -90,6 +91,38 @@ def direct_tool(*, http=None, timeout=20, public_result=None):
     return decorate
 
 
+_tool_identity = ContextVar("current_tool_identity", default=None)
+
+
+@contextmanager
+def tool_identity(principal, delegation, check_active):
+    # Copied contexts in background tasks and threads share this revocable binding.
+    binding = [principal, delegation, check_active]
+    token = _tool_identity.set(binding)
+    try:
+        yield
+    finally:
+        binding.clear()
+        _tool_identity.reset(token)
+
+
+def _identity():
+    binding = _tool_identity.get()
+    if not binding:
+        raise RuntimeError("No active tool invocation")
+    principal, delegation, check_active = binding
+    check_active()
+    return principal, delegation
+
+
+def current_tool_principal() -> Principal:
+    return _identity()[0]
+
+
+def current_delegation() -> str | None:
+    return _identity()[1]
+
+
 class DirectCallError(Exception):
     def __init__(self, kind: str):
         self.kind = kind
@@ -120,6 +153,24 @@ class Run[C]:
     _: KW_ONLY
     principal: "Principal | None" = field(default=None, repr=False)
     output_type: str | None = None
+    _authorize_data: Callable | None = field(default=None, repr=False, compare=False)
+    _call_local: Callable | None = field(default=None, repr=False, compare=False)
+
+    async def call_local(self, fn, /, *, summarize=None, **arguments):
+        self._check_active()
+        if self._call_local is None:
+            raise DirectCallError("denied")
+        return await self._call_local(fn, arguments, summarize)
+
+    async def authorize_data(self, name: str, /, **arguments) -> Permit:
+        """Authorize this concrete business operation immediately before fetching data."""
+        self._check_active()
+        if not isinstance(name, str) or not name.strip() or self._authorize_data is None:
+            raise ValueError("A bound data operation is required")
+        permit = await self._authorize_data("data", (name,), initiator="business",
+                                            arguments=json.loads(canonical_json(arguments)))
+        self._check_active()
+        return permit
 
     def update_prompt(self, *, requirements: str | None = None, data: dict | None = None) -> None:
         """Replace supplied fields for subsequent inference. Empty values clear them."""

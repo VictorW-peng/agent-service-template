@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 from collections import defaultdict
@@ -10,10 +11,18 @@ from .policy import authorized, model_targets, valid_arguments
 logger = logging.getLogger(__name__)
 
 
+def remote_source(target):
+    binding = target.binding
+    return ("static" if binding.version is None else "nacos",
+            binding.name, binding.version or "-", target.definition.name)
+
+
 class RunTools:
     def __init__(self, catalog, run_id):
         self.catalog = catalog
         self.run_id = run_id
+        self.authorize = None
+        self.check_result = None
         self._active_calls = {}
         self.tracks_model_events = False
         self.targets = {}
@@ -138,29 +147,50 @@ class RunTools:
         binding = target.binding if target else self.catalog.binding_for(service)
         version = binding.version if binding and binding.version else "-"
         if invocation is None:
-            invocation = Invocation(self.run_id, name, initiator, "mcp", service, version)
+            known = binding is not None and binding in self.origins.get(name, ())
+            invocation = Invocation(self.run_id, name, initiator, "mcp" if known else "unknown",
+                                    binding.name if binding else "-", version)
             invocation.audit()
         status = "denied"
 
         def check_access():
             nonlocal status
             if (target is None or not authorized(self.catalog, target, initiator)
-                    or initiator == "model" and name not in self.remote_model_names):
+                    or self.targets.get((service, name)) is not target
+                    or initiator == "model" and self.model_targets.get(name) is not target):
                 status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
 
-        def before_send():
+        async def before_send():
             nonlocal status
             check_access()
+            delegation = None
+            if self.authorize is not None:
+                # The permission service has its own deadline. Its failure says
+                # nothing about the health of this MCP endpoint.
+                status = "access_unavailable"
+                clock = asyncio.get_running_loop().time
+                remaining = limit.when() - clock()
+                limit.reschedule(None)
+                try:
+                    delegation = await self.authorize(invocation, remote_source(target), arguments)
+                except ToolCallError:
+                    status = "denied"
+                    raise
+                finally:
+                    limit.reschedule(clock() + remaining)
+                check_access()
             # No confirmed reply after dispatch means that the operation may have run.
             invocation.dispatched = True
             status = "unknown"
+            return delegation
 
         try:
             check_access()
             status = "invalid_arguments"
             if not valid_arguments(target, arguments):
                 raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。", kind="invalid_arguments")
+            arguments = json.loads(json.dumps(arguments, allow_nan=False))
             status = "failed"
             if state.static_endpoint is None:
                 await self.catalog.verify_policy()
@@ -171,7 +201,7 @@ class RunTools:
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
-                async with asyncio.timeout(self.catalog.call_timeout):
+                async with asyncio.timeout(self.catalog.call_timeout) as limit:
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
                                                                before_send=before_send)
             except ContractChanged:
@@ -182,11 +212,16 @@ class RunTools:
                     status = "failed"  # Explicit endpoint error.
                 raise
             except Exception as exc:
+                if status in ("access_unavailable", "denied"):
+                    raise
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
                 reason = "工具调用超时" if transport_timeout(exc) else "工具调用失败"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
                                     kind="timeout" if transport_timeout(exc) else "error") from None
+            if self.check_result is not None:
+                await self.check_result()
+                check_access()
             if result.is_error:
                 status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。", kind="error")

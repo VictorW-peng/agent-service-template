@@ -22,9 +22,10 @@ from .direct import DirectClients, call_direct
 from .agent import RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .model import EnvironmentCredential, raise_model_error
-from .results import bind_tool_results
+from .results import bind_tool_results, call_local
 from .storage import SessionStorage
 from .workspace import SessionWorkspaceManager
+from .tool_access import bind_remote_access
 from .structured import delivered_text, prepare_follow_up, same_json, snapshot
 
 
@@ -113,6 +114,7 @@ class AgentService(SessionStorage):
         if attempt.tools is None:
             try:
                 attempt.tools = await self.catalog.for_run(attempt.run_id)
+                bind_remote_access(attempt)
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
@@ -140,6 +142,7 @@ class AgentService(SessionStorage):
         if attempt.access is not None:
             attempt.access.check_active()
         attempt.direct_clients = self.direct_clients
+        attempt.isolate_clients = self.business.access is not None
         declaration = None
         if accepted.output_type is not None:
             declaration = self.output_types.get(accepted.output_type)
@@ -151,9 +154,11 @@ class AgentService(SessionStorage):
                           retry_of_run_id=accepted.retry_of_run_id, original_run_id=accepted.original_run_id,
                           context=accepted.context, output_type=accepted.output_type,
                           principal=accepted.access.principal if accepted.access else None,
+                          _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
+                          _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
                               service, name, args, summarize=summary, emit=emit))
         key = MessageBusKeys.session_events(session_id)

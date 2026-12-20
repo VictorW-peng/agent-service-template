@@ -136,11 +136,13 @@ class AnswerShapeTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [
                     structured_call({"device_id": "D-1", "alarm_count": 1})]}, "tool_calls")
             if turn[0] == 2:
-                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
-            if turn[0] == 3:
+                # The grace turn only allows the internal structured tool.
+                self.assertIn("lookup", [t["function"]["name"] for t in requests[-1]["tools"]])
                 call = {"index": 0, "id": "lookup-1", "type": "function",
                         "function": {"name": "lookup", "arguments": "{}"}}
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+            if turn[0] == 3:
+                return model_stream({"content": '{"device_id": "text-json", "alarm_count": 2}'}, "stop")
             return model_stream({"content": "no more data"}, "stop")
 
         business = react_limited(replace(application, local_tools=(lookup,), output_types=(DEVICE,)))
