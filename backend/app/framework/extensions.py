@@ -196,7 +196,7 @@ class ContextPolicy[C: BaseModel]:
 
     def restore(self, saved: dict) -> C:
         restored = self.schema.model_validate_json(json.dumps(saved, allow_nan=False), by_name=True, by_alias=False)
-        if self.dump(restored) != saved:
+        if canonical_json(self.dump(restored)) != canonical_json(saved):
             raise ValueError("Stored reference changed during validation")
         return restored
 

@@ -1,4 +1,3 @@
-from support.store_fixture import instrument_development_runs
 import asyncio
 import time
 import unittest
@@ -13,6 +12,7 @@ from aiohttp import web
 
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
+from support.store_fixture import instrument_development_runs
 from support.runs import model_stream, read_marker, replay, wait_run, with_model
 
 

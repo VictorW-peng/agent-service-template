@@ -1,5 +1,4 @@
 """Test-only paced model and storage controls for one browser sample at a time."""
-from app.framework.runtime.contracts import Owner
 import asyncio
 from contextvars import ContextVar
 from time import perf_counter
@@ -7,6 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import event, select
 
+from app.framework.runtime.contracts import Owner
 from app.framework.db.schema import runs, sessions
 
 subscription = ContextVar("subscription", default=False)

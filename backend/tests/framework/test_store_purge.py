@@ -1,4 +1,3 @@
-from support.store_fixture import development_store
 import asyncio
 import multiprocessing
 import os
@@ -12,6 +11,7 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from support.store_fixture import development_store
 from app.framework.db.schema import events, runs, sessions
 from app.framework.db.store import Store
 

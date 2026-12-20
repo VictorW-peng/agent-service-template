@@ -42,12 +42,15 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
                                   (other.event_page, (sid, 0, 1, 1)), (other.tool_starts_at_cursor, (sid, 1))]:
                 with self.subTest(command=command.__name__), self.assertRaises(Missing):
                     await command(*args)
+        with self.assertRaises(Missing):
+            await app.legacy_deletion(sid)
         await app.purge(sid)
         self.assertEqual((await alice.stream_head(sid)).active_run_id, rid)
         await app.recover()
         self.assertEqual((await alice.execution(rid))["status"], "interrupted")
         await alice.delete(sid)
         self.assertEqual(await app.pending_deletions(), [sid])
+        self.assertFalse(await app.legacy_deletion(sid))
         await app.purge(sid)
         self.assertEqual(await app.pending_deletions(), [])
 

@@ -111,6 +111,16 @@ class Store(_Database):
             )
 
     @storage_operation
+    async def legacy_deletion(self, sid):
+        async with self.engine.connect() as conn:
+            row = (await conn.execute(sa.select(s.c.owner_kind).where(
+                s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1
+            ))).one_or_none()
+            if row is None:
+                raise Missing(sid)
+            return row.owner_kind is None
+
+    @storage_operation
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
@@ -649,4 +659,3 @@ class _OwnerStore(_Database):
             await conn.execute(
                 s.update().where(s.c.id == session["id"]).values(is_deleted=1, updated_at=sa.func.now())
             )
-

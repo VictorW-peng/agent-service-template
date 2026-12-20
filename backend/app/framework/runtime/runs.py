@@ -43,7 +43,8 @@ class Runs:
         await self.recovery.restore()
 
     async def purge(self, sid):
-        await self.reader.delete_session(sid)
+        legacy = await self.store.legacy_deletion(sid)
+        await self.reader.delete_session(sid, legacy=legacy)
         await self.store.purge(sid)
 
     def for_access(self, access):
