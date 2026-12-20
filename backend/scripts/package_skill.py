@@ -61,7 +61,7 @@ def prepare_in_image(stage, args):
     command.extend(["--entrypoint", ".venv/bin/python", args.image, "-B",
                     "-m", "app.framework.agentscope.skills.package", "/skill"])
     if online:
-        command.append(configured_sources(ROOT, ROOT / "backend/uv.toml")["PIP_INDEX_URL"])
+        command.append(configured_sources(ROOT)["PIP_INDEX_URL"])
     if subprocess.run(command).returncode or not (stage / "skill-package.json").is_file():
         raise ValueError("target validation failed")
 

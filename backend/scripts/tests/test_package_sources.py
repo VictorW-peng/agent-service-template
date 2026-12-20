@@ -27,7 +27,7 @@ class PackageSources(unittest.TestCase):
 
     @patch.dict(os.environ, clear=True)
     def test_reject_invalid_source_before_running_installer(self):
-        for entry in ("REGISTRY=http://typo.lan", "PIP_INDEX_URL=", "NPM_CONFIG_REGISTRY=https://user:key@npm.lan"):
+        for entry in ("REGISTRY=http://typo.lan", "PIP_INDEX_URL=", "PIP_INDEX_URL=https://user:key@pypi.lan"):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 (self.root / "build.env").write_text(entry, encoding="utf-8")
                 package_sources(self.root)

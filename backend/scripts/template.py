@@ -59,6 +59,18 @@ def fetch_release(repo, number):
     return commit
 
 
+def project_identity(root: Path) -> tuple[str, str]:
+    application = root / "application.json"
+    manifest = application if application.exists() else root / "template.json"
+    if manifest.is_symlink():
+        raise ValueError(f"Expected a regular file: {manifest}")
+    data = read(manifest)
+    name = data.get("name") if manifest == application else "agent-service-template-backend"
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        raise ValueError("Application name must use lowercase words separated by hyphens")
+    return name, version(data.get("version", ""))
+
+
 def initialize(name, number):
     if Path("application.json").exists():
         raise ValueError("Application is already initialized")
@@ -228,7 +240,11 @@ def main():
     init.add_argument("version")
     commands.add_parser("upgrade").add_argument("tag")
     commands.add_parser("finish")
+    commands.add_parser("project-name")
     args = parser.parse_args()
+    if args.command == "project-name":
+        print(project_identity(Path(__file__).resolve().parents[1])[0])
+        return
     os.chdir(git("rev-parse", "--show-toplevel"))
     pending = Path(git("rev-parse", "--git-path", "template-upgrade.json"))
     if args.command == "init":
