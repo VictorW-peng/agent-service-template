@@ -1,18 +1,47 @@
 """Resolve the login once, before the protected route reads any resource."""
 import asyncio
+import hmac
 import logging
+import secrets
 
 from fastapi import Request
+from starlette._utils import get_route_path
+from starlette.datastructures import MutableHeaders
 
 from ..runtime.access import Access
-from ..runtime.contracts import AccessTarget, Login, Owner, Principal
-from ..runtime.errors import AccessUnavailable, valid_public_text
+from ..runtime.contracts import AccessTarget, Login, Owner, Principal, canonical_json
+from .errors import Unauthenticated, ViewerChanged, access_failure
+from ..runtime.errors import AccessDenied, AccessUnavailable, valid_public_text
 
 log = logging.getLogger(__name__)
+_VIEWER_SECRET = secrets.token_bytes(32)
 
 
-class Unauthenticated(Exception):
-    pass
+class RequestAccess:
+    """Authenticate before body parsing and disallow caching, including for raw Starlette routes."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_private(message):
+            if message["type"] == "http.response.start" and scope.get("state", {}).get("protected"):
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        if scope["type"] == "http":
+            path = get_route_path(scope)
+            if path.startswith("/api/") and path != "/api/health":
+                request = Request(scope)
+                try:
+                    if path == "/api/business" or path.startswith("/api/business/"):
+                        await _admit(request, assistant=False)
+                    else:
+                        await require_agent(request)
+                except (Unauthenticated, ViewerChanged, AccessDenied, AccessUnavailable) as error:
+                    response = access_failure(error)
+                    return await response(scope, receive, send_private)
+        await self.app(scope, receive, send_private)
 
 
 async def resolve(request: Request) -> Access:
@@ -42,21 +71,36 @@ async def resolve(request: Request) -> Access:
 
 
 async def _admit(request: Request, *, assistant: bool):
+    request.state.protected = True
+    stage = "resolve"
     try:
         async with asyncio.timeout(request.app.state.timeouts.access):
             access = await resolve(request)
+            stage = "admit"
             if assistant:
                 await access.admit()
             else:
                 await access.require(AccessTarget(app_id=access.owner.app_id, kind="app"))
+    except Unauthenticated:
+        log.warning("access stage=resolve result=unauthenticated")
+        raise
+    except AccessUnavailable:
+        if stage == "resolve":
+            log.warning("access stage=resolve result=access_unavailable")
+        raise
     except TimeoutError:
+        log.warning("access stage=%s result=access_unavailable", stage)
         raise AccessUnavailable from None
     request.state.access = access
 
 
-async def require_app(request: Request):
-    await _admit(request, assistant=False)
-
-
 async def require_agent(request: Request):
     await _admit(request, assistant=True)
+    access = request.state.access
+    owner = access.owner
+    identity = canonical_json([owner.app_id, owner.kind, owner.user_id, access.login.session_ref])
+    key = hmac.digest(_VIEWER_SECRET, identity.encode(), "sha256").hex()
+    request.state.viewer_key = key
+    markers = request.headers.getlist("X-Chat-Viewer")
+    if markers and markers != [key]:
+        raise ViewerChanged

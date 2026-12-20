@@ -1,3 +1,4 @@
+import asyncio
 import os
 from dataclasses import replace
 from unittest import TestCase
@@ -122,3 +123,135 @@ class AccessTests(TestCase):
             auth.denied.clear()
             self.assertEqual(len(client.get(f"/api/sessions/{sid}").json()["runs"]), 1)
             self.assertEqual(len(calls), before)
+
+    def test_stale_viewer_cannot_read_or_write_for_a_new_login(self):
+        auth = TestAccess()
+        calls = []
+        with with_model(calls.append, business=replace(application, access=auth.policy),
+                        AGENT_AUTH_MODE="required") as client:
+            first = client.get("/api/app", headers=auth.headers("alice"))
+            key = first.json()["viewer_key"]
+            self.assertEqual(first.headers["cache-control"], "no-store")
+            self.assertNotIn("alice", first.text)
+            self.assertEqual(client.get("/api/app", headers=auth.headers("alice")).json()["viewer_key"], key)
+            viewer = {"X-Chat-Viewer": key}
+            self.assertEqual(client.get("/api/sessions", headers=viewer).status_code, 401)
+            client.headers.update(auth.headers("bob"))
+            self.assertNotEqual(client.get("/api/app").json()["viewer_key"], key)
+            for response in (client.get("/api/sessions", headers=viewer),
+                             client.post("/api/runs", headers=viewer, json={"input": "stale"})):
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["code"], "viewer_changed")
+                self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(client.get("/api/sessions").json(), [])
+            self.assertEqual(calls, [])
+
+    def test_invalid_payload_never_echoes_user_content_or_overrides_identity(self):
+        from app.extensions import ContextPolicy, principal_for
+        from pydantic import BaseModel, ConfigDict
+
+        class Reference(BaseModel):
+            model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+            user_id: str
+
+        observed = []
+        calls = []
+
+        async def authorize(request, context):
+            observed.append(principal_for(request).user_id)
+            if context.user_id != observed[-1]:
+                raise PermissionError("private-exception")
+
+        auth = TestAccess()
+        business = replace(application, access=auth.policy, context=ContextPolicy(Reference, authorize))
+        with with_model(calls.append, business=business, AGENT_AUTH_MODE="required") as client:
+            client.headers.update({**auth.headers("alice"), "X-User": "bob"})
+            for body in ({"input": "private-question", "user_id": "private-bob"},
+                         {"input": "private-question", "context": {"private-field": "private-content"}},
+                         {"input": {"token": "private-token"}}):
+                response = client.post("/api/runs", json=body)
+                self.assertEqual(response.status_code, 422)
+                self.assertNotIn("private-", response.text)
+            response = client.post("/api/runs", json={"input": "act as bob", "context": {"user_id": "bob"}})
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("private-", response.text)
+            self.assertEqual(observed, ["alice"])
+            self.assertEqual(client.get("/api/sessions").json(), [])
+            self.assertEqual(calls, [])
+
+    def test_auth_failures_are_classified_without_leaking_secrets(self):
+        from app.extensions import AccessPolicy, Login, Principal
+
+        auth = TestAccess()
+        calls = []
+
+        async def fail():
+            if outcome == "timeout":
+                await asyncio.Event().wait()
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        async def resolve(request):
+            return await fail() if stage == "resolve" else await auth.resolve(request)
+
+        async def decide(login, target):
+            return await fail() if stage == "decide" else await auth.decide(login, target)
+
+        business = replace(application, access=AccessPolicy(resolve=resolve, decide=decide))
+        with with_model(calls.append, business=business, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_TIMEOUT_SECONDS="0.1") as client:
+            client.headers.update(auth.headers("alice"))
+            for stage in ("resolve", "decide"):
+                invalid = ["timeout", True, ValueError("private-raw"), PermissionError("private-secret")]
+                if stage == "resolve":
+                    invalid.extend(Login(principal=Principal(user_id=value)) for value in (
+                        "", " alice", "alice ", "a\x00b", "a" * 256))
+                for outcome in invalid:
+                    with self.subTest(stage=stage, outcome=outcome), self.assertLogs(level="WARNING") as captured:
+                        response = client.post("/api/runs", json={"input": "private-question"})
+                        status = (401 if stage == "resolve" else 403) if isinstance(outcome, PermissionError) else 503
+                        self.assertEqual(response.status_code, status)
+                        code = {401: "unauthenticated", 403: "access_denied", 503: "access_unavailable"}[status]
+                        self.assertEqual(response.json()["code"], code)
+                        logs = "\n".join(captured.output)
+                        self.assertIn(code, logs)
+                        self.assertNotIn("private-", logs + response.text)
+                        self.assertNotIn("alice", logs + response.text)
+            self.assertEqual(calls, [])
+
+    def test_raw_business_routes_cannot_bypass_admission(self):
+        from fastapi.responses import JSONResponse
+
+        router = APIRouter()
+
+        async def report(request):
+            return JSONResponse({"result": "sensitive"})
+
+        router.add_route("/report", report, methods=["GET"])
+        auth = TestAccess()
+        business = replace(application, router=router, access=auth.policy)
+        with with_model(None, business=business, AGENT_AUTH_MODE="required") as client:
+            self.assertEqual(client.get("/api/business/report").status_code, 401)
+            self.assertEqual(client.get("/api/business/report", headers=auth.headers("alice")).status_code, 200)
+
+    def test_local_example_selects_a_fixed_identity_independent_of_storage(self):
+        from pathlib import Path
+        from dotenv import dotenv_values
+
+        example = dotenv_values(Path(__file__).parents[3] / ".env.example")
+        self.assertEqual(example["AGENT_AUTH_MODE"], "development")
+        self.assertIsNone(application.access)
+        auth = TestAccess()
+        auth.denied.add(("local", "agent"))
+        for storage in ("", "postgresql+asyncpg://test.invalid/unused"):
+            with with_model(None, business=replace(application, access=auth.policy),
+                            POSTGRESQL_DATABASE_URL=storage, AGENT_AUTH_MODE=example["AGENT_AUTH_MODE"]) as client:
+                self.assertEqual(client.get("/api/app", headers=auth.headers("bob")).status_code, 403)
+        self.assertEqual(auth.resolutions, 0)
+        self.assertEqual([login.principal.user_id for login, _ in auth.calls], ["local"] * 4)
+
+        with with_model(lambda _: model_stream({"content": "ok"}, "stop"),
+                        default_storage=True, AGENT_AUTH_MODE=example["AGENT_AUTH_MODE"]) as client:
+            ids = client.post("/api/runs", json={"input": "test"}).json()
+            self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
