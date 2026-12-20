@@ -59,12 +59,11 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           if (!stream.follows(id)) reload();
         };
         const feed = subscribe(sessionId, snapshot.cursor);
-        const painter = createPainter(stream.view, setSession);
+        const painter = createPainter(viewer, signal, stream.view, setSession);
         let closed = false;
         function closeFeed() {
           closed = true;
           accepted.current = undefined;
-          painter.dispose();
           feed.close();
         }
         disconnect = () => {
@@ -72,7 +71,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           // A closed feed may already have been replaced by the final run.
           if (!closed) {
             closeFeed();
-            setSession(stream.view(false));
+            if (!viewer.pending) setSession(stream.view(false));
           }
         };
         feed.addEventListener("access.closed", (event: MessageEvent<string>) => {
@@ -93,6 +92,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         };
 
         async function finish(runId: string) {
+          // Keep the final stream update pending until verification or connection abort.
           closeFeed();
           try {
             const final = await getRun(runId, signal);

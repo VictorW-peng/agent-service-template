@@ -52,14 +52,29 @@ export function ChatProvider({ children, renderers = [] }: Pick<ChatOptions, "re
   }, [reset]);
   useEffect(() => {
     if (!viewer) return;
-    const check = () => {
-      if (!document.hidden) void viewer.verify().catch(() => {
-        // A network interruption is retried on the next focus or request.
-      });
+    let revision = 0;
+    let retry: number | undefined;
+    const check = async () => {
+      const attempt = ++revision;
+      window.clearTimeout(retry);
+      viewer.pause();
+      if (document.hidden) return;
+      try {
+        await viewer.verify();
+        if (attempt === revision) viewer.resume();
+      } catch (e) {
+        // A transient disconnect must not release queued updates or freeze them forever.
+        if (attempt !== revision || viewer.signal.aborted) return;
+        if (e instanceof TypeError) retry = window.setTimeout(check, 2000);
+        else viewer.close("暂时无法核验权限。");
+      }
     };
+    if (document.hidden) viewer.pause();
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
     return () => {
+      ++revision;
+      window.clearTimeout(retry);
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };

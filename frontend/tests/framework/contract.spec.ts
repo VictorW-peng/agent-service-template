@@ -74,6 +74,73 @@ async function controlledStream(page: Page) {
   };
 }
 
+for (const changed of [true, false]) {
+  test("viewer verification holds previews and list responses until " + (changed ? "409" : "success"), async ({ page }) => {
+    const emit = await controlledStream(page);
+    let list!: Route;
+    let check!: Route;
+    await page.route("**/api/sessions", r => { list = r; });
+    await page.route("**/api/sessions/S1", r => r.fulfill({ json: {
+      ...snapshot, title: "测试", active_run_id: "R1", runs: [{ ...run, status: "running", answer: "甲" }],
+    } }));
+    await page.goto("/chat/S1");
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+    await expect(page.locator(".answer")).toHaveText("甲");
+    await expect.poll(() => !!list).toBeTruthy();
+    await page.route("**/api/app", r => { check = r; });
+    const visibility = (hidden: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await visibility(true);
+    await emit("answer.preview", { run_id: "R1", n: 1, text: "后台" });
+    await visibility(false);
+    await expect.poll(() => !!check).toBeTruthy();
+    await list.fulfill({ json: [summary] });
+    await emit("answer.preview", { run_id: "R1", n: 2, text: "等待" });
+    await emit("run.started", { run_id: "R1" }, 4);
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await expect(page.locator("body")).not.toContainText(/后台|等待|第一段会话/);
+    if (changed) {
+      await check.fulfill({ status: 409, json: { code: "viewer_changed" } });
+      await expect(page.getByRole("alert")).toContainText("身份已变更");
+      await emit("answer.preview", { run_id: "R1", n: 3, text: "迟到" });
+      await expect(page.locator("body")).not.toContainText(/甲|后台|等待|迟到|第一段会话/);
+    } else {
+      await check.fulfill({ json: { viewer_key: "one" } });
+      await expect(page.locator(".answer")).toHaveText("甲后台等待");
+      await expect(page.locator(".history-row")).toHaveText(summary.title);
+      await emit("answer.delta", { run_id: "R1", first: 1, through: 2, text: "后台等待" }, 5);
+      await emit("answer.preview", { run_id: "R1", n: 3, text: "新" });
+      await expect(page.locator(".answer")).toHaveText("甲后台等待新");
+    }
+  });
+}
+
+test("only the latest focus check can release a submission after a network interruption", async ({ page }) => {
+  await controlledStream(page);
+  const checks: Route[] = [];
+  let submission!: Route;
+  await page.route("**/api/runs", r => { submission = r; });
+  await page.route("**/api/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "本轮问题" }).fill(run.input);
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => !!submission).toBeTruthy();
+  await page.route("**/api/app", r => { checks.push(r); });
+  for (const count of [1, 2]) {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => checks.length).toBe(count);
+  }
+  await submission.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } });
+  await checks[0].fulfill({ json: { viewer_key: "one" } });
+  await checks[1].abort();
+  await expect.poll(() => checks.length).toBe(3);
+  await expect(page).toHaveURL(/\/$/);
+  await checks[2].fulfill({ json: { viewer_key: "one" } });
+  await expect(page).toHaveURL(/\/chat\/S1$/);
+});
+
 test("viewer changes discard queued previews and reopen deep links as the new viewer", async ({ page }) => {
   const emit = await controlledStream(page);
   let viewer = "one";

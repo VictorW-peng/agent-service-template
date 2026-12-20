@@ -204,10 +204,11 @@ test("tools, stopping and completion flush pending text without waiting for a fr
   await hidden(page, true);
   await page.evaluate(() => window.emit("run.ended", { status: "stopped" }));
   await query;
+  await expect(answer).toHaveText("甲乙丙");
+  await hidden(page, false);
   await expect(answer).toHaveText("甲乙丙丁");
   release();
   await expect(answer.locator("strong")).toHaveText("甲乙丙丁（终稿）");
-  await hidden(page, false);
   await page.clock.runFor(150);
   await expect(answer.locator("strong")).toHaveText("甲乙丙丁（终稿）");
   await page.getByRole("button", { name: "复制回答" }).last().click();
