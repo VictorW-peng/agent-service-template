@@ -68,13 +68,25 @@ export function createStream(snapshot: Session) {
   let ready = false;
   let through = 0;
   const pending: string[] = [];
+  let published: { run?: Run; index: number; seq: number } = { run, index, seq };
 
   // Only the active run can change. Keep the committed answer separate from
   // the unconfirmed suffix, and copy the run list only when publishing a view.
-  function view(includePreviews = true): Session {
+  function render(current: Run | undefined, position: number, cursor: number): Session {
     const runs = snapshot.runs.slice();
-    if (run) runs[index] = includePreviews && pending.length ? { ...run, answer: run.answer + pending.join("") } : run;
-    return { ...snapshot, runs, active_run_id: run?.run_id ?? null, cursor: sid + ":" + seq };
+    if (current) runs[position] = current;
+    return { ...snapshot, runs, active_run_id: current?.run_id ?? null, cursor: sid + ":" + cursor };
+  }
+
+  function view(includePreviews = true) {
+    published = { run, index, seq };
+    const current = run && includePreviews && pending.length ? { ...run, answer: run.answer + pending.join("") } : run;
+    return render(current, index, seq);
+  }
+
+  // During identity verification, even a committed delta may not have been shown yet.
+  function publishedPrefix() {
+    return render(published.run, published.index, published.seq);
   }
 
   function accept(frame: { type: string; lastEventId: string; data: string }): Action {
@@ -152,5 +164,5 @@ export function createStream(snapshot: Session) {
     return ready || run?.run_id === id || snapshot.runs.some(r => r.run_id === id);
   }
 
-  return { accept, view, follows };
+  return { accept, view, publishedPrefix, follows };
 }

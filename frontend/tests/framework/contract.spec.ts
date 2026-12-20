@@ -345,19 +345,24 @@ test("a preview gap reconnects from a snapshot and ignores late events from the 
   await expect(page.locator(".answer")).toHaveCount(0);
 });
 
+async function previewBeforeFailedSnapshot(page: Page) {
+  const emit = await controlledStream(page);
+  let reads = 0;
+  await page.route("**/api/sessions/S1", r => ++reads === 1
+    ? r.fulfill({ json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "A" }] } })
+    : r.fulfill({ status: 503, json: {} }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 1 });
+  await emit("answer.delta", { run_id: "R1", first: 2, through: 2, text: "B" }, 4);
+  await emit("answer.preview", { run_id: "R1", n: 3, text: "C" });
+  await expect(page.locator(".answer")).toHaveText("ABC");
+  return emit;
+}
+
 for (const reason of ["reset", "disconnect", "ended"]) {
   test(reason + " keeps only authoritative text while the next snapshot fails", async ({ page }) => {
-    const emit = await controlledStream(page);
-    let reads = 0;
-    await page.route("**/api/sessions/S1", r => ++reads === 1
-      ? r.fulfill({ json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "A" }] } })
-      : r.fulfill({ status: 503, json: {} }));
+    const emit = await previewBeforeFailedSnapshot(page);
     await page.route("**/api/runs/R1", r => r.fulfill({ json: { ...run, answer: "终稿" } }));
-    await page.goto("/chat/S1");
-    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 1 });
-    await emit("answer.delta", { run_id: "R1", first: 2, through: 2, text: "B" }, 4);
-    await emit("answer.preview", { run_id: "R1", n: 3, text: "C" });
-    await expect(page.locator(".answer")).toHaveText("ABC");
     if (reason === "disconnect") {
       await page.evaluate(() => (window.sources[0] as EventSource).onerror!(new Event("error")));
     } else {
@@ -365,6 +370,33 @@ for (const reason of ["reset", "disconnect", "ended"]) {
     }
     await expect(page.getByText("读取会话失败，正在重新连接。")).toBeVisible();
     await expect(page.locator(".answer")).toHaveText(reason === "ended" ? "终稿" : "AB");
+  });
+}
+
+for (const reason of ["disconnect", "reset", "access_revoked", "session.deleted"]) {
+  test(reason + " during viewer verification cannot publish withheld content", async ({ page }) => {
+    const emit = await previewBeforeFailedSnapshot(page);
+    let check!: Route;
+    const answer = page.locator(".answer");
+    await page.route("**/api/app", r => { check = r; }, { times: 1 });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => !!check).toBeTruthy();
+    await emit("answer.delta", { run_id: "R1", first: 3, through: 4, text: "CD" }, 5);
+    if (reason === "disconnect") {
+      await page.evaluate(() => (window.sources[0] as EventSource).onerror!(new Event("error")));
+    } else if (reason === "access_revoked") {
+      await emit("access.closed", { code: reason });
+    } else {
+      await emit(reason, {}, 6);
+    }
+    const expected = reason === "session.deleted" ? [] : [reason === "access_revoked" ? "A" : "AB"];
+    await expect(answer).toHaveText(expected);
+    await check.fulfill({ json: { viewer_key: "one" } });
+    await emit("answer.preview", { run_id: "R1", n: 5, text: "迟到" });
+    if (reason === "disconnect" || reason === "reset") {
+      await expect(page.getByText("读取会话失败，正在重新连接。")).toBeVisible();
+    }
+    await expect(answer).toHaveText(expected);
   });
 }
 

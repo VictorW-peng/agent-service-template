@@ -71,7 +71,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           // A closed feed may already have been replaced by the final run.
           if (!closed) {
             closeFeed();
-            if (!viewer.pending) setSession(stream.view(false));
+            setSession(viewer.pending ? stream.publishedPrefix() : stream.view(false));
           }
         };
         feed.addEventListener("access.closed", (event: MessageEvent<string>) => {
