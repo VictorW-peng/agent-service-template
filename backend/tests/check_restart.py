@@ -1,4 +1,4 @@
-"""Exercise the eight documented hard-stop windows. Run from backend with
+"""Exercise the documented hard-stop windows. Run from backend with
 uv run --locked python tests/check_restart.py.
 Set STORE_TEST_POSTGRESQL_URL only for a dedicated PostgreSQL test database.
 """
@@ -16,7 +16,7 @@ from uuid import uuid4
 
 
 WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed",
-           "delivered", "candidate", "filtered")
+           "delivered", "candidate", "filtered", "measurement", "measurement-pending")
 STRUCTURED_WINDOWS = frozenset(("delivered", "candidate", "filtered"))
 PRIVATE_MARKER = "excluded-private-restart-marker"
 CANDIDATE_MARKER = "candidate-only-restart-marker"
@@ -51,6 +51,9 @@ def exercise(directory, window):
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
         env["POSTGRESQL_DATABASE_URL"] = postgres
+    # The pending investigation also runs failed and stopped retries on the same session.
+    investigation = postgres and window.startswith("measurement")
+    create_timeout = 360 if investigation else (240 if postgres else 90)
     with subprocess.Popen([*script, "--phase", "create"], env=env) as child:
         try:
             def stopped_at_boundary():
@@ -59,14 +62,14 @@ def exercise(directory, window):
                 return (directory / "visible.json").exists()
             # Preparing the history for a crash window can exceed 90 seconds
             # over a remote PostgreSQL connection. Keep each run's own deadline.
-            wait_until(stopped_at_boundary, timeout=240 if postgres else 90)
+            wait_until(stopped_at_boundary, timeout=create_timeout)
         finally:
             child.kill()
             child.wait()
     before = (directory / "calls").read_bytes()
     (directory / "at-crash.calls").write_bytes(before)
     for phase in ("first-restart", "second-restart"):
-        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=90)
+        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=180 if investigation else 90)
         if phase == "first-restart":
             assert (directory / "calls").read_bytes() == before, "Restart replayed an input or tool"
     print(f"PASS {window}", flush=True)
@@ -74,7 +77,6 @@ def exercise(directory, window):
 
 def worker(directory, window, phase):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from contextlib import aclosing
     from dataclasses import replace
     from unittest.mock import patch
     from fastapi.testclient import TestClient
@@ -140,6 +142,10 @@ def worker(directory, window, phase):
             cursor = cursors[-1]
             if cursor == target:
                 return events
+
+    if window.startswith("measurement"):
+        from framework.test_long_session import restart_measurement
+        return restart_measurement(directory, phase, replay_all, pending=window == "measurement-pending")
 
     class PreviewStream(httpx.AsyncByteStream):
         async def __aiter__(self):
