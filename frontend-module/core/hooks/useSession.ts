@@ -115,12 +115,13 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           onEvent(event) {
             if (event.type === "access.closed") return revoked(event.data);
             if (!events.includes(event.type)) return;
-            retryDelay = 1000;
             const action = stream.accept(event);
             if (action.type === "ignore") return;
             if (action.type === "deleted") return missing();
             if (action.type === "accepted" || action.type === "reset") changed();
             if (action.type === "reset") return reload();
+            // A ready frame or duplicate alone does not mean the stream has recovered.
+            retryDelay = 1000;
             if (action.type === "answer") return painter.answer(action.runId);
             painter.flush();
             if (action.type === "ended") void finish(action.runId);

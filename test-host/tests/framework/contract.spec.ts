@@ -213,6 +213,41 @@ test("viewer changes discard queued previews and reopen deep links as the new vi
   await expect(page.locator("body")).not.toContainText(/第一段会话|分步操作|旧预览/);
 });
 
+test("only stream progress resets backoff after repeated ready frames and disconnects", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  const emit = await controlledStream(page);
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.goto("/chat/S1");
+  const subscriptions = () => page.evaluate(() => window.sources.length);
+  // Reconnection starts with identity verification, before the snapshot and next stream.
+  await expect.poll(subscriptions).toBe(1);
+  const requests = await page.evaluateHandle(() => {
+    const fetch = window.fetch.bind(window);
+    const counts = { rechecks: 0 };
+    window.fetch = (input, init) => {
+      if (String(input).endsWith("/app")) counts.rechecks++;
+      return fetch(input, init);
+    };
+    return counts;
+  });
+
+  for (const [index, delay] of [1000, 2000, 1000].entries()) {
+    await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: null, through: 0 }, undefined, index);
+    if (index === 2) {
+      await emit("run.accepted", {
+        run_id: "R2", original_run_id: "R2", base_run_id: "R1", retry_of_run_id: null, input: "继续",
+      }, 4, index);
+      await expect(page.locator("main .question").last()).toHaveText("继续");
+    }
+    await page.evaluate(i => window.sources[i].close(), index);
+    await page.clock.runFor(delay - 1);
+    expect(await requests.evaluate(log => log.rechecks)).toBe(index);
+    await page.clock.runFor(1);
+    await expect.poll(subscriptions).toBe(index + 2);
+  }
+});
+
 test("a pending reconnect and late snapshot cannot restore another viewer's conversation", async ({ page }) => {
   await page.clock.install();
   let viewer = "one";
