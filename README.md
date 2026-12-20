@@ -133,11 +133,11 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。复制地址可在同一部署的另一浏览器继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响网页和 API 的共享历史。
+打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
 
-一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。两个入口使用同一份持久化历史。以下 PowerShell 示例创建会话、等待回答，再提交追问。
+一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。同一用户的网页和 API 共用持久化历史。正式模式下，每个请求均须携带业务系统可验证的登录或用户委托。身份缺失返回 401，准入被拒返回 403，访问他人会话或运行返回 404，无法核验返回 503。以下 PowerShell 示例创建会话、等待回答，再提交追问。
 
 ```powershell
 $api = 'http://127.0.0.1:15002/api'
@@ -157,11 +157,11 @@ if ($run.status -eq 'completed') {
 
 | 操作 | 路径和语义 |
 | --- | --- |
-| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对共享历史再决定是否重试。 |
-| 列表与详情 | `GET /api/sessions` 列出当前应用的共享会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output` 和 `tools[].output_status`。 |
+| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对本人的会话历史再决定是否重试。 |
+| 列表与详情 | `GET /api/sessions` 仅列出当前应用中本人的会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output` 和 `tools[].output_status`。 |
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
-| 删除 | `DELETE /api/sessions/{sid}` 删除共享历史，返回 204。有活动运行时返回 409。 |
+| 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
 | 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
 | 健康探测 | `GET /api/health` 无须登录，提供应用名、版本及模型配置状态。 |
 
@@ -174,6 +174,8 @@ if ($run.status -eq 'completed') {
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。数据库从本次部署创建的会话开始积累历史。
 
 ### 订阅与恢复
+
+订阅收到 `access.closed` 时关闭连接并停止自动重连。控制帧没有事件 ID，不能推进游标。`access_denied` 表示准入失效，应清空助手状态。`access_revoked` 表示本次运行使用的权限失效，仍可按当前身份重新查询已交付历史。`access_unavailable` 表示暂时无法核验。连接先断开时先重新验证身份并读取快照，禁止自动重发原问题。
 
 **默认模式**（省略 `live` 或设为 `0`）适合只需已保存内容的客户端。按会话内连续递增的 SSE ID `{sid}:{seq}` 处理已提交事件，跳过重复 ID。每个 `answer.delta` 的 `text` 可以包含多段正文，追加一次即可。重连优先使用请求头 `Last-Event-ID`，其次使用 `after`，两者都没有时从头补读。
 
