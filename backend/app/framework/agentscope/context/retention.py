@@ -9,6 +9,7 @@ from agentscope.state import AgentState
 from ...extensions import ContextPolicy, select
 from ...runtime.contracts import ReadTarget, canonical_json
 from ...runtime.errors import AgentStopped, BusinessFailure, StorageError
+from ..results import TRUNCATED_NOTICE
 from ..structured import prepare_follow_up
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ class Retention:
         self.facts = []
         self.refs = []
         self.calls = {}
+        self.notice_lengths = {}
         self.supplements = {}
         self.reply_sources = []
         self.summary_sources = []
@@ -105,6 +107,10 @@ class Retention:
         origin = self.origin(source, reply, key, "object" if scoped else "session")
         origin["call"] = call
         origin["readable"] = projection is None or projection.ok
+        if projection is None:
+            origin["notice_chars"] = self.notice_lengths.pop((reply, call), 0)
+        elif projection.ok and not projection.model_complete:
+            origin["notice_chars"] = len(TRUNCATED_NOTICE)
         value = projection.model_value if projection and projection.model_complete else None
         origin["json"] = isinstance(value, (dict, list))
         paths = {k.each for k in retain if k.each is not None and (k.scope != "object" or self.context is not None)}

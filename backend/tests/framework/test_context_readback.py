@@ -115,9 +115,37 @@ def test_window_shrinks_pages_and_never_splits_a_large_json_row():
     assert all(request_size(body) <= 28000 for body in requests)
 
 
+def test_literal_truncation_markers_preserve_original_text_and_completeness():
+    requests = []
+    marker = "\n<<<TRUNCATED>>>\noriginal\n\n[结果已截断，内容不完整。]"
+    value = "x" * 17500 + marker
+
+    def logs():
+        """Read an unmodified value."""
+        return value
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("logs")
+        if len(requests) == 2:
+            return invoke("read_context", ref=reference(body), start=17500, count=len(marker))
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8000
+    business = replace(application, agent=agent, local_tools=(logs,),
+                       tool_results={logs: ToolResultRule(model=lambda run, raw: raw)})
+    with with_model(respond, business=business, **SMALL) as client:
+        assert ask(client, "read")["status"] == "completed"
+    assert directory_entries(requests[1])[0]["truncated"] is False
+    assert tool_result(requests[2])["data"] == marker
+
+
 def test_legacy_text_crosses_segments_and_unseen_tail_is_not_saved():
     requests, calls = [], []
-    text = "文" * 4094 + "🔬片段测试" + "字" * 22000 + "unseen-tail"
+    text = "文" * 4077 + "\n<<<TRUNCATED>>>\n" + "🔬片段测试" + "字" * 22000 + "unseen-tail"
 
     def logbook() -> str:
         """Get logs."""
@@ -140,6 +168,7 @@ def test_legacy_text_crosses_segments_and_unseen_tail_is_not_saved():
         run = ask(client, "read")
         assert run["status"] == "completed", run["error"]
     assert calls == [1]
+    assert directory_entries(requests[1])[0]["truncated"] is True
     page = tool_result(requests[2])
     assert page["unit"] == "char" and page["data"] == text[4094:4099]
     assert 4099 < page["total"] < len(text) and page["partial"]

@@ -7,7 +7,7 @@ from agentscope.tool import ToolBase
 
 from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
-from ..results import TRUNCATED_NOTICE, budget_for
+from ..results import budget_for
 from .history import largest
 from .retention import whole_sources
 
@@ -187,13 +187,13 @@ class RunOffloader:
         text = tool_result.output
         if not isinstance(text, str):
             text = "".join(b.text for b in text if b.type == "text")
-        truncated = text.endswith((TRUNCATED_NOTICE, "[结果已截断，内容不完整。]"))
-        if truncated:
-            text = text.removesuffix(TRUNCATED_NOTICE).split("\n<<<TRUNCATED>>>\n")[0]
+        notice_chars = origin.get("notice_chars", 0)
+        if notice_chars:
+            text = text[:-notice_chars]
         if not text:
             return ""
         value = json.loads(text) if origin.get("json") else text
-        refs = self.add(origin, value, truncated=truncated)
+        refs = self.add(origin, value, truncated=bool(notice_chars))
         if refs:
             self.offloaded.add(key)
         return ",".join(refs)

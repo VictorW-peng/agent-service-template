@@ -100,7 +100,9 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None):
                 raise ToolResultUnavailable()
             # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
-            kept.output.append(TextBlock(text="\n<<<TRUNCATED>>>\n[结果已截断，内容不完整。]"))
+            notice = "\n<<<TRUNCATED>>>\n[结果已截断，内容不完整。]"
+            attempt.retention.notice_lengths[self.state.reply_id, tool_result.id] = len(notice)
+            kept.output.append(TextBlock(text=notice))
             return kept, None
 
         async def _handle_error_tool_call(self, tool_call, message, state):
