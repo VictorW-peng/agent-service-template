@@ -5,13 +5,13 @@ import logging
 import secrets
 
 from fastapi import Request
-from starlette._utils import get_route_path
 from starlette.datastructures import MutableHeaders
+from starlette.routing import get_route_path
 
 from ..runtime.access import Access
 from ..runtime.contracts import AccessTarget, Login, Owner, Principal, canonical_json
-from .errors import Unauthenticated, ViewerChanged, access_failure
 from ..runtime.errors import AccessDenied, AccessUnavailable, valid_public_text
+from .errors import Unauthenticated, ViewerChanged, access_failure
 
 log = logging.getLogger(__name__)
 _VIEWER_SECRET = secrets.token_bytes(32)
@@ -24,24 +24,32 @@ class RequestAccess:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = get_route_path(scope)
+        if not path.startswith("/api/") or path == "/api/health":
+            return await self.app(scope, receive, send)
+
         async def send_private(message):
-            if message["type"] == "http.response.start" and scope.get("state", {}).get("protected"):
+            if message["type"] == "http.response.start":
                 MutableHeaders(scope=message)["Cache-Control"] = "no-store"
             await send(message)
 
-        if scope["type"] == "http":
-            path = get_route_path(scope)
-            if path.startswith("/api/") and path != "/api/health":
-                request = Request(scope)
-                try:
-                    if path == "/api/business" or path.startswith("/api/business/"):
-                        await _admit(request, assistant=False)
-                    else:
-                        await require_agent(request)
-                except (Unauthenticated, ViewerChanged, AccessDenied, AccessUnavailable) as error:
-                    response = access_failure(error)
-                    return await response(scope, receive, send_private)
-        await self.app(scope, receive, send_private)
+        request = Request(scope)
+        try:
+            try:
+                if path == "/api/business" or path.startswith("/api/business/"):
+                    await _admit(request, assistant=False)
+                else:
+                    await require_agent(request)
+            except (Unauthenticated, ViewerChanged, AccessDenied, AccessUnavailable) as error:
+                response = access_failure(error)
+                return await response(scope, receive, send_private)
+            await self.app(scope, receive, send_private)
+        finally:
+            state = scope.get("state", {})
+            state.pop("access", None)
+            state.pop("viewer_key", None)
 
 
 async def resolve(request: Request) -> Access:
@@ -71,7 +79,6 @@ async def resolve(request: Request) -> Access:
 
 
 async def _admit(request: Request, *, assistant: bool):
-    request.state.protected = True
     stage = "resolve"
     try:
         async with asyncio.timeout(request.app.state.timeouts.access):

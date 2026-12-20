@@ -61,9 +61,11 @@ class AccessTests(TestCase):
         auth = TestAccess()
         router = APIRouter()
         reads = []
+        retained = []
 
         @router.get("/profile")
         async def profile(request: Request):
+            retained.append(request)
             reads.append(principal_for(request))
             return principal_for(request).user_id
 
@@ -82,6 +84,8 @@ class AccessTests(TestCase):
             for headers in ({"Cookie": "session=web-alice"}, auth.headers("alice")):
                 response = client.get(path, headers={**headers, "X-User": "bob"})
                 self.assertEqual(response.json(), "alice")
+            with self.assertRaises(RuntimeError):
+                principal_for(retained[-1])
             self.assertEqual(auth.resolutions, 7)
             self.assertEqual([target.kind for _, target in auth.calls], ["app"] * 3)
 
