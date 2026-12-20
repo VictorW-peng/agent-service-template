@@ -48,7 +48,7 @@ test("browser and script continue each other's turns and share deletion", async 
   expect(snapshot.runs).toHaveLength(3);
   expect(snapshot.runs[2].base_run_id).toBe(second.run_id);
   expect(snapshot.runs[2].answer).toBe("browser seed / recall");
-  await page.getByRole("button", { name: "删除共享会话" }).click();
+  await page.getByRole("button", { name: "删除会话" }).click();
   await page.getByRole("button", { name: "确认删除" }).click();
   await expect(page).toHaveURL(/\/$/);
   expect((await request.get("/api/runs/" + second.run_id)).status()).toBe(404);

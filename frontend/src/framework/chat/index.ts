@@ -1,6 +1,6 @@
 import "./style.css";
 
-export { ChatProvider } from "./ChatProvider";
+export { resetChatIdentity, ChatProvider } from "./ChatProvider";
 export { ChatPage } from "./ChatPage";
 export { ChatPanel } from "./ChatPanel";
 export { ChatDrawer } from "./ChatDrawer";

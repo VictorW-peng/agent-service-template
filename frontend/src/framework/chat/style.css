@@ -517,3 +517,9 @@ dialog input {
   font: inherit;
   cursor: pointer;
 }
+
+.chat-access {
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+}

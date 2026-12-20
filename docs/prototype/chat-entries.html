@@ -64,6 +64,11 @@
 </style>
 <header class="bar">
   <strong>对话入口原型 · 模拟宿主页</strong>
+  <select id="access" aria-label="身份与权限模拟">
+    <option value="normal">已确认身份</option><option value="reset">退出或换人</option>
+    <option value="denied">失去助手准入</option><option value="revoked">本轮数据撤权</option>
+    <option value="unavailable">核验异常</option>
+  </select>
   <div class="bar" id="devices"><button aria-pressed="true">A08</button><button>B09</button></div>
   <select id="policy" aria-label="会话选择">
     <option value="device">按设备关联</option><option value="global">全局会话</option><option value="new">每次新建</option>
@@ -143,6 +148,25 @@
   const readings = { A08: 86, B09: 89 };
 
   const policy = $('#policy');
+  const access = $('#access');
+  const prompts = {
+    reset: '身份已变更，请重新打开助手。',
+    denied: '无权使用助手。',
+    unavailable: '暂时无法核验权限。',
+  };
+  access.onchange = () => {
+    for (const history of new Set([runs, ...sessions.values()])) {
+      const run = history.at(-1);
+      if (!run?.active || (access.value === 'revoked' && history !== runs)) continue;
+      clearTimeout(run.timer);
+      run.active = false;
+      run.status = '失败';
+      run.error = prompts[access.value] ?? '无权继续访问。';
+    }
+    if (access.value === 'reset') sessions.clear();
+    if (access.value === 'revoked') access.value = 'normal';
+    selectDevice(device);
+  };
   policy.onchange = () => selectDevice(device);
 
   function selectDevice(next) {
@@ -193,6 +217,18 @@
     const previousTop = feed.scrollTop;
     directory.replaceChildren();
     messages.replaceChildren();
+    const prompt = prompts[access.value];
+    $('form').hidden = !!prompt;
+    if (prompt) {
+      $('#index').disabled = true;
+      $('#notice').textContent = '';
+      messages.append(create('p', prompt, 'failure'), action('重新打开助手', () => {
+        access.value = 'normal';
+        selectDevice(device);
+      }));
+      updateJump();
+      return;
+    }
     if (!runs.length) {
       messages.append(create('small', '一车间 / ' + device), create('h2', '需要分析哪项异常？'));
       const sample = create('button', '它为什么报警？');

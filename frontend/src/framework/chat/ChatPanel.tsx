@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { getAppInfo, type AppInfo } from "../api";
+import { ChatGate } from "./ChatProvider";
+import type { AppInfo } from "../api";
 import { useCopy } from "../hooks/useCopy";
 import { Conversation } from "./components/Conversation";
 import type { ChatBinding } from "./hooks/useChatBinding";
@@ -8,24 +9,18 @@ import { useSession } from "./hooks/useSession";
 function unchanged() {}
 
 export function ChatPanel({ binding }: { binding: ChatBinding }) {
-  return <Panel key={JSON.stringify([binding.key, binding.sid, binding.generation])} binding={binding} />;
+  return <ChatGate>{viewer => <Panel app={viewer.app} key={JSON.stringify([binding.key, binding.sid, binding.generation])} binding={binding} />}</ChatGate>;
 }
 
-function Panel({ binding }: { binding: ChatBinding }) {
-  const [app, setApp] = useState<AppInfo>();
-  const [appError, setAppError] = useState("");
+function Panel({ binding, app }: { binding: ChatBinding; app: AppInfo }) {
   const [revision, setRevision] = useState(0);
   const { notice, copy } = useCopy();
-  const { session, error, deleted, onAccepted } = useSession(binding.sid, revision, unchanged);
+  const { session, error, deleted, paused, onAccepted } = useSession(binding.sid, revision, unchanged);
   useEffect(() => {
     if (deleted) binding.invalidate();
   }, [deleted]);
-  useEffect(() => {
-    getAppInfo().then(setApp).catch((e) => setAppError(e.message));
-  }, []);
   return (
     <div className="chat-panel">
-      {appError && <p role="alert">{appError}</p>}
       {binding.deleted ? (
         <div role="alert">
           <p>会话不存在或已删除</p>
@@ -40,6 +35,7 @@ function Panel({ binding }: { binding: ChatBinding }) {
         session={session}
         onAccepted={onAccepted}
         readError={error}
+        paused={paused}
         deleted={deleted}
         navigate={binding.select}
         refresh={() => setRevision((n) => n + 1)}

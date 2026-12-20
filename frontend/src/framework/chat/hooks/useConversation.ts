@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { controlRun, startRun } from "../api";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { Identity, type Viewer } from "../context";
 import type { Session } from "../types";
 
 export interface ConversationActions {
   sid?: string;
-  start?: (input: string) => ReturnType<typeof startRun>;
-  retry?: (id: string) => ReturnType<typeof controlRun>;
+  start?: (input: string) => ReturnType<Viewer["startRun"]>;
+  retry?: (id: string) => ReturnType<Viewer["controlRun"]>;
   sending?: boolean;
   session?: Session;
   navigate: (id?: string, replace?: boolean) => void;
@@ -17,6 +17,7 @@ export interface ConversationActions {
 export function useConversation({
   sid, start, retry, sending, session, navigate, refresh, changed, onAccepted,
 }: ConversationActions) {
+  const { startRun, controlRun } = useContext(Identity)!.viewer!;
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
