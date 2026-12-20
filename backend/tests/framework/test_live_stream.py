@@ -85,6 +85,23 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await anext(stream, None))
                 self.assertFalse(manager.events.waiters)
 
+    async def test_late_visibility_check_discards_the_ready_frame(self):
+        import time
+        checked = asyncio.Event()
+
+        async def revision(sid):
+            time.sleep(0.07)
+            checked.set()
+            return 1
+
+        access = Access.development("test", timeout=0.04, recheck_seconds=0.1)
+        events = self.events.for_store(self.store, access)
+        with patch.object(self.store, "revision", revision):
+            async with asyncio.timeout(2), aclosing(events.subscribe(self.sid, 0, live=True)) as stream:
+                self.assertEqual((await anext(stream))["type"], "run.accepted")
+                await checked.wait()
+                self.assertEqual(await anext(stream), {"type": "access.closed", "code": "access_unavailable"})
+
     async def test_admission_timeout_closes_other_subscriptions_of_same_login(self):
         async def stall(login, target):
             await asyncio.Event().wait()

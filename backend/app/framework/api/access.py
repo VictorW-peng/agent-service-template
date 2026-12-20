@@ -48,6 +48,7 @@ class RequestAccess:
         finally:
             state = scope.get("state", {})
             state.pop("access", None)
+            state.pop("access_deadline", None)
             state.pop("viewer_key", None)
 
 
@@ -80,7 +81,7 @@ async def resolve(request: Request) -> Access:
 async def _admit(request: Request, *, assistant: bool):
     stage = "resolve"
     try:
-        async with access_timeout(request.app.state.timeouts.access):
+        async with access_timeout(request.app.state.timeouts.access) as deadline:
             access = await resolve(request)
             stage = "admit"
             if assistant:
@@ -105,6 +106,7 @@ async def _admit(request: Request, *, assistant: bool):
         log.warning("access stage=%s result=access_unavailable", stage)
         raise AccessUnavailable from None
     request.state.access = access
+    request.state.access_deadline = deadline
 
 
 async def require_agent(request: Request):

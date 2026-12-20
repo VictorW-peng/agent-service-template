@@ -31,6 +31,40 @@ def respond(_):
 
 
 class ContextTests(TestCase):
+    def test_admission_and_object_checks_share_the_same_budget(self):
+        import time
+        from app.extensions import AccessPolicy, Permit
+        from support.access import TestAccess
+
+        slow = False
+        auth = TestAccess()
+
+        async def decide(login, target):
+            if slow and target.kind in ("agent", "object"):
+                time.sleep(0.04)
+            return Permit(public=True)
+
+        async def authorize(request, obj):
+            if slow:
+                time.sleep(0.04)
+
+        app = replace(application, access=AccessPolicy(resolve=auth.resolve, decide=decide),
+                      context=ContextPolicy(ObjectRef, authorize))
+        with with_model(respond, business=app, AGENT_AUTH_MODE="required",
+                        AGENT_ACCESS_TIMEOUT_SECONDS="0.1") as client:
+            client.headers.update(auth.headers("alice"))
+            payload = {"input": "lookup", "context": A}
+            ids = client.post("/api/runs", json=payload).json()
+            self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+            slow = True
+            for response in (client.post("/api/runs", json=payload),
+                             client.post("/api/runs/" + ids["run_id"] + "/retry")):
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()["code"], "access_unavailable")
+            slow = False
+            self.assertEqual(len(client.get("/api/sessions").json()), 1)
+            self.assertEqual(len(client.get("/api/sessions/" + ids["session_id"]).json()["runs"]), 1)
+
     def test_context_authorization_timeout_blocks_submission_and_retry(self):
         slow = False
 

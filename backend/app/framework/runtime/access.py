@@ -13,14 +13,17 @@ log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def access_timeout(seconds):
+async def access_timeout(seconds, *, deadline=None):
     """Enforce the monotonic deadline even if a callback blocks or swallows cancellation."""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + seconds
+    if deadline is None:
+        deadline = loop.time() + seconds
+    elif loop.time() >= deadline:
+        raise TimeoutError
     timer = asyncio.timeout_at(deadline)
     async with timer:
         try:
-            yield
+            yield deadline
         except asyncio.CancelledError:
             raise
         except Exception:

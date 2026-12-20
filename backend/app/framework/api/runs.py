@@ -15,7 +15,7 @@ def require_model(request):
 
 async def authorize(policy, request, context):
     try:
-        async with access_timeout(request.state.access.timeout):
+        async with access_timeout(request.state.access.timeout, deadline=request.state.access_deadline):
             await policy.authorize(request, context)
     except PermissionError:
         raise ObjectDenied from None
@@ -37,7 +37,7 @@ def register_runs(app, policy, output_type_names=()):
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
         require_model(request)
-        runs = request.app.state.runs.for_access(request.state.access)
+        runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         if body.session_id is not None:
             await runs.revision(body.session_id)
         context = body.context if policy else None
@@ -56,7 +56,7 @@ def register_runs(app, policy, output_type_names=()):
         if await request.body() or request.query_params:
             raise HTTPException(422, "重试不接受替换参数。")
         require_model(request)
-        runs = request.app.state.runs.for_access(request.state.access)
+        runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         retry_input = await runs.retry_input(rid)
         saved, output_type = retry_input.context, retry_input.output_type
         context = None

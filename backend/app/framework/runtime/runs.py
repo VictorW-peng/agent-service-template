@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
 from .errors import AccessDenied, AccessUnavailable, AgentStopped, ObjectDenied, failure
 from .rechecks import Rechecks
@@ -48,8 +49,8 @@ class Runs:
         await self.reader.delete_session(sid, legacy=legacy)
         await self.store.purge(sid)
 
-    def for_access(self, access):
-        return UserRuns(self, access)
+    def for_access(self, access, *, admission_deadline=None):
+        return UserRuns(self, access, admission_deadline=admission_deadline)
 
     def deny_login(self, access, reason):
         self.events.close_login(access, reason)
@@ -87,7 +88,8 @@ class Runs:
 
 
 class UserRuns:
-    def __init__(self, manager, access):
+    def __init__(self, manager, access, *, admission_deadline=None):
+        self.admission_deadline = admission_deadline
         self.manager = manager
         self.access = access
         self.store = manager.store.for_owner(access.owner)
@@ -124,7 +126,10 @@ class UserRuns:
     async def _admit(self, command, args, sid, saved, context, output_type):
         object_type = type(context).__name__ if context is not None else None
         try:
-            permit = await authorize_object(self.access, saved, sid, object_type=object_type)
+            async with access_timeout(self.access.timeout, deadline=self.admission_deadline):
+                permit = await authorize_object(self.access, saved, sid, object_type=object_type)
+        except TimeoutError:
+            raise AccessUnavailable from None
         except AccessDenied:
             raise ObjectDenied from None
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)

@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+from .access import access_timeout
 from .content import tool_identity, tool_key
 from .errors import AccessDenied, AccessUnavailable, Missing
 from .rechecks import Rechecks
@@ -232,7 +233,7 @@ class Events:
             if sub.ending:
                 return
             try:
-                async with asyncio.timeout_at(deadline):
+                async with access_timeout(self.access.timeout, deadline=deadline):
                     await self.store.revision(sid)
             except Missing:
                 sub.end("session.deleted")

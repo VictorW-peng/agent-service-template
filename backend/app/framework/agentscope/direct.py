@@ -13,6 +13,7 @@ from ..extensions import DirectCallError, current_delegation, current_tool_princ
 from ..runtime.contracts import canonical_json
 from ..tools.audit import Invocation, public_copy, publish_summary
 from ..tools.mcp_transport import origin
+from ..tools.runtime import pause_transport_timeout
 from .results import direct_status, filtered_chunk, record_outcome
 from .tool_access import authorize_function, bind_arguments, check_result, local_source
 
@@ -39,18 +40,10 @@ class DirectClients:
                 if attempt is not None:
                     if current_tool_principal() is not attempt.access.principal:
                         raise DirectCallError("denied")
-                    # Like MCP, exclude authorization from the transport budget.
                     # Concurrent requests on this call share one tool timer.
                     async with checking:
-                        clock = asyncio.get_running_loop().time
-                        remaining = timer.when() - clock()
-                        if remaining <= 0:
-                            raise TimeoutError
-                        timer.reschedule(None)
-                        try:
+                        with pause_transport_timeout(timer):
                             permit = await attempt.access.recheck(sending=sending)
-                        finally:
-                            timer.reschedule(clock() + remaining)
                         attempt.check_active()
                     # Only the business adapter knows where it placed the grant.
                     # A prepared request cannot safely be rewritten after rotation.

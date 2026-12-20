@@ -3,12 +3,27 @@ import json
 import logging
 import os
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 
 from .audit import Invocation, publish_summary
 from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
 from .policy import authorized, model_targets, valid_arguments
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def pause_transport_timeout(timer):
+    """Charge permission checks to their own budget, without renewing transport time."""
+    clock = asyncio.get_running_loop().time
+    remaining = timer.when() - clock()
+    if remaining <= 0:
+        raise TimeoutError
+    timer.reschedule(None)
+    try:
+        yield
+    finally:
+        timer.reschedule(clock() + remaining)
 
 
 def remote_source(target):
@@ -178,17 +193,13 @@ class RunTools:
             if self.authorize is not None:
                 # The permission service has its own deadline. Its failure says
                 # nothing about the health of this MCP endpoint.
-                status = "access_unavailable"
-                clock = asyncio.get_running_loop().time
-                remaining = limit.when() - clock()
-                limit.reschedule(None)
-                try:
-                    delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
-                except ToolCallError:
-                    status = "denied"
-                    raise
-                finally:
-                    limit.reschedule(clock() + remaining)
+                with pause_transport_timeout(limit):
+                    status = "access_unavailable"
+                    try:
+                        delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
+                    except ToolCallError:
+                        status = "denied"
+                        raise
                 check_access()
                 self._in_use[key] += 1
                 tracked = True

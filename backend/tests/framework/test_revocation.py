@@ -139,7 +139,20 @@ class RevocationTests(TestCase):
         from app.framework.runtime.runs import UserRuns
         from support.runs import replay
 
-        auth = TestAccess()
+        class TwoLogins(TestAccess):
+            async def resolve(self, request):
+                login = await super().resolve(request)
+                if login and request.cookies.get("session") == "web-alice":
+                    return replace(login, session_ref="web")
+                return login
+
+            async def decide(self, login, target):
+                if login.session_ref == "web":
+                    from app.extensions import Permit
+                    return Permit()
+                return await super().decide(login, target)
+
+        auth = TwoLogins()
         business = replace(application, access=auth.policy)
         with with_model(lambda _: model_stream({"content": "history-marker"}, "stop"),
                         business=business, AGENT_AUTH_MODE="required",
@@ -181,5 +194,4 @@ class RevocationTests(TestCase):
                         auth.denied.clear()
                         self.assertEqual(client.portal.call(consume), [
                             'event: access.closed\ndata: {"code": "access_denied"}\n\n'])
-            auth.denied.clear()
-            self.assertIn("history-marker", str(replay(client, sid, headers=auth.headers("alice"))))
+                self.assertIn("history-marker", str(replay(client, sid, headers={"Cookie": "session=web-alice"})))
