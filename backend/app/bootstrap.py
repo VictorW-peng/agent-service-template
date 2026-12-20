@@ -148,6 +148,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                           timeouts=timeouts, generation=generation,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results) as service:
+                app.state.app_id = service.agent_id
+                app.state.auth_mode = mode
+                app.state.access_policy = business.access
+                app.state.timeouts = timeouts
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)

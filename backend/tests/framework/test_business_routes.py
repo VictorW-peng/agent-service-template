@@ -2,10 +2,9 @@ from dataclasses import replace
 from unittest import TestCase
 
 from fastapi import APIRouter
-from fastapi.testclient import TestClient
 
 from app.bootstrap import application
-from app.main import create_app
+from support.runs import with_model
 
 
 class BusinessRoutesTests(TestCase):
@@ -16,8 +15,7 @@ class BusinessRoutesTests(TestCase):
         async def sessions():
             return ["business"]
 
-        app = create_app(business=replace(application, router=router))
-        client = TestClient(app)
+        client = self.enterContext(with_model(None, business=replace(application, router=router)))
         self.assertEqual(client.get("/api/business/sessions").json(), ["business"])
         self.assertEqual(client.get("/api/business/missing").status_code, 404)
 
@@ -30,7 +28,7 @@ class BusinessRoutesTests(TestCase):
         async def report():
             raise SQLAlchemyError("private")
 
-        client = TestClient(create_app(business=replace(application, router=router)))
+        client = self.enterContext(with_model(None, business=replace(application, router=router)))
         response = client.get("/api/business/report")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"detail": "数据库暂时不可用。"})
