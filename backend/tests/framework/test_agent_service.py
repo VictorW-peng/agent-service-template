@@ -71,6 +71,40 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             self.assertIsNone(await service.title("session1"))
             self.assertEqual(await service.read_replies("session1", [reply_id]), [])
 
+    async def test_legacy_output_follows_base_object_but_cannot_grant_other_history(self):
+        from agentscope.message import AssistantMsg, UserMsg
+        from agentscope.state import AgentState
+        from app.framework.runtime.contracts import AcceptedRun
+        from app.framework.runtime.errors import StorageError
+        from pydantic import BaseModel
+
+        class Device(BaseModel):
+            device: str | int | bool
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content)["messages"])
+            return model_stream({"content": "ok"}, "stop")
+
+        reply = AssistantMsg("assistant", "legacy-analysis")
+        old = AgentState(session_id="s", context=[UserMsg("user", "ordinary-history"), reply])
+        old.reply_id = reply.id
+        old.reply_context.structured_output = {"id": "legacy-evidence"}
+        base = old.model_dump(mode="json")
+        async with self.service(respond) as service:
+            for i, device in enumerate((1, True, "1")):
+                accepted = AcceptedRun("seed", None, Device(device=device), base_context={"device": True},
+                                       base_run_id="seed")
+                base = await service.execute("s", f"r{i}", "follow", f"i{i}", base, AsyncMock(), accepted=accepted)
+                self.assertIn("ordinary-history", str(requests[-1]))
+                for marker in ("legacy-evidence", "legacy-analysis"):
+                    self.assertEqual(str(requests[-1]).count(marker), int(device is True))
+            for bad in ({"version": 2}, {"version": 1}, {"session_id": "foreign"}):
+                with self.assertRaises(StorageError):
+                    await service.execute("s", "r", "follow", "i", bad, AsyncMock())
+            self.assertEqual(len(requests), 3)
+
     async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
         from datetime import datetime
         from sqlalchemy import event, select

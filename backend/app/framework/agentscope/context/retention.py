@@ -147,12 +147,28 @@ class Retention:
         else:
             self.reply_sources = sources
 
-    async def restore(self, base, accepted, agent_name):
+    async def restore(self, base, accepted):
         if base is None:
             return AgentState()
+        try:
+            return await self._restore(base, accepted)
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            raise StorageError("Invalid successful context") from None
+
+    async def _restore(self, base, accepted):
         if "version" not in base:
             state = AgentState.model_validate(base)
-            prepare_follow_up(state, agent_name)
+            self.history = {m.id: dict(id=m.id, sources=[]) for m in state.context}
+            if state.reply_context.structured_output is not None:
+                prepare_follow_up(state)
+                # Only the final reply can be attributed to the legacy run's object.
+                key = state.reply_id
+                self.history[key]["sources"].append(dict(
+                    source=("message", key), run_id=accepted.base_run_id, reply=key, id=key,
+                    scope="object" if accepted.base_context is not None else "session",
+                    object_key=accepted.base_context))
+                state.reply_context.structured_output = None
+                state.reply_context.structured_schema = None
         else:
             if type(base["version"]) is not int or base["version"] != 1:
                 raise StorageError("Unsupported context version")
@@ -172,17 +188,17 @@ class Retention:
         if state.session_id != self.attempt.run.session_id:
             raise StorageError("Invalid context session")
         stored = {msg.id: msg for msg in state.context}
-        if not self.history:
-            self.history = {key: dict(id=key, sources=[]) for key in stored}
+        if len(stored) != len(state.context) or not stored.keys() <= self.history.keys():
+            raise StorageError("Invalid history mapping")
         state.context = []
         for key, entry in self.history.items():
             msg = stored[key] if key in stored else Msg.model_validate(entry.pop("hidden"))
-            for origin in entry["sources"]:
-                if not await self.allowed(origin):
-                    entry["hidden"] = msg.model_dump(mode="json")
-                    break
-            else:
+            if msg.id != key:
+                raise StorageError("Invalid history message")
+            if await self.permitted(entry["sources"]):
                 state.context.append(msg)
+            else:
+                entry["hidden"] = msg.model_dump(mode="json")
         return state
 
     async def supplement(self, messages):
@@ -215,7 +231,7 @@ class Retention:
     def save(self, state, declaration, value):
         self.sort_facts()
         if value is not None:
-            prepare_follow_up(state, self.attempt.agent_name)
+            prepare_follow_up(state)
             state.reply_context.structured_output = None
             state.reply_context.structured_schema = None
             origin = self.origin(("output", declaration.name), state.reply_id, state.reply_id,

@@ -149,7 +149,7 @@ class AgentService(SessionStorage):
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
             attempt.retention = Retention(attempt, accepted, self.output_types)
-            state = await attempt.retention.restore(base_state, accepted, self.business.agent.name)
+            state = await attempt.retention.restore(base_state, accepted)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
                 raise AgentStopped()

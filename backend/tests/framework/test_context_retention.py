@@ -5,7 +5,7 @@ from dataclasses import replace
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Keep, OutputType
+from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule
 from support.runs import model_stream, structured_call, with_model
 from .test_context_window import ask
 from .test_structured_results import all_text
@@ -71,7 +71,6 @@ def tool_call(name):
 
 
 def test_two_summaries_preserve_observations_and_delivered_inference():
-    from app.extensions import RunHooks, ToolResultRule
     from .test_context_window import SMALL, is_summary, summary_response
 
     requests, summaries, selections = [], [], []
@@ -134,3 +133,32 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
         for hidden in ("raw-only", "public-only", "precheck-only", "draft-only"):
             assert hidden not in text
     assert "已交付分析" in requests[-1] and "工具观测" in requests[-1]
+
+
+def test_complete_missing_evidence_fails_only_for_an_applicable_object():
+    requests = []
+
+    async def authorize(request, obj):
+        pass
+
+    def measure():
+        """Return an observation without its required record ID."""
+        return {"offset": -1.25, "unit": "nm"}
+
+    def respond(request):
+        requests.append(all_text(json.loads(request.content)["messages"]))
+        if len(requests) in (1, 3):
+            return tool_call("measure")
+        return model_stream({"content": "ok"}, "stop")
+
+    rule = ToolResultRule(model=lambda run, raw: raw, retain=(READING,))
+    business = replace(application, context=ContextPolicy(Device, authorize),
+                       local_tools=(measure,), tool_results={measure: rule})
+    with with_model(respond, business=business) as client:
+        first = ask(client, "普通问答")
+        assert first["status"] == "completed"
+        run = ask(client, "量测", session_id=first["session_id"], context={"device": "A08"})
+        assert run["status"] == "failed"
+        assert "必保字段" in run["error"]
+        assert len(requests) == 3
+        assert client.get("/api/sessions/" + first["session_id"]).json()["context_head_run_id"] == first["run_id"]
