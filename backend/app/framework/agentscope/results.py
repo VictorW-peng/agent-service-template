@@ -5,7 +5,7 @@ import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction, isfunction, signature
 from typing import Any, Awaitable, Callable
 
@@ -13,7 +13,8 @@ from agentscope.exception import DeveloperOrientedException
 from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import ToolResultRule
+from ..extensions import SkillScripts, ToolResultRule
+from .skills.package import valid_segment
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
@@ -78,6 +79,7 @@ class ToolResultIndex:
 
     local: Mapping[int, ToolResultRule]
     remote: Mapping[tuple[str, str], ToolResultRule]
+    scripts: Mapping[str, ToolResultRule] = field(default_factory=dict)
 
     def has_local(self, function) -> bool:
         return id(function) in self.local
@@ -133,16 +135,21 @@ def compile_tool_results(business) -> ToolResultIndex:
     local_ids = {id(function) for function in business.local_tools}
     local: dict[int, ToolResultRule] = {}
     remote: dict[tuple[str, str], ToolResultRule] = {}
+    scripts = {}
     for position, (key, rule) in enumerate(table.items()):
         where = f"app.business.application.tool_results[{position}] ({_key_label(key)})"
         if isinstance(key, tuple):
             if (len(key) != 2 or not all(isinstance(part, str) and part.strip() for part in key)):
                 raise ValueError(f"{where}: tool key must be a (service, tool) pair of non-empty strings")
             slot, lookup = remote, key
+        elif isinstance(key, SkillScripts):
+            if not valid_segment(key.name):
+                raise ValueError(f"{where}: invalid Skill name")
+            slot, lookup = scripts, key.name
         elif isfunction(key) and id(key) in local_ids:
             slot, lookup = local, id(key)
         else:
-            raise ValueError(f"{where}: tool key must be a function from local_tools or a (service, tool) pair")
+            raise ValueError(f"{where}: tool key must be a function from local_tools, a (service, tool) pair or SkillScripts")
         if not isinstance(rule, ToolResultRule):
             raise ValueError(f"{where} must be a ToolResultRule")
         if rule.model is None:
@@ -163,7 +170,7 @@ def compile_tool_results(business) -> ToolResultIndex:
         if lookup in slot:
             raise ValueError(f"{where}: duplicate tool result rule")
         slot[lookup] = rule
-    return ToolResultIndex(local, remote)
+    return ToolResultIndex(local, remote, scripts)
 
 
 def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultIndex:
@@ -180,7 +187,7 @@ def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultInde
         rule = compiled.for_target(target)
         if rule is not None:
             remote[(target.binding.name, target.definition.name)] = rule
-    return ToolResultIndex(local, remote)
+    return ToolResultIndex(local, remote, compiled.scripts)
 
 
 def direct_status(kind: str | None) -> str:

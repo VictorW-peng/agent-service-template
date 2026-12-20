@@ -136,16 +136,36 @@ class ToolResultRule(Generic[T]):
         validate_retention(self.retain)
 
 
+@dataclass(frozen=True, kw_only=True)
+class SkillScripts:
+    name: str
+
+
+type ToolKey = Callable | tuple[str, str] | SkillScripts
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScriptReceipt:
+    invocation_id: str
+    skill: str
+    script: str
+    status: str
+    model_complete: bool
+    output_status: str | None
+
+
 @dataclass(frozen=True, init=False)
 class RunResult:
     """Read-only values confirmed for one run before its post-save callback."""
 
     output_type: str | None
     answer: str
+    script_receipts: tuple[ScriptReceipt, ...]
     _snapshot: str | None = field(repr=False)
 
     def __init__(self, *, output_type: str | None = None, answer: str = "",
-                 structured_output: dict | None = None):
+                 structured_output: dict | None = None, script_receipts: tuple[ScriptReceipt, ...] = ()):
+        object.__setattr__(self, "script_receipts", tuple(script_receipts))
         object.__setattr__(self, "output_type", output_type)
         object.__setattr__(self, "answer", answer)
         encoded = None if structured_output is None else canonical_json(structured_output)
@@ -305,4 +325,4 @@ class BusinessApp[C]:
     generation_defaults: dict[str, object] = field(default_factory=dict)
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
-    tool_results: Mapping[Callable | tuple[str, str], ToolResultRule] = field(default_factory=dict)
+    tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
