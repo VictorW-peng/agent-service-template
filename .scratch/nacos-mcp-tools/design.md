@@ -46,7 +46,7 @@
 
 ### 真实联调填写单
 
-本机从根目录 `.env` 读取，Compose 使用 `env_file` 注入。地址、身份与配置位置属于进程启动参数。运行期变更发布到该位置的配置内容。实施时同步 [环境变量模板](../../.env.example)、[绑定示例](../../examples/nacos/agent-mcp.example.json) 和 [README](../../README.md#为业务-agent-准备-nacos-mcp-配置)。
+本机从根目录 `.env` 读取，Compose 使用 `env_file` 注入。地址、身份与配置位置属于进程启动参数。运行期变更发布到该位置的配置内容。实施时同步 [环境变量模板](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/.env.example)、[绑定示例](../../examples/nacos/agent-mcp.example.json) 和 [README](../../README.md#为业务-agent-准备-nacos-mcp-配置)。
 
 | 字段 | 规则与迁移 |
 |---|---|

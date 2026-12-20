@@ -54,7 +54,7 @@
 | [framework/agentscope/service.py](../../backend/app/framework/agentscope/service.py)、[storage.py](../../backend/app/framework/agentscope/storage.py) | 沿用外部引擎、原工作区和 SDK 读写。保持 `create_tables=False`、`auto_migrate=False`。SDK 适配器无需导入数据库适配器 |
 | [backend/pyproject.toml](../../backend/pyproject.toml)、`backend/uv.lock` | 保留现有 `aiosqlite>=0.22.1` 约束，调整依赖归属并更新锁文件。保持 AgentScope 2.0.12，不顺带升级其他包 |
 
-继续执行 [test_imports.py](../../backend/tests/framework/test_imports.py) 的分层规则。数据库模块可以引用配置和运行契约，不能导入业务实现、AgentScope 包或框架的 AgentScope 适配器。初始化所需的 SDK 元数据仍由 [sdk_schema()](../../backend/app/framework/agentscope/schema.py) 提供。运行模块、HTTP 路由、业务包、前端均无需判断数据库类型。
+继续执行 [test_imports.py](https://github.com/VictorW-peng/agent-service-template/blob/41c1a2ddd3063371e1916b8f10d516275da95dda/backend/tests/framework/test_imports.py) 的分层规则。数据库模块可以引用配置和运行契约，不能导入业务实现、AgentScope 包或框架的 AgentScope 适配器。初始化所需的 SDK 元数据仍由 [sdk_schema()](../../backend/app/framework/agentscope/schema.py) 提供。运行模块、HTTP 路由、业务包、前端均无需判断数据库类型。
 
 ### 调用契约
 
@@ -129,7 +129,7 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 
 1. 先补齐运行依赖、SQLite 适配器和文件兼容性测试。使用真实临时文件验证两套表及重复打开，保持 PostgreSQL 修订不变。
 2. 接入 Store 短事务和并发回归，再切换默认工厂。保留测试注入能力和 PostgreSQL 独立迁移入口。同步调整首次启动、重启、失败和切换用例。
-3. 更新 [README](../../README.md)、[配置示例](../../.env.example)、[首次部署准备](../../docs/first-deployment.md)和[业务开发指南](../../docs/business-agent.md)。说明只配模型的启动方式、实际文件位置、备份与重建、正式环境配置及两类业务接入。默认工作区已有 Git 忽略规则。复核 [.gitignore](../../.gitignore) 和 [.dockerignore](../../.dockerignore)，针对自定义工作区仅补充 `**/.storage/agent.sqlite3` 和 `**/.storage/agent.sqlite3-*` 的排除规则，不忽略其他业务文件。
+3. 更新 [README](../../README.md)、[配置示例](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/.env.example)、[首次部署准备](../../docs/first-deployment.md)和[业务开发指南](../../docs/business-agent.md)。说明只配模型的启动方式、实际文件位置、备份与重建、正式环境配置及两类业务接入。默认工作区已有 Git 忽略规则。复核 [.gitignore](../../.gitignore) 和 [.dockerignore](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/.dockerignore)，针对自定义工作区仅补充 `**/.storage/agent.sqlite3` 和 `**/.storage/agent.sqlite3-*` 的排除规则，不忽略其他业务文件。
 4. 切回 PostgreSQL 时停服、保留本地文件、配置原连接并重启。若回退到仅支持 PostgreSQL 的模板版本，须先恢复 PostgreSQL 配置。此变更不新增 PostgreSQL 修订，不需要回退业务库结构。两种操作均不搬迁 SQLite 历史。
 
 ## 测试设计
@@ -176,7 +176,7 @@ SQLite 的兼容保证只覆盖同一版本模板初始化生成、之后未经�
 执行顺序如下，后端命令均从 `backend/` 运行。
 
 1. 在未设置 `STORE_TEST_POSTGRESQL_URL` 的隔离测试环境中运行 `uv run --locked python -m unittest discover -s tests` 和 `uv run --locked python tests/check_restart.py`。记录 SQLite 结果及跳过项。
-2. `uv export --offline --locked --no-dev --no-emit-project --no-hashes` 核对运行依赖包含 `aiosqlite`。用现有镜像构建和启动流程验证非开发依赖可实际启动，核对 [Dockerfile](../../Dockerfile) 和 [Compose](../../compose.yaml) 的单进程及工作区约定。
+2. `uv export --offline --locked --no-dev --no-emit-project --no-hashes` 核对运行依赖包含 `aiosqlite`。用现有镜像构建和启动流程验证非开发依赖可实际启动，核对 [Dockerfile](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/Dockerfile) 和 [Compose](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/compose.yaml) 的单进程及工作区约定。
 3. 将 `STORE_TEST_POSTGRESQL_URL` 指向已获准、已迁移的专用 PostgreSQL 测试库，使用步骤 1 的相同命令复测，核对实际数据库类型。独立迁移另按[首次部署准备](../../docs/first-deployment.md)配置专用库的 `POSTGRESQL_DATABASE_URL` 后验证。记录结果时隐藏凭据。
 4. 在对应工单与规格记录版本、命令、结果和跳过原因。未获准使用的实例不连接，未执行项不勾选。浏览器回归按影响范围选用，主验收保持后端与 HTTP/SSE。
 

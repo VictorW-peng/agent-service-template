@@ -6,7 +6,7 @@
 
 | 发现 | 处理 |
 | --- | --- |
-| 功能清单仍按旧的回复与调用标识说明配对。规划也保留了部分已交付范围，与贡献指南和 ADR 0001 的同步要求不符。 | 已更新 [已有功能清单](../../docs/feature-catalog.md)和[规划清单](../../docs/planned-features.md)。 |
+| 功能清单仍按旧的回复与调用标识说明配对。规划也保留了部分已交付范围，与贡献指南和 ADR 0001 的同步要求不符。 | 已更新 [已有功能清单](../../docs/feature-catalog.md)和[规划清单](https://github.com/VictorW-peng/agent-service-template/blob/b07ad2c564c988cd1acb3d92e35b6d4409edf19f/docs/planned-features.md)。 |
 | 初审时 16 仍标记为待认领，不符合协作记录要求。 | [工单 16](issues/16-equipment-delivery.md) 已记录负责人及部署验收。 |
 | 可维护性建议。两个组件依赖中文错误文案判断会话已删除。 | 由 useSession 单独提供删除状态，完整页和嵌入页复用，修改提示语不会改变分支。 |
 | 可维护性建议。SDK 适配器与工具目录分散维护调用身份和审计。 | 在 RunTools 中集中管理活动调用及结果状态。独立迁移命令也改由 bootstrap 加载应用声明。 |

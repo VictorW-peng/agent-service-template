@@ -31,7 +31,7 @@ Blocked by: 02 Skill 离线制包、06 受信脚本执行与交付回执
 
 ## 验证记录
 
-实施者 `codex/cls07`，版本 `e4ca5c1`。合入集成分支 `eeaf246`，与 `56c1438` 的应用源码、Dockerfile、compose.yaml 和发布入口无差异。[现场说明](../../../docs/package-skill.md#首次挂载)与 [Compose 专项](../../../scripts/tests/skill_deployment.py)一同交付。
+实施者 `codex/cls07`，版本 `e4ca5c1`。合入集成分支 `eeaf246`，与 `56c1438` 的应用源码、Dockerfile、compose.yaml 和发布入口无差异。[现场说明](../../../docs/package-skill.md#首次挂载)与 [Compose 专项](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/skill_deployment.py)一同交付。
 
 - **I06、E03**　先在 Windows 仓库根目录运行 `python -B -m unittest discover -s scripts/tests -p "test_*.py" -q`，10 项通过，1 项跳过。WSL 缺 Git，模板生命周期改在 Windows 验证。改动后在 `backend/` 复用已锁定环境、设置 `PYTHONDONTWRITEBYTECODE=1`，运行 `uv run --locked pytest -p no:cacheprovider -q tests/framework/test_skill_scripts.py::test_bad_deployment_distinguishes_dependencies_and_target_before_start ../scripts/tests/test_lifecycle.py ../scripts/tests/test_package_sources.py`，11 项和 7 个子测试通过，1 项镜像发布测试条件跳过，另有 Nacos 依赖弃用警告。生成应用可用制包 CLI，含挂载命令，`git check-ignore` 命中清单和私有库。对照 `.dockerignore` 的构建白名单和发布脚本的 `git archive`，根目录现场文件不进入构建或发布。另经 HTTP 验证包损坏时同一运行仍可调用本地业务函数，随后普通对话成功。
 - **目标镜像**　WSL CentOS10，Docker Compose v5.7.1，使用本地配套 `cls07-web:local` 和 `cls07-backend:local`。构建代理不可用，按 BuildKit 已缓存的基础镜像引用展开 Dockerfile 的 FROM，管道送入 `docker build --network=host --target backend -t cls07-backend:local -f - .`，未更改仓库镜像配置。后端 Linux x86_64，Python 3.13.18，ABI `cpython-313-x86_64-linux-gnu`。

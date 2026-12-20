@@ -42,7 +42,7 @@
 
 ### R03　慢订阅的重置帧携带较旧编号
 
-[直接交付](../../backend/app/framework/runtime/events.py#L86)更新 `sub.seq`，[重置帧](../../backend/app/framework/runtime/events.py#L206)取的却是之前的 `head.seq`。复用内存存储和两类订阅，从 `S:1` 接入，消费 `run.started` 和首批正文至 `S:3`。将测试队列上限缩至两帧，停止消费并提交三批。库中已到 `S:6`，两个订阅都收到 `id: S:1` 的 `reset`。建议生成重置帧时考虑已交付进度。现有[网页恢复流程](../../frontend/src/framework/chat/hooks/useSession.ts#L91)会关闭旧流并重取快照，此项不阻塞交付。
+[直接交付](../../backend/app/framework/runtime/events.py#L86)更新 `sub.seq`，[重置帧](../../backend/app/framework/runtime/events.py#L206)取的却是之前的 `head.seq`。复用内存存储和两类订阅，从 `S:1` 接入，消费 `run.started` 和首批正文至 `S:3`。将测试队列上限缩至两帧，停止消费并提交三批。库中已到 `S:6`，两个订阅都收到 `id: S:1` 的 `reset`。建议生成重置帧时考虑已交付进度。现有[网页恢复流程](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/frontend/src/framework/chat/hooks/useSession.ts#L91)会关闭旧流并重取快照，此项不阻塞交付。
 
 ## 评审历史
 
