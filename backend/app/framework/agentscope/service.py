@@ -13,7 +13,7 @@ from agentscope.message import UserMsg
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity
-from ..runtime.contracts import AcceptedRun
+from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
     OutputTypeUnavailable,
@@ -269,7 +269,7 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return state
+            return ExecutionState(state)
         finally:
             attempt.closed = True
             if attempt.tools is not None:

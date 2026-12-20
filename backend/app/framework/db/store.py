@@ -9,8 +9,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from .schema import sessions as s, runs as r, events as e, active
-from ..runtime.contracts import RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
+from .schema import sessions as s, runs as r, events as e, fragments as parts, active
+from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
     AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
     OutputTypeUnavailable, StorageError,
@@ -378,8 +378,42 @@ class Store:
                 status=NAMES[row["status"]],
             )
 
+    def _reader(self, rid):
+        return sa.select(r.c.session_id, r.c.base_run_id).join_from(r, s, r.c.session_id == s.c.id).where(
+            r.c.run_no == rid, r.c.created_by == self.app_id, r.c.is_deleted == 0,
+            s.c.created_by == self.app_id, s.c.is_deleted == 0,
+            r.c.status.in_((STATUS["accepted"], STATUS["running"])))
+
     @storage_operation
-    async def finish(self, rid, status, *, state=None, error_code=None, error_message=None, recovery=False):
+    async def can_read(self, rid):
+        async with self.engine.connect() as conn:
+            return await conn.scalar(self._reader(rid)) is not None
+
+    @storage_operation
+    async def read_fragments(self, current_run_id, owner_run_id, ref, first_part, last_part):
+        async with self._read_view() as conn:
+            current = (await conn.execute(self._reader(current_run_id))).one_or_none()
+            if current is None or current.base_run_id is None:
+                return ()
+            success = sa.and_(r.c.session_id == current.session_id, r.c.created_by == self.app_id,
+                              r.c.is_deleted == 0, r.c.status == STATUS["completed"])
+            base = await conn.scalar(sa.select(r.c.success_state).where(success, r.c.id == current.base_run_id))
+            if not base or base.get("version") != 1 or not any(
+                entry["ref"] == ref and entry["owner_run_id"] == owner_run_id for entry in base["refs"]
+            ):
+                return ()
+            owner = sa.select(r.c.id).where(success, r.c.run_no == owner_run_id).scalar_subquery()
+            c = parts.c
+            rows = await conn.execute(
+                sa.select(c.ref, c.part_no, c.start_at, c.length, c.kind, c.payload).where(
+                    c.session_id == current.session_id, c.run_id == owner, c.ref == ref,
+                    c.created_by == self.app_id, c.is_deleted == 0,
+                    c.part_no.between(first_part, last_part)).order_by(c.part_no))
+            return tuple(Fragment(*row) for row in rows)
+
+    @storage_operation
+    async def finish(self, rid, status, *, state=None, fragments=(), error_code=None, error_message=None,
+                     recovery=False):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -413,6 +447,11 @@ class Store:
                 error_code=error_code,
             )
             if status == "completed":
+                if fragments:
+                    await conn.execute(parts.insert(), [
+                        dict(self._audit, session_id=session["id"], run_id=row["id"], **vars(fragment))
+                        for fragment in fragments
+                    ])
                 changes["success_state"] = state
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])
@@ -604,7 +643,7 @@ class Store:
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (e, r):
+        for table in (e, parts, r):
             while True:
                 async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)

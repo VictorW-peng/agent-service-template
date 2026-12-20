@@ -1,7 +1,7 @@
 """Ports supplied to the runtime by the composition root."""
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
@@ -29,6 +29,22 @@ Recheck = Callable[[ReadTarget], Awaitable[bool]]
 
 
 @dataclass(frozen=True)
+class Fragment:
+    ref: str
+    part_no: int
+    start_at: int
+    length: int
+    kind: Literal["text", "json"]
+    payload: str
+
+
+@dataclass(frozen=True)
+class ExecutionState:
+    snapshot: dict
+    fragments: tuple[Fragment, ...] = ()
+
+
+@dataclass(frozen=True)
 class AcceptedRun:
     original_run_id: str
     retry_of_run_id: str | None
@@ -37,6 +53,9 @@ class AcceptedRun:
     recheck: Recheck | None = None
     base_context: dict | None = None
     base_run_id: str | None = None
+    read_fragments: Callable[[str, str, int, int], Awaitable[tuple[Fragment, ...]]] | None = field(
+        default=None, compare=False, repr=False)
+    can_read: Callable[[], Awaitable[bool]] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -59,7 +78,7 @@ Emit = Callable[[str, dict], Awaitable[None]]
 class Executor(Protocol):
     async def execute(self, session_id: str, run_id: str, input: str, input_message_id: str,
                       base_state: dict | None, emit: Emit, stop_requested: Callable[[], bool],
-                      *, accepted: AcceptedRun, expires_at: float) -> dict: ...
+                      *, accepted: AcceptedRun, expires_at: float) -> ExecutionState: ...
 
     async def stop(self, run_id: str) -> None: ...
 
@@ -78,7 +97,10 @@ class RunStore(Protocol):
     async def bind(self, rid: str, queue_item_id=None, reply_id=None): ...
     async def stage_output(self, rid: str, reply_id: str, value: dict) -> None: ...
     async def append(self, rid: str, event_type: str, payload: dict, *, boot_id=None, source_entry_id=None) -> CommittedEvent | None: ...
-    async def finish(self, rid: str, status: str, *, state=None, error_code=None, error_message=None,
+    async def can_read(self, rid: str) -> bool: ...
+    async def read_fragments(self, current_run_id: str, owner_run_id: str, ref: str,
+                             first_part: int, last_part: int) -> tuple[Fragment, ...]: ...
+    async def finish(self, rid: str, status: str, *, state=None, fragments=(), error_code=None, error_message=None,
                      recovery: bool = False): ...
     async def stop(self, rid: str) -> str: ...
     async def recover(self): ...

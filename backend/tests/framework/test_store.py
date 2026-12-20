@@ -40,6 +40,34 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute(event_table.delete().where(
                 event_table.c.run_id == run_id, event_table.c.event_type == "run.accepted"))
 
+    async def test_fragment_ranges_are_limited_to_the_active_success_branch(self):
+        from app.framework.runtime.contracts import Fragment
+        from app.framework.runtime.errors import StorageError
+
+        ids = await self.store.accept("first")
+        sid, owner = ids["session_id"], ids["run_id"]
+        state = dict(version=1, refs=[dict(ref="data", owner_run_id=owner)])
+        pages = tuple(Fragment("data", i, i, 1, "json", str(i)) for i in range(3))
+        with self.assertRaises(StorageError):
+            await self.store.finish(owner, "completed", state=state, fragments=(*pages, pages[0]))
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        for _ in range(2):
+            self.assertEqual(await self.store.finish(owner, "completed", state=state, fragments=pages), "completed")
+        current = (await self.store.accept("next", sid))["run_id"]
+        query = current, owner, "data", 1, 1
+        self.assertEqual(await self.store.read_fragments(*query), pages[1:2])
+        self.assertEqual(await Store(self.engine, "other").read_fragments(*query), ())
+        await self.store.stop(current)
+        self.assertEqual(await self.store.read_fragments(*query), ())
+        self.assertEqual(await self.store.finish(current, "completed", state=state, fragments=pages), "stopped")
+        branch = (await self.store.retry(owner))["run_id"]
+        other = (await self.store.accept("other"))["run_id"]
+        for run in (branch, other):
+            self.assertEqual(await self.store.read_fragments(run, *query[1:]), ())
+        await self.store.recover()
+        await self.store.delete(sid)
+        self.assertEqual(await self.store.read_fragments(*query), ())
+
     async def test_batch_receipt_identifies_the_original_commit_after_a_lost_ack(self):
         from app.framework.runtime.errors import StorageError
 
@@ -132,7 +160,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             rid = ids["run_id"]
             await self.store.stop(rid)
             if shutdown:
-                runs.dispatch(ids, None)
+                runs.dispatch(ids, None, None)
                 await runs.close()
             else:
                 await self.store.recover()

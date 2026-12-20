@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from app.framework.runtime.contracts import AcceptedRun, Executor, RetryInput, RunStore, ReplyReader
+from app.framework.runtime.contracts import AcceptedRun, ExecutionState, Fragment, Executor, RetryInput, RunStore, ReplyReader
 from app.framework.runtime.runs import Runs
 
 
@@ -27,7 +27,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.store.finish.side_effect = finish
 
     async def test_admission_dispatches_once_and_commits_returned_state(self):
-        self.executor.execute.return_value = {"history": ["hello"]}
+        parts = (Fragment("ref", 0, 0, 1, "json", "1"),)
+        self.executor.execute.return_value = ExecutionState({"history": ["hello"]}, parts)
         self.assertEqual(await self.runs.accept("hello"), self.ids)
         await asyncio.wait_for(self.finished.wait(), 1)
         self.executor.execute.assert_awaited_once()
@@ -35,7 +36,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.args[:5], ("s", "r", "hello", "msg", None))
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
-        self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]})
+        self.store.finish.assert_awaited_once_with("r", "completed", state={"history": ["hello"]}, fragments=parts)
+        await call.kwargs["accepted"].read_fragments("owner", "ref", 0, 1)
+        self.store.read_fragments.assert_awaited_once_with("r", "owner", "ref", 0, 1)
 
     async def test_retry_dispatches_original_question_and_base_only_after_commit(self):
         saved = {"id": "X"}
@@ -92,7 +95,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         async def block(*args, **kwargs):
             time.sleep(0.03)
-            return {"history": ["late"]}
+            return ExecutionState({"history": ["late"]})
 
         async def translate(*args, **kwargs):
             try:

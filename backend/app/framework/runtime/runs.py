@@ -1,4 +1,5 @@
 import asyncio
+from functools import partial
 import logging
 from contextlib import asynccontextmanager
 
@@ -143,7 +144,9 @@ class Runs:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
                                    info["output_type"], recheck=recheck, base_context=info.get("base_context"),
-                                   base_run_id=info.get("base_run_id"))
+                                   base_run_id=info.get("base_run_id"),
+                                   read_fragments=partial(self.store.read_fragments, rid),
+                                   can_read=partial(self.store.can_read, rid))
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
@@ -167,7 +170,7 @@ class Runs:
             logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
             await self.finish(rid, "failed", error_code=code, error_message=message)
         else:
-            await self.finish(rid, "completed", state=state)
+            await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments)
         finally:
             self.events.notify(sid)
 
