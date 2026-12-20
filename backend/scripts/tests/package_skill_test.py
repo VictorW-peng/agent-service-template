@@ -1,4 +1,6 @@
 import json
+import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -8,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts/package_skill.py"
 sys.path.insert(0, str(CLI.parent))
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
 
 
 @pytest.fixture
@@ -55,6 +57,30 @@ def docker(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     return calls
+
+
+def test_packager_reads_index_from_its_mount(tmp_path, source, monkeypatch):
+    mount = tmp_path / "agent"
+    (mount / "scripts").mkdir(parents=True)
+    cli = shutil.copy(CLI, mount / "scripts")
+    shutil.copy(CLI.with_name("package_sources.py"), mount / "scripts")
+    (mount / "uv.toml").write_text('[[index]]\nurl = "https://index.lan/simple"\ndefault = true\n')
+    (source / "requirements.txt").write_text("meter==1.0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PIP_INDEX_URL", raising=False)
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "unused")
+    monkeypatch.setattr(sys, "argv", [str(cli), str(source), "--image", "local", "--output", "out"])
+
+    def docker(command):
+        assert command[:2] == ["docker", "run"]
+        assert command[-1] == "https://index.lan/simple"
+        stage = Path(command[command.index("--mount") + 1].split("src=")[1].split(",")[0])
+        (stage / "skill-package.json").write_text("{}")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    runpy.run_path(str(cli), run_name="__main__")
+    assert Path("out/skill-package.json").is_file()
 
 
 def test_stages_only_deliverable_files(tmp_path, source, docker):
