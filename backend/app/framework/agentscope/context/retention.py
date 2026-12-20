@@ -86,25 +86,26 @@ class Retention:
             self.facts.append(dict(origin=origin, scope=scope,
                                    object_key=self.context if scope == "object" else None, **row))
 
-    def record_tool(self, rule, invocation, projection):
+    def record_tool(self, rule, invocation, projection=None):
         key = invocation.invocation_id
         reply, call = self.attempt.call_ids[key]
-        scoped = any(keep.scope == "object" for keep in rule.retain)
+        retain = rule.retain if rule else ()
+        scoped = any(keep.scope == "object" for keep in retain)
         if invocation.source == "local":
             source = ("local", invocation.name)
         else:
             source = ("mcp", invocation.service, invocation.name)
         origin = self.origin(source, reply, key, "object" if scoped else "session")
         origin["call"] = call
-        origin["readable"] = projection.ok
-        origin["json"] = projection.model_complete and not isinstance(projection.model_value, str)
-        paths = {k.each for k in rule.retain if k.each is not None}
+        origin["readable"] = projection is None or projection.ok
+        origin["json"] = bool(projection and projection.model_complete and not isinstance(projection.model_value, str))
+        paths = {k.each for k in retain if k.each is not None}
         if len(paths) == 1 and origin["json"]:
             origin["each"] = paths.pop()
         origin["read_context"] = self.context
-        origin["mixed"] = scoped and any(keep.scope == "session" for keep in rule.retain)
+        origin["mixed"] = scoped and any(keep.scope == "session" for keep in retain)
         self.calls[key] = origin
-        if projection.model_complete:
+        if projection and projection.model_complete:
             try:
                 self.retain(origin, rule.retain, projection.model_value)
             except RetentionFailed as error:

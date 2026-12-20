@@ -34,7 +34,7 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     messages = model_messages(attempt, offloader.project(raw), initial, missing)
     messages = await compress(agent, attempt, messages, initial, choice if initial else None)
     size = await agent.model.request_tokens(messages, initial, choice if initial else None)
-    if size >= attempt.window.trigger:
+    if size > attempt.window.available or (can_offer and offloader.enabled and size >= attempt.window.trigger):
         for msg in messages:
             if msg.role == "assistant":
                 await offloader.offload_context(attempt.run.session_id, [msg])
@@ -42,6 +42,10 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
         messages = await attempt.retention.supplement([m for m in messages if m.id not in attempt.retention.supplements])
     rows = await offloader.directory() if can_offer else []
     if not rows:
+        async def fits_without_directory():
+            return await agent.model.request_tokens(messages, normal, choice if normal else None) <= attempt.window.available
+
+        await offloader.fit_pages(messages, fits_without_directory)
         return messages, normal, choice if normal else None
     messages[0] = model_messages(attempt, raw, tools, missing)[0]
     index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
@@ -53,6 +57,7 @@ async def prepare(agent, attempt, raw, tools, choice, missing):
     async def fits(n):
         return await agent.model.request_tokens(with_directory(n), tools, choice) <= attempt.window.available
 
+    await offloader.fit_pages(messages, lambda: fits(1))
     count = await largest(len(rows), fits)
     return with_directory(max(1, count)), tools, choice
 

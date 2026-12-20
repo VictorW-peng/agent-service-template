@@ -75,3 +75,121 @@ def test_read_one_whole_record_now_and_on_followup_without_public_calls():
     assert "requested" not in str(requests[3])
     assert all("other-row" not in str(body) and "raw-only" not in str(body) and "public-only" not in str(body)
                and request_size(body) <= 28000 for body in requests)
+
+
+def test_window_shrinks_pages_and_never_splits_a_large_json_row():
+    requests = []
+    rows = [{"id": "aaa", "x": "a" * 13500}, {"id": "bbb", "x": "b" * 13500},
+            {"id": "oversize", "x": "c" * 27500}]
+
+    def records():
+        """Get records."""
+        return rows
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("records")
+        if len(requests) == 2:
+            return invoke("read_context", ref=reference(body), start=0, count=3)
+        if len(requests) == 3:
+            return invoke("read_context", ref=reference(body), start=2, count=1)
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 24000
+    business = replace(application, agent=agent, local_tools=(records,),
+                       tool_results={records: ToolResultRule(model=lambda run, raw: raw)})
+    with with_model(respond, business=business, **SMALL) as client:
+        run = ask(client, "results")
+        assert run["status"] == "completed", run["error"]
+    page = tool_result(requests[2])
+    assert page["returned"] == 1 and page["partial"] and page["data"] == rows[:1]
+    assert tool_result(requests[3]) == {"status": "item_too_large"}
+    assert all(request_size(body) <= 28000 for body in requests)
+
+
+def test_legacy_text_crosses_segments_and_unseen_tail_is_not_saved():
+    requests, calls = [], []
+    text = "文" * 4094 + "🔬片段测试" + "字" * 22000 + "unseen-tail"
+
+    def logbook() -> str:
+        """Get logs."""
+        calls.append(1)
+        return text
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("logbook")
+        if len(requests) == 2:
+            return invoke("read_context", ref=reference(body), start=4094, count=5)
+        return model_stream({"content": "ok"}, "stop")
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8500
+    business = replace(application, agent=agent, local_tools=(logbook,))
+    with with_model(respond, business=business, **SMALL) as client:
+        run = ask(client, "read")
+        assert run["status"] == "completed", run["error"]
+    assert calls == [1]
+    page = tool_result(requests[2])
+    assert page["unit"] == "char" and page["data"] == text[4094:4099]
+    assert 4099 < page["total"] < len(text) and page["partial"]
+    assert "unseen-tail" not in str(requests)
+
+
+def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
+    from app.extensions import ContextPolicy
+    from .test_context_retention import Device
+
+    requests, checks, refs, results = [], [], [], []
+    access = "allowed"
+
+    async def authorize(request, obj):
+        async def recheck(target):
+            if target.start is not None:
+                checks.append(target)
+                if access == "revoked":
+                    return False
+            return True
+        if access != "missing":
+            return recheck
+
+    def lookup():
+        """Observation."""
+        return {"rows": [{"detail": "private-data" + "x" * 17500}]}
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return invoke("lookup")
+        if len(requests) == 2:
+            refs.append(reference(body))
+        if len(requests) >= 3 and body["messages"][-1]["role"] == "tool":
+            results.append(tool_result(body))
+            return model_stream({"content": "done"}, "stop")
+        ref = {"unknown": "f" * 32, "path": "../../temp"}.get(access, refs[0])
+        return invoke("read_context", ref=ref, start=0, count=1)
+
+    agent = application.agent.model_copy(deep=True)
+    agent.chat_config.context_config.tool_result_limit = 8000
+    business = replace(application, agent=agent, local_tools=(lookup,), context=ContextPolicy(Device, authorize),
+                       tool_results={lookup: ToolResultRule(model=lambda run, raw: raw)})
+    with with_model(respond, business=business, **SMALL) as client:
+        options = dict(context={"device": "A"})
+        access = "revoked"
+        first = ask(client, "load", **options)
+        assert first["status"] == "completed", first["error"]
+        assert checks and checks[-1].source == ("local", "lookup") and checks[-1].context == options["context"]
+        sid = first["session_id"]
+        for access in ("unknown", "path", "wrong", "missing", "session"):
+            run = ask(client, "read", **({} if access == "session" else dict(session_id=sid)),
+                      context={"device": "B" if access == "wrong" else "A"})
+            assert run["status"] == "completed", (access, run["error"])
+        assert all("private-data" not in str(body) for body in requests)
+        assert results == [{"status": "unavailable"}] * 6
+        assert "read_context" not in str(client.get("/api/sessions/" + sid).json())

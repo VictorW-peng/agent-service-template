@@ -187,6 +187,8 @@ class Attempt:
                                                      "output_status": outcome.output_status,
                                                      "output": outcome.output})
                 else:
+                    if state == "success" and hasattr(self, "retention") and invocation.source in ("local", "mcp"):
+                        self.retention.record_tool(None, invocation)
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})

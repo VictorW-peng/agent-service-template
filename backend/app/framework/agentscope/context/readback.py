@@ -2,13 +2,12 @@
 import json
 from uuid import uuid4
 
-from agentscope.message import AssistantMsg, TextBlock
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import ToolBase
 
-from ...extensions import select, tokens
+from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
-from ..results import TRUNCATED_NOTICE, ToolResultUnavailable, budget_for
+from ..results import TRUNCATED_NOTICE, budget_for
 from .history import largest
 
 SEGMENT = 4096
@@ -250,6 +249,26 @@ class RunOffloader:
             if blocks or not msg.content:
                 result.append(msg.model_copy(update={"content": blocks}))
         return result
+
+    async def fit_pages(self, messages, fits):
+        # Reserve feedback for all concurrent reads, then allocate whole items in call order.
+        if not self.pages or await fits():
+            return
+        reads = []
+        for msg in messages:
+            for i, block in enumerate(msg.content):
+                if block.type != "tool_result" or (msg.id, block.id) not in self.pages:
+                    continue
+                _, _, page = self.pages[msg.id, block.id]
+                response = block.model_copy(update={"output": canonical_json(OVERSIZED)})
+                msg.content[i] = response
+                reads.append((response, page))
+        for block, page in reads:
+            async def page_fits(candidate):
+                block.output = canonical_json(candidate)
+                return await fits()
+
+            block.output = canonical_json(await fit(page, page_fits))
 
     async def before_send(self, messages):
         for msg in messages:
