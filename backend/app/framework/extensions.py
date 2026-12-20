@@ -15,8 +15,14 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure
-from .runtime.contracts import canonical_json
+from .runtime.contracts import AccessTarget, Login, Permit, Principal, canonical_json
 from .db.declarations import BusinessSchema, TableGrant
+
+
+@dataclass(frozen=True, kw_only=True)
+class AccessPolicy:
+    resolve: Callable[[Request], Awaitable[Login | None]]
+    decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -208,3 +214,4 @@ class BusinessApp[C]:
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[Callable | tuple[str, str], ToolResultRule] = field(default_factory=dict)
+    access: AccessPolicy | None = None

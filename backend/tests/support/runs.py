@@ -45,7 +45,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
         return model_client(respond, connect=connect, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
-        env = {"MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
+        env = {"AGENT_AUTH_MODE": "development", "MODEL_GENERATION_PARAMS": "", "MODEL_MAX_TOKENS_FIELD": "",
                "OPENAI_MODEL": "test-model", "OPENAI_API_KEY": "test-only",
                "OPENAI_BASE_URL": "http://test.invalid/v1", "AGENT_WORKSPACE_DIR": directory,
                "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}

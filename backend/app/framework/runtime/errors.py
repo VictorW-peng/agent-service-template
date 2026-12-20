@@ -40,6 +40,16 @@ class BusinessFailure(Exception):
     public_message = "业务处理失败。"
 
 
+class AccessDenied(BusinessFailure):
+    code = "access_denied"
+    public_message = "无权访问。"
+
+
+class AccessUnavailable(BusinessFailure):
+    code = "access_unavailable"
+    public_message = "暂时无法核验权限，请稍后再试。"
+
+
 class AgentStopped(Exception):
     pass
 
