@@ -2,7 +2,7 @@
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
 
@@ -12,12 +12,31 @@ def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReadTarget:
+    session_id: str
+    run_id: str
+    origin_run_id: str
+    scope: Literal["session", "object"]
+    context: dict | None
+    source: tuple[str, ...]
+    ref: str | None = None
+    start: int | None = None
+    count: int | None = None
+
+
+Recheck = Callable[[ReadTarget], Awaitable[bool]]
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
     output_type: str | None = None
+    recheck: Recheck | None = None
+    base_context: dict | None = None
+    base_run_id: str | None = None
 
 
 @dataclass(frozen=True)

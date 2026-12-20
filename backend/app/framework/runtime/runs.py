@@ -2,7 +2,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from .contracts import AcceptedRun, Executor, ReplyReader, RunStore
+from .contracts import AcceptedRun, Executor, ReplyReader, RunStore, canonical_json
 from .errors import AgentStopped, failure
 from .events import Events
 from .output import UnconfirmedOutput
@@ -44,16 +44,16 @@ class Runs:
     def subscribe(self, sid, seq, *, live=False):
         return self.events.subscribe(sid, seq, live=live)
 
-    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None):
+    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None):
         ids = await self.recovery.admit(self.store.accept(question, sid, saved, output_type=output_type))
-        return self.dispatch(ids, context)
+        return self.dispatch(ids, context, recheck)
 
     async def retry_input(self, rid):
         return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None, *, output_type=None):
+    async def retry(self, rid, saved=None, context=None, *, output_type=None, recheck=None):
         ids = await self.recovery.admit(self.store.retry(rid, saved, output_type=output_type))
-        return self.dispatch(ids, context)
+        return self.dispatch(ids, context, recheck)
 
     def begin_shutdown(self):
         if self.closing:
@@ -83,10 +83,10 @@ class Runs:
                     logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
                 self.events.notify(sid)
 
-    def dispatch(self, ids, context):
+    def dispatch(self, ids, context, recheck):
         sid, rid = ids["session_id"], ids["run_id"]
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping, context))
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context, recheck))
         self.active[rid] = (sid, stopping, task)
         if self.closing:
             # Admission may have committed while HTTP requests were draining.
@@ -133,15 +133,17 @@ class Runs:
             raise
         check_outcome()
 
-    async def execute(self, sid, rid, stopping, context):
+    async def execute(self, sid, rid, stopping, context, recheck=None):
         try:
             info = await self.store.execution(rid)
             if info["status"] == "stopping":
                 raise AgentStopped()
-            if info["context"] != (self.dump_context(context) if context is not None else None):
+            authorized = self.dump_context(context) if context is not None else None
+            if canonical_json(info["context"]) != canonical_json(authorized):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
-                                   info["output_type"])
+                                   info["output_type"], recheck=recheck, base_context=info.get("base_context"),
+                                   base_run_id=info.get("base_run_id"))
             async with self.events.record(sid, rid) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],

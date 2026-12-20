@@ -51,6 +51,8 @@ class Projection:
     text: str
     ok: bool
     public: PublicResult
+    model_complete: bool = False
+    model_value: Any = None
 
 
 @dataclass(frozen=True)
@@ -279,12 +281,12 @@ async def _checked_notice(budget: ResultBudget, text: str) -> str:
     return text
 
 
-async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget) -> str:
+async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget) -> tuple[str, bool]:
     truncated = max_chars is not None and len(text) > max_chars
     prefix = text[:max_chars] if truncated else text
     candidate = prefix + TRUNCATED_NOTICE if truncated else prefix
     if await _count_checked(budget, candidate) <= budget.limit:
-        return candidate
+        return candidate, not truncated
     if await _count_checked(budget, TRUNCATED_NOTICE) > budget.limit:
         raise ToolResultUnavailable()
     low, high = 0, len(prefix)
@@ -294,7 +296,7 @@ async def _fit_model_text(text: str, max_chars: int | None, budget: ResultBudget
             low = middle
         else:
             high = middle - 1
-    return prefix[:low] + TRUNCATED_NOTICE
+    return prefix[:low] + TRUNCATED_NOTICE, False
 
 
 async def _model_json(compact: str, max_chars: int | None, budget: ResultBudget):
@@ -328,9 +330,10 @@ async def project(rule: ToolResultRule, run, raw, budget: ResultBudget) -> Proje
     if model_failed:
         return Projection(await _checked_notice(budget, CONVERSION_FAILED_NOTICE), False, public)
     if model_value.kind == "text":
-        return Projection(await _fit_model_text(model_value.text, rule.model_max_chars, budget), True, public)
-    text, ok = await _model_json(model_value.text, rule.model_max_chars, budget)
-    return Projection(text, ok, public)
+        text, complete = await _fit_model_text(model_value.text, rule.model_max_chars, budget)
+        return Projection(text, True, public, complete, model_value.value if complete else None)
+    text, complete = await _model_json(model_value.text, rule.model_max_chars, budget)
+    return Projection(text, complete, public, complete, model_value.value if complete else None)
 
 
 def _terminal_state(value):
@@ -444,5 +447,7 @@ async def filtered_chunk(rule, attempt, raw, invocation):
     """Project a successful result and record its public outcome for this invocation."""
     projection = await project(rule, attempt.run, raw, budget_for(attempt))
     record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
+    if rule.retain:
+        attempt.retention.record_tool(rule, invocation, projection)
     return ToolChunk(content=[TextBlock(text=projection.text)],
                      state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)

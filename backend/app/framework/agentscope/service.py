@@ -9,7 +9,6 @@ from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
-from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
@@ -25,7 +24,8 @@ from .events import Attempt, RunBus, active_attempt
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results
 from .storage import SessionStorage
-from .structured import prepare_follow_up, same_json, snapshot
+from .structured import same_json, snapshot
+from .context.retention import Retention
 
 
 def validate_run_hooks(hooks, output_type):
@@ -91,9 +91,8 @@ class AgentService(SessionStorage):
     async def middlewares(self, user_id, agent_id, session_id):
         attempt = self.bus.bindings[MessageBusKeys.session_events(session_id)]
         active_attempt.set(attempt)
-        if attempt.tools is None:
+        if attempt.tool_rules is None:
             try:
-                attempt.tools = await self.catalog.for_run(attempt.run_id)
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
@@ -148,9 +147,9 @@ class AgentService(SessionStorage):
                                    chat_model_config=ChatModelConfig(type="environment_openai", model=os.environ["OPENAI_MODEL"],
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
-            state = AgentState.model_validate(base_state) if base_state is not None else AgentState()
-            if base_state is not None:
-                prepare_follow_up(state, self.business.agent.name)
+            attempt.tools = await self.catalog.for_run(attempt.run_id)
+            attempt.retention = Retention(attempt, accepted, self.output_types)
+            state = await attempt.retention.restore(base_state, accepted, self.business.agent.name)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
                 raise AgentStopped()
@@ -220,7 +219,7 @@ class AgentService(SessionStorage):
                 structured_value = verified_structured(record, session_id, attempt)
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
-            state = record.state.model_dump(mode="json")
+            state = attempt.retention.save(record.state, declaration, structured_value)
             callback = None
             argument = None
             if attempt.output_schema is not None:

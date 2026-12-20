@@ -7,8 +7,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import SchemaValidator, core_schema
 
-from .extensions import OutputType
-from .retention import validate as validate_retention
+from .extensions import OutputType, validate_retention
 from .runtime.errors import valid_public_text
 
 RESERVED_ROOT_FIELDS = ("_agent_state", "self")

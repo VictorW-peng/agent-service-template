@@ -143,7 +143,7 @@ class Store:
             async with self._write() as conn:
                 if retry_of is not None:
                     session, row = await self._locked_run(conn, retry_of)
-                    if row["business_context"] != context:
+                    if _canonical_json(row["business_context"]) != _canonical_json(context):
                         raise ContextChanged
                     if row["output_type"] != output_type:
                         raise OutputTypeUnavailable(output_type)
@@ -355,7 +355,16 @@ class Store:
     async def execution(self, rid):
         async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
-            state = await conn.scalar(sa.select(r.c.success_state).where(r.c.id == row["base_run_id"]))
+            state = base_context = None
+            if row["base_run_id"] is not None:
+                base = (await conn.execute(
+                    sa.select(r.c.success_state, r.c.business_context).where(
+                        r.c.id == row["base_run_id"], r.c.session_id == session["id"],
+                        r.c.status == STATUS["completed"])
+                )).one_or_none()
+                if base is None or base.success_state is None:
+                    raise StorageError("Missing successful context")
+                state, base_context = base
             refs = await self._references(conn, session["id"], (row,))
             return dict(
                 **self._run_ids(row, refs),
@@ -364,6 +373,7 @@ class Store:
                 input_msg_id=row["input_msg_id"],
                 context=row["business_context"],
                 base_state=state,
+                base_context=base_context,
                 output_type=row["output_type"],
                 status=NAMES[row["status"]],
             )

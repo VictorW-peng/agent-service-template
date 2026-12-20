@@ -28,6 +28,10 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
     config, instructions = attempt.compression
     attempt.compression = (None, None)
     window = attempt.window
+    if attempt.failure is not None:
+        raise attempt.failure
+    original = messages
+    messages = await attempt.retention.supplement(original)
     size = await agent.model.request_tokens(messages, tools, choice)
     if size < window.trigger:
         return messages
@@ -50,7 +54,6 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
             and all(first.id != m.id for m in state.context)
             and first.get_text_content() == UserMsg("user", state.summary).get_text_content()):
         removed.add(first.id)
-    original = messages
     while size >= window.trigger and parts:
         boundary = len(parts) - recent_count
         if not boundary:
@@ -73,6 +76,7 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
         parts = [*remaining, *parts[boundary:]]
         candidate = replace_history(original, removed, parts)
         candidate.insert(insert_at, UserMsg("user", summary))
+        candidate = await attempt.retention.supplement(candidate)
         updated = await agent.model.request_tokens(candidate, tools, choice)
         if updated >= size:
             break

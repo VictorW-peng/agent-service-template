@@ -48,6 +48,7 @@ class Attempt:
         self.tools = None
         self.tool_rules = None
         self.tool_outcomes = {}
+        self.call_ids = {}
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -152,6 +153,7 @@ class Attempt:
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            self.call_ids.setdefault(invocation.invocation_id, (reply, call))
             payload.update(tool_call_id=call, name=invocation.name, initiator="model",
                            source=invocation.source, invocation_id=invocation.invocation_id)
             if kind == "TOOL_RESULT_START":

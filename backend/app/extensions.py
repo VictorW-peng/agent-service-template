@@ -2,12 +2,12 @@
 
 from .framework.extensions import (
     Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
-    DirectCallError, direct_tool, Keep, OutputType, Run, RunHooks, RunResult, Summarizer, TableGrant,
+    DirectCallError, direct_tool, Keep, OutputType, ReadTarget, Run, RunHooks, RunResult, Summarizer, TableGrant,
     ToolResultRule, business_transaction, run_for,
 )
 
 __all__ = [
     "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",
-    "DirectCallError", "direct_tool", "Keep", "OutputType", "Run", "RunHooks", "RunResult", "Summarizer",
+    "DirectCallError", "direct_tool", "Keep", "OutputType", "ReadTarget", "Run", "RunHooks", "RunResult", "Summarizer",
     "TableGrant", "ToolResultRule", "business_transaction", "run_for",
 ]

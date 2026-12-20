@@ -1,0 +1,187 @@
+"""Run-local selection of history and exact evidence from a single successful branch."""
+from datetime import UTC, datetime
+import json
+import logging
+
+from agentscope.message import AssistantMsg, Msg
+from agentscope.state import AgentState
+
+from ...extensions import ContextPolicy, select
+from ...runtime.contracts import ReadTarget, canonical_json
+from ...runtime.errors import AgentStopped, BusinessFailure, StorageError
+from ..structured import prepare_follow_up
+
+logger = logging.getLogger(__name__)
+
+
+class RetentionFailed(BusinessFailure):
+    code = "retention_failed"
+    public_message = "完整结果缺少声明的必保字段。"
+
+
+def extract(retain, value, context):
+    result = []
+    for number, keep in enumerate(retain):
+        if keep.scope == "object" and context is None:
+            continue
+        try:
+            rows = [value] if keep.each is None else select(value, keep.each)
+            if not isinstance(rows, list):
+                raise ValueError
+            for index, row in enumerate(rows):
+                result.append(dict(scope=keep.scope, each=keep.each, index=index,
+                                   fields={p: select(row, p) for p in keep.fields},
+                                   evidence={p: select(row, p) for p in keep.evidence}))
+        except (KeyError, ValueError, IndexError):
+            raise RetentionFailed(f"retain[{number}]") from None
+    return result
+
+
+def covers(msg, origin):
+    if "call" in origin:
+        return any(b.type == "tool_result" and b.id == origin["call"] for b in msg.content)
+    return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
+
+
+class Retention:
+    def __init__(self, attempt, accepted, output_types):
+        self.attempt = attempt
+        self.recheck = accepted.recheck
+        self.output_types = output_types
+        self.context = ContextPolicy.dump(accepted.context) if accepted.context is not None else None
+        self.history = {}
+        self.facts = []
+        self.refs = []
+        self.calls = {}
+
+    def origin(self, source, reply, identifier, scope):
+        return dict(source=source, run_id=self.attempt.run_id, reply=reply, id=identifier,
+                    at=datetime.now(UTC).isoformat(), scope=scope,
+                    object_key=self.context if scope == "object" else None)
+
+    def retain(self, origin, declarations, value):
+        for row in extract(declarations, value, self.context):
+            scope = row.pop("scope")
+            self.facts.append(dict(origin=origin, scope=scope,
+                                   object_key=self.context if scope == "object" else None, **row))
+
+    def record_tool(self, rule, invocation, projection):
+        key = invocation.invocation_id
+        reply, call = self.attempt.call_ids[key]
+        scoped = any(keep.scope == "object" for keep in rule.retain)
+        if invocation.source == "local":
+            source = ("local", invocation.name)
+        else:
+            source = ("mcp", invocation.service, invocation.name)
+        origin = self.origin(source, reply, key, "object" if scoped else "session")
+        origin["call"] = call
+        self.calls[key] = origin
+        if projection.model_complete:
+            try:
+                self.retain(origin, rule.retain, projection.model_value)
+            except RetentionFailed as error:
+                self.attempt.failure = error
+
+    async def allowed(self, origin, *, scope=None, ref=None, start=None, count=None):
+        attempt = self.attempt
+        attempt.check_active()
+        scope = scope or origin["scope"]
+        context = origin["object_key"] if scope == "object" else None
+        if scope == "object" and canonical_json(context) != canonical_json(self.context):
+            return False
+        source = tuple(origin["source"])
+        if source[0] == "output" and source[1] not in self.output_types:
+            return False
+        if source[0] == "local" and source[1] not in attempt.tools.local_tools:
+            return False
+        if source[0] == "mcp":
+            target = attempt.tools.model_targets.get(source[2])
+            if target is None or target.binding.name != source[1] or not attempt.tools.model_available(source[2]):
+                return False
+        if self.recheck is None:
+            return True
+        target = ReadTarget(session_id=attempt.run.session_id, run_id=attempt.run_id,
+                            origin_run_id=origin["run_id"], scope=scope,
+                            context=json.loads(canonical_json(context)), source=source,
+                            ref=ref, start=start, count=count)
+        try:
+            result = await self.recheck(target)
+        except AgentStopped:
+            raise
+        except Exception:
+            logger.warning("Read authorization unavailable for run %s", attempt.run_id)
+            return False
+        attempt.check_active()
+        return result is True
+
+    async def restore(self, base, accepted, agent_name):
+        if base is None:
+            return AgentState()
+        if "version" not in base:
+            state = AgentState.model_validate(base)
+            prepare_follow_up(state, agent_name)
+        else:
+            if type(base["version"]) is not int or base["version"] != 1:
+                raise StorageError("Unsupported context version")
+            state = AgentState.model_validate(base["sdk"])
+            self.history = {entry["id"]: entry for entry in base["history"]}
+            self.facts, self.refs = base["facts"], base["refs"]
+        if state.session_id != self.attempt.run.session_id:
+            raise StorageError("Invalid context session")
+        stored = {msg.id: msg for msg in state.context}
+        if not self.history:
+            self.history = {key: dict(id=key, sources=[]) for key in stored}
+        state.context = []
+        for key, entry in self.history.items():
+            msg = stored[key] if key in stored else Msg.model_validate(entry.pop("hidden"))
+            for origin in entry["sources"]:
+                if not await self.allowed(origin):
+                    entry["hidden"] = msg.model_dump(mode="json")
+                    break
+            else:
+                state.context.append(msg)
+        return state
+
+    async def supplement(self, messages):
+        visible = {msg.id: msg for msg in messages}
+        self.sort_facts()
+        rows = []
+        for fact in self.facts:
+            origin = fact["origin"]
+            msg = visible.get(origin["reply"])
+            if msg and covers(msg, origin):
+                continue
+            if not await self.allowed(origin, scope=fact["scope"]):
+                continue
+            rows.append(dict(source=origin["source"], id=origin["id"], at=origin["at"],
+                             kind="已交付分析" if origin["source"][0] == "output" else "工具观测",
+                             each=fact["each"], index=fact["index"],
+                             fields=fact["fields"], evidence=fact["evidence"]))
+        if not rows:
+            return messages
+        facts = AssistantMsg(self.attempt.agent_name, "历史依据（分析推断仍待核实）" + canonical_json(rows))
+        index = next(i for i, msg in enumerate(messages) if msg.id == self.attempt.input_id)
+        return [*messages[:index], facts, *messages[index:]]
+
+    def sort_facts(self):
+        order = {key: i for i, key in enumerate(self.attempt.call_ids)}
+        self.facts.sort(key=lambda f: order.get(f["origin"]["id"], -1))
+
+    def save(self, state, declaration, value):
+        self.sort_facts()
+        if value is not None:
+            prepare_follow_up(state, self.attempt.agent_name)
+            state.reply_context.structured_output = None
+            state.reply_context.structured_schema = None
+            origin = self.origin(("output", declaration.name), state.reply_id, state.reply_id,
+                                 "object" if self.context is not None else "session")
+            self.retain(origin, declaration.retain, value)
+        present = {msg.id for msg in state.context}
+        self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
+        for msg in state.context:
+            entry = self.history.setdefault(msg.id, dict(id=msg.id, sources=[]))
+            entry["sources"].extend(origin for origin in self.calls.values() if origin["reply"] == msg.id)
+            if value is not None and msg.id == state.reply_id:
+                entry["sources"].append(origin)
+        return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),
+                    facts=self.facts, refs=self.refs)
