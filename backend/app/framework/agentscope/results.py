@@ -457,7 +457,7 @@ async def filtered_chunk(rule, attempt, raw, invocation):
     """Project a successful result and record its public outcome for this invocation."""
     projection = await project(rule, attempt.run, raw, budget_for(attempt))
     record_outcome(attempt, invocation, "success", projection.public.output_status, projection.public.output)
-    if rule.retain:
+    if hasattr(attempt, "retention"):
         attempt.retention.record_tool(rule, invocation, projection)
     return ToolChunk(content=[TextBlock(text=projection.text)],
                      state=ToolResultState.SUCCESS if projection.ok else ToolResultState.ERROR)

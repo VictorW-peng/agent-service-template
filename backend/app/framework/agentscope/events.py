@@ -49,6 +49,9 @@ class Attempt:
         self.tool_rules = None
         self.tool_outcomes = {}
         self.call_ids = {}
+        self.internal_tools = {}
+        self.internal_calls = {}
+        self.sent_tools = frozenset()
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -146,9 +149,14 @@ class Attempt:
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_CALL_START":
+                if event.get("tool_call_name") in self.internal_tools:
+                    self.internal_calls[reply, call] = self.internal_tools[event["tool_call_name"]]
+                    return
                 if self.structured is not None and event.get("tool_call_name") == INTERNAL_TOOL_NAME:
                     self.structured.mark_call(reply, call)
                     return
+            elif (reply, call) in self.internal_calls or event.get("tool_call_name") in self.internal_tools:
+                return
             elif self.structured is not None and self.structured.is_internal(reply, call):
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None

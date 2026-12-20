@@ -1,6 +1,10 @@
 """Budget the actual request after business middleware has narrowed its tools."""
 from agentscope.exception import StructuredOutputError
-from agentscope.message import UserMsg
+from agentscope.message import AssistantMsg, UserMsg
+
+from ...runtime.contracts import canonical_json
+from ..prompt import model_messages
+from .readback import ReadContext
 
 from ...runtime.errors import IncompleteModelReply
 from .history import groups, largest, rebuild, summarize
@@ -21,7 +25,39 @@ def replace_history(messages, removed, remaining):
     return [kept.get(msg.id, msg) for msg in messages if msg.id not in removed or msg.id in kept]
 
 
-async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
+async def prepare(agent, attempt, raw, tools, choice, missing):
+    offloader = attempt.offloader
+    can_offer = any(t["function"]["name"] == ReadContext.name for t in tools)
+    normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
+    rows = await offloader.directory() if can_offer else []
+    initial = tools if rows else normal
+    messages = model_messages(attempt, offloader.project(raw), initial, missing)
+    messages = await compress(agent, attempt, messages, initial, choice if initial else None)
+    size = await agent.model.request_tokens(messages, initial, choice if initial else None)
+    if size >= attempt.window.trigger:
+        for msg in messages:
+            if msg.role == "assistant":
+                await offloader.offload_context(attempt.run.session_id, [msg])
+        messages = offloader.project(messages)
+        messages = await attempt.retention.supplement([m for m in messages if m.id not in attempt.retention.supplements])
+    rows = await offloader.directory() if can_offer else []
+    if not rows:
+        return messages, normal, choice if normal else None
+    messages[0] = model_messages(attempt, raw, tools, missing)[0]
+    index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
+
+    def with_directory(n):
+        directory = AssistantMsg(attempt.agent_name, "历史引用" + canonical_json(rows[-n:]))
+        return [*messages[:index], directory, *messages[index:]]
+
+    async def fits(n):
+        return await agent.model.request_tokens(with_directory(n), tools, choice) <= attempt.window.available
+
+    count = await largest(len(rows), fits)
+    return with_directory(max(1, count)), tools, choice
+
+
+async def compress(agent, attempt, messages, tools, choice, *, protected_ids=()):
     current = [m for m in messages if m.id == attempt.input_id]
     if len(current) != 1 or current[0].role != "user" or current[0].get_text_content() != attempt.run.input:
         raise ValueError("Expected the original user input exactly once")
@@ -73,6 +109,7 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
         if result is None:
             break
         summary, remaining = result
+        consumed = parts[:boundary - len(remaining)]
         parts = [*remaining, *parts[boundary:]]
         candidate = replace_history(original, removed, parts)
         candidate.insert(insert_at, UserMsg("user", summary))
@@ -81,6 +118,7 @@ async def prepare(agent, attempt, messages, tools, choice, *, protected_ids=()):
         if updated >= size:
             break
         attempt.check_active()
+        await attempt.offloader.offload_context(attempt.run.session_id, consumed)
         state.context = replace_history(state.context, removed, parts)
         state.summary = summary
         attempt.retention.summary_sources = attempt.retention.pending_summary_sources

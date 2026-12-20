@@ -1,0 +1,267 @@
+"""Private, branch-local recall of complete model-visible observations."""
+import json
+from uuid import uuid4
+
+from agentscope.message import AssistantMsg, TextBlock
+from agentscope.permission import PermissionBehavior, PermissionDecision
+from agentscope.tool import ToolBase
+
+from ...extensions import select, tokens
+from ...runtime.contracts import Fragment, canonical_json
+from ..results import TRUNCATED_NOTICE, ToolResultUnavailable, budget_for
+from .history import largest
+
+SEGMENT = 4096
+UNAVAILABLE = {"status": "unavailable"}
+OVERSIZED = {"status": "item_too_large"}
+
+
+class ReadContext(ToolBase):
+    name = "read_context"
+    description = "按引用取回历史记录或文本。start 从 0 开始，count 最多 50 条或 16384 字符。"
+    is_read_only = True
+    is_concurrency_safe = True
+    input_schema = {
+        "type": "object", "additionalProperties": False, "required": ["ref", "start", "count"],
+        "properties": {"ref": {"type": "string"}, "start": {"type": "integer"}, "count": {"type": "integer"}},
+    }
+
+    async def check_permissions(self, tool_input, context):
+        return PermissionDecision(PermissionBehavior.ALLOW, "Private context lookup")
+
+
+def split_value(value, each):
+    """Separate the selected array from its parent without duplicating siblings on reads."""
+    if isinstance(value, str):
+        yield "", "char", value
+    elif isinstance(value, list):
+        yield "", "row", value
+    else:
+        fields = [key for key, child in value.items() if isinstance(child, list)]
+        if each is None and len(fields) == 1:
+            key = fields[0]
+            each = "/" + key.replace("~", "~0").replace("/", "~1")
+        if each:
+            *parent, key = tokens(each)
+            node = value
+            for step in parent:
+                node = node[int(step)] if isinstance(node, list) else node[step]
+            rows = node.pop(int(key) if isinstance(node, list) else key)
+            yield each, "row", rows
+        if value:
+            yield "", "row", [value]
+
+
+def segment(ref, unit, data):
+    if unit == "char":
+        for i in range(0, len(data), SEGMENT):
+            text = data[i:i + SEGMENT]
+            yield Fragment(ref, i // SEGMENT, i, len(text), "text", text)
+    elif not data:
+        yield Fragment(ref, 0, 0, 0, "json", "[]")
+    else:
+        for i, row in enumerate(data):
+            yield Fragment(ref, i, i, 1, "json", canonical_json(row))
+
+
+def decode(parts, entry, start, end, first, last):
+    text = entry["unit"] == "char"
+    if len(parts) != last - first + 1:
+        raise ValueError
+    values = []
+    for i, part in enumerate(parts, first):
+        offset = i * SEGMENT if text else i
+        length = min(SEGMENT if text else 1, entry["total"] - offset)
+        if (part.ref != entry["ref"] or part.part_no != i or part.start_at != offset
+                or part.length != length or part.kind != ("text" if text else "json")):
+            raise ValueError
+        if text:
+            if len(part.payload) != length:
+                raise ValueError
+            values.append(part.payload)
+        elif length:
+            value = json.loads(part.payload)
+            canonical_json(value)
+            values.append(value)
+        elif part.payload != "[]":
+            raise ValueError
+    if text:
+        begin = start % SEGMENT
+        return "".join(values)[begin:begin + end - start]
+    return values
+
+
+def prefix(page, n):
+    return dict(page, data=page["data"][:n], returned=n, partial=n < page["total"] or page["partial"])
+
+
+async def fit(page, fits):
+    if await fits(page):
+        return page
+    count = await largest(page["returned"], lambda n: fits(prefix(page, n)))
+    return prefix(page, count) if count else OVERSIZED
+
+
+class RunOffloader:
+    def __init__(self, attempt, accepted, protected):
+        self.attempt = attempt
+        self.retention = attempt.retention
+        self.accepted = accepted
+        self.enabled = not protected or accepted.recheck is not None
+        self.backend = None
+        self.pending = {}
+        self.offloaded = set()
+        self.pages = {}
+        self.sent = set()
+
+    @property
+    def fragments(self):
+        return tuple(part for group in self.pending.values() for part in group)
+
+    async def offload_data_block(self, block):
+        return await self.backend.offload_data_block(block)
+
+    def add(self, origin, value, *, truncated=False):
+        refs = []
+        for path, unit, data in split_value(value, origin.get("each")):
+            ref = uuid4().hex
+            self.pending[ref] = tuple(segment(ref, unit, data))
+            self.retention.refs.append(dict(ref=ref, owner_run_id=self.attempt.run_id, origin=origin,
+                                            unit=unit, total=len(data), path=path, truncated=truncated))
+            refs.append(ref)
+        return refs
+
+    async def offload_context(self, session_id, msgs):
+        if session_id != self.attempt.run.session_id:
+            raise ValueError("Unexpected session")
+        refs = []
+        for msg in msgs:
+            for block in msg.content:
+                if block.type == "tool_result":
+                    ref = await self.offload_tool_result(session_id, block, reply=msg.id)
+                    if ref:
+                        refs.append(ref)
+        return ",".join(refs)
+
+    async def offload_tool_result(self, session_id, tool_result, *, reply=None):
+        if session_id != self.attempt.run.session_id:
+            raise ValueError("Unexpected session")
+        key = reply, tool_result.id
+        if key in self.offloaded or tool_result.state != "success":
+            return ""
+        record = self.retention.history.get(reply, {})
+        origins = [*record.get("observations", ()), *self.retention.calls.values()]
+        origin = next((o for o in origins if (o["reply"], o["call"]) == key), None)
+        if not origin or not origin.get("readable") or origin.get("removed"):
+            return ""
+        text = tool_result.output
+        if not isinstance(text, str):
+            text = "".join(b.text for b in text if b.type == "text")
+        truncated = text.endswith((TRUNCATED_NOTICE, "[结果已截断，内容不完整。]"))
+        if truncated:
+            text = text.removesuffix(TRUNCATED_NOTICE).split("\n<<<TRUNCATED>>>\n")[0]
+        if not text:
+            return ""
+        value = json.loads(text) if origin.get("json") else text
+        refs = self.add(origin, value, truncated=truncated)
+        if refs:
+            self.offloaded.add(key)
+            origin["removed"] = True
+        return ",".join(refs)
+
+    async def allowed(self, entry, start=None, count=None):
+        if not self.enabled:
+            return False
+        origin = entry["origin"]
+        options = dict(ref=entry["ref"], start=start, count=count)
+        if not await self.retention.allowed(origin, **options):
+            return False
+        return not origin.get("mixed") or await self.retention.allowed(origin, scope="session", **options)
+
+    async def directory(self):
+        rows = []
+        for entry in self.retention.refs:
+            if await self.allowed(entry):
+                origin = entry["origin"]
+                rows.append(dict(ref=entry["ref"], unit=entry["unit"], total=entry["total"],
+                                 path=entry["path"], truncated=entry["truncated"],
+                                 origin=origin["source"], observed_at=origin["at"]))
+        return rows
+
+    async def read(self, arguments, key):
+        if arguments.keys() != {"ref", "start", "count"}:
+            return UNAVAILABLE
+        ref, start, count = (arguments[k] for k in ("ref", "start", "count"))
+        if type(ref) is not str or type(start) is not int or start < 0 or type(count) is not int or count <= 0:
+            return UNAVAILABLE
+        entry = next((e for e in self.retention.refs if e["ref"] == ref), None)
+        if not entry or not await self.allowed(entry, start, count) or not await self.accepted.can_read():
+            return UNAVAILABLE
+        unit, total = entry["unit"], entry["total"]
+        if start >= total and (start or total):
+            return UNAVAILABLE
+        maximum = 50 if unit == "row" else 16384
+        if count > maximum:
+            return dict(status="reduce_count", maximum=maximum)
+        end = min(start + count, total)
+        width = 1 if unit == "row" else SEGMENT
+        first, last = start // width, max(0, end - 1) // width
+        if entry["owner_run_id"] == self.attempt.run_id:
+            parts = self.pending.get(ref, ())[first:last + 1]
+        else:
+            parts = await self.accepted.read_fragments(entry["owner_run_id"], ref, first, last)
+        try:
+            data = decode(parts, entry, start, end, first, last)
+        except (TypeError, ValueError):
+            return UNAVAILABLE
+        if not await self.authorized_page(entry, arguments):
+            return UNAVAILABLE
+        origin = entry["origin"]
+        page = dict(status="ok", ref=ref, origin=origin["source"], observed_at=origin["at"], unit=unit,
+                    start=start, returned=len(data), total=total, partial=len(data) < total or entry["truncated"],
+                    data=data)
+        budget = budget_for(self.attempt)
+
+        async def fits(candidate):
+            return await budget.count(canonical_json(candidate)) <= budget.limit
+
+        page = await fit(page, fits)
+        if page["status"] == "ok":
+            self.pages[key] = (entry, arguments, page)
+        return page
+
+    async def authorized_page(self, entry, args):
+        return (await self.accepted.can_read()
+                and await self.allowed(entry, args["start"], args["count"]))
+
+    def project(self, messages, *, save=False):
+        # Leave SDK messages used by public history intact. Only shorten the model view and success snapshot.
+        result = []
+        for msg in messages:
+            blocks = []
+            for block in msg.content:
+                if block.type in ("tool_call", "tool_result"):
+                    key = msg.id, block.id
+                    if key in self.attempt.internal_calls and (save or key in self.sent):
+                        continue
+                    if key in self.offloaded and block.type == "tool_result":
+                        block = block.model_copy(update={"output": "已卸载", "metadata": {}})
+                blocks.append(block)
+            if blocks or not msg.content:
+                result.append(msg.model_copy(update={"content": blocks}))
+        return result
+
+    async def before_send(self, messages):
+        for msg in messages:
+            for block in msg.content:
+                if block.type != "tool_result":
+                    continue
+                key = msg.id, block.id
+                if key in self.attempt.internal_calls:
+                    self.sent.add(key)
+                if key in self.pages:
+                    entry, args, _ = self.pages[key]
+                    if not await self.authorized_page(entry, args):
+                        block.output = canonical_json(UNAVAILABLE)
+                    else:
+                        self.retention.reply_sources.append(entry["origin"])

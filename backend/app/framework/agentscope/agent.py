@@ -6,7 +6,7 @@ from agentscope.middleware import MiddlewareBase
 
 from .context import window
 from .events import active_attempt
-from .prompt import BasePrompt, model_messages
+from .prompt import BasePrompt
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, StructuredRun
 from .tools import RunToolkit
@@ -26,8 +26,9 @@ class RunToolBinding(MiddlewareBase):
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
         tools, choice, missing = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
-        messages = model_messages(self.attempt, input_kwargs["messages"], tools, missing)
-        messages = await window.prepare(agent, self.attempt, messages, tools, choice)
+        messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
+                                                       tools, choice, missing)
+        self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
     async def on_reply(self, agent, input_kwargs, next_handler):
@@ -63,6 +64,8 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             middlewares.remove(binding)
             attempt = binding.attempt
             kwargs["toolkit"] = binding.toolkit
+            attempt.offloader.backend = kwargs["offloader"]
+            kwargs["offloader"] = attempt.offloader
             middlewares[:0] = [base, binding.toolkit.call_binding]
             # Append after SDK tool discovery so list_tools cannot add capabilities.
             middlewares.extend(attempt.hooks.middlewares)
@@ -92,13 +95,16 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                 return kept, None
             attempt = active_attempt.get()
             invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_result.id)
-            if attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None:
+            if (tool_result.name in self.toolkit.private or
+                    attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None):
                 raise ToolResultUnavailable()
             # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
             kept.output.append(TextBlock(text="\n<<<TRUNCATED>>>\n[结果已截断，内容不完整。]"))
             return kept, None
 
         async def _handle_error_tool_call(self, tool_call, message, state):
+            if tool_call.name in self.toolkit.private:
+                message = '{"status":"unavailable"}'
             # SDK preflight can include raw input in its validation message.
             if (tool_call.name == INTERNAL_TOOL_NAME
                     and self.toolkit.structured_run is not None

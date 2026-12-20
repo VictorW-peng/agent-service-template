@@ -10,6 +10,9 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
+from .context.readback import ReadContext, UNAVAILABLE
+from .results import ToolResultUnavailable, budget_for
+from ..runtime.contracts import canonical_json
 from .results import current_invocation, direct_status, filtered_chunk, filtered_local_tool, record_outcome
 
 
@@ -74,6 +77,8 @@ def local_tool(function, attempt=None):
 
 def validate_local_tools(functions, tool_results=None):
     for index, function in enumerate(functions):
+        if function.__name__ == ReadContext.name:
+            raise ValueError(f"app.business.application.local_tools[{index}] (read_context): reserved name")
         rule = getattr(function, "__direct_tool__", None)
         if (rule is not None and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):
@@ -101,16 +106,19 @@ class ToolCallBinding(MiddlewareBase):
 
     def __init__(self):
         self.identity = ContextVar("model_tool_identity")
+        self.arguments = ContextVar("model_tool_arguments")
 
     async def on_acting(self, agent, input_kwargs, next_handler):
         call = input_kwargs["tool_call"]
         token = self.identity.set(_call_identity(agent.state, call))
+        original = self.arguments.set(call.input)
         try:
             # The SDK uses the original block again to publish and save the result.
             async for item in next_handler(tool_call=call.model_copy(deep=True)):
                 yield item
         finally:
             self.identity.reset(token)
+            self.arguments.reset(original)
 
 
 class RunToolkit(Toolkit):
@@ -124,8 +132,13 @@ class RunToolkit(Toolkit):
         self.structured_enabled = bool(structured_enabled)
         self.direct_names = frozenset(name for name, fn in run.local_tools.items() if hasattr(fn, "__direct_tool__"))
         local = {name: local_tool(fn, attempt) for name, fn in run.local_tools.items()}
+        self.private = {}
+        if getattr(attempt, "offloader", None) is not None:
+            self.private[ReadContext.name] = ReadContext()
+            attempt.internal_tools.update(self.private)
+        self.schemas = {name: structured.tool_schema(tool) for name, tool in self.private.items()}
         remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items()
-                  if not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
+                  if name != ReadContext.name and not (self.structured_enabled and name == structured.INTERNAL_TOOL_NAME)]
         super().__init__(tools=[*local.values(), *remote])
         self.local_names = frozenset(local)
         self.remote = {tool.name: tool for tool in remote}
@@ -158,6 +171,11 @@ class RunToolkit(Toolkit):
             if name in seen:
                 raise RuntimeError("Duplicate model tool")
             seen.add(name)
+            if name in self.private:
+                if (schema != self.schemas[name] or self.private[name] is not self.attempt.internal_tools[name]
+                        or structured.tool_schema(self.private[name]) != schema):
+                    raise RuntimeError("Unapproved internal tool")
+                continue
             if name == structured.INTERNAL_TOOL_NAME and internal is not None:
                 if schema != expected:
                     raise RuntimeError("Unapproved model tool")
@@ -176,7 +194,7 @@ class RunToolkit(Toolkit):
             name = schema["function"]["name"]
             if selected is not None and name not in selected:
                 continue
-            if name == structured.INTERNAL_TOOL_NAME and internal is not None:
+            if name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
                 tools.append(schema)
             elif self.run.model_available(name):
                 tools.append(schema)
@@ -192,12 +210,18 @@ class RunToolkit(Toolkit):
         # local dispatch. Never take replacements from mutable SDK tool groups.
         tools = {name: RegisteredTool(tool=tool, group="basic")
                  for name, tool in self._approved.items() if tool.name == name}
+        for name, tool in self.private.items():
+            tools[name] = RegisteredTool(tool=tool, group="basic")
         internal = self.structured_tool()
         if internal is not None:
             tools[structured.INTERNAL_TOOL_NAME] = RegisteredTool(tool=internal, group="basic")
         return tools
 
     async def check_tool_available(self, tool_name, activated_groups):
+        if tool_name in self.private:
+            if tool_name not in self.attempt.sent_tools:
+                raise ToolNotFoundError("Tool unavailable")
+            return self.private[tool_name]
         if self.structured_enabled and tool_name == structured.INTERNAL_TOOL_NAME:
             internal = self.structured_tool()
             if internal is not None:
@@ -237,6 +261,26 @@ class RunToolkit(Toolkit):
         identity = _call_identity(state, tool_call)
         original = self.call_binding.identity.get() if self.attempt is not None else identity
         reply, call_id, name = original
+        key = reply, call_id
+        if name in self.private or tool_call.name in self.private:
+            result = UNAVAILABLE
+            if (identity == original and name in self.attempt.sent_tools
+                    and self.attempt.internal_calls.get(key) is self.private[name]
+                    and self.call_binding.arguments.get() == tool_call.input
+                    and structured.tool_schema(self.private[name]) == self.schemas[name]):
+                try:
+                    args = structured.parse_arguments(tool_call.input)
+                except ValueError:
+                    args = {}
+                result = await self.attempt.offloader.read(args, key)
+            text = canonical_json(result)
+            budget = budget_for(self.attempt)
+            if await budget.count(text) > budget.limit:
+                raise ToolResultUnavailable()
+            chunk = ToolChunk(content=[TextBlock(text=text)], state=ToolResultState.SUCCESS)
+            yield chunk
+            yield ToolResponse(id=call_id).append_chunk(chunk)
+            return
         run = self.structured_run
         internal_call = run is not None and run.is_internal(reply, call_id)
         internal_name = (self.structured_tool() is not None

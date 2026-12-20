@@ -26,6 +26,7 @@ from .results import bind_tool_results
 from .storage import SessionStorage
 from .structured import same_json, snapshot
 from .context.retention import Retention
+from .context.readback import RunOffloader
 
 
 def validate_run_hooks(hooks, output_type):
@@ -149,6 +150,7 @@ class AgentService(SessionStorage):
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
             attempt.retention = Retention(attempt, accepted, self.output_types)
+            attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
             state = await attempt.retention.restore(base_state, accepted)
             await self.storage.upsert_session(self.user, self.agent_id, config, state, session_id)
             if attempt.stopping or (stop_requested and stop_requested()):
@@ -269,7 +271,7 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return ExecutionState(state)
+            return ExecutionState(state, attempt.offloader.fragments)
         finally:
             attempt.closed = True
             if attempt.tools is not None:

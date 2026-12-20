@@ -39,6 +39,8 @@ def extract(retain, value, context):
 
 
 def covers(msg, origin):
+    if origin.get("removed"):
+        return False
     if "call" in origin:
         return any(b.type == "tool_result" and b.id == origin["call"] for b in msg.content)
     return any(b.type == "text" and b.text.startswith("上一轮结构化结果：") for b in msg.content)
@@ -94,6 +96,12 @@ class Retention:
             source = ("mcp", invocation.service, invocation.name)
         origin = self.origin(source, reply, key, "object" if scoped else "session")
         origin["call"] = call
+        origin["readable"] = projection.ok
+        origin["json"] = projection.model_complete and not isinstance(projection.model_value, str)
+        paths = {k.each for k in rule.retain if k.each is not None}
+        if len(paths) == 1 and origin["json"]:
+            origin["each"] = paths.pop()
+        origin["read_context"] = self.context
         origin["mixed"] = scoped and any(keep.scope == "session" for keep in rule.retain)
         self.calls[key] = origin
         if projection.model_complete:
@@ -109,6 +117,10 @@ class Retention:
         context = origin["object_key"] if scope == "object" else None
         if scope == "object" and canonical_json(context) != canonical_json(self.context):
             return False
+        if ref and canonical_json(origin.get("read_context")) != canonical_json(self.context):
+            return False
+        if ref and self.context is not None:
+            scope, context = "object", self.context
         source = tuple(origin["source"])
         if source[0] == "output" and source[1] not in self.output_types:
             return False
@@ -142,6 +154,8 @@ class Retention:
 
     async def before_send(self, messages, *, summary):
         """Recheck the actual SDK request, including any derived summaries and analysis."""
+        if not summary:
+            await self.attempt.offloader.before_send(messages)
         origins = list(self.summary_sources)
         for msg in messages:
             origins.extend(self.history.get(msg.id, {}).get("sources", ()))
@@ -250,12 +264,14 @@ class Retention:
                                  "object" if self.context is not None else "session")
             origin["mixed"] = self.context is not None and any(k.scope == "session" for k in declaration.retain)
             self.retain(origin, declaration.retain, value)
+        state.context = self.attempt.offloader.project(state.context, save=True)
         present = {msg.id for msg in state.context}
         self.history = {k: entry for k, entry in self.history.items() if k in present or "hidden" in entry}
         for msg in state.context:
             entry = self.history.setdefault(msg.id, dict(id=msg.id, sources=[]))
             if msg.id == state.reply_id:
                 entry["sources"] = self.reply_sources
+                entry["observations"] = [o for o in self.calls.values() if o["reply"] == msg.id]
             if value is not None and msg.id == state.reply_id:
                 entry["sources"].extend(whole_sources(origin))
         return dict(version=1, sdk=state.model_dump(mode="json"), history=list(self.history.values()),
