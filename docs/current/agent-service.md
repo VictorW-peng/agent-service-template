@@ -56,6 +56,20 @@
 
 [本地请求调试](../business-agent.md#生成参数与本地调试)仅允许在 `development` 模式启用，默认关闭。在仓库根目录运行 `python scripts/dev.py backend --start --show-model-requests`，可按运行 ID 和序号核对实际请求。输出会遮盖已知凭据，仍可能包含敏感业务数据。仅在可信环境中使用测试会话，调试后去掉开关并重启。
 
+### 模型窗口与历史回读
+
+按[模型窗口配置](../../README.md#模型窗口)从总窗口扣除输出预留，默认总窗口为 1,000,000 token。模板在业务中间件选定本步工具后[估算输入并调度压缩](../../backend/app/framework/agentscope/context/window.py)。接近上限时先减少可选能力，再整理较早的历史，按需卸载长结果。[摘要生成](../../backend/app/framework/agentscope/context/history.py)复用 AgentScope 的结构化生成和摘要配置。摘要请求也要预留输出空间。必要内容仍放不下时，本次运行失败，保留上次成功的追问起点。
+
+业务方可在 `ToolResultRule` 或 `OutputType` 的 `retain` 中声明需要精确保留的字段。模板按会话或业务对象[补入获准的原值](../../backend/app/framework/agentscope/context/retention.py)。例如切换到 B09 后，可以沿用会话级判定标准，A08 专属测量值仅在切回 A08 且授权仍有效时使用。
+
+模型可用 [`read_context`](../../backend/app/framework/agentscope/context/readback.py) 按引用和范围回读已卸载内容。后端核对会话、成功起点、来源及当前权限，回读结果仍计入本步预算。仅供用户查看的工具明细不会因此开放给模型。接入见[复核历史来源和回读权限](../business-agent.md#复核历史来源和回读权限)。
+
+### 本地 Skill
+
+`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。相对路径从项目根目录解析，例如 `./skills`。该目录应与 `AGENT_WORKSPACE_DIR` 分开。每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
+
+服务端保留索引，按[当前任务](#模型参数与分层提示词)提供匹配项。模型选用后先读取 `SKILL.md`，再按需读取引用文件。只有显式启用 `allow_scripts` 并满足运行权限与确认要求后，才能运行包内 Python 脚本。脚本使用后端 Python 环境，仅部署可信代码。挂载、随包依赖与回退见[制作和部署 Skill 离线包](../package-skill.md)。
+
 ### 工具接入与结果展示
 
 通过 [静态 MCP 清单](../../README.md#按固定地址接入-mcp) 或 Nacos 接入服务。两种来源可同时启用。发现同名服务后，双方的冲突项都会停用，其他服务继续工作。静态清单在启动时读取，修改后需重启。工具输入定义发生变化时，暂停调用受影响的工具，恢复原定义后可重新启用。接受新定义需重启并重新核验。

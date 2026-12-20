@@ -1,8 +1,12 @@
 # MVP 任务 06 · 上下文管理与本地 Skill
 
-Status: ready-for-agent
+Status: done
 
-**后续调整。** [按用户意图发现工具和 Skill](../capability-discovery/spec.md)已在工作分支实现。以下决策 2、5 和 C02 已按 [ADR 0020](../../docs/adr/0020-intent-based-capability-discovery.md) 更新。原八张工单的验证记录保留为调整前的证据。
+2026-12-20 按用户决定在合入 `main` 前关闭任务 06。八张工单已完成，31 项规格验收和 6 项设计检查均有通过记录，[正式评审](review.md#评审摘要)无未解决的阻塞项。合入主线及合入后的验证另行记录。
+
+**MVP 边界。** 保留当前窗口管理、摘要、受控回读与本地 Skill 实现。完整的上下文管理设计另开规格，届时评估 AgentScope 原生压缩和卸载调度能否满足输出预留、精确字段保留与权限隔离要求。本次不调整运行逻辑。
+
+**验收依据。** 决策 2、5 和 C02 已按 [ADR 0020](../../docs/adr/0020-intent-based-capability-discovery.md) 更新。C02 采用[按意图发现的 CD04 验证记录](../capability-discovery/spec.md#实施与验证记录)。原工单记录保留各阶段的实现版本和验证范围。
 
 ## Problem Statement
 
