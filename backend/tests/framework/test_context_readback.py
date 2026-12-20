@@ -593,7 +593,7 @@ def test_permission_can_expire_between_range_fetch_and_model_send():
     assert "sensitive" not in str(requests)
 
 
-def test_explicitly_reserved_name_cannot_be_registered_by_business():
+def test_explicitly_reserved_name_cannot_be_registered_by_business(tmp_path):
     import pytest
 
     def read_context():
@@ -603,3 +603,9 @@ def test_explicitly_reserved_name_cannot_be_registered_by_business():
     with pytest.raises(ValueError, match=r"local_tools\[0\].*read_context.*reserved"):
         with with_model(None, business=replace(application, local_tools=(read_context,))):
             raise AssertionError("reserved tool started")
+    mcp = tmp_path / "mcp.json"
+    mcp.write_text(json.dumps({"remote": dict(url="http://localhost:9000", transport="sse",
+                                               tools=["read_context"], modelTools=["read_context"])}))
+    with pytest.raises(ValueError, match="remote.*read_context"), with_model(
+            None, AGENT_STATIC_MCP_FILE=str(mcp)):
+        pytest.fail("Accepted a static MCP collision")

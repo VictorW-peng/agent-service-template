@@ -25,12 +25,15 @@ from .results import (
 SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
 
 
-def validate_skill_names(functions, bindings):
+def validate_internal_names(functions, bindings, *, skills_enabled):
+    reserved = {ReadContext.name}
+    if skills_enabled:
+        reserved.update(SKILL_NAMES)
     for index, function in enumerate(functions):
-        if function.__name__ in SKILL_NAMES:
+        if function.__name__ in reserved:
             raise ValueError(f"app.business.application.local_tools[{index}] ({function.__name__}): reserved name")
     for service, (binding, _) in bindings.items():
-        for name in SKILL_NAMES.intersection(binding.model_tools):
+        for name in reserved.intersection(binding.model_tools):
             raise ValueError(f"AGENT_STATIC_MCP_FILE service={service!r} modelTools ({name}): reserved name")
 
 
@@ -95,8 +98,6 @@ def local_tool(function, attempt=None):
 
 def validate_local_tools(functions, tool_results=None):
     for index, function in enumerate(functions):
-        if function.__name__ == ReadContext.name:
-            raise ValueError(f"app.business.application.local_tools[{index}] (read_context): reserved name")
         rule = getattr(function, "__direct_tool__", None)
         if (rule is not None and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):

@@ -90,7 +90,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
     from .framework.runtime.runs import Runs
-    from .framework.agentscope.tools import public_tools, validate_local_tools, validate_skill_names
+    from .framework.agentscope.tools import public_tools, validate_internal_names, validate_local_tools
     from .framework.tools.catalog import open_catalog
     from .framework.tools.static_mcp import load_static
 
@@ -123,8 +123,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         }
         static = {} if catalog_factory else load_static(static_mcp_file())
         skills_dir = skills_directory()
-        if skills_dir is not None:
-            validate_skill_names(business.local_tools, static)
+        validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
             static_bindings=static)
