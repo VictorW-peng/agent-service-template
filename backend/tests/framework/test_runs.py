@@ -148,14 +148,18 @@ class RunTests(unittest.TestCase):
             for key in ("AGENT_DISPLAY_NAME", "AGENT_WELCOME", "AGENT_SUGGESTIONS"):
                 os.environ.pop(key, None)
             with with_model(None, business=business) as client:
-                self.assertEqual(client.get("/api/app").json(), {
+                info = client.get("/api/app").json()
+                self.assertTrue(info.pop("viewer_key"))
+                self.assertEqual(info, {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
                     "output_types": [],
                 })
                 health = client.get("/api/health").json()
             with with_model(None, business=business, AGENT_DISPLAY_NAME="新名称",
                             AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
-                self.assertEqual(client.get("/api/app").json(), {
+                info = client.get("/api/app").json()
+                self.assertTrue(info.pop("viewer_key"))
+                self.assertEqual(info, {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
                     "output_types": [],
                 })

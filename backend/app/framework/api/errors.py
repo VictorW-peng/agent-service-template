@@ -1,19 +1,45 @@
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .access import Unauthenticated
 from ..runtime.errors import AccessDenied, AccessUnavailable, Busy, ContextChanged, Missing, OutputTypeUnavailable, StorageError
 
 
-def register_errors(app):
-    @app.exception_handler(Unauthenticated)
-    async def unauthenticated(request, error):
+class Unauthenticated(Exception):
+    pass
+
+
+class ViewerChanged(Exception):
+    pass
+
+
+def access_failure(error):
+    if isinstance(error, Unauthenticated):
         return JSONResponse({"detail": "请重新登录。", "code": "unauthenticated"}, status_code=401)
+    if isinstance(error, ViewerChanged):
+        return JSONResponse({"detail": "登录身份已变化，请刷新页面。", "code": "viewer_changed"}, status_code=409)
+    status = 403 if isinstance(error, AccessDenied) else 503
+    return JSONResponse({"detail": error.public_message, "code": error.code}, status_code=status)
+
+
+def safe_location(error):
+    location = error.get("loc", ())
+    if not location or location[0] not in ("body", "path", "query", "header", "cookie"):
+        return []
+    if len(location) > 1 and location[1] in ("input", "session_id", "context", "output_type", "live", "after"):
+        return list(location[:2])
+    return [location[0]]
+
+
+def register_errors(app):
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, error):
+        return JSONResponse({"detail": [{"loc": safe_location(item), "msg": "请求参数无效。"}
+                                         for item in error.errors()]}, status_code=422)
 
     @app.exception_handler(AccessDenied)
     @app.exception_handler(AccessUnavailable)
-    async def access_failure(request, error):
-        status = 403 if isinstance(error, AccessDenied) else 503
-        return JSONResponse({"detail": error.public_message, "code": error.code}, status_code=status)
+    async def runtime_access_failure(request, error):
+        return access_failure(error)
 
     @app.exception_handler(Missing)
     async def not_found(request, error):
