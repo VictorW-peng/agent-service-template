@@ -407,3 +407,91 @@ def test_summary_and_public_history_exclude_reads_and_retry_reselects(tmp_path):
     assert "Skill" not in str(public) and "use-method" not in str(summaries)
     assert "delivered" in str(steps[4]) and "use-updated" in str(steps[5]) and "use-method" not in str(steps[5])
     assert all("read_skill_file" not in names(step) for step in steps[4:])
+
+
+def test_script_resolution_requires_selected_enabled_python_under_scripts(tmp_path):
+    import asyncio
+    import pytest
+    from app.framework.agentscope.skills.catalog import open_skills
+    from app.framework.agentscope.skills.resources import resolve
+
+    async def exercise():
+        for name in ("preview", "execute"):
+            folder = package(tmp_path, name)
+            (folder / "scripts").mkdir()
+            (folder / "scripts" / "run.py").write_bytes(b"pass")
+            (folder / "scripts" / "run.txt").write_bytes(b"pass")
+            (folder / "bad.py").write_bytes(b"pass")
+        enable(tmp_path, "preview", {"name": "execute", "allow_scripts": True})
+        async with open_skills(tmp_path, "attempt", app_id="test") as snapshot:
+            with pytest.raises(ValueError):
+                resolve(snapshot, "execute", "run.py", "script")
+            snapshot.sent_selected = frozenset(snapshot.packages)
+            for name, path in (("preview", "run.py"), ("execute", "../bad.py"), ("execute", "run.txt")):
+                with pytest.raises(ValueError):
+                    resolve(snapshot, name, path, "script")
+            target = resolve(snapshot, "execute", "run.py", "script")
+            assert target == snapshot.packages["execute"].root / "scripts/run.py"
+
+    asyncio.run(exercise())
+
+
+def test_recovery_only_reclaims_abandoned_copies_of_this_app(tmp_path):
+    import asyncio
+    import shutil
+    from app.framework.agentscope.skills.catalog import open_skills, recover_skills
+
+    async def exercise():
+        package(tmp_path, "method")
+        enable(tmp_path, "method")
+        private = tmp_path / "private"
+        async with open_skills(tmp_path, "run", app_id="example", private=private) as snapshot:
+            folder = snapshot.packages["method"].root
+            active = folder.parent.parent
+            another = private / "other"
+            another.mkdir()
+            foreign = another / active.name
+            shutil.copytree(active, foreign, ignore=shutil.ignore_patterns(".owner"))
+            unmarked = active.parent / "attempt-unknown"
+            unmarked.mkdir()
+            await recover_skills(private, "example")
+            assert folder.exists()
+            obsolete = active.parent / "attempt-abandoned"
+            shutil.copytree(active, obsolete, ignore=shutil.ignore_patterns(".owner"))
+            (obsolete / ".owner").write_text("example")
+        await recover_skills(private, "example")
+        assert not obsolete.exists() and not active.exists()
+        assert foreign.exists() and unmarked.exists()
+
+    asyncio.run(exercise())
+
+
+def test_failed_run_removes_snapshot_even_if_after_result_fails(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import RunHooks
+    from .test_context_readback import invoke
+
+    root = tmp_path / "skills"
+    work = tmp_path / "work"
+    package(root, "one")
+    enable(root, "one")
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("Skill", skill="one")
+        return model_stream({"content": "ok"}, "stop")
+
+    seen = []
+
+    async def fail(result):
+        seen.extend((work / ".skill-runs").rglob("SKILL.md"))
+        raise RuntimeError("archive failed")
+
+    business = replace(application, bind=lambda run: RunHooks(after_result=fail))
+    with with_model(respond, business=business, AGENT_WORKSPACE_DIR=str(work), AGENT_SKILLS_DIR=str(root)) as client:
+        assert ask(client, "fail")["status"] == "failed"
+        assert len(seen) == 1 and not seen[0].exists()
+        assert (root / "one/SKILL.md").exists()

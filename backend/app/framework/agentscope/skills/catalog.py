@@ -1,16 +1,15 @@
 """Bind the explicit deployment manifest to one attempt."""
 import asyncio
 import logging
-import tempfile
 from collections import Counter
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from agentscope.skill import LocalSkillLoader, Skill
 from agentscope.tool._builtin import SkillViewer
 
-from .files import check_directory, checked_file, copy_package, inspect_path
+from .files import attempt_directory, check_directory, checked_file, copy_package, inspect_path, recover_directories
 from .package import parse_object, skill_metadata, valid_segment
 
 logger = logging.getLogger(__name__)
@@ -78,7 +77,7 @@ def copy_enabled(root, directory, app_id):
 
 async def load(snapshot, root, directory, app_id, run_id):
     try:
-        items = await asyncio.to_thread(copy_enabled, root, Path(directory), app_id)
+        items = await asyncio.to_thread(copy_enabled, root, directory, app_id)
     except (OSError, ValueError, RecursionError):
         logger.warning("app=%s run=%s enabled.json invalid_manifest", app_id, run_id)
         items = []
@@ -93,18 +92,34 @@ async def load(snapshot, root, directory, app_id, run_id):
         snapshot.packages[name] = Package(folder, skill, allowed)
 
 
+async def recover_skills(private, app_id):
+    try:
+        await asyncio.to_thread(recover_directories, private, app_id)
+    except (OSError, ValueError):
+        logger.warning("app=%s skill_workspace_unavailable", app_id)
+
+
 @asynccontextmanager
-async def open_skills(root, run_id, *, app_id):
+async def open_skills(root, run_id, *, app_id, private=None):
     snapshot = SkillSnapshot(root is not None)
     if root is None:
         yield snapshot
         return
-    with tempfile.TemporaryDirectory(prefix="agent-skills-") as directory:
-        pending = asyncio.create_task(load(snapshot, root, directory, app_id, run_id))
+    with ExitStack() as stack:
         try:
-            await asyncio.shield(pending)
-        except asyncio.CancelledError:
-            # asyncio.to_thread and the SDK loader may still hold open files.
-            await asyncio.gather(pending, return_exceptions=True)
-            raise
+            directory = stack.enter_context(attempt_directory(private, app_id))
+        except (OSError, ValueError):
+            logger.warning("app=%s run=%s skill_workspace_unavailable", app_id, run_id)
+        else:
+            await joined(load(snapshot, root, directory, app_id, run_id))
         yield snapshot
+
+
+async def joined(operation):
+    # asyncio.to_thread and the SDK loader can still hold open files after cancellation.
+    pending = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        await asyncio.gather(pending, return_exceptions=True)
+        raise

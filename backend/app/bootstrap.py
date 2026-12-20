@@ -122,8 +122,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                             if suggestions is not None else branding.suggestions),
         }
         static = {} if catalog_factory else load_static(static_mcp_file())
-        skills_enabled = skills_directory() is not None
-        if skills_enabled:
+        skills_dir = skills_directory()
+        if skills_dir is not None:
             validate_skill_names(business.local_tools, static)
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
@@ -133,11 +133,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
-                                                         skills_enabled=skills_enabled)
+                                                         skills_enabled=skills_dir is not None)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=timeouts, generation=generation, window=window,
                                           debug_model_requests=debug_model_requests,
-                                          output_types=output_types, tool_results=tool_results) as service:
+                                          output_types=output_types, tool_results=tool_results,
+                                          skills_dir=skills_dir) as service:
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             timeout=timeouts.run)

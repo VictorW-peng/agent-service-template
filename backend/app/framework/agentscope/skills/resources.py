@@ -7,6 +7,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import ToolBase, ToolResponse
 
 from ..context.readback import UNAVAILABLE
+from .catalog import joined
 from .files import check_directory, checked_file, inspect_path
 
 
@@ -32,15 +33,20 @@ def resolve(snapshot, skill, relative, purpose):
     parts = relative.split("/")
     if any(not part or part.startswith(".") or ":" in part or ntpath.isreserved(part) for part in parts):
         raise ValueError
-    root = snapshot.packages[skill].root
-    if purpose == "asset":
+    package = snapshot.packages[skill]
+    root = package.root
+    if purpose == "script":
+        if not package.allow_scripts or not parts[-1].endswith(".py"):
+            raise ValueError
+        root = root / "scripts"
+    elif purpose == "asset":
         if parts[0] != "assets" or len(parts) < 2:
             raise ValueError
     elif purpose != "text" or parts[0].casefold() in {"scripts", "vendor", "requirements.txt", "skill-package.json"}:
         raise ValueError
     path = root.joinpath(*parts)
     check_directory(path.parent)
-    if inspect_path(path)[0] or not path.resolve(strict=True).is_relative_to(root):
+    if inspect_path(path)[0] or path.resolve(strict=True) != path:
         raise ValueError
     return path
 
@@ -56,7 +62,7 @@ async def read_asset(snapshot, skill, relative):
         return data
 
     try:
-        return await asyncio.to_thread(read)
+        return await joined(asyncio.to_thread(read))
     except (OSError, ValueError):
         raise ValueError("Skill asset unavailable") from None
 
@@ -97,7 +103,7 @@ class SkillReader:
                 or type(count) is not int or not 0 < count <= 16384):
             return UNAVAILABLE
         try:
-            value = await asyncio.to_thread(read_text, self.snapshot, args.get("skill"), args.get("path"))
+            value = await joined(asyncio.to_thread(read_text, self.snapshot, args.get("skill"), args.get("path")))
         except (ValueError, OSError):
             return UNAVAILABLE
         return await self.page(value, key, start, count)

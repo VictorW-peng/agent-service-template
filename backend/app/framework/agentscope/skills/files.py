@@ -2,7 +2,9 @@
 import os
 import shutil
 import stat
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 
 
 def stamp(info):
@@ -63,3 +65,54 @@ def copy_package(source, destination):
                 shutil.copyfileobj(stream, output)
     if inventory(source) != before:
         raise ValueError("package_changed")
+
+
+def lock_owner(stream):
+    """The OS releases the lease after a crash, including on Windows."""
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextmanager
+def attempt_directory(private, app_id):
+    parent = None
+    if private is not None:
+        parent = private / app_id
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check_directory(parent)
+    with tempfile.TemporaryDirectory(prefix="attempt-", dir=parent) as directory:
+        root = Path(directory)
+        with (root / ".owner").open("x+b") as owner:
+            lock_owner(owner)
+            owner.write(app_id.encode())
+            owner.flush()
+            packages = root / "packages"
+            packages.mkdir()
+            yield packages
+
+
+def recover_directories(private, app_id):
+    parent = private / app_id
+    if not parent.exists():
+        return
+    check_directory(parent)
+    for directory in parent.glob("attempt-*"):
+        try:
+            check_directory(directory)
+            marker = directory / ".owner"
+            if inspect_path(marker)[0]:
+                continue
+            with marker.open("r+b") as owner:
+                lock_owner(owner)
+                if owner.read(128) != app_id.encode():
+                    continue
+                inventory(directory)
+            # On Windows the marker must be closed before the directory can be removed.
+            shutil.rmtree(directory)
+        except (OSError, ValueError, RecursionError):
+            # An active lease, unsafe entry or uncertain ownership means leave it intact.
+            continue

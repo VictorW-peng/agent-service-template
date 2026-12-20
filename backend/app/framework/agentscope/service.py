@@ -11,7 +11,7 @@ from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 
 from ..extensions import Run, RunHooks, RunResult
-from ..config.paths import skills_directory, workspace_directory
+from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity
 from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
@@ -27,7 +27,7 @@ from .storage import SessionStorage
 from .structured import same_json, snapshot
 from .context.retention import Retention
 from .context.readback import RunOffloader
-from .skills.catalog import open_skills
+from .skills.catalog import open_skills, recover_skills
 from .skills.resources import read_asset
 
 
@@ -77,7 +77,7 @@ def verified_structured(record, session_id, attempt):
 
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
-                 debug_model_requests=False, output_types=None, tool_results=None):
+                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None):
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -86,7 +86,8 @@ class AgentService(SessionStorage):
         self.transaction = transaction
         self.storage, self.bus, self.catalog, self.workspace = storage, bus, catalog, workspace
         self.user, self.agent_id = service_identity()
-        self.skills_dir = skills_directory()
+        self.skills_dir = skills_dir
+        self.skill_workspace = workspace_directory() / ".skill-runs"
         self.credential_id = self.agent_id + "-environment"
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
@@ -109,6 +110,7 @@ class AgentService(SessionStorage):
 
     async def initialize(self, business, window):
         self.business = business
+        await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
         config = data.chat_config.context_config
@@ -148,7 +150,7 @@ class AgentService(SessionStorage):
         attempt.exit_stack = AsyncExitStack()
         try:
             attempt.skills = await attempt.exit_stack.enter_async_context(
-                open_skills(self.skills_dir, run_id, app_id=self.agent_id))
+                open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
             existing = await self.storage.get_session(self.user, self.agent_id, session_id)
             workspace_id = await self.workspace.assign_workspace_id(user_id=self.user, agent_id=self.agent_id, session_id=session_id)
             config = SessionConfig(name=existing.config.name if existing else input[:50], workspace_id=workspace_id,
@@ -285,9 +287,11 @@ class AgentService(SessionStorage):
                 attempt.tools.finish_model_calls()
             self.active.pop(run_id)
             self.bus.bindings.pop(key)
-            await attempt.exit_stack.aclose()
-            for client in attempt.clients:
-                await client.close()
+            try:
+                await attempt.exit_stack.aclose()
+            finally:
+                for client in attempt.clients:
+                    await client.close()
 
     async def _interrupt_attempt(self, sid, attempt):
         if attempt.task:
@@ -314,13 +318,13 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None, window=None):
+                             tool_results=None, window=None, skills_dir=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = LocalWorkspaceManager(str(workspace_directory()))
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results)
+                           tool_results=tool_results, skills_dir=skills_dir)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
