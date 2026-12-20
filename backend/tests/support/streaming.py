@@ -18,7 +18,7 @@ class ObserveRequests:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if not path.startswith("/api/sessions/"):
+        if not path.startswith(self.probe.sessions_prefix):
             return await self.app(scope, receive, send)
         if not path.endswith("/events"):
             if self.probe.question and scope["method"] == "GET":
@@ -44,8 +44,9 @@ def now():
 class StreamProbe:
     question = None
 
-    def __init__(self, app):
+    def __init__(self, app, api_prefix):
         self.app = app
+        self.sessions_prefix = api_prefix + "/sessions/"
         app.add_middleware(ObserveRequests, probe=self)
         app.get("/model/clock")(self.clock)
         app.get("/model/stream")(self.report)

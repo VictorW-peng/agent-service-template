@@ -17,8 +17,8 @@ TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
 
 
-def api_prefix() -> str:
-    return resolve_api_prefix(os.environ)
+def api_prefix(override: str | None = None) -> str:
+    return resolve_api_prefix(os.environ if override is None else {"AGENT_API_PREFIX": override})
 
 
 def server_listener() -> tuple[str, int]:

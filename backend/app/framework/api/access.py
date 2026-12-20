@@ -16,17 +16,23 @@ log = logging.getLogger(__name__)
 _VIEWER_SECRET = secrets.token_bytes(32)
 
 
+def _under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
 class RequestAccess:
     """Authenticate before body parsing and disallow caching, including for raw Starlette routes."""
 
-    def __init__(self, app):
+    def __init__(self, app, *, api_prefix: str = "/api"):
         self.app = app
+        self.api_prefix = api_prefix
+        self.business_prefix = api_prefix + "/business"
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = get_route_path(scope)
-        if not path.startswith("/api/") or path == "/api/health":
+        if path == self.api_prefix + "/health" or not _under(path, self.api_prefix):
             return await self.app(scope, receive, send)
 
         async def send_private(message):
@@ -37,7 +43,7 @@ class RequestAccess:
         request = Request(scope)
         try:
             try:
-                if path == "/api/business" or path.startswith("/api/business/"):
+                if _under(path, self.business_prefix):
                     await _admit(request, assistant=False)
                 else:
                     await require_agent(request)

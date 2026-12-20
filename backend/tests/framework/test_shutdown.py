@@ -50,7 +50,7 @@ def serve(pipe):
     async def identify(request: Request):
         request.state.access = access
 
-    app.include_router(api, dependencies=[Depends(identify)])
+    app.include_router(api, prefix="/api", dependencies=[Depends(identify)])
 
     @app.post("/upload")
     async def upload(request: Request):

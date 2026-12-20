@@ -10,11 +10,10 @@ from pathlib import Path
 
 from fastapi.responses import StreamingResponse
 
-from app.bootstrap import application, postgres_database
+from app.bootstrap import application, create_app, postgres_database
 from app.extensions import BusinessFailure, Login, Principal, RunHooks
+from app.framework.config.settings import api_prefix
 from support.access import TestAccess
-from app.main import create_app
-from app.framework.api.site import AgentSite
 from support.http_fixture import sqlite_database
 from support.runs import find_response
 from support.streaming import StreamProbe
@@ -22,8 +21,9 @@ from support.streaming import StreamProbe
 
 @asynccontextmanager
 async def browser_database():
-    results = Path(__file__).resolve().parents[2] / "frontend" / "test-results"
-    results.mkdir(exist_ok=True)
+    results = os.getenv("BROWSER_TEST_RESULTS_DIR")
+    if results:
+        Path(results).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="browser-", dir=results) as directory:
         os.environ["AGENT_PRINCIPAL_ID"] = Path(directory).name
         # Nested Windows worktrees can exceed MAX_PATH inside a session's SDK workspace.
@@ -81,7 +81,7 @@ auth = BrowserAccess()
 business = replace(application, local_tools=(lookup,), bind=bind, access=auth.policy)
 app = create_app(database=browser_database, business=business)
 release = asyncio.Event()
-probe = StreamProbe(app)
+probe = StreamProbe(app, api_prefix())
 
 
 def frame(delta, reason=None):
@@ -158,7 +158,3 @@ async def completion(payload: dict):
         yield frame({"content": answer}, "stop")
         yield "data: [DONE]\n\n"
     return StreamingResponse(chunks(), media_type="text/event-stream")
-
-
-dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-app.mount("/", AgentSite(directory=dist, html=True))

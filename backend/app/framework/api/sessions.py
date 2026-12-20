@@ -3,7 +3,7 @@ from fastapi.responses import Response
 
 from .schemas import public_run
 
-api = APIRouter(prefix="/api")
+api = APIRouter()
 
 
 @api.get("/sessions")

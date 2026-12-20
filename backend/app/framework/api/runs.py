@@ -7,7 +7,7 @@ from ..runtime.access import access_timeout
 from ..runtime.errors import AccessUnavailable, ContextChanged, ObjectDenied, OutputTypeUnavailable
 from .schemas import RunRequest, public_run
 
-api = APIRouter(prefix="/api")
+api = APIRouter()
 
 
 def require_model(request):
@@ -30,7 +30,7 @@ async def authorize(policy, request, context):
         raise AccessUnavailable from None
 
 
-def register_runs(app, policy, output_type_names=()):
+def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
     output_type_names = frozenset(output_type_names)
     body_type = RunRequest
     if policy:
@@ -39,7 +39,7 @@ def register_runs(app, policy, output_type_names=()):
 
         body_type = ContextRequest
 
-    @app.post("/api/runs", status_code=202)
+    @app.post(prefix + "/runs", status_code=202)
     async def create_run(request: Request, body: body_type):
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
@@ -59,7 +59,7 @@ def register_runs(app, policy, output_type_names=()):
             recheck = await authorize(policy, request, context)
         return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck, output_type=body.output_type)
 
-    @app.post("/api/runs/{rid}/retry", status_code=202)
+    @app.post(prefix + "/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
         if await request.body() or request.query_params:
             raise HTTPException(422, "重试不接受替换参数。")

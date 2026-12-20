@@ -620,7 +620,8 @@ class RunTests(unittest.TestCase):
             with with_model(respond, AGENT_SITE=site) as client:
                 ids = client.post("/api/runs", json={"input": "hi"}).json()
                 wait_run(client, ids["run_id"])
-                self.assertEqual(client.get("/chat/" + ids["session_id"]).text, "<html>site</html>")
+                for path in ("/", "/index.html", "/chat/" + ids["session_id"]):
+                    self.assertEqual(client.get(path).status_code, 404)
                 self.assertEqual(client.get("/api/unknown").status_code, 404)
                 self.assertEqual(len(client.get("/api/sessions/" + ids["session_id"]).json()["runs"]), 1)
                 self.assertEqual(len(requests), 1)

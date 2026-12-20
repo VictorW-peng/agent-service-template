@@ -14,10 +14,6 @@ def static_mcp_file() -> Path | None:
     return ROOT / path if path else None
 
 
-def site_directory():
-    return os.getenv("AGENT_SITE")
-
-
 def workspace_directory() -> Path:
     return ROOT / os.getenv("AGENT_WORKSPACE_DIR", ".agent-workspace")
 
