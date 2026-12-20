@@ -18,9 +18,11 @@ class Model(BaseHTTPRequestHandler):
         previous = any(m["role"] == "assistant" and "probe first answer" in str(m["content"])
                        for m in payload["messages"])
         answer = "probe second answer" if previous else "probe first answer"
+        self.reply({"role": "assistant", "content": answer}, "stop")
+
+    def reply(self, delta, reason):
         chunk = {"id": "probe", "model": "test", "created": 1, "object": "chat.completion.chunk",
-                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": answer},
-                              "finish_reason": "stop"}]}
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -32,7 +34,7 @@ def get(path):
         return json.load(response)
 
 
-def turn(input_text, sid=None, cursor=None):
+def turn(input_text, sid=None, cursor=None, *, tool_statuses=()):
     body = {"input": input_text}
     if sid:
         body["session_id"] = sid
@@ -57,7 +59,8 @@ def turn(input_text, sid=None, cursor=None):
         else:
             raise AssertionError("stream ended before run.ended")
     run = get("/api/runs/" + rid)
-    assert run["status"] == "completed" and run["tools"] == []
+    assert run["status"] == "completed", run
+    assert [tool["status"] for tool in run["tools"]] == list(tool_statuses), run
     assert run["answer"] == "".join(text)
     return run
 

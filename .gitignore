@@ -1,5 +1,6 @@
 .env
 /build.env
+/skills/
 .idea/
 .venv/
 .agent-workspace/

@@ -1,4 +1,4 @@
-# 制作 Skill 离线包
+# 制作和部署 Skill 离线包
 
 在准备机的应用仓库根目录运行 [package_skill.py](../scripts/package_skill.py)。准备 Python 3.11 或更高版本、Docker CLI、可访问的本机 Docker 引擎，以及与现场一致的本地 Linux 后端镜像。下文以 `agent-service-template-backend:local` 为例，替换为实际镜像名。Windows 上使用 WSL Docker 时，在同一个 WSL 环境运行命令。
 
@@ -37,7 +37,66 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 输出必须是新的目录，与源目录互不包含。命令不拉取镜像。使用镜像基础 Python 的 pip 安装 wheel 到空 `vendor/`，由后端 `.venv/bin/python` 校验目标系统、架构、Python 主次版本、ABI 和依赖集合。所有检查通过后才发布完整目录，生成 `skill-package.json`。整包搬运，保留旧版供回退。不要复制准备机虚拟环境或修改现场虚拟环境。每个包各自保存依赖，不同包和版本中的相同库会重复占用磁盘。
 
+## 首次挂载
+
+无 Skill 时沿用默认 [compose.yaml](../compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[同一版本的前后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。将完整配置保存为 `docker-compose.yaml`，只把以下字段合入原 `app` 服务，保留镜像、端口、`env_file`、健康检查、`web` 和顶层卷声明。
+
+```yaml
+services:
+  app:
+    environment:
+      AGENT_WORKSPACE_DIR: /service/workspace
+      AGENT_SKILLS_DIR: /service/skills
+    volumes:
+      - agent-workspace:/service/workspace
+      - type: bind
+        source: ./skills
+        target: /service/skills
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+在配置文件旁创建 `skills/`，只允许具备后端代码发布权限的人员写入。只读挂载整个父目录，单独挂载清单文件会影响原子替换后的可见性。工作区卷保持可写。禁止将现场清单、私有依赖和交付物提交到应用仓库或复制进镜像源码目录。
+
+将准备机交付的 `metrology/r2/` 整目录复制到 `skills/metrology/r2/`，核对该目录下的 `SKILL.md`、资料、脚本、`requirements.txt`、`vendor/` 和 `skill-package.json`。在宿主机写入 `skills/enabled.json`，例如
+
+```json
+{
+  "skills": [
+    {"name": "metrology", "release": "r2", "allow_scripts": true}
+  ]
+}
+```
+
+`name` 与主说明声明一致。不填 `release` 时直接使用 `skills/<name>/`。名称和版本各占单层目录，不含路径、空白或点段。名称不区分大小写判重。未列入清单的包不会启用。省略 `allow_scripts` 时只允许阅读，设为布尔值 `true` 会授权该包 `scripts/` 下全部 Python 入口。脚本和依赖共享后端容器，未经审查的代码不得启用。
+
+首次增加挂载需要更新容器配置。确认无活动运行后，在部署目录执行
+
+```sh
+docker compose -f docker-compose.yaml config --quiet
+docker compose -f docker-compose.yaml up -d --no-build --pull never --wait
+```
+
+## 更新与整包回退
+
+1. 先把新版完整复制到未选中的新目录，例如 `skills/metrology/r3/`。保留 `r2/`。避免在已启用版本上逐个替换文件。
+2. 在同一目录准备 `skills/enabled.next.json`，保留其他条目。新增时加入新名称，升级时把 `release` 改为 `r3`，停用时移除该项。全部停用写 `{"skills":[]}`。校验后一次替换，例如在 Linux 宿主机执行
+
+   ```sh
+   python3 -m json.tool skills/enabled.next.json >/dev/null && mv -f skills/enabled.next.json skills/enabled.json
+   ```
+
+3. 无需重建镜像或重启服务。发起新运行，核对说明、模板、脚本及实际依赖版本。已取得旧版副本的运行继续使用旧版。回退时将 `release` 改回 `r2` 并同样替换清单。仅在确认无需回退后删除未启用版本。切换应用镜像时另核对现场包兼容性。
+
+后端使用现有 Python 在子进程执行，现场无需安装依赖或增加执行服务。除了各版本的重复依赖，每个并发运行都会临时复制启用的完整包。按最大包组合与并发数实测磁盘余量和启动时间。
+
 ## 失败和复验
+
+先检查 `docker compose -f docker-compose.yaml logs app`。清单无效时检查 JSON 和条目，单项缺失或名称不符时核对目录与主说明。脚本失败按运行 ID 和调用 ID 定位，核对工具状态，不能只凭对话结束判定成功。
+
+- `invalid_package` 表示依赖或清单不完整。核对随包清单、声明和直接、传递依赖的实际文件。即使后端或另一份包中已有同名库也应重新交付整包。
+- `incompatible_target` 时核对 Linux 架构、Python 主次版本和 ABI。目标选错时用正确镜像重新制包。`execution_failed` 是执行失败的通用记录。在匹配的测试环境复现脚本导入，确认动态库缺失后再更新镜像。
 
 - 缺 wheel 或版本冲突时，在匹配的 Linux 环境补齐兼容 wheel，另选新目录重做。缺失随包文件时重新交付完整包。现场不联网修补。
 - 基础 Python 缺 pip、解释器或 ABI 不匹配时，检查准备机目标镜像。更换解释器或缺少原生扩展所需系统库时，先更新运行镜像，再重新制包验证。当前后端使用 Python 3.13。
@@ -45,4 +104,11 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 ```sh
 SKILL_TEST_IMAGE=agent-service-template-backend:local python -B -m unittest discover -s scripts/tests -p skill_delivery.py -v
+```
+
+在准备机或获准的本地 Linux Docker 环境从仓库根目录运行下列部署专项（需要 Compose）。两份镜像须已导入。测试先验证默认启动，再合入上面的挂载示例，用内部网络、临时 SQLite 卷和可控模型验证脚本执行、更新、回退和失败提示，结束时移除本次容器及卷。测试不连接正式数据库或模型。
+
+```sh
+SKILL_TEST_IMAGE=agent-service-template-backend:local SKILL_TEST_WEB=agent-service-template-frontend:local \
+  python3 -B -m unittest discover -s scripts/tests -p skill_deployment.py -v
 ```
