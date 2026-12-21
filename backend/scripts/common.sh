@@ -12,14 +12,61 @@ require_python() {
 }
 
 # Use the build identity even when a deployment overrides the Nacos service name.
-set_process_paths() {
+resolve_process_paths() {
   require_python || return 1
   local project_name
-  project_name="$("${VENV_PYTHON}" -I "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
+  project_name="$("${VENV_PYTHON}" -I -B "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
   [[ "${project_name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid project name." >&2; return 1; }
   PID_FILE="${RUNTIME_DIR}/${project_name}.pid"
   PROCESS_LOG_FILE="${RUNTIME_DIR}/${project_name}.log"
+}
+
+set_process_paths() {
+  resolve_process_paths
   check_process_records "${PID_FILE}"
+}
+
+show_logs() {
+  resolve_process_paths
+  [ -f "$PROCESS_LOG_FILE" ] && [ ! -L "$PROCESS_LOG_FILE" ] ||
+    { echo "No regular log file: $PROCESS_LOG_FILE" >&2; exit 1; }
+  tail -n 100 -- "$PROCESS_LOG_FILE"
+}
+
+show_status() {
+  local pid
+  local -a records=("$RUNTIME_DIR"/*.pid)
+  if [ ! -e "${records[0]}" ]; then
+    check_process_records
+    echo "Service is not running."; exit 3
+  fi
+  set_process_paths
+  pid="$(<"$PID_FILE")"
+  process_alive "$pid" || { echo "Stale process record. Run stop." >&2; exit 1; }
+  managed_process "$pid" || { echo "PID identity mismatch." >&2; exit 1; }
+  report_readiness "$pid"
+}
+
+service_ready() {
+  [[ "$(curl -q --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "$1")" = 200 ]]
+}
+
+report_readiness() {
+  local pid="$1" entry env_name='' listener='' url
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      APP_ENV=*) env_name="${entry#*=}" ;;
+      AGENT_TEMPLATE_MANAGED_LISTENER=*) listener="${entry#*=}" ;;
+    esac
+  done < "/proc/$pid/environ"
+  url="${listener#* }"
+  [[ "$env_name" =~ ^(local|test)$ && "$url" =~ ^http://[^[:space:]/?#@]+:[0-9]+(/[A-Za-z0-9_-]+)+/health$ ]] ||
+    { echo "Invalid listener record. Use restart." >&2; exit 1; }
+  if service_ready "$url"; then
+    echo "Service ready: PID $pid, $env_name, $url"
+  else
+    echo "Service running but not ready: PID $pid, $env_name, $url" >&2; exit 1
+  fi
 }
 
 check_process_records() {
@@ -111,6 +158,8 @@ start_service() {
       { echo "Use restart to switch environment." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
       { echo "Use restart to switch listener or API prefix." >&2; exit 1; }
+    report_readiness "$pid"
+    return
   else
     "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
     [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
@@ -126,7 +175,7 @@ start_service() {
   while ((SECONDS < deadline)); do
     sleep 0.3
     managed_process "$pid" || break
-    if [[ "$(curl --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "${LISTENER[2]}")" = 200 ]]; then
+    if service_ready "${LISTENER[2]}"; then
       echo "Service ready: ${LISTENER[2]}. Log: $PROCESS_LOG_FILE"
       return 0
     fi

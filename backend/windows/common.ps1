@@ -50,7 +50,7 @@ function ConvertTo-NativeArgument([string]$Value) {
     return '"' + [regex]::Replace([regex]::Replace($Value, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'
 }
 
-function Invoke-Tool([string]$File, [string[]]$Arguments, [switch]$Capture) {
+function Invoke-Tool([string]$File, [string[]]$Arguments, [switch]$Capture, [switch]$ExitCode) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.Arguments = (@($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
@@ -71,6 +71,7 @@ function Invoke-Tool([string]$File, [string[]]$Arguments, [switch]$Capture) {
             if ($output) { Write-Host $output.TrimEnd() }
             if ($errorText) { Write-Host $errorText.TrimEnd() }
         }
+        if ($ExitCode) { return $process.ExitCode }
         if ($process.ExitCode -ne 0) { throw "External tool failed (exit $($process.ExitCode))." }
         if ($Capture) { return $output.TrimEnd() }
     } finally { $process.Dispose() }
@@ -107,11 +108,58 @@ function Get-OwnedProcess($State) {
 
 function Assert-Stopped {
     if (Test-Path -LiteralPath $script:StatePath) { throw 'Windows process record exists; run windows/stop.ps1 first.' }
+    Assert-NoConflictingRecord
+}
+
+function Assert-NoConflictingRecord {
     # Linux and Windows entrypoints have separate records. Do not mutate their state.
     $records = @('.runtime/*.pid', '.runtime/*.pid.next', '.runtime/windows/service.next.json') |
         ForEach-Object { Join-Path $script:Root $_ }
     if ($records | Where-Object { Test-Path -Path $_ -PathType Leaf }) {
         throw 'Another service record exists; stop it using its original entrypoint first.'
+    }
+}
+
+function Show-ServiceLogs {
+    $found = $false
+    foreach ($name in @('service.log', 'worker.log')) {
+        $path = Assert-SafePath (Join-Path $script:Runtime $name)
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $found = $true
+            Write-Output "== $name =="
+            Get-Content -Encoding UTF8 -LiteralPath $path -Tail 100
+        }
+    }
+    if (-not $found) { throw 'No logs found under .runtime/windows/.' }
+}
+
+function Show-ServiceStatus {
+    Assert-NoConflictingRecord
+    $state = Read-State
+    if (-not $state) { Write-Output 'Service is not running.'; exit 3 }
+    if (-not (Get-OwnedProcess $state)) { throw 'Stale process record. Run stop.' }
+    if (-not $state.PSObject.Properties['listener'] -or
+        $state.listener -cnotmatch '^\S+ (http://[^\s/?#@]+:[0-9]+(?:/[A-Za-z0-9_-]+)+/health)$') {
+        throw 'Invalid listener record. Use restart.'
+    }
+    $url = $Matches[1]
+    $description = "PID $($state.processId), $($state.environment), $url"
+    if (-not (Test-ServiceReady $url)) { throw "Service running but not ready: $description" }
+    Write-Output "Service ready: $description"
+}
+
+function Test-ServiceReady([string]$HealthUrl) {
+    $request = [Net.HttpWebRequest]::Create($HealthUrl)
+    $request.Proxy = $null
+    $request.Timeout = 1000
+    $request.AllowAutoRedirect = $false
+    try {
+        $response = $request.GetResponse()
+        try { return $response.StatusCode -eq 200 }
+        finally { $response.Close() }
+    } catch [Net.WebException] {
+        if ($_.Exception.Response) { $_.Exception.Response.Close() }
+        return $false
     }
 }
 
@@ -148,6 +196,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
             if (-not $state.PSObject.Properties['listener'] -or $state.listener -cne $listener) {
                 throw 'Use restart to switch listener or API prefix.'
             }
+            if (-not (Test-ServiceReady $HealthUrl)) { throw "Service running but not ready: $HealthUrl" }
             Write-Output 'Windows service is already running.'; return
         }
         throw 'Stale process record exists; run windows/stop.ps1 first.'
@@ -173,20 +222,9 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     do {
         if (-not (Get-OwnedProcess (Read-State))) { throw 'Service exited. Inspect .runtime/windows/service.log and worker.log, then run stop.' }
-        try {
-            $request = [Net.HttpWebRequest]::Create($HealthUrl)
-            $request.Proxy = $null
-            $request.Timeout = 1000
-            $request.AllowAutoRedirect = $false
-            $response = $request.GetResponse()
-            try {
-                if ($response.StatusCode -eq 200) {
-                    Write-Output "Service ready: $HealthUrl. Logs: .runtime/windows/"
-                    return
-                }
-            } finally { $response.Close() }
-        } catch [Net.WebException] {
-            if ($_.Exception.Response) { $_.Exception.Response.Close() }
+        if (Test-ServiceReady $HealthUrl) {
+            Write-Output "Service ready: $HealthUrl. Logs: .runtime/windows/"
+            return
         }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -222,8 +260,11 @@ function Invoke-WindowsAction([string]$Action, [string]$Environment = 'local', [
     try {
         Set-Location -LiteralPath $script:Root
         if ($Action -eq 'stop') { Stop-OwnedService; return }
-        if ($Action -eq 'restart') { Stop-OwnedService; $Action = 'start' }
-        if ($Action -ne 'start') { Assert-Stopped }
+        if ($Action -in @('start', 'restart')) {
+            Assert-NoConflictingRecord
+            $state = Read-State
+            if ($state) { $null = Get-OwnedProcess $state }
+        } else { Assert-Stopped }
         Invoke-ProjectAction $Action $Environment -ShowModelRequests:$ShowModelRequests -RefreshLock:$RefreshLock
     } finally {
         Set-Location -LiteralPath $originalDirectory.Path

@@ -10,6 +10,7 @@ function Invoke-Tool($File, $Arguments, [switch]$Capture) {
     if ($Arguments -contains 'scripts.listener') { return "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health" }
 }
 function Get-OwnedProcess($State) { return $true }
+function Test-ServiceReady($HealthUrl) { return $true }
 function Read-State { return $script:record }
 function Start-Process { throw 'Repeated start must not launch a worker.' }
 
