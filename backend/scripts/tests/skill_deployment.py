@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import uuid
 
+from compose_env import isolated_compose_env
 from skill_delivery import write_wheel
 
 BACKEND = os.environ.get("SKILL_TEST_IMAGE")
@@ -30,8 +31,7 @@ class SkillDeployment(unittest.TestCase):
             "AGENT_AUTH_MODE=development\n"
             "OPENAI_MODEL=test\nOPENAI_API_KEY=test\nOPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
             "POSTGRESQL_DATABASE_URL=\nPIP_NO_INDEX=1\nPYTHONDONTWRITEBYTECODE=1\n")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_") and k not in
-                    {"APP_ENV", "BACKEND_IMAGE", "BACKEND_PORT", "BIND_ADDRESS"}}
+        self.env = isolated_compose_env()
         self.addCleanup(self.compose, "down", "--volumes")
 
     def command(self, *args):

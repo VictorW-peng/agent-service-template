@@ -5,6 +5,22 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 ENVIRONMENTS = ("local", "test", "production")
+CONFIG_KEYS = {
+    "SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX", "MCP_SERVICE_AUTH_VALUE",
+    "POSTGRESQL_DATABASE_URL",
+    "AGENT_WORKSPACE_DIR", "AGENT_SKILLS_DIR", "AGENT_STATIC_MCP_FILE",
+    "AGENT_AUTH_MODE", "AGENT_ACCESS_RECHECK_SECONDS", "AGENT_ACCESS_TIMEOUT_SECONDS",
+    "AGENT_PRINCIPAL_ID", "AGENT_ID",
+    "AGENT_DISPLAY_NAME", "AGENT_WELCOME", "AGENT_SUGGESTIONS",
+    "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL",
+    "MODEL_GENERATION_PARAMS", "MODEL_MAX_TOKENS_FIELD",
+    "MODEL_CONTEXT_WINDOW", "MODEL_OUTPUT_RESERVE", "MODEL_COMPRESSION_TRIGGER_RATIO",
+    "MODEL_CONNECT_TIMEOUT_SECONDS", "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
+    "MODEL_STREAM_IDLE_TIMEOUT_SECONDS", "MCP_CALL_TIMEOUT_SECONDS", "RUN_TIMEOUT_SECONDS",
+    "NACOS_BASE_URL", "NACOS_NAMESPACE_ID", "NACOS_CONFIG_GROUP", "NACOS_MCP_POLICY_DATA_ID",
+    "NACOS_AUTH_MODE", "NACOS_USERNAME", "NACOS_PASSWORD",
+    "NACOS_QUERY_TIMEOUT_SECONDS", "MCP_DISCOVERY_TIMEOUT_SECONDS",
+}
 _CREDENTIALS = re.compile(r"(?:^|_)(?:API_KEY|TOKEN|SECRET|USERNAME|PASSWORD|AUTH_VALUE|DATABASE_URL)$")
 _DESCRIPTION = re.compile(r"#.*[\u4e00-\u9fff].*，单位：[^，]+，(非敏感|敏感)")
 
@@ -43,6 +59,9 @@ def _read(path: Path, *, example: bool = False) -> dict[str, str]:
 def read_example(root: Path) -> dict[str, str]:
     path = root / ".env.example"
     values = _read(path, example=True)
+    missing = CONFIG_KEYS - values.keys()
+    if missing:
+        raise ValueError(f"{path}: missing keys: {sorted(missing)}")
     if "APP_ENV" in values:
         raise ValueError(f"{path}: select APP_ENV in the process environment")
     if values.get("AGENT_AUTH_MODE") != "development":

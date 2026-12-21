@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from compose_env import isolated_compose_env
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release import docker
 
@@ -238,8 +240,7 @@ class ImageRelease(unittest.TestCase):
             "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
             "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
             f"POSTGRESQL_DATABASE_URL={database}\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_") and k not in
-               {"APP_ENV", "BACKEND_IMAGE", "BACKEND_PORT", "BIND_ADDRESS"}}
+        env = isolated_compose_env()
         if env.get("AGENT_DOCKER_WSL") == "1":
             env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = docker("compose", "-p", app_name)

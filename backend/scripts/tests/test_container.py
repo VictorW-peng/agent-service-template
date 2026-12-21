@@ -2,8 +2,20 @@ from pathlib import Path
 
 import yaml
 
+from compose_env import isolated_compose_env
+
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_compose_tests_do_not_inherit_local_files_or_ports(monkeypatch):
+    keys = {"COMPOSE_ENV_FILES", "COMPOSE_FILE", "APP_ENV", "BIND_ADDRESS", "BACKEND_IMAGE", "BACKEND_PORT"}
+    for key in keys:
+        monkeypatch.setenv(key, "host-value")
+    monkeypatch.setenv("AGENT_DOCKER_WSL", "1")
+    env = isolated_compose_env()
+    assert keys.isdisjoint(env)
+    assert env["AGENT_DOCKER_WSL"] == "1"
 
 
 def test_production_image_and_single_service_debug_compose():

@@ -289,7 +289,7 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 ### 接入已有登录和权限
 
-测试和生产环境须显式设置 `AGENT_AUTH_MODE=required` 并装配正式认证策略。本机开发示例预设 `development`，只允许在 `local` 使用。该模式跳过登录解析，固定使用开发身份 `local`。如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
+测试和生产环境仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须装配正式认证策略。本机开发示例预设 `development`，只允许在 `local` 使用。该模式跳过登录解析，固定使用开发身份 `local`。如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
 
 1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
 2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。

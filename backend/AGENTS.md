@@ -6,7 +6,7 @@
 
 运行配置只提交带注释的 `.env.example`。本机调试可复制为 `.env.local`，填写模型配置，保留示例中的 `AGENT_AUTH_MODE=development`。示例不参与加载。
 
-进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，不要写入文件。只加载对应的 `.env.local`、`.env.test` 或 `.env.production`，同名进程变量优先。可完全通过进程注入。三个私有文件均不提交、不打包。`test` 和 `production` 禁用 `development`，须显式设置 `AGENT_AUTH_MODE=required` 并接入正式鉴权。生产服务由部署平台托管。
+进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，不要写入文件。只加载对应的 `.env.local`、`.env.test` 或 `.env.production`，同名进程变量优先。可完全通过进程注入。三个私有文件均不提交、不打包。`test` 和 `production` 禁用 `development`，仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须接入正式鉴权。生产服务由部署平台托管。
 
 ## 验证与启停
 

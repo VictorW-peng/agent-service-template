@@ -33,7 +33,7 @@ POSTGRESQL_DATABASE_URL=
 
 后端从进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，只读取对应的 `.env.local`、`.env.test` 或 `.env.production`。这三个文件都可省略，均不提交 Git，也不打入源码部署包或镜像。`.env.example` 只供复制。不要在文件中设置 `APP_ENV`。同名配置以进程变量为准，也可完全由进程环境提供。修改后重启服务。
 
-`development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 必须显式设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
+`development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），业务应用须[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
 ### 模型窗口
 

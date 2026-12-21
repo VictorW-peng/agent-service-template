@@ -58,8 +58,8 @@ python ../agent-service-template/backend/scripts/template.py init quality-agent 
 | `APP_ENV` | 服务根目录的可选私有文件 | 身份认证 |
 | --- | --- | --- |
 | `local` | `.env.local` | 示例预设 `AGENT_AUTH_MODE=development`，只供本机单人调试 |
-| `test` | `.env.test` | 显式设置 `AGENT_AUTH_MODE=required`，接入正式认证 |
-| `production` | `.env.production` | 显式设置 `AGENT_AUTH_MODE=required`，接入正式认证 |
+| `test` | `.env.test` | 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），接入正式认证 |
+| `production` | `.env.production` | 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），接入正式认证 |
 
 后端只读取选中的一个文件，同名进程变量优先。也可省略文件，全部由进程环境提供。三个私有文件都由 Git 忽略，不进入源码部署包或镜像。`test` 和 `production` 拒绝 `development`，业务应用须接入 [BusinessApp.access](../business-agent.md#接入已有登录和权限)。生产还需配置 [PostgreSQL](../first-deployment.md)。
 
