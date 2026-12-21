@@ -55,6 +55,22 @@ Blocked by: 05: 双轨子树挂载与三方合并升级引擎
 - [x] **仓根检查**　`uv run --locked pytest -q -p no:cacheprovider ../scripts/tests/test_release_template.py` 通过 7 项，覆盖实际 Git 文件清单及发版流程。
 - [x] **离线回归**　设置 `UV_OFFLINE=1` 和 `PYTHONDONTWRITEBYTECODE=1` 后运行 `uv run --locked pytest -p no:cacheprovider -q -n 4 --dist worksteal --durations=15 --tb=short`，768 项和 384 个子测试通过。4 条警告来自 Nacos SDK 使用已弃用的 Pydantic 配置。未启用 PostgreSQL 测试库和 Docker 镜像专项，分别跳过 7 项和 1 项。Windows 缺少符号链接创建权限，跳过 1 项。此次未改动前端或模型协议，未重跑浏览器及真实模型专项。
 
+### 首轮评审修复与专项复验
+
+代码版本 `946db66`，评审基线 `faa8306`。以下测试在 `backend/` 或该提交的独立后端副本中执行，未使用本机私有配置。
+
+- [x] **R01 · Windows 重复启动**　`uv run --locked pytest -p no:cacheprovider -q tests/framework/test_build_artifact.py` 通过 17 项。回归脚本覆盖监听地址从通配地址变为回环地址、端口变化、前缀大小写变化、旧记录缺少监听信息和配置不变的重复启动。Windows PowerShell 5.1 和 PowerShell 7 均通过。
+- [x] **R02 · 升级保护范围**　`uv run --locked pytest -p no:cacheprovider -q scripts/tests/test_lifecycle.py` 通过 13 项。新增用例在旧实现中复现了依赖目录误枚举。修复后 Git 仅递归枚举业务、业务测试与渲染器目录，单独核对挂载根级清单与私有文件，仍保护未跟踪和被忽略的业务文件，并拒绝上游嵌套私有文件。
+- [x] **完整离线回归**　设置 `UV_OFFLINE=1`、`PYTHONDONTWRITEBYTECODE=1`、`PYTEST_ADDOPTS=-p no:cacheprovider`，运行 `uv run --locked pytest -q -n 4 --dist worksteal --durations=15`，770 项和 384 个子测试通过，4 条 Nacos SDK 的 Pydantic 弃用警告。跳过 7 项需专用 PostgreSQL 实例的测试、1 项 Windows 无权限创建符号链接的测试及 1 项单独运行的 Docker 专项。另运行 `uv run --locked pytest -q ../scripts/tests`，7 项通过。
+- [x] **MS05 · Windows**　隔离副本执行 `windows/install.ps1` 后，用进程变量配置回环地址、临时端口及 `/api/agent`，无环境文件时 `windows/start.ps1 local` 探活返回 200。重复启动保留 PID，分别修改端口或前缀后再启动均被拒绝并提示 `restart`，原服务仍可用。移除上述进程配置，仅用 `.env.local` 设置新端口和 `/api/chat`，执行 `windows/restart.ps1 local` 后 PID 更换、原端口关闭、新路径探活返回 200。执行 `windows/stop.ps1` 后进程记录清除、端口关闭。
+- [x] **MS05 · Linux**　在 CentOS 10 WSL 解出 `git -c core.autocrlf=false archive 946db66:backend` 的源码。旧本地镜像缺少 APScheduler，改用本提交 Dockerfile 的 `dependencies` 阶段提供 Python 3.13.18 和运行依赖，135 个包的版本均与 `uv.lock` 匹配。在 WSL 中直接执行 `bash start.sh local`、`bash restart.sh local`、`bash stop.sh`。与 Windows 相同的无文件启动、重复启动、变更拒绝、切换至单文件配置、双路径探活和停机检查均通过。双端使用隔离的 SQLite 工作区。
+- [x] **MS06 · 真实单后端镜像与 Compose**　在上述 LF 源码副本设置 `AGENT_DOCKER_WSL=1`、`RUN_IMAGE_RELEASE_TEST=1`、`RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，不设置 `TEST_IMAGE_REGISTRY`。修正按模块执行时测试辅助模块的导入路径后，运行 `python -B -m unittest scripts.tests.test_release.ImageRelease.test_real_image_delivery`，1 项通过。首次构建遇到 Docker 代理拒绝连接，重新安装依赖时包索引超时。复用上次验收的本地 Python 基础镜像与匹配的构建缓存，未修改 Dockerfile 或代理设置。验证生产默认值、重复发布、镜像导出与重新加载、Compose 读取 `.env.local`、`/api/agent/health` 返回 200，以及重启后恢复 SQLite 会话并继续对话。未推送镜像，临时容器、网络、卷和镜像标签均已清理。
+- [x] **R03 · 文档和宿主限制**　设计同步启停检查与升级扫描范围，移除未填写的元数据。前端与宿主接入未变，沿用上文 MS08、MS09 结果。完整管理路由的宿主 JS 总量 1,389,812 B 超过 1,300,000 B 预算，测试宿主仍有单块 JS 超过 500 kB 的提示。宿主拆包与预算调整不在本仓交付范围。本次未重跑浏览器或真实模型专项。
+
+#### 修复自审
+
+对比 `git diff faa8306...946db66`。Standards 轴未发现规范违例，记录 1 项可读性建议，后续调整 Windows 启动接口时可将连续的监听参数改为具名传递。Spec 轴未发现 R01、R02 遗漏或范围扩大。以上为开发自审，修复仍待设计方复验。
+
 ## Standards
 
 对比 `git diff main...b696419`，基线为 `9286aec`。以下为开发自审，不替代正式评审。
