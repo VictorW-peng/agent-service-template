@@ -60,7 +60,7 @@ def fetch_source(value):
     return str(path.resolve())
 
 
-def fetch_release(repo, number, fetch_from=None):
+def fetch_release(repo, number, fetch_from):
     version(number)
     if number.startswith("0.1."):
         raise ValueError("Legacy v0.1.x whole-repository templates require manual migration")
@@ -227,7 +227,7 @@ def initialize(args):
     }, create=True)
 
 
-def recorded_baseline(app, fetch_from=None):
+def recorded_baseline(app, fetch_from):
     baseline = app["baseline"]
     commit = fetch_release(app["template"], baseline["version"], fetch_from)
     if commit != baseline["commit"]:
@@ -377,7 +377,7 @@ def main():
     init.add_argument("--dir", default="agent")
     init.add_argument("--frontend-dir")
     add = commands.add_parser("add-frontend")
-    add.add_argument("--frontend-dir", required=True)
+    add.add_argument("--frontend-dir", "--f", required=True)
     update = commands.add_parser("upgrade")
     update.add_argument("tag")
     for command in (init, add, update):

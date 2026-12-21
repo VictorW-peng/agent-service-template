@@ -174,6 +174,15 @@ def test_add_frontend_fetches_baseline_relative_to_service_directory(mirrored_re
     assert app["frontend_dir"] == FRONT
 
 
+def test_add_frontend_preserves_frontend_dir_abbreviation(repos):
+    root, source, _ = repos
+    initialize(root, source)
+    commit(root)
+    cli(root, "agent/scripts/template.py", "add-frontend", "--f", "web")
+    assert read(root / "agent/application.json")["frontend_dir"] == "web"
+    assert (root / "web/components/Chat.tsx").read_bytes() == b"chat\n"
+
+
 def test_add_frontend_uses_recorded_baseline_once(repos):
     root, source, baseline = repos
     service = root / "services/assistant"
