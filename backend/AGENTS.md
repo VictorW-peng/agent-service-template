@@ -29,13 +29,15 @@
 | 归档本地工作区 | `bash dev.sh build` | `.\dev.ps1 build` |
 | 清理构建与检查缓存 | `bash dev.sh clean` | `.\dev.ps1 clean` |
 
-`run`、`start` 和 `restart` 默认使用 `local`，可指定 `test`。仅在本机调试时追加 `local --show-model-requests`，请求可能包含敏感信息，会写入日志。
+`run`、`start` 和 `restart` 默认使用 `local`，可指定 `test`。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`。请求可能包含敏感信息，前台会显示在终端，后台会写入服务日志。
 
 `run` 在前台持续输出日志，按 Ctrl+C 停服。切换到前台前先用 `stop` 停掉已有后台服务。`status`、`logs` 和 `stop` 只管理后台实例。
 
 `start` 和 `restart` 实时显示本次启动日志。就绪后显示实际监听端口的服务 PID、环境和健康地址，服务在后台运行，终端可继续使用。相同环境、监听地址和 API 前缀下重复启动仅显示当前状态。配置变更用 `restart`，重启前检查锁、鉴权模式和监听参数。
 
-`status` 按启动记录检查进程归属与健康地址，显示同一服务 PID。已就绪返回 0，未运行返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。`logs` 显示服务日志末尾 100 行并持续跟随，按 Ctrl+C 只退出查看。两端都使用服务根目录下的 `.venv/`。Linux 的进程记录和日志放在 `.runtime/`，Windows 放在 `.runtime/windows/`。
+`status` 按后台启动记录检查进程归属与健康地址，显示同一服务 PID。已就绪返回 0，没有后台实例时返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。
+
+`logs` 显示后台服务日志末尾 100 行并持续跟随，按 Ctrl+C 只退出查看。Linux 读取 `.runtime/<项目名>.log`，Windows 读取 `.runtime/windows/service.log`。Windows 后台管理进程的异常另见 `.runtime/windows/worker.log`。前台运行时直接查看 `run` 所在终端。
 
 日常用 `test` 传入 pytest 路径、节点或筛选条件，无需停服，未选中用例返回非零。只改一个平台时只在该平台选例，共享逻辑影响两端时分别验证。`install`、`verify`、`build` 和 `clean` 前先停服。`verify` 检查锁并运行框架、业务和服务脚本测试，模板发布测试单独执行。`clean` 清除 `dist/` 和检查缓存，保留配置、依赖和运行记录。
 

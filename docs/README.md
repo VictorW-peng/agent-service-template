@@ -5,6 +5,7 @@
 ## 1. 快速上手与已有功能
 
 - [项目总览与本机启动](../README.md)：环境准备、SQLite / PostgreSQL 选库、超时参数、MCP 配置、HTTP API 与 Compose 部署。
+- [Windows 与 Linux 开发命令](../README.md#启动开发服务)覆盖依赖安装、前台调试、后台启停、状态查询和日志跟随。另见 [Windows 操作示例](../backend/scripts/windows/README.md)。
 - [已有功能清单](feature-catalog.md)：当前源码已提供的能力与使用边界。
 
 ## 2. 业务开发与术语

@@ -35,6 +35,8 @@ POSTGRESQL_DATABASE_URL=
 
 `development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），业务应用须[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
+配置好默认助手后，可直接[安装依赖并启动开发服务](#启动开发服务)。首次调试建议用 `run`，需要让服务在后台运行时用 `start`。
+
 ### 模型窗口
 
 部署时按端点实际容量配置服务环境变量，修改后重启后端。以下三项留空时使用默认值。
@@ -158,11 +160,13 @@ services:
 | 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
 | 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 
-**前台调试**用 `run`。服务直接在当前终端运行并持续输出日志。按 Ctrl+C 清理订阅并停服。如果已有后台实例，先用 `stop` 停掉它。
+**前台调试**用 `run`。服务直接在当前终端运行并持续输出日志。另开一个终端调用 API 或启动测试宿主。按 Ctrl+C 清理订阅并停服。修改配置后重新执行 `run`。如果已有后台实例，先用 `stop` 停掉它。
 
 **后台运行**用 `start` 或 `restart`。终端实时显示本次启动日志，健康检查通过后显示服务 PID、环境和健康地址，随后返回命令行。用 `status` 核对 PID，`logs` 显示最近 100 行服务日志并持续跟随。此时按 Ctrl+C 只退出查看，服务继续运行。用 `stop` 停服。
 
-启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。同一环境和监听配置下，重复执行 `start` 会复用健康进程，只显示当前状态。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
+`run`、`start` 和 `restart` 默认用 `local`，可追加 `test`。同一环境和监听配置下，重复执行 `start` 会复用健康进程，只显示当前状态。修改后台配置后用 `restart`。后台进程记录和日志保留在 `.runtime/` 下，路径见[状态与日志说明](backend/AGENTS.md#验证与启停)。
+
+**验证服务**时，在浏览器打开默认健康地址 [http://127.0.0.1:15002/api/health](http://127.0.0.1:15002/api/health)，确认返回 HTTP 200。若修改了端口或 API 前缀，请使用实际地址。服务默认关闭 Uvicorn 访问日志，健康检查成功时终端也可能没有新输出。要查看模型请求，见[生成参数与本地调试](docs/business-agent.md#生成参数与本地调试)。
 
 停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
 

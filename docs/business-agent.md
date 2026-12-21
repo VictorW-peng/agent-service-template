@@ -345,7 +345,14 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 - **独立后端**在仅含 `.git` 的空仓中省略前端参数并增加 `--dir .`。脚本改从 `scripts/template.py` 调用。根目录挂载覆盖整个仓库范围，不能在其内部补挂前端。
 - **旧版整仓项目**按 [v0.2.0 手工迁移指引](releases/notes/v0.2.0.md)处理，不能直接跨结构升级。
 
-在服务根目录将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置并[启动服务](../README.md#启动开发服务)。默认助手无需工具或业务表。用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。
+进入服务根目录，业务单仓默认是 `agent/`。将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置。默认助手无需工具或业务表。
+
+| 操作 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 首次安装依赖 | `.\dev.ps1 install` | `bash dev.sh install` |
+| 前台运行并查看日志 | `.\dev.ps1 run` | `bash dev.sh run` |
+
+保留前台终端，另开终端用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。验证完按 Ctrl+C 停服。需要后台运行时，见[启动开发服务](../README.md#启动开发服务)。
 
 ### 接入已有登录和权限
 
@@ -425,7 +432,17 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
-临时核对请求时，在服务根目录运行 `bash dev.sh start local --show-model-requests` 或 `.\dev.ps1 start local --show-model-requests`。按运行标识和序号对照 `.runtime/` 日志中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，停止服务后日志仍会保留。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
+临时核对模型请求时，使用 `local` 环境并设置 `AGENT_AUTH_MODE=development`。在服务根目录按当前运行方式选择命令。
+
+| 场景 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 前台调试，先结束原实例 | `.\dev.ps1 run local --show-model-requests` | `bash dev.sh run local --show-model-requests` |
+| 已在后台运行，重启以启用调试 | `.\dev.ps1 restart local --show-model-requests` | `bash dev.sh restart local --show-model-requests` |
+| 跟随后台日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
+
+按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
+
+请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
 
 ### 扩展原生执行过程
 
