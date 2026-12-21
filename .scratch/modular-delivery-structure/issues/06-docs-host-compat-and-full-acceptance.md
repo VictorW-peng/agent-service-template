@@ -25,7 +25,7 @@ Blocked by: 05: 双轨子树挂载与三方合并升级引擎
 
 集成分支 `codex/modular-delivery-structure`，起点 `9286aec`。本单仅在模板仓内修改源码和文档。下述挂载演练、宿主接入、Git 标签和验证服务均在隔离副本中完成。
 
-- **MS01、MS04、MS07**　后端路径、配置和路由证据见 [01](01-backend-self-contained-and-three-env.md) 和 [02](02-configurable-api-prefix-and-site-removal.md)。三环境各 39 个活动键。验证默认及自定义前缀、拒绝非法前缀、业务准入、身份复核、流式回放以及未挂载前端时的 404。前端导入检查见 [04](04-whitebox-frontend-module-and-fetch-sse.md)。
+- **MS01、MS04、MS07**　后端路径、配置和路由证据见 [01](01-backend-self-contained-and-three-env.md) 和 [02](02-configurable-api-prefix-and-site-removal.md)。环境文件以[单文件复验](#环境配置简化复验)为准。验证默认及自定义前缀、拒绝非法前缀、业务准入、身份复核、流式回放以及未挂载前端时的 404。前端导入检查见 [04](04-whitebox-frontend-module-and-fetch-sse.md)。
 - **MS02、MS03**　[05](05-subtree-mounting-and-three-way-upgrade.md) 覆盖独立仓、双轨、补挂、冲突和拒绝路径。另以 `ef3b3b3` 的完整仓库导出建立本地测试上游，创建模拟标签 v0.2.0、v0.2.1。用 `init acceptance 1.0.0 --from <本地上游> --tag v0.2.0 --frontend-dir frontend/src/modules/agent` 挂载到含业务后端的单仓，改动脚本及组件首行，上游改末尾及业务样板。运行 `upgrade v0.2.1` 和 `finish`，最终仅变更服务入口、页面组件及两份清单。业务目录、相邻工程和私有配置字节不变。首次检出与提交的行尾策略不同，产生整文件冲突，保留双方改动并暂存后完成。统一 Git 行尾设置后自动合并通过。
 - **MS05、MS06、MS10**　见 [03](03-dual-track-delivery-and-lifecycle-scripts.md) 的双端七入口、校验清单、Docker 镜像与离线 Skill 实测。另在上述业务仓 `agent/` 运行 Windows 七入口，构建 `acceptance-1.0.0-production.tar.gz`，启动及重启后 `/api/agent/health` 和 `/api/chat/health` 分别读到业务版本 1.0.0 与模板基线 0.2.1。CentOS 10 WSL 在 `3d2b3ed:backend` 运行 `bash install.sh` 和 `.venv/bin/python -m pytest -q scripts/tests/test_lifecycle.py tests/framework/test_build_artifact.py`，25 项通过。
 - **MS08**　[04](04-whitebox-frontend-module-and-fetch-sse.md) 记录五套测试及代理重写专项。测试宿主以 SQLite 与确定性模型驱动真实 ASGI 服务，覆盖 Cookie 和 Bearer 鉴权下的完整页、侧栏及面板。
@@ -45,6 +45,15 @@ Blocked by: 05: 双轨子树挂载与三方合并升级引擎
 - [x] **MS01、MS02**　在本地临时 Git 上游为当前提交创建测试标签，分别执行 `init --dir .` 和 `init --frontend-dir frontend/src/modules/agent`。逐文件比对 Git 子树与应用清单，独立后端 217 个文件，双轨挂载 246 个文件。均未包含测试宿主、仓根文件和本机覆盖配置。
 - [x] **MS01、MS04、MS05**　在 `backend/` 执行 `uv run --locked pytest -p no:cacheprovider -q tests/framework/fast/test_imports.py tests/framework/fast/test_environment.py tests/framework/test_build_artifact.py tests/framework/test_store_migrations.py scripts/tests/test_lifecycle.py ../scripts/tests/test_release_template.py`。首次组合执行受调用环境的 Git 配置影响，复用隔离夹具后 74 项测试、36 项子测试通过。Windows 测试在服务目录外启动，核对解释器环境与进程记录路径。
 - [x] **测试宿主**　在 `test-host/` 运行 `npm run build` 通过，仍有单块 JS 大于 500 kB 的提示。用 Vite 的 `resolveConfig` 验证本机页面端口、代理目标、进程变量优先和越界端口拒绝。此次未改页面、协议或服务实现，未重复浏览器全量和镜像专项。
+
+### 环境配置简化复验
+
+版本 `f4816b1`，含 `c33d7c3` 的单文件迁移。以下命令从 `backend/` 运行，测试关闭字节码写入和 pytest 缓存。
+
+- [x] **MS03、MS04**　`git ls-files ".env*"` 仅返回 `.env.example`，`git check-ignore .env.local .env.test .env.production` 覆盖全部私有文件。对比迁移前后的有效配置，38 个生效字段一致。环境由进程选择，未沿用已废弃的空字段。删除旧覆盖文件后，`uv run --locked python -m scripts.listener` 仍解析出本机监听地址、端口与健康检查路径。
+- [x] **MS05、MS06**　源码包只收录环境示例，镜像构建上下文排除环境文件。验证构建拒绝示例缺键或凭据非空、私有文件不会污染构建，以及启动探测可以只使用进程变量。通过 `bash -n scripts/common.sh`，未重启实际服务。
+- [x] **仓根检查**　`uv run --locked pytest -q -p no:cacheprovider ../scripts/tests/test_release_template.py` 通过 7 项，覆盖实际 Git 文件清单及发版流程。
+- [x] **离线回归**　设置 `UV_OFFLINE=1` 和 `PYTHONDONTWRITEBYTECODE=1` 后运行 `uv run --locked pytest -p no:cacheprovider -q -n 4 --dist worksteal --durations=15 --tb=short`，768 项和 384 个子测试通过。4 条警告来自 Nacos SDK 使用已弃用的 Pydantic 配置。未启用 PostgreSQL 测试库和 Docker 镜像专项，分别跳过 7 项和 1 项。Windows 缺少符号链接创建权限，跳过 1 项。此次未改动前端或模型协议，未重跑浏览器及真实模型专项。
 
 ## Standards
 
