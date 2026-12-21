@@ -330,11 +330,13 @@ sequenceDiagram
 
 ### 初始化并跑通默认助手
 
-在目标业务 Git 仓库根目录运行。假设相邻的 `../agent-service-template/` 是指定正式版的模板检出目录，示例标签 `v0.2.0` 须已发布。`--from` 要与该版本的 `backend/template.json` 完全一致。挂载路径相对业务仓根目录，用正斜杠分隔，彼此不能重叠，目标必须为空或不存在。
+在目标业务 Git 仓库根目录运行。假设相邻的 `../agent-service-template/` 是指定正式版的模板检出目录，示例标签 `v0.2.0` 须已发布。`--from` 要与该版本 `backend/template.json` 中的 `repository` 完全一致。挂载路径相对业务仓根目录，用正斜杠分隔，彼此不能重叠，目标必须为空或不存在。
 
 ```sh
 python ../agent-service-template/backend/scripts/template.py init sample-agent 1.0.0 --from https://github.com/VictorW-peng/agent-service-template --tag v0.2.0 --frontend-dir frontend/src/modules/agent
 ```
+
+离线初始化时，在上面的命令末尾加 `--fetch-from ../agent-service-template`，保留原有的 `--from`。补挂前端和升级时也可用 `--fetch-from` [从本地副本或内网镜像拉取](releases/README.md#从本地副本或内网镜像拉取)。该参数只对本次命令生效，应用清单始终记录权威仓库地址。
 
 - **业务单仓**默认生成 `agent/app/`、`agent/scripts/` 等，和现有 `backend/`、`frontend/`、`algorithm/`、`mcp/` 平级。前端只写入指定的模块目录。将生成的文件连同 `agent/application.json` 一起提交。
 - **纯 API**省略 `--frontend-dir` 及其值。需要页面时，在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent`，按应用清单的当前基线补挂，提交模块和更新后的清单。
