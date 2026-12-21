@@ -1,6 +1,2 @@
 .env.local
 .env.*.local
-node_modules/
-dist/
-test-results/
-*.tsbuildinfo

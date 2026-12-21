@@ -38,6 +38,14 @@ Blocked by: 05: 双轨子树挂载与三方合并升级引擎
 - **最终浏览器回归**　在 `39547a5` 的测试宿主与前端模块运行 `npm ci --prefer-offline --no-audit --no-fund` 后依次运行 `npm run test:contract` 与 `npm run test:e2e`，两项都包含 `npm run build`。契约 43 项、端到端 41 项全通过。验证副本的 `.env.test.local` 特意含冲突环境名，联调服务未读取该文件。后续提交仅改后端发布脚本与 Windows 字段，未影响浏览器服务。测试宿主存在单块 JS 大于 500 kB 的构建提示。
 - **未执行**　未指定 PostgreSQL 专项实例和真实模型，本次采用 SQLite 和确定性模型。未执行外部仓库写入、真实发布、平台主仓同步或正式评审。规格状态按仓库约定留待合入目标分支并完成文档同步后更新。
 
+### 目录复核与补验
+
+`2c1618c` 及其 Git 测试隔离修复补齐设计第 1 节中的业务迁移、业务测试和 Windows 脚本测试目录。保留 `app/db/errors.py` 供已发布的 `0003_run_context` 导入。
+
+- [x] **MS01、MS02**　在本地临时 Git 上游为当前提交创建测试标签，分别执行 `init --dir .` 和 `init --frontend-dir frontend/src/modules/agent`。逐文件比对 Git 子树与应用清单，独立后端 217 个文件，双轨挂载 246 个文件。均未包含测试宿主、仓根文件和本机覆盖配置。
+- [x] **MS01、MS04、MS05**　在 `backend/` 执行 `uv run --locked pytest -p no:cacheprovider -q tests/framework/fast/test_imports.py tests/framework/fast/test_environment.py tests/framework/test_build_artifact.py tests/framework/test_store_migrations.py scripts/tests/test_lifecycle.py ../scripts/tests/test_release_template.py`。首次组合执行受调用环境的 Git 配置影响，复用隔离夹具后 74 项测试、36 项子测试通过。Windows 测试在服务目录外启动，核对解释器环境与进程记录路径。
+- [x] **测试宿主**　在 `test-host/` 运行 `npm run build` 通过，仍有单块 JS 大于 500 kB 的提示。用 Vite 的 `resolveConfig` 验证本机页面端口、代理目标、进程变量优先和越界端口拒绝。此次未改页面、协议或服务实现，未重复浏览器全量和镜像专项。
+
 ## Standards
 
 对比 `git diff main...b696419`，基线为 `9286aec`。以下为开发自审，不替代正式评审。

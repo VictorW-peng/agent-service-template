@@ -16,6 +16,13 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode().strip()
 
 
+@pytest.fixture(autouse=True)
+def isolated_git_config(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
+
+
 def test_template_checkout_has_separate_delivery_roots():
     files = set(git("-C", str(CLI.parents[1]), "ls-files", "-z").split("\0"))
     assert {
@@ -34,9 +41,6 @@ def test_template_checkout_has_separate_delivery_roots():
 @pytest.fixture
 def origin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
     git("init", "-b", "main")
     git("config", "user.name", "Test")
     git("config", "user.email", "test@example.invalid")
