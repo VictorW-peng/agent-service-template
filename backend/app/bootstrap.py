@@ -9,8 +9,11 @@ from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
 
-from .framework.config.settings import PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window
-from .framework.config.paths import site_directory, skills_directory, static_mcp_file
+from .framework.config.settings import (
+    api_prefix as configured_api_prefix,
+    PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window, server_listener,
+)
+from .framework.config.paths import skills_directory, static_mcp_file
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -93,7 +96,7 @@ def validate_business(business: BusinessApp) -> None:
 
 
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
-               debug_model_requests=False):
+               debug_model_requests=False, api_prefix: str | None = None):
     from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.service import open_agent_service
     from sqlalchemy.exc import SQLAlchemyError
@@ -105,6 +108,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.tools.catalog import open_catalog
     from .framework.tools.static_mcp import load_static
 
+    prefix = configured_api_prefix(api_prefix)
     validate_business(business)
     output_types = compile_output_types(business.output_types)
     tool_results = compile_tool_results(business)
@@ -133,9 +137,9 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         suggestions = os.getenv("AGENT_SUGGESTIONS")
         app.state.branding = {
             "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
-            "welcome": os.getenv("AGENT_WELCOME", branding.welcome),
+            "welcome": os.getenv("AGENT_WELCOME") or branding.welcome,
             "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
-                            if suggestions is not None else branding.suggestions),
+                            if suggestions else branding.suggestions),
         }
         static = {} if catalog_factory else load_static(static_mcp_file())
         skills_dir = skills_directory()
@@ -168,7 +172,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                     await runs.close()
 
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
-                     lifespan=lifespan, business=business, site=site_directory(),
+                     lifespan=lifespan, business=business, api_prefix=prefix,
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))

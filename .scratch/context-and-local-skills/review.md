@@ -24,7 +24,7 @@
 | R06 | P1 | 已通过 | B05，设计 §2.2、§6.4 第 1 步。[retention.py 第 289–292 行](../../backend/app/framework/agentscope/context/retention.py#L289) 为终稿提取字段却未记录唯一的 `Keep.each` 路径。[readback.py 第 33–53 行](../../backend/app/framework/agentscope/context/readback.py#L33) 在多数组或嵌套数组时无法按声明拆分。 | 含 `rows` 和 `notes` 的报告只生成总数为 1 的整对象引用。请求 `rows` 第二行得到 `unavailable`，无法只核对指定记录。 | 给终稿声明 `each="/rows"`，另放独立数组，再覆盖嵌套路径。分别触发摘要卸载和超大对象直接卸载，验证目录的路径、条数及第二行回读，不能携带兄弟字段。 |
 | R07 | P1 | 已通过 | C02，规格决策 5、ADR 0018、设计 §6.2 第 2–3 步。[readback.py 第 320–321 行](../../backend/app/framework/agentscope/context/readback.py#L320) 及第 361–362 行把已送达一次的内部阅读对直接移除，[window.py 第 34 行](../../backend/app/framework/agentscope/context/window.py#L34) 在计量前就应用这条规则。 | 首次选择仅返回 `SKILL.md` 符合约定。问题发生在同次运行继续查资料时，即使远低于阈值，模型也无法同时看到主说明、规则与计算结果。 | 默认 1M 窗口下依次选择包、查参考文件、调业务工具。核对后续请求同时保有本轮所需的说明和资料。再用小窗验证可整对移出和按需重读，追问、重试、公开事件及摘要仍不带入旧阅读副本。 |
 | R08 | P1 | 已通过 | D02，设计 §7.3 第 1 条。[package.py 第 74–83 行](../../backend/app/framework/agentscope/skills/package.py#L74) 只核对根对象字面声明，[schema.py 第 6–23 行](../../backend/app/framework/tools/schema.py#L6) 按声明方言编译。Draft 7 的根级本地引用使同级封闭约束失效。 | 声明看起来禁止额外字段，实际验证器接受未声明参数。[runner.py 第 43–57 行](../../backend/app/framework/agentscope/skills/runner.py#L43) 随后进入执行流程。 | 制包与运行前分别验证不同方言的本地引用，要求有效约束确实封闭。无效声明或额外参数应在执行前被拒绝，启动次数为零，合法脚本仍可用。 |
-| R09 | P1 | 已通过 | 工单 02 交付内容、E01，设计 §8.1 第 1 条。[package_skill.py 第 20–36 行](../../scripts/package_skill.py#L20) 未检查普通文件的硬链接数，第 92 行按内容复制。[现场快照](../../backend/app/framework/agentscope/skills/files.py#L16) 则明确拒绝多链接文件。 | 源目录中关联包外文件的硬链接会被制成独立副本，包外内容进入交付物，现场已无法识别原链接。 | 对同一临时样本分别走源目录检查和现场快照。制包应在复制前拒绝，非零退出且不产生交付目录，不影响原包。保留正常文件、符号链接和重解析点回归。 |
+| R09 | P1 | 已通过 | 工单 02 交付内容、E01，设计 §8.1 第 1 条。[package_skill.py 第 20–36 行](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/package_skill.py#L20) 未检查普通文件的硬链接数，第 92 行按内容复制。[现场快照](../../backend/app/framework/agentscope/skills/files.py#L16) 则明确拒绝多链接文件。 | 源目录中关联包外文件的硬链接会被制成独立副本，包外内容进入交付物，现场已无法识别原链接。 | 对同一临时样本分别走源目录检查和现场快照。制包应在复制前拒绝，非零退出且不产生交付目录，不影响原包。保留正常文件、符号链接和重解析点回归。 |
 | R10 | P1 | 已通过 | E03、E05，设计 §8.1 第 4 条、§8.2 第 3 条。[package.py 第 122–137 行](../../backend/app/framework/agentscope/skills/package.py#L122) 仅检查现场 `RECORD` 仍列出的文件，第 169–188 行的生成清单没有独立的必需文件依据。 | 私有模块缺失且现场文件清单也残缺时，校验仍可成功。[子进程导入路径](../../backend/app/framework/agentscope/skills/bootstrap_script.py#L14) 会让后端同名库补位，可能使用错误版本计算。 | 以制包时的完整文件集合为依据。分别模拟只缺模块、模块与文件记录同时缺失，并让后端有同名库。两者都应在启动前报告包不完整，其他包可用，整包回退后恢复。 |
 | R11 | P1 | 已通过 | E01，设计 §8.1 第 3 条。[package.py 第 103–119 行](../../backend/app/framework/agentscope/skills/package.py#L103) 在安装前只检查直接声明。第 206–224 行先允许 pip 解析安装，之后才在第 150–163 行检查传递依赖的来源。 | 联网制包使用允许直接引用的私有索引时，解析器可在检查前尝试从批准源之外取传递依赖。事后拒绝交付无法满足取包范围约定。离线 wheel 仓库模式由容器禁网。 | 在受控解析器或隔离测试环境中记录取包目标。普通传递依赖应能制包，越出批准范围时应在下载前失败，外部取包请求为零，未发布残包。 |
 
@@ -89,10 +89,10 @@
 | R05 | `9e71d26` | 按 SDK 消息和终稿文本块标识确认覆盖范围。正文与交付对象同前缀且正文也是合法 JSON，直接卸载前后及再次追问编号恰好一次。另用摘要路径核对必保字段。 |
 | R06 | `9e71d26` | 工具和终稿共用适用的唯一 each 路径。顶层及嵌套 rows 与 notes 共存，摘要和直接卸载四种组合均按两条建引用，读取第二条不带兄弟字段。 |
 | R07 | `9e71d26` | [本地阅读回归](../../backend/tests/framework/test_local_skills.py)核对默认窗口下主说明、参考页和计算结果共存。小窗只整对移出已送达阅读，保留业务调用，重读仍是原副本。公开事件和后续运行不携带阅读副本。 |
-| R08 | `08642a1` | [制包测试](../../scripts/tests/package_skill_test.py)覆盖五种 JSON Schema 方言。旧方言下根引用会覆盖封闭约束，制包和运行均拒绝。新方言合法参数通过，额外参数拒绝。运行前拒绝用启动标记核对。 |
+| R08 | `08642a1` | [制包测试](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/package_skill_test.py)覆盖五种 JSON Schema 方言。旧方言下根引用会覆盖封闭约束，制包和运行均拒绝。新方言合法参数通过，额外参数拒绝。运行前拒绝用启动标记核对。 |
 | R09 | `08642a1` | 同一硬链接样本在源目录和现场快照检查均被拒绝，CLI 非零退出，无新交付目录且原文件不变。覆盖重解析点和 Linux 符号链接。 |
 | R10 | `08642a1` | [脚本测试](../../backend/tests/framework/test_skill_scripts.py)以制包时独立文件清单核对现场 vendor。仅缺模块、同时缺模块和 RECORD 条目都在启动前拒绝，不借用后端 idna。其他包可执行，整包回退恢复。 |
-| R11 | `08642a1` | [镜像制包测试](../../scripts/tests/skill_delivery.py)在断网容器内启动双端口受控索引，真实 pip 正常解析传递依赖。直接引用、外部文件链接和跨源重定向均在下载前拒绝，未批准端口收到零次请求，无残包。 |
+| R11 | `08642a1` | [镜像制包测试](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/skill_delivery.py)在断网容器内启动双端口受控索引，真实 pip 正常解析传递依赖。直接引用、外部文件链接和跨源重定向均在下载前拒绝，未批准端口收到零次请求，无残包。 |
 
 #### 验证环境与命令
 
@@ -118,8 +118,8 @@
 | R04 | A03、B05 | 一大两小和三条中等结果均通过。模型输入保留完整小结果或与调用关联的引用，实际回读值与调用对应，三次调用均无重复。 |
 | R05、R06 | B02、B05 | [终稿回归](../../backend/tests/framework/test_context_provenance.py)确认同前缀正文不会遮蔽必保字段。顶层与嵌套数组在摘要、直接卸载后均可单独读取第二行，未带入兄弟字段。B05 与 R04 合计一次。 |
 | R07 | C02 | [按需阅读](../../backend/tests/framework/test_local_skills.py)确认默认窗口下主说明、已选资料及计算结果能在同次运行共存。小窗只整对移除已送达阅读，可重读本次副本，后续运行不沿用阅读资料。 |
-| R08 | D02 | [制包声明](../../scripts/tests/package_skill_test.py)覆盖五种方言，[运行前检查](../../backend/tests/framework/test_skill_scripts.py)确认无效的根引用及未声明参数不会启动脚本。 |
-| R09、R11 | E01 | 同一硬链接样本在制包及现场检查均被拒绝。核对 [来源限制](../../backend/app/framework/agentscope/skills/install_wheels.py)与[镜像专项](../../scripts/tests/skill_delivery.py)的真实 pip 断网双端口记录，正常传递依赖可取，未批准端口收到零次请求。制包代码从 `08642a1` 到本次交付无变化。 |
+| R08 | D02 | [制包声明](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/package_skill_test.py)覆盖五种方言，[运行前检查](../../backend/tests/framework/test_skill_scripts.py)确认无效的根引用及未声明参数不会启动脚本。 |
+| R09、R11 | E01 | 同一硬链接样本在制包及现场检查均被拒绝。核对 [来源限制](../../backend/app/framework/agentscope/skills/install_wheels.py)与[镜像专项](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/skill_delivery.py)的真实 pip 断网双端口记录，正常传递依赖可取，未批准端口收到零次请求。制包代码从 `08642a1` 到本次交付无变化。 |
 | R10 | E03、E05 | [随包依赖回归](../../backend/tests/framework/test_skill_scripts.py)确认单独缺少模块、同时缺少模块与对应文件记录时都在执行前拒绝，未借用后端同名库，另一份包和整包回退正常。 |
 
 #### 本轮命令与证据边界
@@ -151,6 +151,6 @@ Windows、Python 3.13、AgentScope 2.0.12，使用 `backend/` 既有虚拟环境
 | A01–A06、I02 | [窗口装配](../../backend/app/framework/agentscope/context/window.py)先缩减可选候选，再整理历史。[最终请求](../../backend/app/framework/agentscope/model.py)仍核对输出预留及权限。复用[能力发现定向回归](../capability-discovery/spec.md#实施与验证记录)中的小窗口、并行结果和长会话用例。 |
 | B01–B09、I03、I04 | [来源复核](../../backend/app/framework/agentscope/context/retention.py)保留回读页范围，并核对运行授权。[片段存储](../../backend/app/framework/db/store.py)按所属会话和成功起点读取。`c8464ac` 记录原复验范围内 19 项通过。`1837713` 补齐[两条迁移路径](../../backend/tests/framework/test_run_context_migration.py)，核对了双父修订和数据保留断言。 |
 | C01–C06、D01–D05、I01、I05 | `1174b4a` 调整首次可见范围。按[新 C02](spec.md#验收清单)核对 [Skill 隔离](../../backend/tests/framework/test_local_skills.py)、[浏览与选用](../../backend/tests/framework/test_capability_discovery.py)及[脚本入口](../../backend/tests/framework/test_skill_scripts.py)。CD04 覆盖选用、正文送达、资源读取和越级拒绝。 |
-| E01–E05、I06 | 制包与交付流程沿用[工单 02](issues/02-offline-skill-package.md#验证记录)和[工单 07](issues/07-offline-deployment-and-rollback.md#验证记录)。[部署探针](../../scripts/tests/skill_probe.py)已将发现步骤加入模拟对话，仍在读取主说明后暂停以验证版本切换。 |
+| E01–E05、I06 | 制包与交付流程沿用[工单 02](issues/02-offline-skill-package.md#验证记录)和[工单 07](issues/07-offline-deployment-and-rollback.md#验证记录)。[部署探针](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/skill_probe.py)已将发现步骤加入模拟对话，仍在读取主说明后暂停以验证版本切换。 |
 
 本轮为代码、文档与既有证据核对，未重新运行测试或连接外部服务。[工单 08](issues/08-long-session-and-restart.md#验证记录)的重启实测对应 SQLite 格式 3 和 PostgreSQL `0005_context_fragments`。当前 SQLite 格式 5 和 PostgreSQL `0006_context_fragments` 的同版重启、调整发现流程后的 Compose 专项均未在本轮重跑。

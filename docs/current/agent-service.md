@@ -6,6 +6,14 @@
 
 [装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。业务团队通过 [BusinessApp](../business-agent.md#开发业务-agent) 接入既有登录和权限规则，声明提示词、工具、中间件、Agent 子类、保存后处理和业务路由。
 
+### 服务入口与配置
+
+后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按进程变量 `APP_ENV` 选择一份可选的私有文件，进程变量优先。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
+
+本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
+
+Linux 和 Windows 的[启动脚本](../../README.md#启动开发服务)识别已托管的进程。同一环境和监听配置下重复 `start` 会保留原进程。变更绑定地址、端口或 API 前缀后，脚本会提示使用 `restart`。其他配置变更也要重启才能生效。
+
 ## 业务规则
 
 - 一个 `session_id` 标识一位用户在当前应用中的一段会话，一个 `run_id` 标识一次尝试。每次提问、重试或重新生成都会新增运行，历史保留原有尝试。
@@ -18,9 +26,9 @@
 
 ### 身份与会话归属
 
-正式模式（`AGENT_AUTH_MODE=required`，也是未配置时的默认值）要求业务应用装配 [AccessPolicy](../business-agent.md#接入已有登录和权限)。缺少策略时启动失败。后端从已验证的登录或用户委托取得稳定用户编号，提问正文或模型提供的用户编号无法改变执行身份。应用凭据不能单独代表员工。双用户模拟身份只在测试中提供。
+测试和生产环境默认使用 `AGENT_AUTH_MODE=required`，禁止使用 `development`，业务应用须装配 [AccessPolicy](../business-agent.md#接入已有登录和权限)。缺少策略时启动失败。后端从已验证的登录或用户委托取得稳定用户编号，提问正文或模型提供的用户编号无法改变执行身份。应用凭据不能单独代表员工。双用户模拟身份只在测试中提供。
 
-本机示例显式设置 `development`，所有请求使用固定开发身份 `local`。如果装配了策略，仍以该身份执行授权判断。登录失败不会切换模式。正式用户与同名开发身份的历史互不可见。
+本机开发示例预设 `development`，仅限 `local` 使用，所有请求使用固定开发身份 `local`。如果装配了策略，仍以该身份执行授权判断。登录失败不会切换模式。正式用户与同名开发身份的历史互不可见。
 
 | 入口 | 准入和归属要求 |
 | --- | --- |
@@ -54,7 +62,7 @@
 
 业务代码通过 [`Run.update_prompt`](../business-agent.md#提供本次要求和业务数据) 分别更新要求和获准数据，下一次推理生效。数据放在单独的临时用户消息中，仅供分析。临时要求和数据不写入历史。追问以当前授权的业务对象为准，历史材料按[复用规则](#撤权后的历史与追问)处理。重试恢复原问题、对象引用和对话起点，重新授权、获取工具并预查，使用当前指令与参数。
 
-[本地请求调试](../business-agent.md#生成参数与本地调试)仅允许在 `development` 模式启用，默认关闭。在仓库根目录运行 `python scripts/dev.py backend --start --show-model-requests`，可按运行 ID 和序号核对实际请求。输出会遮盖已知凭据，仍可能包含敏感业务数据。仅在可信环境中使用测试会话，调试后去掉开关并重启。
+[本地请求调试](../business-agent.md#生成参数与本地调试)仅允许在 `development` 模式启用，默认关闭。在服务根目录运行 `uv run --locked python -m app.serve --show-model-requests`，可按运行 ID 和序号核对实际请求。输出会遮盖已知凭据，仍可能包含敏感业务数据。仅在可信环境中使用测试会话，调试后去掉开关并重启。
 
 ### 模型窗口与历史回读
 
@@ -66,7 +74,9 @@
 
 ### 本地 Skill
 
-`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。相对路径从项目根目录解析，例如 `./skills`。该目录应与 `AGENT_WORKSPACE_DIR` 分开。每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
+`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。包和 `enabled.json` 在仓库外管理，目录须与 `AGENT_WORKSPACE_DIR` 分开。原生开发建议填写绝对路径，相对路径从后端服务根解析。容器部署填写[容器内挂载路径](../package-skill.md#首次挂载)。
+
+每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
 
 服务端保留索引，按[当前任务](#模型参数与分层提示词)提供匹配项。模型选用后先读取 `SKILL.md`，再按需读取引用文件。只有显式启用 `allow_scripts` 并满足运行权限与确认要求后，才能运行包内 Python 脚本。脚本使用后端 Python 环境，仅部署可信代码。挂载、随包依赖与回退见[制作和部署 Skill 离线包](../package-skill.md)。
 
@@ -96,7 +106,7 @@
 
 ### 存储选择与会话历史
 
-本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于仓库根目录的 `.env`。修改后用原命令重启，启动日志会显示所选存储。
+本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于服务根目录中由 `APP_ENV` 选中的 `.env.<环境>`。修改后用原命令重启，启动日志会显示所选存储。
 
 | 配置 | 启动行为 |
 | --- | --- |

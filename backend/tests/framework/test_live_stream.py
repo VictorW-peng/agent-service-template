@@ -183,7 +183,7 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
         async def identify(request: Request):
             request.state.access = access
 
-        app.include_router(api, dependencies=[Depends(identify)])
+        app.include_router(api, prefix="/api", dependencies=[Depends(identify)])
         app.state.runs = Runs(self.app_store, AsyncMock(), AsyncMock())
         return app, app.state.runs.for_access(access)
 

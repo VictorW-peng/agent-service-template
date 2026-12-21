@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+.agent-workspace/
+__pycache__/
+.pytest_cache/
+dist/
+.venv-windows/
+.runtime/
+.ruff_cache/
+.mypy_cache/
+/build.env
+**/.storage/agent.sqlite3
+**/.storage/agent.sqlite3-*

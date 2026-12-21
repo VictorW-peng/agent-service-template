@@ -127,4 +127,4 @@ Status: done
 
 [现行页面原型](../../docs/prototype/web-app.html)可以直接打开，文件模式通过 `#/chat/{session_id}` 模拟直达。在仓库根目录运行 `python docs/prototype/preview.py` 可体验 `/chat/{session_id}` 路径。浏览器同源标签页共享演示记录。「当前应用」中的「原型演示」可模拟 API 首问、续问和服务重启，详见[原型走查说明](../../docs/current/web-chat.md#走查原型)。正式服务从后端读取同一部署的会话。
 
-本规格接续[功能规划](../../docs/planned-features.md)和[首版对话规范](../agent-service-template-v1/spec.md)，沿用[项目术语](../../docs/GLOSSARY.md)、[MCP 版本绑定](../../docs/adr/0002-mcp-service-version-binding.md)与[Nacos SDK 订阅约定](../../docs/adr/0003-nacos-sdk-subscriptions.md)。上游行为以 [AgentScope 2.0.12 Agent Service](https://docs.agentscope.io/en/versions/2.0.12/deploy/agent-service) 为参考。
+本规格接续[功能规划](https://github.com/VictorW-peng/agent-service-template/blob/b07ad2c564c988cd1acb3d92e35b6d4409edf19f/docs/planned-features.md)和[首版对话规范](../agent-service-template-v1/spec.md)，沿用[项目术语](../../docs/GLOSSARY.md)、[MCP 版本绑定](../../docs/adr/0002-mcp-service-version-binding.md)与[Nacos SDK 订阅约定](../../docs/adr/0003-nacos-sdk-subscriptions.md)。上游行为以 [AgentScope 2.0.12 Agent Service](https://docs.agentscope.io/en/versions/2.0.12/deploy/agent-service) 为参考。

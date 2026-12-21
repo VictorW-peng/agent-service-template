@@ -82,7 +82,7 @@ Status: done
 
 以开发者实际使用的本地测试命令为主入口，观察选中了哪些用例、退出状态、失败定位、跳过原因和端到端耗时。对照原有 unittest 发现结果，确认切换执行器后同步、异步、子测试和条件跳过均可识别。允许重组用例，按原有场景与可观察结果核对覆盖，不能只对比用例总数。
 
-行为回归沿用已有入口。对话测试复用 [模型替身、运行查询与事件补读](../../backend/tests/support/runs.py)，通过 HTTP、SSE、会话历史和重启后的记录判定结果。存储测试参考 [SQLite 并发](../../backend/tests/framework/test_sqlite_concurrency.py) 和 [存储启动](../../backend/tests/framework/test_storage_startup.py)。脚本测试参考 [模板生命周期](../../scripts/tests/test_lifecycle.py) 和 [依赖源处理](../../scripts/tests/test_package_sources.py)。不把内部调用次数、特定 SQL 写法或调度顺序作为行为正确性的判据。
+行为回归沿用已有入口。对话测试复用 [模型替身、运行查询与事件补读](../../backend/tests/support/runs.py)，通过 HTTP、SSE、会话历史和重启后的记录判定结果。存储测试参考 [SQLite 并发](../../backend/tests/framework/test_sqlite_concurrency.py) 和 [存储启动](../../backend/tests/framework/test_storage_startup.py)。脚本测试参考 [模板生命周期](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/test_lifecycle.py) 和 [依赖源处理](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/test_package_sources.py)。不把内部调用次数、特定 SQL 写法或调度顺序作为行为正确性的判据。
 
 ### 性能对照
 

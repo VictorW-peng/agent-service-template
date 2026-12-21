@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Shared paths and fail-closed process identity checks; source from root entrypoints.
+SERVICE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+RUNTIME_DIR="${SERVICE_ROOT}/.runtime"
+UV_CONFIG="${SERVICE_ROOT}/uv.toml"
+VENV_PYTHON="${SERVICE_ROOT}/.venv/bin/python"
+export UV_PROJECT_ENVIRONMENT="${SERVICE_ROOT}/.venv"
+unset PYTHONPATH VIRTUAL_ENV
+
+require_python() {
+  test -x "${VENV_PYTHON}" || { echo "Run bash ./install.sh first." >&2; return 1; }
+}
+
+# Use the build identity even when a deployment overrides the Nacos service name.
+set_process_paths() {
+  require_python || return 1
+  local project_name
+  project_name="$("${VENV_PYTHON}" -I "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
+  [[ "${project_name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid project name." >&2; return 1; }
+  PID_FILE="${RUNTIME_DIR}/${project_name}.pid"
+  PROCESS_LOG_FILE="${RUNTIME_DIR}/${project_name}.log"
+  check_process_records "${PID_FILE}"
+}
+
+check_process_records() {
+  local record
+  for record in "${RUNTIME_DIR}"/*.pid "${RUNTIME_DIR}"/*.pid.next "${RUNTIME_DIR}"/windows/service*.json; do
+    [ -e "${record}" ] || [ -L "${record}" ] || continue
+    if [ -L "${record}" ] || [ "${record}" != "${1:-}" ] || [ ! -f "${record}" ] ||
+       ! [[ "$(<"${record}")" =~ ^[1-9][0-9]*$ ]]; then
+      echo "Conflicting or invalid process record: ${record}. Use its original lifecycle entrypoint." >&2
+      return 1
+    fi
+  done
+}
+
+lock_runtime() {
+  command -v flock >/dev/null || { echo "flock is required." >&2; return 1; }
+  test ! -L "${RUNTIME_DIR}" || { echo "Refusing symlink runtime directory." >&2; return 1; }
+  mkdir -p "${RUNTIME_DIR}"
+  test ! -L "${RUNTIME_DIR}/control.lock" || { echo "Refusing linked control lock." >&2; return 1; }
+  exec 9>>"${RUNTIME_DIR}/control.lock"
+  flock -n 9 || { echo "Another lifecycle operation is in progress." >&2; return 1; }
+}
+
+process_alive() {
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && { kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ]; }
+}
+
+managed_process() {
+  local process_pid="$1"
+  process_alive "${process_pid}" || return 1
+  test -r "/proc/${process_pid}/environ" || return 1
+  tr '\0' '\n' < "/proc/${process_pid}/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_ROOT=${SERVICE_ROOT}" >/dev/null || return 1
+  test "$(ps -o sid= -p "${process_pid}" | tr -d '[:space:]')" = "${process_pid}"
+}
+
+require_stopped() {
+  check_process_records
+}
+
+stop_service() {
+  if [ ! -f "${PID_FILE}" ]; then echo "Agent service is not running."; return 0; fi
+  PROCESS_PID="$(<"${PID_FILE}")"
+  [[ "${PROCESS_PID}" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PID file; refusing to stop." >&2; exit 1; }
+  if ! process_alive "${PROCESS_PID}"; then
+    rm -f -- "${PID_FILE}"
+    echo "Removed stale Agent PID file."; return 0
+  fi
+  managed_process "${PROCESS_PID}" || { echo "PID identity mismatch; refusing to signal process." >&2; exit 1; }
+  # Signal the isolated session to let the Agent server pre-drain SSE streams.
+  kill -TERM -- "-${PROCESS_PID}"
+  for _ in {1..30}; do
+    if ! kill -0 -- "-${PROCESS_PID}" 2>/dev/null; then
+      rm -f -- "${PID_FILE}"
+      echo "Agent service and its process group stopped."; return 0
+    fi
+    sleep 1
+  done
+  echo "Process group still exists after 30 seconds; retained PID file for diagnosis." >&2
+  exit 1
+}
+
+prepare_start() {
+  APP_ENV=local
+  SERVER_ARGS=()
+  if [[ "${1:-}" = local || "${1:-}" = test ]]; then APP_ENV="$1"; shift; fi
+  if [ "$#" -eq 1 ] && [ "$1" = --show-model-requests ] && [ "$APP_ENV" = local ]; then
+    SERVER_ARGS+=("$1")
+  elif [ "$#" -ne 0 ]; then
+    echo "Usage: $0 [local|test] [--show-model-requests (local only)]" >&2; exit 2
+  fi
+  [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
+  for cmd in setsid ps tr grep curl; do
+    command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
+  done
+  lock_runtime
+  set_process_paths
+  cd "${SERVICE_ROOT}"
+  export APP_ENV
+  mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener)
+  [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
+}
+
+start_service() {
+  local pid listener="${LISTENER[0]} ${LISTENER[2]}"
+  if [ -f "$PID_FILE" ]; then
+    pid="$(<"$PID_FILE")"
+    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run stop.sh." >&2; exit 1; }
+    tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "APP_ENV=$APP_ENV" >/dev/null ||
+      { echo "Use restart to switch environment." >&2; exit 1; }
+    tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
+      { echo "Use restart to switch listener or API prefix." >&2; exit 1; }
+  else
+    "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
+    [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
+    setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
+      "${VENV_PYTHON}" -m app.serve \
+      --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
+      >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
+    pid="$!"
+    printf '%s\n' "$pid" > "$PID_FILE.next"
+    mv "$PID_FILE.next" "$PID_FILE"
+  fi
+  local deadline=$((SECONDS+90))
+  while ((SECONDS < deadline)); do
+    sleep 0.3
+    managed_process "$pid" || break
+    if [[ "$(curl --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "${LISTENER[2]}")" = 200 ]]; then
+      echo "Service ready: ${LISTENER[2]}. Log: $PROCESS_LOG_FILE"
+      return 0
+    fi
+  done
+  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run stop.sh." >&2; exit 1
+}

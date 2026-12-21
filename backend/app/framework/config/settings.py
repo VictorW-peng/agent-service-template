@@ -5,17 +5,24 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
 
-from dotenv import load_dotenv
+from .environment import load_environment, resolve_api_prefix, resolve_server_listener
+from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
-from .paths import APPLICATION_FILE, ENV_FILE, TEMPLATE_FILE
-
-load_dotenv(ENV_FILE)
+APP_ENV = load_environment(ROOT)
 TEMPLATE = json.loads(TEMPLATE_FILE.read_text(encoding="utf-8"))
 PROJECT = (json.loads(APPLICATION_FILE.read_text(encoding="utf-8")) if APPLICATION_FILE.exists()
            else {"name": "agent-service-template-backend", "version": TEMPLATE["version"]})
 TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
+
+
+def api_prefix(override: str | None = None) -> str:
+    return resolve_api_prefix(os.environ if override is None else {"AGENT_API_PREFIX": override})
+
+
+def server_listener() -> tuple[str, int]:
+    return resolve_server_listener(os.environ)
 
 
 def service_identity() -> tuple[str, str]:
@@ -29,6 +36,8 @@ def auth_mode() -> str:
     mode = os.getenv("AGENT_AUTH_MODE", "required")
     if mode not in ("required", "development"):
         raise ValueError("AGENT_AUTH_MODE must be required or development")
+    if APP_ENV != "local" and mode != "required":
+        raise ValueError(f"AGENT_AUTH_MODE must be required in {APP_ENV}")
     return mode
 
 

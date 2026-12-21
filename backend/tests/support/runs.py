@@ -123,12 +123,12 @@ def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
     return poll_run(client, rid, deadline=deadline)
 
 
-def poll_run(client, rid, *, deadline=None):
+def poll_run(client, rid, *, deadline=None, prefix="/api"):
     """Observe the public terminal state even if the run task is still active."""
     if deadline is None:
         deadline = time.monotonic() + DEFAULT_WAIT_SECONDS
     while time.monotonic() < deadline:
-        response = client.get(f"/api/runs/{rid}")
+        response = client.get(f"{prefix}/runs/{rid}")
         response.raise_for_status()
         run = response.json()
         if run["status"] not in ("accepted", "running", "stopping"):
@@ -137,10 +137,11 @@ def poll_run(client, rid, *, deadline=None):
     raise AssertionError(f"Run {rid} did not terminate")
 
 
-def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False, headers=None):
+def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False, headers=None,
+           prefix="/api"):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
-        path = f"/api/sessions/{sid}/events"
+        path = f"{prefix}/sessions/{sid}/events"
         query = ("live=1&" if live else "") + "after=" + (after or f"{sid}:0")
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
                  "http_version": "1.1", "scheme": "http", "method": "GET", "path": path,

@@ -129,19 +129,19 @@ class StorageStartupTests(unittest.TestCase):
                 self.assertFalse(self.path.parent.exists())
 
     def test_process_settings_override_local_file(self):
-        env_file = self.workspace / ".env"
-        env_file.write_text("POSTGRESQL_DATABASE_URL=invalid\n")
+        (self.workspace / ".env.local").write_text("AGENT_SUGGESTIONS=\nPOSTGRESQL_DATABASE_URL=invalid\n")
         environment = dict(os.environ, POSTGRESQL_DATABASE_URL="")
         environment.pop("PYTHON_DOTENV_DISABLED", None)
         subprocess.run([sys.executable, "-B", "-c", """
 from app.framework.config import paths
 import sys
-paths.ENV_FILE = sys.argv[1]
+from pathlib import Path
+paths.ROOT = Path(sys.argv[1])
 from app.main import app
 from fastapi.testclient import TestClient
 with TestClient(app) as client:
     assert client.get("/api/health").status_code == 200
-""", str(env_file)], check=True, env=environment)
+""", str(self.workspace)], check=True, env=environment)
         self.assertTrue(self.path.is_file())
 
     def assert_startup_fails_safely(self, reason):

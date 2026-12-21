@@ -393,14 +393,14 @@ flowchart TD
 
 ### 6. 初始化、升级和发布
 
-在 [template.py](../../scripts/template.py) 保留现有三个命令和[发布流程](../../docs/releases/README.md)。保护必须发生在 Git 合并之前，单纯检查冲突无法阻止无冲突的自动覆盖。
+在 [template.py](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/template.py) 保留现有三个命令和[发布流程](../../docs/releases/README.md)。保护必须发生在 Git 合并之前，单纯检查冲突无法阻止无冲突的自动覆盖。
 
 1. `init` 沿用初始提交树与正式标签核对，设置 `created_from` 和 `baseline`。已存在清单时拒绝再次初始化，业务文件不变。模板日常回归直接运行初始树中的应用。
 2. `upgrade` 沿用干净升级分支、无待处理升级、版本递增、正式标签及祖先关系检查。继续保护 `application.json`、环境文件和会阻挡合并的本地文件。按路径段匹配五个目录，校验大小写别名、父路径文件冲突和符号链接。无法保证保护时在改工作区前退出。
 3. 以当前业务提交为准，用独立临时 Git 索引分别构造旧基线和新标签的合并输入。两棵树都去掉受保护子树，再填入当前业务提交中相同路径的条目，保留文件模式和删除状态。这样三个输入在业务目录完全一致。使用显式合并基线，关闭重命名推断，跨目录移动按路径处理。模板侧对保护区的新增、修改、删除和改名只列入适配报告。临时输入只供本次三方合并使用，实际基线和目标始终指向原正式标签。清理临时索引，不把上游提交接入业务分支历史。
 4. 合并前后对比保护区文件集合、内容和模式，包括上游新增文件与本地忽略文件同名的情况。冲突仅由团队在保护区外处理。团队可主动修改业务代码适配新接口，审查共享依赖、锁文件、部署配置的差异。团队验证通过后再执行 `finish`。命令核对原分支、开始提交、旧基线、目标声明和未解决冲突，只前移 `baseline`，不替代回归验证。单独摘取修复不执行 `finish`。
 5. **首次跨越拆分版本。** 已部署的旧脚本没有目录保护。发布说明要先指导团队单独采纳已审查的升级脚本，保留旧基线，再执行整版升级。旧基线没有业务目录时，由团队从目标标签选取缺失的最小入口，逐项迁入旧提示词、本地工具注册、展示配置、路由和数据修订。保留原清单名、主体与 Agent 标识，验证旧链接能读、旧会话能追问。以后每版说明标明接口变化、手动适配步骤和兼容性影响。
-6. [release.py](../../scripts/release.py) 继续从已提交的业务版本构建一个镜像。[Dockerfile](../../Dockerfile) 和 [.dockerignore](../../.dockerignore) 已覆盖 `backend/app`、`frontend/src` 及 `frontend/public`。现有构建白名单排除了 `frontend/scripts/`。把依赖检查接入 `npm run build` 时，同步只放行该目录下的 `check-imports.mjs` 及必要父目录。镜像构建阶段检查实际交付的源码，测试目录的依赖检查在完整仓库执行。运行镜像只复制前端构建产物。默认提示词随助手包、模板修订随框架包、可选业务修订随业务包进入镜像，前端资源进入静态产物。示例与测试不进入运行镜像。通过 Compose 和 `GET /api/health` 核对 `app`、`version`、`template_version`。部署前核对数据库与回滚镜像的兼容性。
+6. [release.py](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/release.py) 继续从已提交的业务版本构建一个镜像。[Dockerfile](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/Dockerfile) 和 [.dockerignore](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/.dockerignore) 已覆盖 `backend/app`、`frontend/src` 及 `frontend/public`。现有构建白名单排除了 `frontend/scripts/`。把依赖检查接入 `npm run build` 时，同步只放行该目录下的 `check-imports.mjs` 及必要父目录。镜像构建阶段检查实际交付的源码，测试目录的依赖检查在完整仓库执行。运行镜像只复制前端构建产物。默认提示词随助手包、模板修订随框架包、可选业务修订随业务包进入镜像，前端资源进入静态产物。示例与测试不进入运行镜像。通过 Compose 和 `GET /api/health` 核对 `app`、`version`、`template_version`。部署前核对数据库与回滚镜像的兼容性。
 
 ## 测试设计
 
@@ -488,7 +488,7 @@ frontend/tests/
 
 | 工作目录 | 实施阶段的验证方式 |
 | --- | --- |
-| 仓库根目录 | `python -m unittest discover -s scripts/tests`。扩展 [test_lifecycle.py](../../scripts/tests/test_lifecycle.py)，在独立仓库使用 `python scripts/template.py init chat-assistant 0.1.0`、`python scripts/template.py upgrade <目标标签>` 和 `python scripts/template.py finish`。 |
+| 仓库根目录 | `python -m unittest discover -s scripts/tests`。扩展 [test_lifecycle.py](https://github.com/VictorW-peng/agent-service-template/blob/9286aec0dee329b9a275499f37bd67d52b63fb34/scripts/tests/test_lifecycle.py)，在独立仓库使用 `python scripts/template.py init chat-assistant 0.1.0`、`python scripts/template.py upgrade <目标标签>` 和 `python scripts/template.py finish`。 |
 | `backend/` | `uv run --locked python -m unittest discover -s tests`。扩展运行、原生 SDK、MCP、存储和迁移用例。`uv run --locked python tests/check_restart.py` 验证中断恢复。获准测试库另跑 `uv run --locked python -m app.migrate` 和 PostgreSQL 恢复用例。 |
 | `frontend/` | `npm run build`、`npm run test:contract`、`npm run test:e2e`。核对类型、构建、依赖规则、三种聊天入口与扩展后的正式入口。 |
 | 已获准联调环境 | 按 [README](../../README.md) 验证单镜像部署、真实模型和追问。涉及真实环境绑定变更时，从 Nacos 页面发布并核对同一进程的调用记录。 |

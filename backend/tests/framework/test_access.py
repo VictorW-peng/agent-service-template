@@ -240,10 +240,10 @@ class AccessTests(TestCase):
             self.assertEqual(client.get("/api/business/report", headers=auth.headers("alice")).status_code, 200)
 
     def test_local_example_selects_a_fixed_identity_independent_of_storage(self):
-        from pathlib import Path
-        from dotenv import dotenv_values
+        from app.framework.config.environment import read_example
+        from app.framework.config.paths import ROOT
 
-        example = dotenv_values(Path(__file__).parents[3] / ".env.example")
+        example = read_example(ROOT)
         self.assertEqual(example["AGENT_AUTH_MODE"], "development")
         self.assertIsNone(application.access)
         auth = TestAccess()

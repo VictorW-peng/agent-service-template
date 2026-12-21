@@ -1,0 +1,103 @@
+"""Shared by the runtime and the dependency-free source packager."""
+import os
+import re
+from collections.abc import Mapping, MutableMapping
+from pathlib import Path
+
+ENVIRONMENTS = ("local", "test", "production")
+CONFIG_KEYS = {
+    "SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX", "MCP_SERVICE_AUTH_VALUE",
+    "POSTGRESQL_DATABASE_URL",
+    "AGENT_WORKSPACE_DIR", "AGENT_SKILLS_DIR", "AGENT_STATIC_MCP_FILE",
+    "AGENT_AUTH_MODE", "AGENT_ACCESS_RECHECK_SECONDS", "AGENT_ACCESS_TIMEOUT_SECONDS",
+    "AGENT_PRINCIPAL_ID", "AGENT_ID",
+    "AGENT_DISPLAY_NAME", "AGENT_WELCOME", "AGENT_SUGGESTIONS",
+    "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL",
+    "MODEL_GENERATION_PARAMS", "MODEL_MAX_TOKENS_FIELD",
+    "MODEL_CONTEXT_WINDOW", "MODEL_OUTPUT_RESERVE", "MODEL_COMPRESSION_TRIGGER_RATIO",
+    "MODEL_CONNECT_TIMEOUT_SECONDS", "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
+    "MODEL_STREAM_IDLE_TIMEOUT_SECONDS", "MCP_CALL_TIMEOUT_SECONDS", "RUN_TIMEOUT_SECONDS",
+    "NACOS_BASE_URL", "NACOS_NAMESPACE_ID", "NACOS_CONFIG_GROUP", "NACOS_MCP_POLICY_DATA_ID",
+    "NACOS_AUTH_MODE", "NACOS_USERNAME", "NACOS_PASSWORD",
+    "NACOS_QUERY_TIMEOUT_SECONDS", "MCP_DISCOVERY_TIMEOUT_SECONDS",
+}
+_CREDENTIALS = re.compile(r"(?:^|_)(?:API_KEY|TOKEN|SECRET|USERNAME|PASSWORD|AUTH_VALUE|DATABASE_URL)$")
+_DESCRIPTION = re.compile(r"#.*[\u4e00-\u9fff].*，单位：[^，]+，(非敏感|敏感)")
+
+
+def _read(path: Path, *, example: bool = False) -> dict[str, str]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{path}: expected a regular file")
+    lines = path.read_text("utf-8-sig").splitlines()
+    values = {}
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or key in values:
+            raise ValueError(f"{path}:{index + 1}: invalid or duplicate variable")
+        value = value.strip()
+        if value.startswith(("'", '"')):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise ValueError(f"{path}:{index + 1}: unclosed quoted value for {key}")
+            value = value[1:-1]
+        values[key] = value
+        if not example:
+            continue
+        description = _DESCRIPTION.fullmatch(lines[index - 1].strip()) if index else None
+        if not description:
+            raise ValueError(f"{path}:{index + 1}: {key} requires a Chinese description, unit and sensitivity")
+        sensitive = description[1] == "敏感"
+        if _CREDENTIALS.search(key) and not sensitive:
+            raise ValueError(f"{path}: {key} must be marked sensitive")
+        if sensitive and value:
+            raise ValueError(f"{path}: {key} must be empty")
+    return values
+
+
+def read_example(root: Path) -> dict[str, str]:
+    path = root / ".env.example"
+    values = _read(path, example=True)
+    missing = CONFIG_KEYS - values.keys()
+    if missing:
+        raise ValueError(f"{path}: missing keys: {sorted(missing)}")
+    if "APP_ENV" in values:
+        raise ValueError(f"{path}: select APP_ENV in the process environment")
+    if values.get("AGENT_AUTH_MODE") != "development":
+        raise ValueError(f"{path}: local example must set AGENT_AUTH_MODE=development")
+    return values
+
+
+def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ) -> str:
+    name = environ.get("APP_ENV", "local")
+    if name not in ENVIRONMENTS:
+        raise ValueError("APP_ENV must be local, test or production")
+    if environ.get("PYTHON_DOTENV_DISABLED") == "1":
+        return name
+    path = root / f".env.{name}"
+    if not path.exists() and not path.is_symlink():
+        return name
+    values = _read(path)
+    if values.get("APP_ENV", name) != name:
+        raise ValueError(f"{path}: APP_ENV must be {name}")
+    for key, value in values.items():
+        environ.setdefault(key, value)
+    return name
+
+
+def resolve_server_listener(environ: Mapping[str, str]) -> tuple[str, int]:
+    host = environ.get("SERVER_HOST", "127.0.0.1").strip()
+    if not host or any(char.isspace() for char in host):
+        raise ValueError("SERVER_HOST must be a non-empty address")
+    port = environ.get("SERVER_PORT", "15002").strip()
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ValueError("SERVER_PORT must be an integer between 1 and 65535")
+    return host, int(port)
+
+
+def resolve_api_prefix(environ: Mapping[str, str]) -> str:
+    prefix = environ.get("AGENT_API_PREFIX", "/api").strip()
+    if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)+", prefix):
+        raise ValueError("AGENT_API_PREFIX must be an absolute path with non-empty segments")
+    return prefix

@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-api = APIRouter(prefix="/api")
+api = APIRouter()
 
 
 class EventStream(StreamingResponse):

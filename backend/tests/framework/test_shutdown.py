@@ -5,7 +5,6 @@ import signal
 import socket
 import unittest
 from contextlib import asynccontextmanager, contextmanager
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.request import urlopen
 
@@ -51,7 +50,7 @@ def serve(pipe):
     async def identify(request: Request):
         request.state.access = access
 
-    app.include_router(api, dependencies=[Depends(identify)])
+    app.include_router(api, prefix="/api", dependencies=[Depends(identify)])
 
     @app.post("/upload")
     async def upload(request: Request):
@@ -70,13 +69,11 @@ def serve(pipe):
 
 
 class ShutdownTests(unittest.TestCase):
-    def test_default_servers_disable_raw_request_access_logs(self):
+    def test_default_server_disables_raw_request_access_logs(self):
         from app.serve import AgentServer
 
         with patch("uvicorn.Config.configure_logging"):
             self.assertFalse(AgentServer(object()).config.access_log)
-        nginx = Path(__file__).resolve().parents[3] / "frontend" / "nginx.conf"
-        self.assertRegex(nginx.read_text(encoding="utf-8"), r"(?m)^\s*access_log off;$")
 
     @contextmanager
     def running_server(self):

@@ -16,7 +16,6 @@ dependencies = [
     "pyyaml",
     "pydantic",
     "uvicorn",
-    "python-dotenv",
     "nacos-sdk-python==3.2.0",
     "aiosqlite>=0.22.1",
     "asyncpg>=0.32.0",
@@ -35,7 +34,7 @@ dev = [
 ]
 
 [tool.pytest]
-testpaths = ["tests", "../scripts/tests"]
+testpaths = ["tests", "scripts/tests"]
 python_files = ["test*.py", "*_test.py"]
 pythonpath = [".", "tests"]
 addopts = ["-ra"]

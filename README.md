@@ -1,17 +1,28 @@
 # agent-service-template
 
-通用 Agent 服务的起始工程。业务团队通过 GitHub **Use this template** 从最新正式版创建独立仓库。前后端独立构建，以同一版本发布。Compose 启动两个容器，网页通过同源 `/api` 访问后端。
+业务项目从模板正式版标签[挂载 Agent 服务](docs/business-agent.md#初始化并跑通默认助手)。单仓默认用 `agent/`，独立空仓可用 `.`。只调用 HTTP API 时只需后端。需要网页时，将[对话模块接入宿主前端](docs/business-agent.md#开发业务前端)，与业务页面共用路由、登录和主题。
 
-参阅[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)和[发布说明 v0.1.0](docs/releases/notes/v0.1.0.md)（路线与 MVP 进度由平台仓统一维护）。业务项目初始化、升级及镜像交付见[发布指南](docs/releases/README.md)。开发与验收按[SDD开发流程](docs/sdd-workflow.md)进行，提交和合并 PR 见[模板协作说明](docs/contributing.md)。
+| 模板目录 | 用途 | 业务交付 |
+| --- | --- | --- |
+| [backend/](backend/AGENTS.md) | 自包含的 Python 服务、配置与生命周期脚本 | 可构建标准源码部署包或单后端容器镜像 |
+| [frontend-module/](frontend-module/index.ts) | 完整对话页、侧栏和内嵌面板的白盒源码 | 按需挂载到宿主源码目录，随宿主构建、发布 |
+| [test-host/](test-host/src/main.tsx) | 模板开发联调、契约与浏览器回归 | 仅留在模板仓，和根目录的文档、示例、工单一样不随挂载交付 |
 
-需要将说明、模板、脚本及其依赖带到离线现场时，参见[制作 Skill 离线包](docs/package-skill.md)、[首次挂载](docs/package-skill.md#首次挂载)和[更新与整包回退](docs/package-skill.md#更新与整包回退)。
+已有 `v0.1.x` 整仓项目按 [v0.2.0 发布说明](docs/releases/notes/v0.2.0.md)手工迁移。后续基线升级与服务发版见[发布指南](docs/releases/README.md)。
+
+模板维护者可查[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)、[SDD 开发流程](docs/sdd-workflow.md)和[模板协作说明](docs/contributing.md)。
+
+本地 Skill 包和 `enabled.json` 放在仓库外。需要启用时，在 `backend/.env.local` 中将 `AGENT_SKILLS_DIR` 设为该目录的绝对路径，留空时不启用。离线部署参见[制作 Skill 离线包](docs/package-skill.md)、[首次挂载](docs/package-skill.md#首次挂载)和[更新与整包回退](docs/package-skill.md#更新与整包回退)。
 
 ## 本机启动
 
-准备 Python 3.13、uv、Node.js 24 和 npm 11。从本目录复制 `.env.example` 为 `.env`，默认助手只需填写模型参数。环境中同名变量优先，修改后重启后端。
+后端需要 Python 3.13 和 uv。运行测试宿主另需 Node.js 24 和 npm 11。下文以模板仓 `backend/` 为服务根目录，业务项目替换为实际挂载目录。
+
+首次调试默认助手时，在 `backend/` 把 [.env.example](backend/.env.example) 复制为 `.env.local`。Linux 用 `cp .env.example .env.local`，PowerShell 用 `Copy-Item .env.example .env.local`。已有配置时请直接编辑，旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
+
+在 `.env.local` 中修改以下配置，保留示例中的 `AGENT_AUTH_MODE=development`。每个键只写一次。
 
 ```dotenv
-AGENT_AUTH_MODE=development
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
@@ -20,11 +31,13 @@ POSTGRESQL_DATABASE_URL=
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
-示例中的 `development` 只供本机单人调试，所有请求共用固定身份。正式部署请设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。未设置模式时也要求正式认证，未装配策略会导致启动失败。切换存储不会切换认证方式。
+后端从进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，只读取对应的 `.env.local`、`.env.test` 或 `.env.production`。这三个文件都可省略，均不提交 Git，也不打入源码部署包或镜像。`.env.example` 只供复制。不要在文件中设置 `APP_ENV`。同名配置以进程变量为准，也可完全由进程环境提供。修改后重启服务。
+
+`development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），业务应用须[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
 ### 模型窗口
 
-部署时按端点实际容量填写根目录 `.env`，修改后重启后端。以下三项留空时使用默认值。
+部署时按端点实际容量配置服务环境变量，修改后重启后端。以下三项留空时使用默认值。
 
 | 变量 | 配置规则 |
 | --- | --- |
@@ -47,7 +60,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 ### 运行与模型超时
 
-在根目录 `.env` 中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
+在服务的私有环境文件中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
 
 | 环境变量 | 默认秒数 | 计时范围 |
 | --- | ---: | --- |
@@ -65,14 +78,14 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 ### 按固定地址接入 MCP
 
-无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到项目根目录的 `static-mcp.json`，按实际服务修改，在根目录 `.env` 设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从项目根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
+无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到服务根目录的 `static-mcp.json`，按实际服务修改，在服务的私有环境文件设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从服务根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
 
 - 每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
 - 在服务端环境中设置 `MCP_SERVICE_AUTH_VALUE` 为完整认证头值。仅允许引用 `MCP_*` 变量，`credentialOrigin` 必须匹配地址的协议、主机和端口。无认证时删除 `headersFromEnv` 和 `credentialOrigin` 两项。配置或凭据错误会阻止启动。
 - 用 `GET /api/app` 检查模型工具。示例只开放 `sample_status`，业务代码还可用 `await run.call_mcp("samples", "read_internal", arguments)`。端点离线后后台重试发现，不重放调用。输入定义以进程首次核验通过的版本为准。变更后暂停该工具，恢复原定义可重新启用，接受新定义需重启并重新核验。
 - 可同时启用 Nacos。首次读到 Nacos 配置前无法核实同名冲突。发现同名服务后，两边都停用该服务，修正后重启。其他服务不受影响。
 
-容器部署时，在项目根目录新建 `compose.static.yaml`，用以下内容只读挂载清单。以 `docker compose -f compose.yaml -f compose.static.yaml up -d --force-recreate --wait` 启动或应用变更。未启用时沿用默认 Compose 命令。
+容器部署时，在服务根目录新建 `compose.static.yaml`，用以下内容只读挂载清单。以 `docker compose -f compose.yaml -f compose.static.yaml up -d --force-recreate --wait` 启动或应用变更。未启用时沿用默认 Compose 命令。
 
 ```yaml
 services:
@@ -89,7 +102,7 @@ services:
 
 1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。新建或编辑 JSON 配置，本次联调使用 `public / AGENT_GROUP / agent-service-template`（命名空间 / Group / Data ID）。其他部署按实际配置填写这三项。
 2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
-3. 在根目录 `.env` 填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
+3. 在服务的私有环境文件填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
 
 简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。两条路径都只能使用登记启用、实际列出且输入契约一致的工具。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
 
@@ -105,7 +118,7 @@ services:
 
 #### MCP 超时与恢复
 
-以下两项可在根目录 `.env` 中设置，单位为秒，接受有限正数。省略或留空时使用默认值。修改后重新启动后端，Compose 部署重新创建服务容器。
+以下两项可在服务的私有环境文件中设置，单位为秒，接受有限正数。省略或留空时使用默认值。修改后重新启动后端，Compose 部署重新创建服务容器。
 
 | 环境变量 | 默认值 | 范围 |
 | --- | ---: | --- |
@@ -122,36 +135,41 @@ services:
 
 | 目录 | 项目配置 | 默认源 | 本机安装 |
 | --- | --- | --- | --- |
-| `frontend/` | [.npmrc](frontend/.npmrc) 中的 `registry` | npmmirror | `npm install`；按锁文件安装用 `npm ci` |
+| `test-host/` | [.npmrc](test-host/.npmrc) 中的 `registry` | npmmirror | `npm install`；按锁文件安装用 `npm ci` |
 | `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `uv sync`；校验锁文件用 `uv sync --locked` |
 
 切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 执行 `uv sync`，让 uv 更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
 
-Compose 和发布脚本默认使用上述配置。仅需为构建机换源时，复制根目录的 [build.env.example](build.env.example) 为 `build.env`，取消所需配置项的注释并填写地址。构建时同名环境变量优先于 `build.env`。
+后端镜像构建默认使用服务目录的包源配置。仅需为构建机换源时，复制 [backend/build.env.example](backend/build.env.example) 为同目录的 `build.env`，取消所需配置项的注释并填写地址。构建时同名环境变量优先于 `build.env`。
 
 ### 启动开发服务
 
-在第一个终端从仓库根目录安装依赖并启动后端。
+在 `backend/` 中按[本目录说明](backend/AGENTS.md#验证与启停)运行脚本。Linux 另需 Bash、flock、setsid 和 curl。
+
+| 操作 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 安装 | `.\windows\install.ps1` | `bash install.sh` |
+| 后台启动 | `.\windows\start.ps1 local` | `bash start.sh local` |
+| 重启 | `.\windows\restart.ps1 local` | `bash restart.sh local` |
+| 停止 | `.\windows\stop.ps1` | `bash stop.sh` |
+
+启动和重启可改用 `test`，生产服务由部署平台托管。后端默认监听 `127.0.0.1:15002`，检查 `http://127.0.0.1:15002/api/health`，运行记录和日志在 `.runtime/`。如需前台调试，单独用 `uv run --locked python -m app.serve`，按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
+
+模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 
 ```sh
-cd backend
-uv sync --locked
-uv run --locked python -m app.serve
-```
-
-后端默认监听 `127.0.0.1:15002`。使用这个入口时，按一次 Ctrl+C 就会中断进行中的任务并关闭会话订阅，完成清理后退出。前端和浏览器可以保持打开。重启后可查看已保存内容，未完成的运行标为 `interrupted`。旧的 `uvicorn app.main:app` 命令会绕过停机前的订阅清理，请同步更新本地启动配置。
-
-在第二个终端从同一目录安装依赖并启动前端。
-
-```sh
-cd frontend
-npm install
+cd test-host
+npm ci
 npm run dev
 ```
 
-打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
+本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需在测试宿主中复制凭据。
+
+[Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
+
+以下示例直连后端，使用默认 `AGENT_API_PREFIX=/api`。透传代理或直连隔离时可改成 `/api/agent`，同步替换示例前缀。前缀须为不带尾斜杠的绝对路径，健康检查、业务路由、访问控制与 SSE 一起生效。网页和静态资源由宿主提供。
 
 一次请求提交本轮输入。首次省略 `session_id`，续问携带服务端分配的会话 ID。同一用户的网页和 API 共用持久化历史。正式模式下，除健康检查外，访问 API 须携带业务系统可验证的登录或用户委托。身份缺失返回 401，准入被拒返回 403，访问他人会话或运行返回 404，无法核验返回 503。
 
@@ -209,35 +227,26 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-正式部署须按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access`，设置 `AGENT_AUTH_MODE=required`，配置 `POSTGRESQL_DATABASE_URL` 并核对启动日志显示 PostgreSQL。示例文件中的 `development` 让所有请求共用同一开发身份。漏配数据库时，默认助手会使用卷内的 `/service/workspace/.storage/agent.sqlite3`。修改环境变量后重新创建应用容器。
+[backend/compose.yaml](backend/compose.yaml) 用于单服务调试。在 `backend/` 运行以下命令。Compose 默认选择 `local`，通过可选的 `env_file` 读取同目录的 `.env.${APP_ENV:-local}`，即默认读取 `.env.local`。如省略该文件，请在编排中将认证模式、模型等配置注入容器。模型地址需从容器内可达。
 
 ```sh
 docker compose build
 docker compose up -d --wait
 ```
 
-使用 PostgreSQL 时，应用在启动时取得数据库迁移锁，依次升级 SDK、模板和已声明的业务域，提交后使用同一账号校验权限，再恢复会话。
+访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
 
-`compose.yaml` 启动两个容器。前端 `web` 使用 Nginx 提供网页，并把 `/api` 转发到 `app:8000`。后端 `app` 使用持久卷 `agent-workspace` 保存 SDK 工作区。数据库、模型和工具凭据只提供给后端。
-
-| 访问入口 | 默认地址 | Compose 宿主端口配置 |
-| --- | --- | --- |
-| 网页及同源 API | `http://127.0.0.1:15001` | `FRONTEND_PORT` |
-| 后端直连 | `http://127.0.0.1:15002/api/health` | `BACKEND_PORT` |
-
-两个端口默认绑定 `127.0.0.1`，可用 `BIND_ADDRESS` 修改。启动环境变量优先于根目录 `.env`，修改后重新执行 `docker compose up -d --wait`。本地开发和部署同时运行时，请给 Compose 另选两个空闲端口。端口覆盖仅改变宿主机映射，容器间仍走内部网络。
-
-从旧版升级时，将 `PORT` 的值迁至 `FRONTEND_PORT` 可保留原访问地址。预构建镜像的 `AGENT_IMAGE` 改为 `FRONTEND_IMAGE` 和 `BACKEND_IMAGE`，详见[部署正式镜像](docs/releases/README.md#部署正式镜像)。同一环境保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 稳定，并为同一用户提供稳定编号，才能继续读取已有归属的本人会话。
+正式部署按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access`，选择 `production`，设置 `POSTGRESQL_DATABASE_URL` 并核对启动日志显示 PostgreSQL。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
 
 ### 流式输出部署与回退
 
 后端只运行一个实例、一个 Uvicorn worker。运行中的预览和在线订阅保存在进程内，多个进程共用 PostgreSQL 也无法共享这部分状态。
 
-开发时 Vite 代理 `/api`，部署时由前端 Nginx 代理同一路径。若前置反向代理，保持网页和 `/api` 同源，关闭事件流缓存和响应缓冲，透传 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
+按[宿主代理配置](docs/business-agent.md#开发业务前端)将同源 `/api/agent/` 转发给 Agent 后端，关闭事件流缓存和响应缓冲，透传认证头或 Cookie、`X-Chat-Viewer` 与 `Last-Event-ID`。服务端在空闲时每 15 秒发送一次 SSE 心跳，代理的空闲读超时应长于这个间隔。
 
-1. **升级**　核对[运行与模型超时](#运行与模型超时)，准备同一版本的两份镜像，确认数据库兼容性后一起更新。
-2. **检查**　在浏览器网络面板确认 `/api/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
-3. **回退**　暂停受理新请求，等待活动运行结束。保留原库、工作区和应用身份，确认数据库兼容后恢复上一版的两份镜像及配置。回退至单镜像版时同时恢复对应的 Compose 文件与 `.env`。回退到共享历史版本时须先[隔离访问并成套恢复备份](docs/first-deployment.md#登录与历史升级)，避免向多人暴露历史。
+1. **升级**　核对[运行与模型超时](#运行与模型超时)，核对宿主前端与后端的协议版本、数据库兼容性，再分别部署。
+2. **检查**　在浏览器网络面板确认 `/api/agent/sessions/{sid}/events` 与网页同源，响应类型为 `text/event-stream`。新版网页带 `live=1`，应先完成补读并收到 `stream.ready`，再随新回答看到预览。刷新后核对已完成回答的全文，按[订阅与恢复](#订阅与恢复)用默认订阅复查同一轮正文。
+3. **回退**　暂停受理新请求，等待活动运行结束。保留原库、工作区和应用身份，确认数据库兼容后恢复上一版服务与配置，按协议兼容性决定是否同步回退宿主前端。回退到共享历史版本时须先[隔离访问并成套恢复备份](docs/first-deployment.md#登录与历史升级)，避免向多人暴露历史。
 
 ## 定制与验证
 
@@ -245,52 +254,58 @@ docker compose up -d --wait
 
 - 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/framework/db/declarations.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/framework/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
 - 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [system.md](backend/app/business/prompts/system.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
-- [业务首页](frontend/src/business/App.tsx) 默认渲染完整对话页，静态资源放在 `frontend/public/business/`。在同一业务入口的 `chatOptions.renderers` 数组中注册工具展示函数。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
+- 从[模块出口](frontend-module/index.ts)导入对话组件。在 [renderers/](frontend-module/renderers/index.ts) 注册业务工具展示函数，并传给 `ChatProvider`。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
-- 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试分别放入 `backend/tests/business/`（带 `__init__.py`）和 `frontend/tests/business/`。
+- 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试放在 `backend/tests/business/`（带 `__init__.py`），页面测试由宿主前端维护。
 
 ### 日常验证
 
-开发、评审和临时集成 PR 按改动选关联用例。仅在向 `main` 创建非纯文档 PR 前需要通过[完整离线测试](#完整离线测试)，可复用覆盖拟提交版本的结果。组合版本、纯文档与混合改动见[验证范围和 PR 示例](docs/contributing.md#验证范围)。
+日常开发和评审修复先选能覆盖改动的最小范围，已有有效结果可复用。纯文档只查内容和引用。只改某个平台的脚本时，在该平台验证即可。共享逻辑影响 Windows 和 Linux 时，两端各验证受影响的场景。何时扩大范围见[分级验证规则](docs/contributing.md#验证范围)。
 
-在 `backend/` 用 `uv sync --locked` 安装开发依赖。继续用 unittest 编写用例，用 pytest 选择和执行。日常默认单进程，按需选一条命令。
+在 `backend/` 用 `uv sync --locked` 安装开发依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
 
 | 验证范围 | 命令 |
 | --- | --- |
 | 单个导入规则用例 | `uv run --locked pytest -q tests/framework/fast/test_imports.py::ImportPolicy::test_dependency_matrix` |
 | 按名称筛选 | `uv run --locked pytest -q tests/framework/fast -k dependency_matrix` |
 | 快速单元组 | `uv run --locked pytest -q tests/framework/fast` |
+| Windows 重复启动提示（在 Windows 上执行） | `uv run --locked pytest -q "tests/framework/test_build_artifact.py::test_windows_project_scripts[RepeatedStart]"` |
+| Linux 启动环境限制（在 Linux 上执行） | `uv run --locked pytest -q tests/framework/test_build_artifact.py::test_production_never_starts_or_restarts` |
+| 模板挂载与升级 | `uv run --locked pytest -q scripts/tests/test_lifecycle.py` |
 | 工具授权集成测试 | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
 | 生成参数的应用行为与规则 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py` |
 | 同时验证生成参数与工具授权 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py tests/framework/test_tool_boundary.py` |
 
-按归属单选时，在 `uv run --locked pytest -q` 后加 `tests/framework`、`tests/business`（如有）或 `../scripts/tests`。仅选脚本时可追加 `-ra` 查看跳过原因。用 `uv run --locked pytest --collect-only -q` 查看默认清单，加路径或 `-k` 可预览选择范围。未选中用例不算通过。
+按归属单选时，在 `uv run --locked pytest -q` 后加 `tests/framework`、`tests/business`（如有）或 `scripts/tests`。仅选脚本时可追加 `-ra` 查看跳过原因。用 `uv run --locked pytest --collect-only -q` 查看默认清单，加路径或 `-k` 可预览选择范围。未选中用例不算通过。
 
 ### 完整离线测试
 
-在 `backend/` 运行以下命令，**不要追加测试路径**。默认发现框架、已有的业务测试和模板脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `../scripts/tests`。初始模板无需创建业务测试目录。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
+仅在向 `main` 创建非纯文档 PR 前，PR 作者须确保拟提交版本在本地通过以下测试。可复用覆盖该版本的结果。无需在 Windows 和 Linux 各跑一次全量，也无需连带执行所有[专项验收](#专项验收)。
+
+在 `backend/` 运行以下命令，**不要给第一条追加测试路径**。第一条默认发现框架、已有的业务测试和服务脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `scripts/tests`。模板仓另用第二条覆盖仓库结构和发版测试，业务挂载后只需第一条。初始模板已预留 `tests/business/`。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
 
 ```sh
 uv run --locked pytest -q -n 4 --dist worksteal --durations=15
+uv run --locked pytest -q ../scripts/tests
 ```
 
-四个进程分担用例，末尾列出最慢的 15 个阶段。本机资源充足时可将 `-n 4` 改为 `-n 6`，测试范围不变。保留 `-q` 可看到子测试跳过及原因。排查并行差异时，用 `uv run --locked pytest -q -n 0 --durations=15` 单进程运行同一集合，或在命令末尾加失败节点单独复现。默认清单里的脚本节点省略了目录，单独复验时要在文件名前补 `../scripts/tests/`。
+四个进程分担用例，末尾列出最慢的 15 个阶段。本机资源充足时可将 `-n 4` 改为 `-n 6`，测试范围不变。保留 `-q` 可看到子测试跳过及原因。排查并行差异时，用 `uv run --locked pytest -q -n 0 --durations=15` 单进程运行同一集合，或在命令末尾加失败节点单独复现。单独复验服务脚本时使用 `scripts/tests/`，模板发布脚本则用 `../scripts/tests/`。
 
 ### 专项验收
 
-离线测试无需外部凭据、真实模型、PostgreSQL 或 Docker。pytest 收集后端测试前禁用根目录 `.env`，清除[模板运行配置](backend/tests/conftest.py)和 `STORE_TEST_POSTGRESQL_URL`。测试内仍可显式设置超时、模型参数等配置。收集脚本测试前清除 `RUN_IMAGE_RELEASE_TEST`。按改动和验收项选择以下专项，环境变量仅在专项进程中设置。
+离线测试无需外部凭据、真实模型、PostgreSQL 或 Docker。pytest 收集后端测试前禁用自动加载服务环境文件，清除[模板运行配置](backend/tests/conftest.py)和 `STORE_TEST_POSTGRESQL_URL`。测试内仍可显式设置超时、模型参数等配置。收集脚本测试前清除 `RUN_IMAGE_RELEASE_TEST`。按改动和验收项选择以下专项，环境变量仅在专项进程中设置。
 
-- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略根目录 `.env` 和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[十个强制退出窗口](backend/tests/check_restart.py)。前八个覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。追加 `--window preview` 可单独验证重启后预览末段消失、已保存前缀仍可读。
+- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略服务环境文件和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[十个强制退出窗口](backend/tests/check_restart.py)。前八个覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。追加 `--window preview` 可单独验证重启后预览末段消失、已保存前缀仍可读。
 - **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_business_database framework.test_storage_startup`，验证并发、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
-- **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从仓库根目录运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要构建正式前后端镜像并用 Compose 验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
-- **前端**　在 `frontend/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
+- **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
+- **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
 - **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。部署按 [Compose 部署与检查](#compose-部署与检查)验收。
 
 重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 
 ### 复测流式输出
 
-在 `frontend/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和正式网页验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
+在 `test-host/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和测试宿主验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
 
 ```powershell
 $env:STREAM_STAGE = 'candidate'
