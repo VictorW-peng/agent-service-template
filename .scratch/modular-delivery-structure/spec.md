@@ -1,6 +1,6 @@
 # Agent 服务模板模块化与分轨交付结构改造
 
-Status: ready-for-agent
+Status: done
 
 对应架构决策见 [ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md) 与 [ADR 0022](../../docs/adr/0022-single-service-delivery-and-runtime-contract.md)，领域用语见[术语表](../../docs/GLOSSARY.md)。
 
@@ -116,7 +116,7 @@ Status: ready-for-agent
 
 ### 验收清单
 
-第 2 轮正式评审通过，评审版本 `43cc3f8`，代码版本 `946db66`。R01–R03 均已复验通过，MS01–MS10 验收证据齐全。完整离线回归、Windows 与 Linux 启停、单后端镜像及 Compose 结果见工单 06 的[首轮评审修复与专项复验](issues/06-docs-host-compat-and-full-acceptance.md#首轮评审修复与专项复验)和[集成验收记录](issues/06-docs-host-compat-and-full-acceptance.md#集成验收记录)。完整管理路由的宿主包体仍超出原预算。特性分支已同步现行文档，待合入 `main` 并验证合入结果后关闭。
+第 2 轮正式评审通过，评审版本 `43cc3f8`，代码版本 `946db66`。R01–R03 均已复验通过，MS01–MS10 验收证据齐全。完整离线回归、Windows 与 Linux 启停、单后端镜像及 Compose 结果见工单 06 的[首轮评审修复与专项复验](issues/06-docs-host-compat-and-full-acceptance.md#首轮评审修复与专项复验)和[集成验收记录](issues/06-docs-host-compat-and-full-acceptance.md#集成验收记录)。完整管理路由的宿主包体仍超出原预算。现行文档已同步（`18348f8`），规格已关闭，通过 PR 合入 `main`。
 
 - [x] **MS01 目录自包含与边界隔离。** 检查改造后模板仓库物理分为后端服务模板、白盒前端对话模块与研发测试宿主；后端内不存在向父目录越界的路径或测试配置引用，且模板声明单一真源有效；后端与前端模块的静态导入边界检查均通过。
 - [x] **MS02 业务单仓与独立仓子树挂载。** 在含相邻业务目录的模拟单仓执行初始化（默认 `agent/` 与指定前端目录），以及在独立空仓执行 `--dir .` 且省略前端的初始化；验证挂载目录扁平无冗余嵌套、应用清单记录准确、相邻目录零变动、且模板研发测试宿主、示例与 `.scratch/` 未带入业务仓。

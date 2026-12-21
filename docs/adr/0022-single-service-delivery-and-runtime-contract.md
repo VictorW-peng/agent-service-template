@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Agent 后端采用单服务双轨交付、三环境规范与可配置路由/鉴权协议

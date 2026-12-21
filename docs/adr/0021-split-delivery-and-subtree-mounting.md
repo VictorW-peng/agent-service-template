@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # 研发同仓、分轨交付，并通过子树三方合并挂载与升级模板
