@@ -133,7 +133,17 @@ cd quality-agent-1.0.0
 bash deploy.sh prepare
 ```
 
-在线安装使用包内的锁和包源。断网时用 `bash deploy.sh prepare --wheels /srv/wheels` **替换**最后一条，提前备齐匹配目标系统、架构和 Python 3.13 的全部锁定运行依赖及传递依赖。已有 `.venv` 时脚本拒绝重建，安装失败后请在新目录重试。
+在线安装使用包内的锁和包源。断网时用 `bash deploy.sh prepare --wheels /srv/wheels` **替换**最后一条。已有 `.venv` 时脚本拒绝重建，安装失败后请在新目录重试。
+
+离线目录需同时包含锁定的运行依赖和构建所需的工具。当前锁中有 4 个阿里云依赖只提供源码分发包，需保留原始压缩包及其锁定校验信息。请在与目标系统、架构和 Python 3.13 匹配的联网环境中解开同版源码包，在包根执行以下命令，再将整个 `wheels/` 目录安全传到现场。准备机需有 uv 和 pip。
+
+```sh
+uv export --locked --no-default-groups --no-emit-project -o requirements.txt
+python3.13 -m pip download --no-deps --require-hashes -r requirements.txt -d wheels
+python3.13 -m pip download --no-deps --only-binary :all: setuptools==80.9.0 -d wheels
+```
+
+现场安装仍按锁校验运行包，并使用目录内的 setuptools 在隔离环境中构建源码依赖。构建工具需来自可信源。更新依赖后应使用空缓存复验离线安装，并按需补齐构建工具。
 
 ### systemd 托管
 

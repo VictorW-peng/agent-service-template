@@ -26,7 +26,7 @@ def prepare(wheels):
     if wheels is not None:
         if not wheels.is_dir():
             raise ValueError("supply an existing wheels directory")
-        offline = ["--offline", "--no-index", "--only-binary", ":all:", "--find-links", wheels.resolve()]
+        offline = ["--offline", "--no-index", "--find-links", wheels.resolve()]
     requirements = subprocess.check_output(
         ["uv", "export", *options, "--offline", "--locked", "--no-default-groups", "--no-emit-project"],
         cwd=root, stderr=subprocess.DEVNULL)
@@ -151,7 +151,7 @@ try:
 except subprocess.CalledProcessError:
     if args.action == "activate":
         sys.exit(f"activate failed: check permissions, systemctl status {service.unit} and journalctl -u {service.unit}")
-    sys.exit("prepare failed: check Python 3.13, uv.lock and availability of locked dependencies")
+    sys.exit("prepare failed: check Python 3.13, uv.lock, runtime packages and offline build dependencies")
 except (OSError, ValueError) as error:
     sys.exit(f"{args.action} failed: {error}")
 PY

@@ -51,6 +51,9 @@ if [[ "$1" == pip ]]; then grep -q dependency==1; fi
         install = next(line for line in calls if line.startswith("uv pip sync"))
         for flag in ("--offline", "--no-index", f"--find-links {wheels}", "--require-hashes"):
             self.assertIn(flag, install)
+        # Some locked dependencies publish only source distributions.
+        self.assertNotIn("--only-binary", install)
+        self.assertNotIn("--no-build", install)
         self.assertTrue(all("--no-python-downloads" in call for call in calls))
 
     def test_prepare_never_reuses_a_deployed_environment(self):
