@@ -129,9 +129,7 @@ class StorageStartupTests(unittest.TestCase):
                 self.assertFalse(self.path.parent.exists())
 
     def test_process_settings_override_local_file(self):
-        (self.workspace / ".env.local").write_text("APP_ENV=local\nAGENT_SUGGESTIONS=\n")
-        env_file = self.workspace / ".env.local.local"
-        env_file.write_text("POSTGRESQL_DATABASE_URL=invalid\n")
+        (self.workspace / ".env.local").write_text("AGENT_SUGGESTIONS=\nPOSTGRESQL_DATABASE_URL=invalid\n")
         environment = dict(os.environ, POSTGRESQL_DATABASE_URL="")
         environment.pop("PYTHON_DOTENV_DISABLED", None)
         subprocess.run([sys.executable, "-B", "-c", """

@@ -89,6 +89,12 @@ class ImageRelease(unittest.TestCase):
     def test_standalone_service(self):
         self.check_delivery(".", "v1.0.0")
 
+    def test_tracked_runtime_files_never_enter_build_context(self):
+        Path("agent/app").mkdir(parents=True)
+        for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test"):
+            (Path("agent") / name).write_text("SYNTHETIC=value\n")
+        self.check_delivery("agent", "v1.0.0")
+
     def check_delivery(self, mount, tag):
         root = Path(mount)
         root.mkdir(parents=True, exist_ok=True)
@@ -182,7 +188,7 @@ class ImageRelease(unittest.TestCase):
         Path("agent/.gitignore").write_text("/build.env\n__pycache__/\n")
         if full:
             for name in ("Dockerfile", ".dockerignore", "build.env.example", "pyproject.toml", "uv.toml",
-                         "uv.lock", ".env.local", ".env.test", ".env.production"):
+                         "uv.lock"):
                 shutil.copy2(ROOT / name, "agent")
             shutil.copytree(ROOT / "app", "agent/app", ignore=shutil.ignore_patterns("__pycache__", ".env*"))
         else:
@@ -227,13 +233,13 @@ class ImageRelease(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(ROOT / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"BACKEND_IMAGE={image}\nBACKEND_PORT=0\nAPP_ENV=local\n")
-        (deploy / ".env.local.local").write_text(
+        (deploy / ".env.local").write_text(
+            "AGENT_AUTH_MODE=development\n"
             "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
             "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
             f"POSTGRESQL_DATABASE_URL={database}\n")
-        env = os.environ.copy()
-        for key in ("APP_ENV", "BACKEND_IMAGE", "BACKEND_PORT", "BIND_ADDRESS"):
-            env.pop(key, None)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_") and k not in
+               {"APP_ENV", "BACKEND_IMAGE", "BACKEND_PORT", "BIND_ADDRESS"}}
         if env.get("AGENT_DOCKER_WSL") == "1":
             env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = docker("compose", "-p", app_name)

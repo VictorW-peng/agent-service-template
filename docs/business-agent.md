@@ -34,7 +34,7 @@ flowchart LR
 
 | 模板路径 | 业务单仓示例 | 作用 |
 | --- | --- | --- |
-| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、三环境配置及 Linux 和 Windows 脚本 |
+| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及 Linux 和 Windows 脚本 |
 | [backend/scripts/](../backend/scripts/) | `agent/scripts/` | 挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
 | [backend/template.json](../backend/template.json) | `agent/template.json` | 模板来源和版本。初始化另生成 `agent/application.json` 记录业务身份和基线 |
 | [frontend-module/](../frontend-module/index.ts) | `frontend/src/modules/agent/` | 可选的白盒模块，依赖和构建配置由宿主统一维护 |
@@ -80,7 +80,7 @@ backend/
 │       ├── extensions.py             公开声明、本轮能力与短事务
 │       ├── config/
 │       │   ├── paths.py              服务根、清单、应用和资源路径
-│       │   └── settings.py           配置、环境覆盖、稳定身份与连接参数
+│       │   └── settings.py           配置、稳定身份与连接参数
 │       ├── api/
 │       │   ├── app.py                健康检查与应用信息
 │       │   ├── access.py             登录解析、应用与助手准入、网页身份标记
@@ -161,8 +161,8 @@ backend/
 
 [子树升级](adr/0021-split-delivery-and-subtree-mounting.md)只合并清单记录的挂载目录。相邻业务后端、算法服务、宿主路由和静态资源等由业务仓独立维护。
 
-- **升级保护范围**包括服务中的 `app/business/`、`tests/business/`，前端模块的 `renderers/`，以及 `application.json`、`.env.*.local` 和 `.env.private`。业务团队按差异提示决定是否采用样板变化。运行时只自动读取所选环境的标准文件及对应的 `.local` 覆盖文件。
-- **参与三方合并**的文件包括后端框架、依赖和部署文件、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。`app.db.errors` 供历史修订使用。
+- **升级保护范围**包括服务中的 `app/business/`、`tests/business/`，前端模块的 `renderers/`，以及 `application.json` 和后端私有环境文件（`.env` 和除 `.env.example` 外的 `.env.*`）。业务团队按差异提示决定是否采用样板变化。后端只加载[所选环境](releases/README.md#三环境配置)对应的一个私有文件。
+- **参与三方合并**的文件包括后端框架、依赖和部署文件、`.env.example`、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。`app.db.errors` 供历史修订使用。
 
 <details>
 <summary>展开测试目录与用例分工</summary>
@@ -261,10 +261,10 @@ sequenceDiagram
 
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
-| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>.local` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
+| 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
-| 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>.local` | [生成参数与本地调试](#生成参数与本地调试) |
+| 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -285,11 +285,11 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 - **独立后端**在仅含 `.git` 的空仓中省略前端参数并增加 `--dir .`。脚本改从 `scripts/template.py` 调用。根目录挂载覆盖整个仓库范围，不能在其内部补挂前端。
 - **旧版整仓项目**按 [v0.2.0 手工迁移指引](releases/notes/v0.2.0.md)处理，不能直接跨结构升级。
 
-按[本机启动](../README.md#本机启动)在服务根目录创建 `.env.local.local`、填写模型配置并[启动服务](../README.md#启动开发服务)。默认助手无需工具或业务表。用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。
+在服务根目录将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置并[启动服务](../README.md#启动开发服务)。默认助手无需工具或业务表。用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。
 
 ### 接入已有登录和权限
 
-测试和生产环境强制 `AGENT_AUTH_MODE=required`，须先装配正式认证策略。本机 `local` 默认使用 `development`，会跳过登录解析，固定使用开发身份 `local`。开发模式下如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
+测试和生产环境须显式设置 `AGENT_AUTH_MODE=required` 并装配正式认证策略。本机开发示例预设 `development`，只允许在 `local` 使用。该模式跳过登录解析，固定使用开发身份 `local`。如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
 
 1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
 2. `resolve(request)` 从请求头或同源 Cookie 验证现有登录或用户委托。成功时返回 `Login(principal=Principal(user_id=stable_id), session_ref=ref)`。同一员工跨入口使用同一稳定编号，长度 1–255，不能含 NUL 或首尾空白。可选的 `ref` 仅用于后台复核登录，不能是凭据。没有引用时，须能按用户编号复核。无凭据、凭据失效或只有应用凭据时返回 `None`，后端响应 401。不要从请求正文、页面对象或未经验证的用户头提取身份。
@@ -356,7 +356,7 @@ application = BusinessApp(
 
 标准参数为 `temperature`（0 到 2）、`top_p`（大于 0 且不超过 1）和 `max_tokens`（正整数）。扩展名使用端点实际接受的字段，嵌套对象和数组中的对象都要用 Pydantic 模型逐层声明字段。数组请用 `list[T]` 声明。启动时会拒绝延迟校验元素的 `Iterable[T]`（包括嵌套字段）、裸字典、未指定元素类型的列表和跳过中间对象校验的多级别名路径。只声明类型不会发送参数。模型、消息、工具、流式控制、认证和客户端配置等保留字段不能用作扩展。
 
-切换端点时在服务根目录 `.env.<环境>.local` 修改连接配置，按需增加以下两行并重启。进程环境优先。
+切换端点时在服务根目录 `.env.<环境>` 修改连接配置，按需设置以下两项并重启。进程环境优先。
 
 ```dotenv
 MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'

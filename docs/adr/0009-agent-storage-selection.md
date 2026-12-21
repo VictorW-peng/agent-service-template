@@ -4,7 +4,7 @@ status: accepted
 
 # 统一启动入口，按 PostgreSQL 配置选择 Agent 存储
 
-为让开发人员只配置模型就能开始对话，模板沿用同一条启动命令，按环境变量选择 [Agent 运行数据](../GLOSSARY.md) 的存储。可在项目根目录的 `.env` 中填写，进程环境变量优先。切换存储时只改配置并重启，不提供选库命令或命令行开关。
+为让开发人员只配置模型就能开始对话，模板沿用同一条启动命令，按环境变量选择 [Agent 运行数据](../GLOSSARY.md) 的存储。可在服务根目录中由 `APP_ENV` 选定的私有环境文件中填写，进程环境变量优先，见 [ADR 0022](0022-single-service-delivery-and-runtime-contract.md)。切换存储时只改配置并重启，不提供选库命令或命令行开关。
 
 应用只读取 `POSTGRESQL_DATABASE_URL` 选择存储。未设置或留空时默认使用本地 SQLite 文件。非空时使用 PostgreSQL，配置、连接、迁移或校验失败均终止启动，避免故障时切到空库。
 

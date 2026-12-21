@@ -127,8 +127,14 @@ def test_add_frontend_uses_recorded_baseline_once(repos):
 
 def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
     root, source, baseline = repos
-    put(source / "backend/app/framework/api.py", "first\nmiddle\nlast\n")
-    put(source / "frontend-module/components/Chat.tsx", "first\nmiddle\nlast\n")
+    shared = {
+        "backend/app/framework/api.py": "agent/app/framework/api.py",
+        "backend/.env.example": "agent/.env.example",
+        "frontend-module/components/Chat.tsx": f"{FRONT}/components/Chat.tsx",
+    }
+    for path in shared:
+        put(source / path, "first\nmiddle\nlast\n")
+    put(source / "backend/.gitignore", (SCRIPT.parents[1] / ".gitignore").read_text(encoding="utf-8"))
     samples = {
         "backend/app/business/entry.py": "agent/app/business/entry.py",
         "backend/tests/business/test_app.py": "agent/tests/business/test_app.py",
@@ -139,8 +145,7 @@ def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
     release(source, "0.2.1")
     cli(root, SCRIPT, "init", "chat", "1.0.0", "--from", source.as_posix(), "--tag", "v0.2.1",
         "--frontend-dir", FRONT)
-    shared = ("agent/app/framework/api.py", f"{FRONT}/components/Chat.tsx")
-    for path in shared:
+    for path in shared.values():
         put(root / path, "local\nmiddle\nlast\n")
     neighbors = ["backend/app.py", "algorithm/data", "frontend/src/app.ts", "agent-old/file"]
     for path in neighbors:
@@ -148,19 +153,21 @@ def test_dual_track_upgrade_preserves_local_edits_and_neighbors(repos):
     for source_path, local_path in samples.items():
         put(source / source_path, "new sample")
         put(root / local_path, "business")
-    put(root / "agent/.gitignore", ".env.*.local\n")
     start = commit(root)
-    put(root / "agent/.env.test.local", "private")
-    protected = [*samples.values(), "agent/application.json", "agent/.env.test.local"]
+    private = [f"agent/.env.{suffix}" for suffix in ("local", "test", "production", "test.local", "private")]
+    for path in private:
+        put(root / path, "private")
+    assert not git(root, "status", "--porcelain")
+    protected = [*samples.values(), "agent/application.json", *private]
     snapshot = {path: (root / path).read_bytes() for path in protected}
     index = git(root, "ls-files", "-s", "--", *protected)
     before = read(root / "agent/application.json")
-    for path in ("backend/app/framework/api.py", "frontend-module/components/Chat.tsx"):
+    for path in shared:
         put(source / path, "first\nmiddle\nupstream\n")
     target = release(source, "0.3.0")
     script = "agent/scripts/template.py"
     cli(root, script, "upgrade", "v0.3.0")
-    for path in shared:
+    for path in shared.values():
         assert (root / path).read_bytes() == b"local\nmiddle\nupstream\n"
     assert not git(root, "diff", "--raw", start, "--", *neighbors)
     assert not git(root, "diff", "--cached", "--raw", start, "--", *neighbors)
@@ -192,7 +199,7 @@ def test_upgrade_protects_business_renderers_and_private_files(repos):
     index = git(root, "ls-files", "-s", "--", *protected)
     for path in ("backend/app/business/entry.py", "backend/tests/business/test_app.py",
                  "frontend-module/renderers/Chart.ts", "frontend-module/renderers/ignored",
-                 "backend/app/business/new.py", "backend/app/business_extra.py", "backend/.env.local"):
+                 "backend/app/business/new.py", "backend/app/business_extra.py"):
         put(source / path, "upstream")
     release(source, "0.3.0")
     output = cli(root, "agent/scripts/template.py", "upgrade", "v0.3.0")
@@ -202,7 +209,6 @@ def test_upgrade_protects_business_renderers_and_private_files(repos):
     assert "agent/app/business/new.py" in output and "renderers/Chart.ts" in output
     assert not (root / "agent/app/business/new.py").exists()
     assert (root / "agent/app/business_extra.py").read_bytes() == b"upstream"
-    assert (root / "agent/.env.local").read_bytes() == b"upstream"
 
 
 def test_standalone_conflict_requires_staged_resolution_on_original_branch(repos):
@@ -287,8 +293,10 @@ def test_upgrade_refuses_private_paths_and_ignored_obstructions_before_writing(r
     put(root / "agent/cache", "private")
     put(root / FRONT / "blocked", "private")
     put(source / "backend/other", "never installed")
-    for patch, path in enumerate(("backend/application.json", "backend/.env.private",
-                                  "backend/.env.production.local", "frontend-module/blocked",
+    for patch, path in enumerate(("backend/application.json", "backend/.env", "backend/.env.private",
+                                  "backend/.env.local", "backend/.env.test", "backend/.env.production",
+                                  "backend/.env.production.local", "backend/nested/.ENV.TEST",
+                                  "frontend-module/.env.private", "frontend-module/blocked",
                                   "backend/cache/nested", "backend/APP/Business/alias"), 1):
         entry = source / path
         put(entry, "upstream")
@@ -300,6 +308,29 @@ def test_upgrade_refuses_private_paths_and_ignored_obstructions_before_writing(r
         assert (root / "agent/cache").read_bytes() == b"private"
         assert (root / FRONT / "blocked").read_bytes() == b"private"
         entry.unlink()
+
+
+def test_private_environment_in_tag_or_old_baseline_requires_manual_migration(repos):
+    root, source, _ = repos
+    put(source / "backend/.env.local", "legacy template")
+    legacy = release(source, "0.2.1")
+    initialize(root, source, tag="v0.2.1", error="Manual migration")
+    assert not (root / "agent").exists()
+
+    # Reconstruct an application that adopted the old, tracked environment templates.
+    initialize(root, source)
+    manifest = root / "agent/application.json"
+    put(manifest, json.dumps(dict(read(manifest), created_from=legacy, baseline=legacy)))
+    put(root / "agent/.env.local", "legacy template")
+    commit(root)
+    (source / "backend/.env.local").unlink()
+    put(source / "backend/.env.example", "new template")
+    release(source, "0.3.0")
+    cli(root, "agent/scripts/template.py", "upgrade", "v0.3.0", error="Manual migration")
+    assert (root / "agent/.env.local").read_bytes() == b"legacy template"
+    assert not (root / "agent/.env.example").exists()
+    assert not (root / ".git/template-upgrade.json").exists()
+    assert not git(root, "status", "--porcelain")
 
 
 def test_mount_cannot_cross_directory_link_or_nested_repository(repos):

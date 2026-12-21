@@ -97,7 +97,6 @@ prepare_start() {
   lock_runtime
   set_process_paths
   cd "${SERVICE_ROOT}"
-  test -f ".env.$APP_ENV" || { echo "Missing .env.$APP_ENV." >&2; exit 1; }
   export APP_ENV
   mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener)
   [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }

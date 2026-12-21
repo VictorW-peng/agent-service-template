@@ -19,6 +19,6 @@ WORKDIR /service/backend
 COPY --from=dependencies /service/backend /service/backend
 ENV APP_ENV=production
 COPY app app
-COPY .env.local .env.test .env.production *.json ./
+COPY *.json ./
 EXPOSE 8000
 CMD [".venv/bin/python", "-m", "app.serve", "--host", "0.0.0.0", "--port", "8000"]

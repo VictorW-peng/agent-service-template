@@ -90,8 +90,18 @@ class MountSpec:
         return path[len(prefix):] if path.startswith(prefix) else None
 
     def protected(self, relative):
-        return (relative == "application.json" or private_file(relative)
+        return (relative == "application.json" or self.private_environment(relative)
                 or any(relative.startswith(p + "/") for p in self.protected_rel_paths))
+
+    def private_environment(self, relative):
+        for part in relative.split("/"):
+            name = part.casefold()
+            if self.source_prefix == "backend":
+                if name == ".env" or (name.startswith(".env.") and part != ".env.example"):
+                    return True
+            elif name == ".env.private" or re.fullmatch(r"\.env\..*\.local", name):
+                return True
+        return False
 
     def path(self, relative):
         return relative if self.target_dir == "." else f"{self.target_dir}/{relative}"
@@ -157,7 +167,9 @@ def validate_entry(mount, name, metadata):
     folded = name.casefold()
     if metadata.split()[0] not in (b"100644", b"100755"):
         raise ValueError(f"Expected a regular template path: {name}")
-    if (folded.split("/")[0] == "application.json" or any(private_file(p) for p in name.split("/"))):
+    if mount.private_environment(name):
+        raise ValueError(f"Private environment path in template: {name}. Manual migration required.")
+    if folded.split("/")[0] == "application.json":
         raise ValueError(f"Template release touches protected path: {name}")
     for root in mount.protected_rel_paths:
         if (root + "/").startswith(folded + "/") or (
@@ -225,11 +237,6 @@ def add_frontend(manifest, app, target):
     require_empty(target)
     temporary_index(mapped_entries(recorded_baseline(app), [frontend]), "checkout-index", "--all")
     save(manifest, dict(app, frontend_dir=target))
-
-
-def private_file(path):
-    name = path.rsplit("/", 1)[-1].casefold()
-    return name == ".env.private" or bool(re.fullmatch(r"\.env\..*\.local", name))
 
 
 def managed(path, selected):

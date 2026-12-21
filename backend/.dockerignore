@@ -16,9 +16,6 @@ scripts/**
 **/*.pyc
 **/.env
 **/.env.*
-!.env.local
-!.env.test
-!.env.production
 **/.venv*/
 **/.agent-workspace/
 **/.runtime/

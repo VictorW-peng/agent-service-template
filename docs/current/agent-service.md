@@ -6,7 +6,7 @@
 
 [装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。业务团队通过 [BusinessApp](../business-agent.md#开发业务-agent) 接入既有登录和权限规则，声明提示词、工具、中间件、Agent 子类、保存后处理和业务路由。
 
-本文用默认前缀 `/api` 举例。服务根目录按 [三环境配置](../../README.md#本机启动)选择 `AGENT_API_PREFIX`。透传时可设为 `/api/agent`，健康检查、助手与业务接口、订阅和访问控制一起生效。网页和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
+本文用默认前缀 `/api` 举例。按[三环境配置](../releases/README.md#三环境配置)设置 `AGENT_API_PREFIX`。透传时可设为 `/api/agent`，健康检查、助手与业务接口、订阅和访问控制一起生效。网页和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
 
 ## 业务规则
 
@@ -20,9 +20,9 @@
 
 ### 身份与会话归属
 
-测试和生产环境强制使用正式模式（`AGENT_AUTH_MODE=required`），业务应用须装配 [AccessPolicy](../business-agent.md#接入已有登录和权限)。缺少策略时启动失败。后端从已验证的登录或用户委托取得稳定用户编号，提问正文或模型提供的用户编号无法改变执行身份。应用凭据不能单独代表员工。双用户模拟身份只在测试中提供。
+测试和生产环境须显式设置 `AGENT_AUTH_MODE=required`，禁止使用 `development`，业务应用须装配 [AccessPolicy](../business-agent.md#接入已有登录和权限)。缺少策略时启动失败。后端从已验证的登录或用户委托取得稳定用户编号，提问正文或模型提供的用户编号无法改变执行身份。应用凭据不能单独代表员工。双用户模拟身份只在测试中提供。
 
-本机 `local` 默认使用 `development`，所有请求使用固定开发身份 `local`。如果装配了策略，仍以该身份执行授权判断。登录失败不会切换模式。正式用户与同名开发身份的历史互不可见。
+本机开发示例预设 `development`，仅限 `local` 使用，所有请求使用固定开发身份 `local`。如果装配了策略，仍以该身份执行授权判断。登录失败不会切换模式。正式用户与同名开发身份的历史互不可见。
 
 | 入口 | 准入和归属要求 |
 | --- | --- |
@@ -98,7 +98,7 @@
 
 ### 存储选择与会话历史
 
-本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于服务根目录的 `.env.<环境>.local` 和 `.env.<环境>`。修改后用原命令重启，启动日志会显示所选存储。
+本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于服务根目录中由 `APP_ENV` 选中的 `.env.<环境>`。修改后用原命令重启，启动日志会显示所选存储。
 
 | 配置 | 启动行为 |
 | --- | --- |

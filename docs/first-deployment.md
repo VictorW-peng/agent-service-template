@@ -6,7 +6,7 @@
 
 ## 登录与历史升级
 
-正式环境使用 `AGENT_AUTH_MODE=required`，在 `BusinessApp.access` 装配身份解析与权限判定。`test` 和 `production` 拒绝 `development` 模式。仅在本机单人调试时使用 `local` 默认的共享开发身份。数据库账号和 AgentScope 服务主体均不能标识员工。上线前分别用两位员工验证会话列表、链接、订阅和操作隔离，核对网关不会记录凭据、查询参数或请求体。
+正式环境显式设置 `AGENT_AUTH_MODE=required`，在 `BusinessApp.access` 装配身份解析与权限判定。`test` 和 `production` 拒绝 `development` 模式。仅在本机单人调试时使用 `local` 开发示例中的共享身份。数据库账号和 AgentScope 服务主体均不能标识员工。上线前分别用两位员工验证会话列表、链接、订阅和操作隔离，核对网关不会记录凭据、查询参数或请求体。
 
 从共享历史版本升级时，先隔离入口并停止所有旧写入进程，备份数据库、工作区和匹配的镜像及配置，再执行下文的迁移和权限核对。`0005_session_access` 保留旧会话的空归属。旧记录不会分给第一个登录者，开发身份也无法访问。切勿让旧版本与新版本同时访问同一库。回退时保持入口隔离，停止新版本写入，成套恢复备份并验证访问范围。旧版本仍按应用共享历史，不能直接恢复多人访问。仅删除归属字段会丢失隔离依据。
 
@@ -33,9 +33,10 @@ CREATE DATABASE ai_agent_prod
 
 仅当应用通过 `BusinessApp.database` 声明了业务表时，才需要连接新库，预建对应的业务 schema，例如 `CREATE SCHEMA equipment AUTHORIZATION app_agent;`。
 
-在部署平台显式设置 `APP_ENV=production`，通过进程环境或后端服务根目录的 `.env.production.local` 提供 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` 及下列连接。使用参考 Compose 时覆盖文件放在 `compose.yaml` 旁。替换为实际账号、密码、主机、端口和库名，密码中的保留字符需做 URL 编码。凭据不得写入随包的 `.env.production`。各环境加载顺序见[三环境配置](releases/README.md#三环境配置)。
+在部署平台的进程环境中显式设置 `APP_ENV=production`。通过进程环境或服务根目录的私有文件 `.env.production` 提供 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` 及以下配置。使用参考 Compose 时，将该文件放在 `compose.yaml` 旁，或将变量直接注入容器。详见[三环境配置](releases/README.md#三环境配置)。替换为实际账号、密码、主机、端口和库名，密码中的保留字符需做 URL 编码。
 
 ```dotenv
+AGENT_AUTH_MODE=required
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
 
@@ -66,6 +67,6 @@ SELECT version_num FROM agentscope.alembic_version;
 SELECT version_num FROM agent_app.alembic_version;
 ```
 
-本机开发和参考 Compose 对宿主机开放的默认健康检查地址均为 `http://127.0.0.1:15002/api/health`。生产原生服务与容器内默认监听 `8000`。采用 `AGENT_API_PREFIX=/api/agent` 时，探针改用 `/api/agent/health`。通过宿主网关访问同一路径应得到相同响应。健康检查通过后，发送首问，检查流式回答，并在重启后用同一会话 ID 追问，确认历史正常读写。
+原生服务默认监听 `127.0.0.1:15002`。容器内统一监听 `0.0.0.0:8000`，参考 Compose 默认映射到宿主机的 `127.0.0.1:15002`。两种部署的默认健康检查地址均为 `http://127.0.0.1:15002/api/health`。采用 `AGENT_API_PREFIX=/api/agent` 时，探针改用 `/api/agent/health`。通过宿主网关访问同一路径应得到相同响应。健康检查通过后，发送首问，检查流式回答，并在重启后用同一会话 ID 追问，确认历史正常读写。
 
 启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移遇到 `42501` 时核对目标库、schema 和已有对象的所有者。若提交后校验失败，按提示核对具体版本表、应用表及序列的权限。模板不会自动补授或撤销权限。修正配置或权限后用原命令重启，数据库错误不会触发 SQLite 兜底。

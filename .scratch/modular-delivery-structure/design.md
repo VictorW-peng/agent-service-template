@@ -24,7 +24,7 @@ agent-service-template/                      # 模板仓库根（研发态，不
 │   ├── scripts/                             #   [PROMOTE/ADD] template.py, release.py(单后端镜像), build_artifact.py, package_skill.py, package_sources.py, common.sh, tests/
 │   ├── windows/                             #   [ADD] common.ps1, project.ps1, worker.ps1, process-job.cs, install/verify/build/start/stop/restart/clean.ps1, README.md, tests/
 │   ├── install.sh / verify.sh / build.sh / start.sh / stop.sh / restart.sh / clean.sh   # [ADD]
-│   ├── .env.local / .env.test / .env.production                                         # [ADD]
+│   ├── .env.example                        # [ADD] 环境配置示例，实际配置只在本机或部署端创建
 │   ├── template.json                        #   [MOVE] 唯一版本真源（原仓根 template.json 迁入）
 │   ├── Dockerfile / .dockerignore / build.env.example / compose.yaml                    # [MOVE+MODIFY] 单后端镜像与单服务调试参考
 │   ├── pyproject.toml / uv.lock / uv.toml / .python-version / .gitignore                # [KEEP/MODIFY]
@@ -68,7 +68,7 @@ agent-service-template/                      # 模板仓库根（研发态，不
 ├── AGENTS.md / README.md / .gitignore       # [MODIFY][不交付] 模板仓级 SDD 规则与总览
 ```
 
-**移除的旧文件**：根 `frontend/`（拆入 `frontend-module/` 与 `test-host/`）、根 `.env.example`（由 `backend/.env.{local,test,production}` 取代）、根 `scripts/dev.py`（由 `backend/*.sh` 与 `backend/windows/*.ps1` 取代）、`backend/app/framework/api/site.py`（移除生产静态站托管）。
+**移除的旧文件**：根 `frontend/`（拆入 `frontend-module/` 与 `test-host/`）、根 `.env.example`（由 `backend/.env.example` 取代）、根 `scripts/dev.py`（由 `backend/*.sh` 与 `backend/windows/*.ps1` 取代）、`backend/app/framework/api/site.py`（移除生产静态站托管）。
 
 ---
 
@@ -90,13 +90,13 @@ agent-service-template/                      # 模板仓库根（研发态，不
     - 移除 `ENV_FILE` 与 `site_directory()`。
   - `environment.py`：
     - `ENVIRONMENTS = ("local", "test", "production")`
-    - `standard_files(root: Path) -> list[StandardFile]`：严格校验三份 `.env.{local,test,production}`（非软链常规文件、UTF-8、无重复键、三份键集合完全一致、每个键紧邻含中文用途+“单位”+“敏感/非敏感”注释、敏感/凭据键值为空、`APP_ENV` 与文件名一致、`test`/`production` 中 `AGENT_AUTH_MODE == "required"`）。
-    - `load_environment(root: Path, environ: MutableMapping[str, str] = os.environ) -> str`：若 `environ.get("PYTHON_DOTENV_DISABLED") == "1"`，仅校验当前 `APP_ENV`（默认 `"local"`）后直接返回；否则确认 `.env.<env>` 存在、校验 `.env.<env>` 与可选 `.env.<env>.local` 中的 `APP_ENV` 不冲突，依次以 `override=False` 加载 `.env.<env>.local` 再加载 `.env.<env>`，保证精确优先级 `进程环境 > .env.<env>.local > .env.<env> > 代码默认`。
+    - `read_example(root: Path) -> dict[str, str]` 校验 `.env.example` 为普通 UTF-8 文件，无重复键，每项紧邻中文说明，包含单位与敏感标记。凭据值必须为空，示例采用本地开发身份且不设置 `APP_ENV`。
+    - `load_environment(root: Path, environ: MutableMapping[str, str] = os.environ) -> str` 从进程选择 `APP_ENV`，默认 `local`。若设置 `PYTHON_DOTENV_DISABLED=1` 或所选文件不存在，只使用进程环境和代码默认值。否则仅解析 `.env.<环境>`，拒绝冲突的环境声明，保留进程已设置的值（包括空串）。
     - `resolve_server_listener(environ: Mapping[str, str]) -> tuple[str, int]`：解析 `SERVER_HOST`（默认 `"127.0.0.1"`）与 `SERVER_PORT`（默认 `15002`，范围 `1..65535`）。
     - `resolve_api_prefix(environ: Mapping[str, str]) -> str`：解析 `AGENT_API_PREFIX`（默认 `"/api"`；去除首尾空白，须匹配 `^/[A-Za-z0-9/_-]*[A-Za-z0-9_-]$`，禁止尾斜杠、双斜杠或空前缀）。
   - `settings.py`：
     - 启动时调用 `load_environment(ROOT)`，导出 `APP_ENV`、`TEMPLATE`、`PROJECT`、`TEMPLATE_VERSION`、`api_prefix()`、`server_listener()`；保留现有 `auth_mode()`、`service_identity()`、`missing_settings()`、`resolve_window()`、`TimeoutSettings`、`NacosSettings`。
-    - `auth_mode()` 增加环境安全约束：当 `APP_ENV in ("test", "production")` 且未显式覆盖为 `"required"`（即尝试用 `"development"`）时抛出 `ValueError`，防止测试/生产裸跑开发身份。
+    - `auth_mode()` 默认采用 `required`，仅在 `local` 允许显式配置 `development`。
 
 #### 模块 B：可配置前缀的 HTTP API 与访问控制（`backend/app/framework/api/` 与 `backend/app/serve.py`）
 
@@ -146,13 +146,13 @@ agent-service-template/                      # 模板仓库根（研发态，不
 
 1. **源码部署包构建器（`backend/scripts/build_artifact.py`）**：
    - 接口：`python scripts/build_artifact.py <local|test|production>`
-   - 行为：调用 `environment.standard_files(ROOT)` 校验三份标准配置；按白名单收集运行必需文件（`app/`、`scripts/` 中运行与运维脚本、`windows/`、`*.sh`、`.env.{local,test,production}`、`template.json`、可选 `application.json`、`pyproject.toml`、`uv.lock`、`uv.toml`、`.python-version`、`AGENTS.md`、`.gitignore`），严格排除 `tests/`、`scripts/tests/`、`windows/tests/`、`.venv*`、`.runtime/`、`.agent-workspace/`、`.env.*.local`、`.env.private`、`dist/`、`__pycache__`；写入 `BUILD_ENV` 与 `MANIFEST.sha256`，原子生成 `dist/<name>-<version>-<env>.tar.gz` 与 `.sha256`（统一 `.sh` 为 LF 行尾）。
+   - 行为：调用 `environment.read_example(ROOT)` 校验示例；按白名单收集运行必需文件（`app/`、`scripts/` 中运行与运维脚本、`windows/`、`*.sh`、`.env.example`、`template.json`、可选 `application.json`、`pyproject.toml`、`uv.lock`、`uv.toml`、`.python-version`、`AGENTS.md`、`.gitignore`），严格排除 `tests/`、`scripts/tests/`、`windows/tests/`、`.venv*`、`.runtime/`、`.agent-workspace/`、私有环境文件、`dist/`、`__pycache__`；写入 `BUILD_ENV` 与 `MANIFEST.sha256`，原子生成 `dist/<name>-<version>-<env>.tar.gz` 与 `.sha256`（统一 `.sh` 为 LF 行尾）。
 2. **单服务容器镜像构建与发布（`backend/Dockerfile`、`backend/scripts/release.py`、`backend/scripts/package_skill.py`、`backend/scripts/package_sources.py`）**：
-   - `backend/Dockerfile`：保留 `sources`、`dependencies`、`backend` 三个 stage（彻底移除 `web` 与 `frontend` stage）；`sources` 直接读取本目录 `build.env*`、`scripts/package_sources.py`、`uv.toml`；`backend` 阶段设置 `ENV APP_ENV=production`、`COPY app app`、`COPY .env.local .env.test .env.production template.json ./`（以及可选 `application.json`），`CMD [".venv/bin/python", "-m", "app.serve", "--host", "0.0.0.0", "--port", "8000"]`。
+   - `backend/Dockerfile`：保留 `sources`、`dependencies`、`backend` 三个 stage（彻底移除 `web` 与 `frontend` stage）；`sources` 直接读取本目录 `build.env*`、`scripts/package_sources.py`、`uv.toml`；`backend` 阶段设置 `ENV APP_ENV=production`、`COPY app app`、`COPY *.json ./`（模板与应用清单），排除所有环境文件，`CMD [".venv/bin/python", "-m", "app.serve", "--host", "0.0.0.0", "--port", "8000"]`。
    - `backend/scripts/release.py`：
      - 接口：`python scripts/release.py <tag> --registry <reg> [--push] [--output <dir>]`
      - 支持仓级标签 `vX.Y.Z` 与服务前缀标签 `<prefix>/vX.Y.Z`（从最后一段解析 `vX.Y.Z` 并与 `application.json["version"]` 比对）。
-     - 自动定位脚本所在挂载目录相对仓库根的 `backend_dir`，以 `git archive --format=tar <commit>:<backend_dir>`（`backend_dir == "."` 时为 `<commit>`）作为构建上下文，仅构建单镜像 `{registry}/{app_name}:{version}`（带 OCI 标签与 `io.agentos.image.role=backend`），支持远端校验、幂等推送与离线导出 `{output}/{app_name}-{version}.tar.gz`。
+     - 自动定位脚本所在挂载目录相对仓库根的 `backend_dir`，以 `git archive --format=tar <commit>:<backend_dir>`（`backend_dir == "."` 时为 `<commit>`）排除 `.env` 和 `.env.*` 后作为构建上下文，仅构建单镜像 `{registry}/{app_name}:{version}`（带 OCI 标签与 `io.agentos.image.role=backend`），支持远端校验、幂等推送与离线导出 `{output}/{app_name}-{version}.tar.gz`。
    - `backend/scripts/package_skill.py`：将原 `ROOT / "backend/uv.toml"` 改为 `ROOT / "uv.toml"`，`ROOT` 为挂载目录根。
    - `scripts/release_template.py`（模板仓根，不交付）：承接原 `release.py template <tag> --commit <rev>`，改为校验 `commit:backend/template.json`、`commit:docs/releases/notes/{tag}.md` 与 `commit:docs/feature-catalog.md`。
 3. **双端 7 入口脚本（`backend/*.sh` 与 `backend/windows/*.ps1`）**：
@@ -273,14 +273,13 @@ flowchart LR
 }
 ```
 
-### 4. 三环境标准配置文件键集（`backend/.env.{local,test,production}`）
+### 4. 后端环境配置示例（`backend/.env.example`）
 
-三份文件保持**完全一致的活动键集合**，每项上方紧邻中文说明（用途、单位、敏感/非敏感）。全部敏感/凭据项在三份提交文件中均为空值：
+示例包含 38 个活动键，每项上方说明用途、单位和敏感性，所有凭据留空。`APP_ENV` 由进程指定。下表给出本地示例与测试、生产部署建议，部署端按需提供配置。容器入口固定监听 `0.0.0.0:8000`。
 
-| 分组 | 环境变量键 | `.env.local` 默认 | `.env.test` 默认 | `.env.production` 默认 | 敏感性 |
+| 分组 | 环境变量键 | 本地示例 | 测试建议 | 生产建议 | 敏感性 |
 | --- | --- | --- | --- | --- | --- |
-| 运行与网络 | `APP_ENV` | `local` | `test` | `production` | 非敏感 |
-| | `SERVER_HOST` | `127.0.0.1` | `127.0.0.1` | `0.0.0.0` | 非敏感 |
+| 运行与网络 | `SERVER_HOST` | `127.0.0.1` | `127.0.0.1` | `0.0.0.0` | 非敏感 |
 | | `SERVER_PORT` | `15002` | `15002` | `8000` | 非敏感 |
 | | `AGENT_API_PREFIX` | `/api` | `/api` | `/api` | 非敏感 |
 | 身份与安全 | `AGENT_AUTH_MODE` | `development` | `required` | `required` | 非敏感 |
@@ -334,7 +333,7 @@ sequenceDiagram
 ```
 
 **异常与防护**：
-- 若上游标签触及 `<backend_dir>/application.json` 或任意 `.env.*.local` / `.env.private`，合并前直接中止并报错。
+- 如果模板包含 `<backend_dir>/application.json`、后端 `.env` 或除 `.env.example` 以外的 `.env.*`，在写入前拒绝。旧基线已跟踪私有文件时应先按发布指南手工迁移。
 - 若存在未跟踪本地文件阻挡上游新增路径，合并前报错退出，不污染工作区。
 - 若合并后检测到受保护快照变化或挂载目录外存在变更，立刻报错中止并不允许 `finish`。
 
@@ -375,7 +374,7 @@ sequenceDiagram
 ### 3. 后端三环境配置加载与双端启动流程
 
 1. 开发者运行 `bash ./start.sh local`（Linux）或 `.\windows\start.ps1 local`（Windows）。
-2. 脚本校验参数仅允许 `local | test`（传入 `production` 直接返回退出码 2）、获取运行态互斥锁、核对已有 PID/Job 记录无冲突且 `.env.<env>` 存在。
+2. 脚本仅允许 `local | test`（传入 `production` 返回退出码 2），获取运行态互斥锁并核对已有 PID/Job 记录无冲突。
 3. 设置 `APP_ENV=<env>`，通过虚拟环境 Python 调用 `environment.load_environment(ROOT)`、`auth_mode()` 与 `resolve_server_listener(os.environ)` 提前暴露配置错误并获取监听地址、端口与 `api_prefix`。
 4. 后台拉起 `python -m app.serve --host <host> --port <port>`（Linux 经 `setsid` + `AGENT_TEMPLATE_MANAGED_ROOT=<ROOT>` 写 `.runtime/<name>.pid`；Windows 经作业对象写 `.runtime/windows/service.json`），等待进程存活与 `{api_prefix}/health` 就绪探针通过后返回。
 5. `stop.sh` / `windows/stop.ps1` 先校验 PID 身份标记归属当前服务目录，再向进程组/作业对象发送优雅终止信号，触发 `AgentServer.shutdown()` 预排空 SSE 连接并完成 lifespan 清理。
@@ -389,7 +388,7 @@ sequenceDiagram
 | 测试接缝 | 核心测试文件与运行方式 | 覆盖行为与内部约束 | 对应验收项 |
 | --- | --- | --- | --- |
 | **1. Git 生命周期与发布接缝** | `backend/scripts/tests/test_lifecycle.py`、`test_package_sources.py`、`package_skill_test.py`；根 `scripts/tests/test_release_template.py`（`pytest` 离线跑） | 在临时 Git 单仓（含相邻 `frontend/`、`backend/`、`algorithm/`）与独立仓（`--dir .`）实测 `init`、`add-frontend`、`upgrade`、`finish`：目录外零变更、受保护目录零改写、框架与前端组件无冲突修改保留、同区域冲突中止与恢复、单仓子目录 `release.py`（支持 `vX.Y.Z` 与 `agent/vX.Y.Z`）以及根 `release_template.py` 校验 `backend/template.json` | MS01、MS02、MS03、MS06、MS10 |
-| **2. 后端 ASGI 与环境配置接缝** | `backend/tests/framework/fast/test_environment.py`（新增）、`test_imports.py`、`test_api_prefix.py`（新增）及原全量 `backend/tests/`（`uv run --locked pytest -q -n 4 --dist worksteal`） | 校验三份 `.env.*` 键集合一致、中文/单位/敏感性注释与敏感到空；验证 `进程环境 > .env.<env>.local > .env.<env> > 默认`；`test`/`production` 禁止 `development` 身份；验证 `/api` 与 `/api/agent` 下全部路由（含 `business.router`）、`RequestAccess` 与移除 `AgentSite` 后的 404；验证 `ROOT = APP.parent` 与导入矩阵无越界 | MS01、MS04、MS07 |
+| **2. 后端 ASGI 与环境配置接缝** | `backend/tests/framework/fast/test_environment.py`（新增）、`test_imports.py`、`test_api_prefix.py`（新增）及原全量 `backend/tests/`（`uv run --locked pytest -q -n 4 --dist worksteal`） | 校验 `.env.example` 中文注释、单位和空凭据，验证进程优先、环境单选与无文件运行；`test`/`production` 禁止 `development` 身份；验证 `/api` 与 `/api/agent` 下全部路由（含 `business.router`）、`RequestAccess` 与移除 `AgentSite` 后的 404；验证 `ROOT = APP.parent` 与导入矩阵无越界 | MS01、MS04、MS07 |
 | **3. 双端脚本与源码包接缝** | `backend/tests/framework/test_build_artifact.py`（新增）、`backend/windows/tests/*.Tests.ps1`（或 Python 子进程跨平台脚本测试） | 隔离目录执行 `build_artifact.py` 与 `windows/*.ps1`（及 WSL/Linux 可用时的 `*.sh`）：校验 `dist/<name>-<ver>-<env>.tar.gz` 白名单、`MANIFEST.sha256`、排除项、LF 行尾；校验 `install`/`verify`/`start`/`stop`/`restart`/`clean`、PID 守卫与拒绝 `start production` | MS05 |
 | **4. 研发测试宿主与浏览器端到端接缝** | `test-host/scripts/check-imports.mjs`、`npm run build`、`npm run test:contract`、`npm run test:e2e`（承接 `contract`、`chat`、`embedded`、`reading`、`streaming` 5 套 Playwright 测试，对接去 `AgentSite` 的 `backend/tests/browser_service.py`） | 验证 `frontend-module/core/` 零 UI/CSS 依赖；验证样式无全局 `body`/`:root` 污染且兼容 `--app-*` 与无变量回退；验证 `/api/agent` 代理与子路径 `ChatPage`；分别在 Cookie 与 Bearer Token（`getAuthHeaders`）鉴权下跑通 `fetch` SSE 预览合并、游标恢复、401/409 立即关闭、身份切换清空、撤权帧与自定义 `ToolRenderer`；验证将模块放入 `app-service-platform` 同基线宿主可编译通过 | MS01、MS08、MS09 |
 
@@ -397,7 +396,7 @@ sequenceDiagram
 
 为避免目录搬迁中途破坏离线测试与构建，建议在 `feat/modular-delivery-structure` 内按 6 张依赖递进工单实施：
 
-1. **后端自包含与三环境配置地基**：迁移 `template.json`、`paths.py` 扁平化、新增 `environment.py` 与三份 `.env.*`、更新 `settings.py` / `conftest.py` / `pyproject.toml`。
+1. **后端自包含与三环境配置地基**：迁移 `template.json`、`paths.py` 扁平化、新增 `environment.py` 与一份 `.env.example`、更新 `settings.py` / `conftest.py` / `pyproject.toml`。
 2. **后端路由前缀解耦与站点清理**：支持 `AGENT_API_PREFIX`、`RequestAccess` 参数化、移除 `site.py` 与 `AGENT_SITE`、适配 `browser_service.py` 与后端测试。
 3. **后端双轨交付与双端生命周期脚本**：新增 `build_artifact.py`、Linux 7 个 `*.sh`、`windows/*.ps1`、单后端 `Dockerfile` / `compose.yaml`、迁入并改造 `backend/scripts/{release.py,package_skill.py,package_sources.py}`、拆出根 `scripts/release_template.py`、新增 `backend/AGENTS.md`、移除 `scripts/dev.py`。
 4. **子树挂载与双轨三方合并引擎**：改造 `backend/scripts/template.py`（`init`、`add-frontend`、`upgrade`、`finish`、`project-name`）并补齐单仓与独立仓生命周期测试。

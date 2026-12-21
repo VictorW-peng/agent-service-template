@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def service(tmp_path):
     for name in ("template.json", "pyproject.toml", "uv.lock", "uv.toml", ".python-version",
-                 ".env.local", ".env.test", ".env.production", ".gitignore", "AGENTS.md"):
+                 ".env.example", ".gitignore", "AGENTS.md"):
         shutil.copyfile(ROOT / name, tmp_path / name)
     for entry in ROOT.glob("*.sh"):
         shutil.copy(entry, tmp_path)
@@ -75,7 +75,8 @@ def test_production_never_starts_or_restarts(action, service):
 
 
 def test_clean_only_removes_outputs_after_stop(service):
-    preserved = [".env.local.local", ".runtime/service.log", ".venv/file", ".venv-windows/file"]
+    preserved = [".env.local", ".env.test", ".env.production",
+                 ".runtime/service.log", ".venv/file", ".venv-windows/file"]
     for name in [*preserved, "dist/build", ".pytest_cache/file"]:
         (service / name).parent.mkdir(exist_ok=True)
         (service / name).write_text("keep")
@@ -124,11 +125,26 @@ def test_refuse_a_different_live_process(service, action):
             other.terminate()
 
 
+def test_listener_uses_only_the_selected_file_or_process(service):
+    env = dict(os.environ, APP_ENV="test", SERVER_PORT="15432")
+    env.pop("PYTHON_DOTENV_DISABLED", None)
+    (service / ".env.local").write_text("AGENT_AUTH_MODE=development\n")
+
+    def listener():
+        return subprocess.run([sys.executable, "-m", "scripts.listener"], cwd=service,
+                              env=env, text=True, capture_output=True, check=True).stdout.splitlines()
+
+    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/health"]
+    (service / ".env.test").write_text("AGENT_API_PREFIX=/api/test\nSERVER_PORT=1234\n")
+    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/test/health"]
+
+
 def test_build_deployable_archive(service):
     create_venv(service)
     for name in ("app/tests/hidden.py", "app/.venv-custom/a.py", "app/.agent-workspace/file.md",
                  "app/.runtime/run.py", "app/__pycache__/file.py", "scripts/tests/example.py",
-                 "scripts/dev.py", "windows/tests/check.ps1", "dist/private.py", ".env.local.local",
+                 "scripts/dev.py", "windows/tests/check.ps1", "dist/private.py",
+                 ".env.local", ".env.test", ".env.production", ".env.local.local",
                  "app/.env.private", ".env.private", ".venv/lib.py", "local.sh"):
         (service / name).parent.mkdir(parents=True, exist_ok=True)
         (service / name).write_bytes(b"EXCLUDED")
@@ -150,7 +166,7 @@ def test_build_deployable_archive(service):
             files[member.name.split("/", 1)[1]] = content
     assert files["BUILD_ENV"] == b"test\n"
     assert {"app/serve.py", "application.json", "template.json", "uv.lock", ".python-version",
-            ".env.local", ".env.production", ".env.test", "scripts/template.py",
+            ".env.example", "scripts/template.py",
             "scripts/build_artifact.py", "windows/process-job.cs", "scripts/listener.py"} <= files.keys()
     for action in ENTRIES:
         assert f"{action}.sh" in files and f"windows/{action}.ps1" in files
@@ -164,11 +180,12 @@ def test_debug_requires_local(action, service):
     assert control(service, action, "test", "--show-model-requests").returncode == 2
 
 
-def test_all_environments_are_checked_before_publication(service):
-    with (service / ".env.production").open("a") as f:
-        f.write("\nOPENAI_API_KEY=unsafe\n")
+def test_example_is_checked_before_publication(service):
+    example = service / ".env.example"
+    text = example.read_text("utf-8").replace("OPENAI_API_KEY=", "OPENAI_API_KEY=unsafe")
+    example.write_text(text, "utf-8")
     result = command(service, "build_artifact.py", "local")
-    assert result.returncode != 0 and ".env.production" in result.stderr
+    assert result.returncode != 0 and ".env.example" in result.stderr
     assert not (service / "dist").exists()
 
 

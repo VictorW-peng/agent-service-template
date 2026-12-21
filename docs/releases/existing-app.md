@@ -13,7 +13,7 @@
 | --- | --- |
 | `backend/app/business/`、`backend/tests/business/` | 相对后端服务根放到 `app/business/`、`tests/business/`。更早版本将原 `agent.py` 的提示词、工具和欢迎语分别迁入 `AgentData.system_prompt`、`BusinessApp.local_tools` 和 `Branding`。后端业务 API 通过 `BusinessApp.router` 挂在 `<前缀>/business`。 |
 | `frontend/src/business/`、`frontend/public/business/`、业务页面测试 | 页面、静态资源及测试迁入宿主前端。业务工具渲染器迁入模块的 `renderers/`。宿主挂载 `ChatProvider` 和所需组件，完整页可用 `home="/chat"` 保留 `/chat/<session_id>`，配置深链回退到宿主首页。 |
-| 根 `.env` 和相对路径 | 按[三环境配置](README.md#三环境配置)拆分，凭据放在 `.env.<环境>.local` 或由平台注入。`AGENT_WORKSPACE_DIR`、`AGENT_STATIC_MCP_FILE`、`AGENT_SKILLS_DIR` 的相对路径从后端服务根解析，逐一核对实际落点。 |
+| 根 `.env` 和相对路径 | 按[迁移旧配置](README.md#迁移旧配置)拆分，现场配置放在私有的 `.env.<环境>` 或由平台注入。`AGENT_WORKSPACE_DIR`、`AGENT_STATIC_MCP_FILE`、`AGENT_SKILLS_DIR` 的相对路径从后端服务根解析，逐一核对实际落点。 |
 | 前端静态托管、双镜像和原 Compose | 页面与静态资源由宿主发布。移除独立前端服务及 `FRONTEND_IMAGE`、`FRONTEND_PORT`。后端交付源码包或单镜像 `<registry>/<应用名>:<版本>`。参考编排使用 `BACKEND_IMAGE` 和 `BACKEND_PORT`，保持原持久卷映射。 |
 | 固定 `/api` 和旧代理 | 默认保持 `/api`。共用网关改为 `/api/agent` 时，同步配置 `AGENT_API_PREFIX`、宿主 `baseUrl`、调用方与探针。保留路径及鉴权信息，关闭 SSE 缓冲，检查流式首字、断线恢复和换人清理。 |
 

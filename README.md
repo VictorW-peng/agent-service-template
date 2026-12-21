@@ -18,9 +18,9 @@
 
 后端需要 Python 3.13 和 uv。运行测试宿主另需 Node.js 24 和 npm 11。下文以模板仓 `backend/` 为服务根目录，业务项目替换为实际挂载目录。
 
-`APP_ENV` 从进程环境选择 `local`、`test` 或 `production`。直接运行默认 `local`，镜像默认 `production`。保留 [.env.local](backend/.env.local)、[.env.test](backend/.env.test) 和 [.env.production](backend/.env.production) 三份同键标准配置。配置优先级从高到低依次是进程变量、`.env.<环境>.local`、`.env.<环境>` 和代码默认值。私有覆盖文件不提交，改动后重启服务。
+首次调试默认助手时，在 `backend/` 把 [.env.example](backend/.env.example) 复制为 `.env.local`。Linux 用 `cp .env.example .env.local`，PowerShell 用 `Copy-Item .env.example .env.local`。已有配置时请直接编辑，旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
 
-本机调试默认助手时，在 `backend/.env.local.local` 写入模型配置。
+在 `.env.local` 中修改以下配置，保留示例中的 `AGENT_AUTH_MODE=development`。每个键只写一次。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
@@ -31,7 +31,9 @@ POSTGRESQL_DATABASE_URL=
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
-`local` 默认 `AGENT_AUTH_MODE=development`，只供本机单人调试，所有请求共用固定身份。`test` 和 `production` 强制 `AGENT_AUTH_MODE=required`，请先[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)，未装配策略会导致启动失败。切换存储不会切换认证方式。
+后端从进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，只读取对应的 `.env.local`、`.env.test` 或 `.env.production`。这三个文件都可省略，均不提交 Git，也不打入源码部署包或镜像。`.env.example` 只供复制。不要在文件中设置 `APP_ENV`。同名配置以进程变量为准，也可完全由进程环境提供。修改后重启服务。
+
+`development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 必须显式设置 `AGENT_AUTH_MODE=required` 并[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
 ### 模型窗口
 
@@ -58,7 +60,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 ### 运行与模型超时
 
-在服务的环境覆盖文件中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
+在服务的私有环境文件中按秒设置，接受有限正数，可用小数。省略或留空时使用默认值。非法值会阻止启动，错误会指出变量名。修改后重启后端，Compose 部署重新创建服务容器。
 
 | 环境变量 | 默认秒数 | 计时范围 |
 | --- | ---: | --- |
@@ -76,7 +78,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 ### 按固定地址接入 MCP
 
-无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到服务根目录的 `static-mcp.json`，按实际服务修改，在服务的环境覆盖文件设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从服务根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
+无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到服务根目录的 `static-mcp.json`，按实际服务修改，在服务的私有环境文件设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从服务根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
 
 - 每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
 - 在服务端环境中设置 `MCP_SERVICE_AUTH_VALUE` 为完整认证头值。仅允许引用 `MCP_*` 变量，`credentialOrigin` 必须匹配地址的协议、主机和端口。无认证时删除 `headersFromEnv` 和 `credentialOrigin` 两项。配置或凭据错误会阻止启动。
@@ -100,7 +102,7 @@ services:
 
 1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。新建或编辑 JSON 配置，本次联调使用 `public / AGENT_GROUP / agent-service-template`（命名空间 / Group / Data ID）。其他部署按实际配置填写这三项。
 2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
-3. 在服务的环境覆盖文件填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
+3. 在服务的私有环境文件填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
 
 简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。两条路径都只能使用登记启用、实际列出且输入契约一致的工具。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
 
@@ -116,7 +118,7 @@ services:
 
 #### MCP 超时与恢复
 
-以下两项可在服务的环境覆盖文件中设置，单位为秒，接受有限正数。省略或留空时使用默认值。修改后重新启动后端，Compose 部署重新创建服务容器。
+以下两项可在服务的私有环境文件中设置，单位为秒，接受有限正数。省略或留空时使用默认值。修改后重新启动后端，Compose 部署重新创建服务容器。
 
 | 环境变量 | 默认值 | 范围 |
 | --- | ---: | --- |
@@ -161,7 +163,7 @@ npm ci
 npm run dev
 ```
 
-本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local.local`，无需在测试宿主中复制凭据。
+本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需在测试宿主中复制凭据。
 
 [Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
@@ -225,14 +227,14 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-[backend/compose.yaml](backend/compose.yaml) 用于单服务调试。在 `backend/` 运行以下命令。Compose 默认选择 `APP_ENV=local`，将同目录的 `.env.local.local`（如有）注入容器。模型地址需从容器内可达。
+[backend/compose.yaml](backend/compose.yaml) 用于单服务调试。在 `backend/` 运行以下命令。Compose 默认选择 `local`，通过可选的 `env_file` 读取同目录的 `.env.${APP_ENV:-local}`，即默认读取 `.env.local`。如省略该文件，请在编排中将认证模式、模型等配置注入容器。模型地址需从容器内可达。
 
 ```sh
 docker compose build
 docker compose up -d --wait
 ```
 
-访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 8000，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
+访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
 
 正式部署按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access`，选择 `production`，设置 `POSTGRESQL_DATABASE_URL` 并核对启动日志显示 PostgreSQL。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
 

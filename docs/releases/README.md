@@ -31,15 +31,15 @@ python ../agent-service-template/backend/scripts/template.py init quality-agent 
 ```
 
 - 两个目录均使用相对仓根的路径和正斜杠，必须为空或不存在，且不能重叠。默认后端挂载目录为 `agent/`。独立空仓可在 `git init` 后使用 `--dir .`，此时仓根只能有 `.git`，省略 `--frontend-dir`。
-- 提交整个挂载结果，包括 `agent/application.json`、`agent/template.json` 和三份标准环境文件。核对宿主仓的忽略规则，避免漏交隐藏文件。挂载、暂存和后续升级保持一致的 Git 行尾转换策略，避免整文件换行差异引发合并冲突。
+- 提交挂载结果，包括 `agent/application.json`、`agent/template.json` 和 `agent/.env.example`。核对宿主仓的忽略规则，确保示例可提交，三个私有环境文件均被忽略。挂载、暂存和后续升级保持一致的 Git 行尾转换策略，避免整文件换行差异引发合并冲突。
 - 纯 API 接入可先省略 `--frontend-dir`。以后在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent`，按当前基线补挂，再提交模块与清单。挂载只提供源码，[路由、鉴权与代理](../business-agent.md#开发业务前端)由宿主接入。
 
 ### 升级已挂载的子树
 
-仅适用于新版布局。后续示例假定已有更新的 `v0.3.0` 标签，独立仓将 `agent/scripts/` 换成 `scripts/`。
+仅适用于新版布局。若旧基线跟踪了后端私有环境文件，先按[迁移旧配置](#迁移旧配置)手工迁移，不能直接运行旧版 `upgrade`。后续示例假定已有更新的 `v0.3.0` 标签，独立仓将 `agent/scripts/` 换成 `scripts/`。
 
 1. 在工作区干净的专用分支（避开 `main`、`stable`）执行 `python agent/scripts/template.py upgrade v0.3.0`。脚本把模板标签取到 `refs/template-tags/`，校验已记录的基线提交及新标签的版本和祖先关系。以基线为共同起点，将模板差异合入已挂载的后端和可选前端。
-2. 按输出查看逐版发布说明和排除的样板变化。后端 `app/business/`、`tests/business/` 和前端 `renderers/` 由业务维护。应用清单、`.env.*.local`、`.env.private` 也不参与三方合并。框架、界面组件、锁文件和标准配置会合并。遇到冲突，人工处理并用 `git add` 或 `git rm` 暂存结果。
+2. 按输出查看逐版发布说明和排除的样板变化。后端 `app/business/`、`tests/business/` 和前端 `renderers/` 由业务维护。应用清单和私有环境文件也不参与三方合并。框架、界面组件、锁文件和 `.env.example` 会合并。遇到冲突，人工处理并用 `git add` 或 `git rm` 暂存结果。
 3. 核对工作区和暂存区的 `agent/template.json` 均为目标声明，按需手工适配业务代码，验证离线测试、宿主构建、历史会话与部署。保持原分支和原提交，勿手改应用清单。**提交前**执行 `python agent/scripts/template.py finish`，脚本更新并暂存 `application.json` 的 `baseline`。检查差异后将整版变更一起提交 PR。只摘取单项修复时记录来源，保留当前基线。
 4. 若需放弃未完成的升级，先另存有价值的修改，核实 `git rev-parse --git-path template-upgrade.json` 指向的本次状态和起始提交。仅撤销本次升级的工作区及索引变更，核对已恢复后再移除本次状态文件。
 
@@ -53,21 +53,30 @@ python ../agent-service-template/backend/scripts/template.py init quality-agent 
 
 ### 三环境配置
 
-| `APP_ENV` | 随包标准文件 | 本机覆盖文件 | 默认原生监听与认证 |
-| --- | --- | --- | --- |
-| `local` | `.env.local` | `.env.local.local` | `127.0.0.1:15002`，单人开发身份 |
-| `test` | `.env.test` | `.env.test.local` | `127.0.0.1:15002`，正式认证 |
-| `production` | `.env.production` | `.env.production.local` | `0.0.0.0:8000`，正式认证 |
+后端只在 Git 中维护一份带注释的 [.env.example](../../backend/.env.example)，供本机开发复制。运行时只从进程变量 `APP_ENV` 选环境，未设置时选择 `local`。不要在环境文件里填写 `APP_ENV`。
 
-原生进程用 `APP_ENV` 选环境，缺省为 `local`。同名变量依次取进程环境、本机覆盖、标准文件。标准文件保持相同键集，每项前写中文说明、单位及敏感性，敏感值留空。凭据由平台注入或放到本机覆盖文件。`test` 和 `production` 需接入 `BusinessApp.access` 并保持 `AGENT_AUTH_MODE=required`。生产需配置 [PostgreSQL](../first-deployment.md)。
+| `APP_ENV` | 服务根目录的可选私有文件 | 身份认证 |
+| --- | --- | --- |
+| `local` | `.env.local` | 示例预设 `AGENT_AUTH_MODE=development`，只供本机单人调试 |
+| `test` | `.env.test` | 显式设置 `AGENT_AUTH_MODE=required`，接入正式认证 |
+| `production` | `.env.production` | 显式设置 `AGENT_AUTH_MODE=required`，接入正式认证 |
 
-原生服务通过 `SERVER_HOST`、`SERVER_PORT` 设置监听地址与端口。`AGENT_API_PREFIX` 默认 `/api`。与业务后端共用网关时可改成 `/api/agent`，宿主的 `baseUrl` 和探针随之调整。网关按原路径转发，保留鉴权头或 Cookie，关闭 SSE 缓冲。页面、静态资源和会话深链由宿主处理。
+后端只读取选中的一个文件，同名进程变量优先。也可省略文件，全部由进程环境提供。三个私有文件都由 Git 忽略，不进入源码部署包或镜像。`test` 和 `production` 拒绝 `development`，业务应用须接入 [BusinessApp.access](../business-agent.md#接入已有登录和权限)。生产还需配置 [PostgreSQL](../first-deployment.md)。
+
+原生服务默认监听 `127.0.0.1:15002`，可通过 `SERVER_HOST`、`SERVER_PORT` 调整。容器内统一监听 `0.0.0.0:8000`。`AGENT_API_PREFIX` 默认 `/api`。与业务后端共用网关时可改成 `/api/agent`，宿主的 `baseUrl` 和探针随之调整。网关按原路径转发，保留鉴权头或 Cookie，关闭 SSE 缓冲。页面、静态资源和会话深链由宿主处理。
+
+### 迁移旧配置
+
+1. 升级前将旧 `.env`、各环境的标准文件及同环境覆盖文件安全备份到仓库外。若旧基线已跟踪后端 `.env` 或除 `.env.example` 外的 `.env.*`，须手工迁移，不能直接运行旧版 `upgrade`。按[手工迁移指南](existing-app.md)用新版 `init` 初始化空目录，再迁入业务改动。
+2. 在仓库外按环境分别整理。旧 `.env` 按用途拆分。如果旧版分两层加载，将 `.env.<环境>.local` 中的值合并到同环境的 `.env.<环境>`，同名键以覆盖文件为准，移除文件内的 `APP_ENV`。核对认证模式、监听地址和工作区。新版本不再加载旧覆盖文件。
+3. 在新服务目录确认 `git ls-files -- .env.local .env.test .env.production` 没有输出，且 `git check-ignore .env.local .env.test .env.production` 列出全部三个路径。若仍有跟踪项，先从 Git 索引移除并核对忽略规则。
+4. 将整理好的值交由平台注入，或写入对应环境的私有文件。切勿提交合并后的私有配置。
 
 ### 源码部署包
 
 在含测试的干净源码树内停掉脚本管理的服务，准备 Python 3.13 和 uv。Linux 依次执行 `bash install.sh`、`bash verify.sh`、`bash build.sh production`。Windows 使用 `.\windows\install.ps1`、`.\windows\verify.ps1`、`.\windows\build.ps1 production`。完整命令见[后端说明](../../backend/AGENTS.md)。
 
-构建器检查锁文件、三份标准配置，从本地源码按白名单生成 `dist/quality-agent-1.0.0-production.tar.gz` 及归档校验文件。包内含 `app/` 中支持的源码与资源、脚本、锁文件、标准配置和 `BUILD_ENV`，不含测试、虚拟环境、本机覆盖或工作区。发布前按[打包清单](../../backend/scripts/build_artifact.py)核对自定义资源是否收录。
+构建器检查锁文件和 `.env.example`，从本地源码按白名单生成 `dist/quality-agent-1.0.0-production.tar.gz` 及归档校验文件。包内含 `app/` 中支持的源码与资源、脚本、锁文件、`.env.example` 和 `BUILD_ENV`，不含测试、虚拟环境、私有环境文件或工作区。发布前按[打包清单](../../backend/scripts/build_artifact.py)核对自定义资源是否收录。
 
 交付归档和配套校验文件。在 Linux 现场的新目录内核验、解包，再从包根核对内容并安装依赖。任一步失败即停止。
 
@@ -96,7 +105,7 @@ python scripts/release.py agent/v1.0.0 --registry registry.example.com/team --pu
 
 ## 部署正式镜像
 
-现场由业务仓维护编排。可参考[单后端 Compose](../../backend/compose.yaml) 的 `app` 服务、健康检查和工作区卷。镜像默认使用 `production`，参考编排默认覆盖为 `local`，正式部署须明确选择环境。以 Linux 现场为例，在部署目录准备对应版本的 `compose.yaml` 和 `.env.production.local`，按[首次部署准备](../first-deployment.md)填写应用配置。下列变量用于 Compose 插值。启动前确认 `app` 服务的 `environment` 保留 `APP_ENV` 和持久工作区路径。
+现场由业务仓维护编排。可参考[单后端 Compose](../../backend/compose.yaml) 的 `app` 服务、健康检查和工作区卷。镜像默认使用 `production`，参考编排默认覆盖为 `local`，正式部署须明确选择环境。以 Linux 现场为例，在部署目录准备对应版本的 `compose.yaml`。参考编排的 `env_file` 可选，路径为 `.env.${APP_ENV:-local}`。按[首次部署准备](../first-deployment.md)在同目录的 `.env.production` 填写应用配置，或由编排直接注入容器。下列变量用于 Compose 插值。启动前确认 `app` 服务的 `environment` 保留 `APP_ENV` 和持久工作区路径。
 
 ```sh
 set -e
@@ -107,7 +116,7 @@ docker compose pull app
 docker compose up --no-build --pull never -d --wait app
 ```
 
-离线时以 `docker load -i quality-agent-1.0.0.tar.gz` 代替 `pull`。更新现场配置后重新创建容器。容器内监听 `8000`，默认映射到 `127.0.0.1:15002`。核对镜像 `io.agentos.image.role=backend`、版本和提交，确认日志使用 PostgreSQL，再检查 `<前缀>/health`、宿主网页、流式回答和重启后追问。Skill 部署见[首次挂载](../package-skill.md#首次挂载)。
+离线时以 `docker load -i quality-agent-1.0.0.tar.gz` 代替 `pull`。更新现场配置后重新创建容器。容器内监听 `0.0.0.0:8000`，默认映射到 `127.0.0.1:15002`。核对镜像 `io.agentos.image.role=backend`、版本和提交，确认日志使用 PostgreSQL，再检查 `<前缀>/health`、宿主网页、流式回答和重启后追问。Skill 部署见[首次挂载](../package-skill.md#首次挂载)。
 
 升级前备份数据库、持久工作区和配置，保留 Compose 项目名、卷、应用名和身份标识。回退前停写并核对数据库及宿主接口兼容性，再恢复上一版后端及配置。不兼容时按演练结果成套恢复。旧共享会话须[隔离入口](../first-deployment.md#登录与历史升级)，上线前用两位用户核对会话列表、链接和订阅隔离。
 

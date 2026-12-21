@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.framework.config.environment import ENVIRONMENTS, standard_files
+from app.framework.config.environment import ENVIRONMENTS, read_example
 from scripts.template import project_identity
 
 ENTRIES = ("install", "verify", "build", "start", "stop", "restart", "clean")
@@ -50,7 +50,8 @@ def release_files(root: Path) -> dict[str, bytes]:
         require_plain(root / directory)
     paths = [root / name for name in REQUIRED_FILES]
     paths.extend(root / name for name in OPTIONAL_FILES if (root / name).exists())
-    paths.extend(file.path for file in standard_files(root))
+    read_example(root)
+    paths.append(root / ".env.example")
     paths.extend(sources(root / "app"))
     files = {}
     for path in paths:

@@ -73,9 +73,10 @@ def prepare_image(image, tree, labels, remote):
         flags = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
         for key, address in package_sources(ROOT).items():
             flags.extend(["--build-arg", f"{key}={address}"])
-        # Only the tagged tree can enter the build, including on a dirty host with ignored files.
+        # Exclude runtime configuration before streaming the tar, even if it was committed.
         repo = git("rev-parse", "--show-toplevel")
-        with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree],
+        with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree, "--",
+                               ":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*"],
                               stdout=subprocess.PIPE) as archive:
             run(*docker("build", "--target", "backend", "--provenance=false", *flags, "-t", image, "-"),
                 stdin=archive.stdout)

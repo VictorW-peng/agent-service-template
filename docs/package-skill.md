@@ -43,7 +43,7 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 ## 首次挂载
 
-无 Skill 时可沿用[单后端 Compose 示例](../backend/compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production.local` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
+无 Skill 时可沿用[单后端 Compose 示例](../backend/compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
 
 ```yaml
 services:

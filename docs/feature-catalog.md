@@ -13,7 +13,7 @@
 | [按任务发现能力](adr/0020-intent-based-capability-discovery.md) | 自动模式首轮不注入业务目录。主动浏览只看简介，查找命中后下一步才提供相关工具定义或 Skill 阅读入口。按需阅读主说明和引用资料，脚本另行授权。 |
 | 分阶段超时 | 可分别限制模型连接、首次响应、流空闲、单次 MCP 调用和整次运行。整次执行默认最多 600 秒，持续输出不重置总时限。[配置与排查](../README.md#运行与模型超时) |
 | Agent 定制 | 通过 [BusinessApp](business-agent.md) 声明提示词、工具、Agent 子类、运行中间件和保存后回调。本机使用示例开发模式时，默认助手配置模型后即可使用 SQLite，未注册工具，无需业务表或示例目录。 |
-| 身份与准入 | 通过 [BusinessApp.access](business-agent.md#接入已有登录和权限) 接入已验证的员工登录或委托。业务 HTTP 路由检查应用准入，助手及其历史还要求 Agent 准入。`test` 和 `production` 要求正式认证，`local` 默认使用固定开发身份。 |
+| 身份与准入 | 通过 [BusinessApp.access](business-agent.md#接入已有登录和权限) 接入已验证的员工登录或委托。业务 HTTP 路由检查应用准入，助手及其历史还要求 Agent 准入。`test` 和 `production` 要求正式认证，仅 `local` 可使用示例中的固定开发身份。 |
 | 运行中撤权 | 活动运行和订阅各自定期复核权限，默认间隔 15 秒。发现撤权或无法核验时停止受影响的运行和订阅，不自动重放。数据权限变化后，本人仍可在获准使用助手时[回看已交付内容](current/agent-service.md#撤权后的历史与追问)。 |
 | 业务页面与对话入口 | 宿主负责页面、路由和静态资源。从[对话模块](../frontend-module/index.ts)导入完整对话页、侧边栏或内嵌面板。通过 `ChatProvider` 统一配置 REST 与 SSE 的接口地址、Cookie 或 Bearer 鉴权。宿主[退出或换人](business-agent.md#登录退出与切换账号)前调用 `resetChatIdentity`。 |
 | 业务对象与接口 | 可在提问时提交严格校验的业务对象引用，重试按原引用重新授权。业务路由挂在 `/api/business` 下，业务团队负责对象权限。 |

@@ -44,7 +44,6 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
         'verify' { Invoke-Tool $script:Python @('-m', 'pytest', '-q') }
         'build' { Invoke-Tool $script:Python @('scripts/build_artifact.py', $Environment) }
         'start' {
-            if (-not (Test-Path -LiteralPath (Join-Path $script:Root ".env.$Environment"))) { throw 'Required environment file missing.' }
             $env:APP_ENV = $Environment
             $details = (Invoke-Tool $script:Python @('-m', 'scripts.listener') -Capture) -split "\r?\n"
             if (@($details).Count -ne 3) { throw 'Invalid listener configuration.' }

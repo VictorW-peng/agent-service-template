@@ -2,7 +2,6 @@
 import os
 import re
 from collections.abc import Mapping, MutableMapping
-from dataclasses import dataclass
 from pathlib import Path
 
 ENVIRONMENTS = ("local", "test", "production")
@@ -10,16 +9,10 @@ _CREDENTIALS = re.compile(r"(?:^|_)(?:API_KEY|TOKEN|SECRET|USERNAME|PASSWORD|AUT
 _DESCRIPTION = re.compile(r"#.*[\u4e00-\u9fff].*，单位：[^，]+，(非敏感|敏感)")
 
 
-@dataclass(frozen=True)
-class StandardFile:
-    path: Path
-    values: dict[str, str]
-
-
-def _read(path: Path, *, standard: bool = False) -> dict[str, str]:
+def _read(path: Path, *, example: bool = False) -> dict[str, str]:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{path}: expected a regular file")
-    lines = path.read_text("utf-8").splitlines()
+    lines = path.read_text("utf-8-sig").splitlines()
     values = {}
     for index, raw in enumerate(lines):
         line = raw.strip()
@@ -34,7 +27,7 @@ def _read(path: Path, *, standard: bool = False) -> dict[str, str]:
                 raise ValueError(f"{path}:{index + 1}: unclosed quoted value for {key}")
             value = value[1:-1]
         values[key] = value
-        if not standard:
+        if not example:
             continue
         description = _DESCRIPTION.fullmatch(lines[index - 1].strip()) if index else None
         if not description:
@@ -47,20 +40,14 @@ def _read(path: Path, *, standard: bool = False) -> dict[str, str]:
     return values
 
 
-def standard_files(root: Path) -> list[StandardFile]:
-    files = []
-    for name in ENVIRONMENTS:
-        path = root / f".env.{name}"
-        values = _read(path, standard=True)
-        if values.get("APP_ENV") != name:
-            raise ValueError(f"{path}: APP_ENV must be {name}")
-        mode = "development" if name == "local" else "required"
-        if values.get("AGENT_AUTH_MODE") != mode:
-            raise ValueError(f"{path}: AGENT_AUTH_MODE must be {mode}")
-        if files and values.keys() != files[0].values.keys():
-            raise ValueError(f"{path}: keys differ from {files[0].path}")
-        files.append(StandardFile(path, values))
-    return files
+def read_example(root: Path) -> dict[str, str]:
+    path = root / ".env.example"
+    values = _read(path, example=True)
+    if "APP_ENV" in values:
+        raise ValueError(f"{path}: select APP_ENV in the process environment")
+    if values.get("AGENT_AUTH_MODE") != "development":
+        raise ValueError(f"{path}: local example must set AGENT_AUTH_MODE=development")
+    return values
 
 
 def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ) -> str:
@@ -70,14 +57,12 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
     if environ.get("PYTHON_DOTENV_DISABLED") == "1":
         return name
     path = root / f".env.{name}"
-    standard = _read(path)
-    if standard.get("APP_ENV") != name:
+    if not path.exists() and not path.is_symlink():
+        return name
+    values = _read(path)
+    if values.get("APP_ENV", name) != name:
         raise ValueError(f"{path}: APP_ENV must be {name}")
-    override = root / f".env.{name}.local"
-    private = _read(override) if override.exists() else {}
-    if private.get("APP_ENV", name) != name:
-        raise ValueError(f"{override}: APP_ENV must be {name}")
-    for key, value in (standard | private).items():
+    for key, value in values.items():
         environ.setdefault(key, value)
     return name
 

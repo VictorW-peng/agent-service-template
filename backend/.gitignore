@@ -1,6 +1,6 @@
 .env
-.env.*.local
-.env.private
+.env.*
+!.env.example
 .venv/
 .agent-workspace/
 __pycache__/

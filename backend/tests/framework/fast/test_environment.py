@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.framework.config import paths, settings
-from app.framework.config.environment import load_environment, standard_files
+from app.framework.config.environment import load_environment, read_example
 
 
 def test_service_root_owns_runtime_files():
@@ -18,55 +18,58 @@ def test_service_root_owns_runtime_files():
     assert settings.TEMPLATE == json.loads((root / "template.json").read_text("utf-8"))
 
 
-def test_shipped_environments_have_safe_defaults():
-    files = standard_files(paths.ROOT)
-    assert [item.path.name for item in files] == [".env.local", ".env.test", ".env.production"]
-    local, test, production = (item.values for item in files)
-    assert local["AGENT_AUTH_MODE"] == "development"
-    assert test["AGENT_AUTH_MODE"] == production["AGENT_AUTH_MODE"] == "required"
-    assert local["SERVER_HOST"] == test["SERVER_HOST"] == "127.0.0.1"
-    assert local["SERVER_PORT"] == test["SERVER_PORT"] == "15002"
-    assert production["SERVER_HOST"] == "0.0.0.0"
-    assert production["SERVER_PORT"] == "8000"
-    for item in files:
-        assert item.values["AGENT_API_PREFIX"] == "/api"
-        for key in ("OPENAI_API_KEY", "NACOS_USERNAME", "NACOS_PASSWORD",
-                    "MCP_SERVICE_AUTH_VALUE", "POSTGRESQL_DATABASE_URL"):
-            assert item.values[key] == ""
+def test_example_is_safe_to_copy_for_local_development():
+    example = read_example(paths.ROOT)
+    assert "APP_ENV" not in example
+    assert example["AGENT_AUTH_MODE"] == "development"
+    assert example["SERVER_HOST"] == "127.0.0.1"
+    assert example["SERVER_PORT"] == "15002"
+    assert example["AGENT_API_PREFIX"] == "/api"
+    for key in ("OPENAI_API_KEY", "NACOS_USERNAME", "NACOS_PASSWORD",
+                "MCP_SERVICE_AUTH_VALUE", "POSTGRESQL_DATABASE_URL"):
+        assert example[key] == ""
 
 
 @pytest.mark.parametrize(("original", "replacement"), [
-    ("APP_ENV=test", "APP_ENV=local"),
-    ("AGENT_AUTH_MODE=required", "AGENT_AUTH_MODE=development"),
+    ("AGENT_AUTH_MODE=development", "AGENT_AUTH_MODE=required"),
     ("OPENAI_API_KEY=", "OPENAI_API_KEY=example"),
     ("SERVER_PORT=15002", "SERVER_PORT=15002\nSERVER_PORT=15003"),
-    ("SERVER_PORT=15002", "# SERVER_PORT=15002"),
+    ("SERVER_PORT=15002", "APP_ENV=local"),
     ("SERVER_PORT=15002", "#\nSERVER_PORT=15002"),
     ("SERVER_PORT=15002", "# 用途遗漏\nSERVER_PORT=15002"),
     ("SERVER_PORT=15002", "# 单位：端口号，非敏感\nSERVER_PORT=15002"),
     ("SERVER_PORT=15002", "# Port，单位：无，非敏感\nSERVER_PORT=15002"),
     ("SERVER_PORT=15002", "# 监听端口，单位：无\nSERVER_PORT=15002"),
 ])
-def test_standard_files_reject_contract_drift(tmp_path, original, replacement):
-    for name in ("local", "test", "production"):
-        path = paths.ROOT / f".env.{name}"
-        text = path.read_text("utf-8")
-        if name == "test":
-            text = text.replace(original, replacement)
-        (tmp_path / path.name).write_text(text, "utf-8")
-    with pytest.raises(ValueError, match=r"\.env\.test"):
-        standard_files(tmp_path)
+def test_example_rejects_contract_drift(tmp_path, original, replacement):
+    text = (paths.ROOT / ".env.example").read_text("utf-8")
+    (tmp_path / ".env.example").write_text(text.replace(original, replacement), "utf-8")
+    with pytest.raises(ValueError, match=r"\.env\.example"):
+        read_example(tmp_path)
 
 
-def test_process_overrides_private_then_standard_then_defaults(tmp_path):
-    (tmp_path / ".env.local").write_text("APP_ENV=local\nSERVER_PORT=8000\nOPENAI_MODEL=demo\n", "utf-8")
-    (tmp_path / ".env.local.local").write_text(
+@pytest.mark.parametrize("name", ["local", "test", "production"])
+def test_only_selected_file_is_loaded_and_process_wins(tmp_path, name):
+    for other in (".env", ".env.example", ".env.local", ".env.test", ".env.production",
+                  f".env.{name}.local"):
+        (tmp_path / other).write_text("must not be read", "utf-8")
+    (tmp_path / f".env.{name}").write_text(
         "SERVER_PORT=1234\nOPENAI_API_KEY='a=b#c'\nOPENAI_BASE_URL=http://unused\n", "utf-8"
     )
-    env = {"OPENAI_BASE_URL": ""}
-    assert load_environment(tmp_path, env) == "local"
-    assert env == {"APP_ENV": "local", "SERVER_PORT": "1234", "OPENAI_MODEL": "demo",
+    env = {"APP_ENV": name, "OPENAI_BASE_URL": ""}
+    assert load_environment(tmp_path, env) == name
+    assert env == {"APP_ENV": name, "SERVER_PORT": "1234",
                    "OPENAI_API_KEY": "a=b#c", "OPENAI_BASE_URL": ""}
+
+
+def test_local_is_the_default_and_can_run_without_a_file(tmp_path):
+    (tmp_path / ".env.example").write_text("AGENT_AUTH_MODE=development", "utf-8")
+    env = {"OPENAI_MODEL": "injected"}
+    assert load_environment(tmp_path, env) == "local"
+    assert env == {"OPENAI_MODEL": "injected"}
+    (tmp_path / ".env.local").write_text("SERVER_PORT=15003", "utf-8")
+    assert load_environment(tmp_path, env) == "local"
+    assert env["SERVER_PORT"] == "15003"
 
 
 @pytest.mark.parametrize("disabled", [False, True])
@@ -74,6 +77,7 @@ def test_environment_selection_is_strict_and_isolated(tmp_path, disabled):
     env = {"PYTHON_DOTENV_DISABLED": "1"} if disabled else {}
     with pytest.raises(ValueError, match="APP_ENV"):
         load_environment(tmp_path, {**env, "APP_ENV": "staging"})
+    (tmp_path / ".env.local").write_text("invalid config", "utf-8")
     if disabled:
         assert load_environment(tmp_path, env) == "local"
         assert env == {"PYTHON_DOTENV_DISABLED": "1"}
@@ -82,10 +86,8 @@ def test_environment_selection_is_strict_and_isolated(tmp_path, disabled):
             load_environment(tmp_path, env)
 
 
-@pytest.mark.parametrize("wrong", [".env.production", ".env.production.local"])
-def test_conflicting_app_env_is_rejected_before_loading(tmp_path, wrong):
-    (tmp_path / ".env.production").write_text("APP_ENV=production\nSERVER_PORT=8000", "utf-8")
-    (tmp_path / wrong).write_text("APP_ENV=local", "utf-8")
+def test_conflicting_app_env_is_rejected_before_loading(tmp_path):
+    (tmp_path / ".env.production").write_text("SERVER_PORT=8000\nAPP_ENV=local", "utf-8")
     env = {"APP_ENV": "production"}
     with pytest.raises(ValueError, match="APP_ENV"):
         load_environment(tmp_path, env)
