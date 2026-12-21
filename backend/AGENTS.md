@@ -12,6 +12,8 @@
 
 在含测试的服务源码根目录执行。需要 Python 3.13 和 uv。Linux 另需 Bash、flock、setsid、curl。Windows 原生使用 PowerShell。两端分别安装锁定依赖，修改依赖后才用 `install --refresh-lock` 更新锁。
 
+开发命令统一从 `dev.sh` 或 `dev.ps1` 执行。平台实现分别放在 `scripts/linux/` 和 `scripts/windows/`，Windows 脚本测试放在 `scripts/windows/tests/`。生产部署模板放在 `deploy/`。
+
 | 操作 | Linux | Windows PowerShell |
 | --- | --- | --- |
 | 查看帮助 | `bash dev.sh` | `.\dev.ps1` |
@@ -23,12 +25,13 @@
 | 停止 | `bash dev.sh stop` | `.\dev.ps1 stop` |
 | 按名称选例 | `bash dev.sh test -q -k dependency_matrix` | `.\dev.ps1 test -q -k dependency_matrix` |
 | 服务全量离线验证 | `bash dev.sh verify` | `.\dev.ps1 verify` |
+| 归档本地工作区 | `bash dev.sh build` | `.\dev.ps1 build` |
 | 清理构建与检查缓存 | `bash dev.sh clean` | `.\dev.ps1 clean` |
 
 `start` 和 `restart` 默认使用 `local`，可指定 `test`。同一环境、监听地址和 API 前缀下，重复启动复用健康进程。配置变更用 `restart`，重启前检查锁、鉴权模式和监听参数。仅在本机调试时追加 `local --show-model-requests`，请求可能包含敏感信息，会写入日志。
 
 `status` 按启动记录检查进程归属与健康地址，已就绪返回 0，未运行返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。`logs` 查看各日志末尾 100 行。Linux 用 `.venv/`、`.runtime/`，Windows 用 `.venv-windows/`、`.runtime/windows/`。
 
-日常用 `test` 传入 pytest 路径、节点或筛选条件，无需停服，未选中用例返回非零。只改一个平台时只在该平台选例，共享逻辑影响两端时分别验证。安装、`verify`、工作区打包和 `clean` 前先停服。`verify` 检查锁并运行框架、业务和服务脚本测试，模板发布测试单独执行。`clean` 清除 `dist/` 和检查缓存，保留配置、依赖和运行记录。
+日常用 `test` 传入 pytest 路径、节点或筛选条件，无需停服，未选中用例返回非零。只改一个平台时只在该平台选例，共享逻辑影响两端时分别验证。`install`、`verify`、`build` 和 `clean` 前先停服。`verify` 检查锁并运行框架、业务和服务脚本测试，模板发布测试单独执行。`clean` 清除 `dist/` 和检查缓存，保留配置、依赖和运行记录。
 
-原七组独立脚本继续可用。`bash build.sh production` 和 `.\windows\build.ps1 production` 只归档本地工作区。正式发布在 Linux 从业务标签运行 `python scripts/release.py`，选择 `--artifact source` 或 `--artifact image`。生产使用随交付物提供的 `deploy.sh` 或由现有平台托管前台进程。
+`build [local|test|production]` 只将本地工作区源码归档到 `dist/`，默认使用 `production`。正式发布在 Linux 从业务标签运行 `python scripts/release.py`，选择 `--artifact source` 或 `--artifact image`。生产使用随交付物提供的 `deploy.sh` 或由现有平台托管前台进程。

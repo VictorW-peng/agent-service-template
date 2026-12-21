@@ -155,8 +155,11 @@ services:
 | 查看日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
 | 重启 | `.\dev.ps1 restart` | `bash dev.sh restart` |
 | 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
+| 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 
 启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。重复启动会复用同一环境和监听配置下的健康进程。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
+
+停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
 
 前台调试可单独运行 `.\.venv-windows\Scripts\python.exe -m app.serve` 或 `.venv/bin/python -m app.serve`。按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 

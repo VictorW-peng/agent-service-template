@@ -96,7 +96,8 @@ class ImageRelease(unittest.TestCase):
         for path in ("app/business/prompt.jinja", "app/migrations/01.sql", "app/business/data.csv"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_bytes(b"tagged")
-        for path in ("windows/install.ps1", "dev.sh", "start.sh", "tests/test.py", ".env.production",
+        for path in ("scripts/windows/project.ps1", "scripts/linux/service.sh", "dev.sh", "dev.ps1",
+                     "tests/test.py", ".env.production",
                      "app/.env.test", "app/.venv/lib.py", "app/.runtime/log", "app/.agent-workspace/data",
                      "app/tests/hidden.py", "app/__pycache__/cached.pyc", "app/dist/file", "build.env"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)

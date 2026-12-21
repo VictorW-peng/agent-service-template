@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Shared paths and fail-closed process identity checks; source from root entrypoints.
-SERVICE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Linux process management for dev.sh.
 RUNTIME_DIR="${SERVICE_ROOT}/.runtime"
 UV_CONFIG="${SERVICE_ROOT}/uv.toml"
 VENV_PYTHON="${SERVICE_ROOT}/.venv/bin/python"
@@ -8,7 +7,7 @@ export UV_PROJECT_ENVIRONMENT="${SERVICE_ROOT}/.venv"
 unset PYTHONPATH VIRTUAL_ENV
 
 require_python() {
-  test -x "${VENV_PYTHON}" || { echo "Run bash ./install.sh first." >&2; return 1; }
+  test -x "${VENV_PYTHON}" || { echo "Run bash dev.sh install first." >&2; return 1; }
 }
 
 # Use the build identity even when a deployment overrides the Nacos service name.
@@ -135,7 +134,7 @@ prepare_start() {
   if [ "$#" -eq 1 ] && [ "$1" = --show-model-requests ] && [ "$APP_ENV" = local ]; then
     SERVER_ARGS+=("$1")
   elif [ "$#" -ne 0 ]; then
-    echo "Usage: $0 [local|test] [--show-model-requests (local only)]" >&2; exit 2
+    echo "Usage: bash dev.sh $action [local|test] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
   for cmd in setsid ps tr grep curl; do
@@ -153,7 +152,7 @@ start_service() {
   local pid listener="${LISTENER[0]} ${LISTENER[2]}"
   if [ -f "$PID_FILE" ]; then
     pid="$(<"$PID_FILE")"
-    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run stop.sh." >&2; exit 1; }
+    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run bash dev.sh stop." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "APP_ENV=$APP_ENV" >/dev/null ||
       { echo "Use restart to switch environment." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
@@ -180,5 +179,5 @@ start_service() {
       return 0
     fi
   done
-  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run stop.sh." >&2; exit 1
+  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run bash dev.sh stop." >&2; exit 1
 }

@@ -1,10 +1,10 @@
 # 后端脚本与 Linux 部署方案
 
-讨论稿。本轮已确认 Windows 只做本地开发和验证，正式构建与发布在 Linux 上完成。生产既要支持普通 Linux 服务器直接部署源码，也要支持 Docker Compose。下文第 1 节记录现状，其余为建议，新增命令尚未实现。
+初始调研及方案。第 1 节保留改造前的调用记录，代码链接指向调整后的实现。当前使用方式见[开发命令](../../backend/AGENTS.md#验证与启停)，最终决策见[设计](design.md)。
 
 **建议保留一套后端源码、一个前台服务进程和两种生产交付物。** 开发者按操作系统选择开发入口。发布人员按业务标签选择源码包或镜像。现场人员只接收选定的产物、部署脚本和配置说明。普通 Linux 服务器默认采用 systemd，已有托管平台可直接运行同一前台命令。
 
-## 1. 现有脚本和调用关系
+## 1. 改造前的脚本和调用关系
 
 仓库根目录负责模板发版。开发者看到的七个 Shell 脚本位于**后端服务根目录**，在模板仓是 `backend/`，在业务单仓通常是 `agent/`，在独立后端仓可以是 `.`。以下未写仓库前缀的路径均相对服务根目录。
 
@@ -20,12 +20,12 @@
 | 源码打包 | `bash build.sh production` | `.\windows\build.ps1 production` | 从当前工作区生成源码归档到 `dist/`。默认 `production`，文件名和 `BUILD_ENV` 记录构建目标，运行环境另由 `APP_ENV` 选择 |
 | 清理 | `bash clean.sh` | `.\windows\clean.ps1` | 只清构建输出与检查缓存，保留虚拟环境、私有配置、日志和工作区 |
 
-安装、全量验证、打包和清理要求先停掉脚本管理的服务。日常只跑关联用例，无需为此调用全量验证。Windows 支持 PowerShell 5.1 和 7，已有[本机说明](../../backend/windows/README.md)。
+安装、全量验证、打包和清理要求先停掉脚本管理的服务。日常只跑关联用例，无需为此调用全量验证。Windows 支持 PowerShell 5.1 和 7，已有[本机说明](../../backend/scripts/windows/README.md)。
 
 | 内部实现 | 职责与需要保留的行为 |
 | --- | --- |
-| [scripts/common.sh](../../backend/scripts/common.sh) | Linux 使用 `.venv/`、`flock`、`setsid`、PID 与进程组，日志在 `.runtime/<应用名>.log` |
-| [windows/project.ps1](../../backend/windows/project.ps1)、[common.ps1](../../backend/windows/common.ps1)、[worker.ps1](../../backend/windows/worker.ps1)、[process-job.cs](../../backend/windows/process-job.cs) | Windows 使用 `.venv-windows/`、进程身份记录与 Job Object，日志在 `.runtime/windows/`。当前不会注册 Windows 服务 |
+| [scripts/linux/service.sh](../../backend/scripts/linux/service.sh) | Linux 使用 `.venv/`、`flock`、`setsid`、PID 与进程组，日志在 `.runtime/<应用名>.log` |
+| [scripts/windows/project.ps1](../../backend/scripts/windows/project.ps1)、[common.ps1](../../backend/scripts/windows/common.ps1)、[worker.ps1](../../backend/scripts/windows/worker.ps1)、[process-job.cs](../../backend/scripts/windows/process-job.cs) | Windows 使用 `.venv-windows/`、进程身份记录与 Job Object，日志在 `.runtime/windows/`。当前不会注册 Windows 服务 |
 | [scripts/listener.py](../../backend/scripts/listener.py)、[app/serve.py](../../backend/app/serve.py) | 解析监听地址、端口和带前缀的健康地址。最终由 `python -m app.serve` 前台运行单 worker，关闭时处理 SSE 订阅 |
 | [app/migrate.py](../../backend/app/migrate.py) | 独立执行数据库迁移。正常启动已执行迁移与权限核对，部署不重复运行 |
 
@@ -40,11 +40,11 @@
 | 正式业务镜像 | [scripts/release.py](../../backend/scripts/release.py) | 要求干净工作树、HEAD 对应业务标签、应用清单和模板基线一致。取标签内后端子树，支持显式推送、离线导出或两者。当前模板仓没有业务 `application.json` |
 | 构建源与离线 Skill | [scripts/package_sources.py](../../backend/scripts/package_sources.py)、[scripts/package_skill.py](../../backend/scripts/package_skill.py) | 前者解析镜像与 Skill 的包源。后者用本机已有后端镜像验证和打包 Skill，可指定 `--wheelhouse`，单独交付 |
 | 前端研发与回归 | 仓根 [test-host/package.json](../../test-host/package.json)、[check-imports.mjs](../../test-host/scripts/check-imports.mjs) | `npm run dev / build / test:contract / test:e2e`。构建包含导入边界检查。测试宿主不进入业务交付，前端模块随宿主构建 |
-| 文档与测试辅助 | [原型预览](../../docs/prototype/preview.py)、[浏览器测试后端](../../backend/tests/browser_service.py)、[脚本测试](../../backend/scripts/tests/)、[Windows 测试](../../backend/windows/tests/)、[模板测试](../../scripts/tests/) | 仅供对应开发和验证任务使用。容器探针、测试夹具、历史实验脚本不作为部署命令 |
+| 文档与测试辅助 | [原型预览](../../docs/prototype/preview.py)、[浏览器测试后端](../../backend/tests/browser_service.py)、[脚本测试](../../backend/scripts/tests/)、[Windows 测试](../../backend/scripts/windows/tests/)、[模板测试](../../scripts/tests/) | 仅供对应开发和验证任务使用。容器探针、测试夹具、历史实验脚本不作为部署命令 |
 
 ## 2. 建议的目录和开发入口
 
-下图只展开涉及命令的文件。先让开发和部署入口容易找到，避免一次搬动所有脚本，影响已挂载模板的业务仓。
+以下目录按已确认的开发入口整理，服务根只保留两个开发脚本。
 
 ```text
 仓库根目录/
@@ -53,9 +53,9 @@
 └── backend/                        可独立挂载的服务根目录
     ├── dev.ps1                     新增，Windows 本机开发
     ├── dev.sh                      新增，Linux 本机开发
-    ├── install.sh 等七个原入口       兼容已有调用
-    ├── windows/                    原 PowerShell 入口和进程管理
     ├── scripts/
+    │   ├── linux/                  Linux 开发命令实现
+    │   ├── windows/                Windows 开发命令实现及测试
     │   ├── template.py             挂载和升级
     │   ├── release.py              业务版本发布，增加源码包选项
     │   ├── build_artifact.py       归档与内容检查
@@ -81,16 +81,17 @@
 | 应用配置变更 | `.\dev.ps1 restart local` | `bash dev.sh restart local` |
 | 跑关联测试 | `.\dev.ps1 test tests/framework/test_build_artifact.py` | `bash dev.sh test tests/framework/test_build_artifact.py` |
 | 停止服务 | `.\dev.ps1 stop` | `bash dev.sh stop` |
+| 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 | 停服后全量验证或清理 | `.\dev.ps1 verify`、`.\dev.ps1 clean` | `bash dev.sh verify`、`bash dev.sh clean` |
 
 - `test` 将路径、节点或筛选条件传给本平台已安装的 pytest，避免在 Windows 上误用 Linux 的 `.venv`。`verify` 保留服务全量语义。仓根发版测试仍按[项目验证规则](../../README.md#完整离线测试)另跑。
 - `status` 分别报告进程归属和 HTTP 健康状态，区分未启动、进程不匹配、存活但未就绪。读取启动记录中的监听信息，改配置后提示重启。`logs` 只读本服务日志。两者均不发停止信号，不清除记录。
 - 保留各自的进程管理实现。补齐 Windows 重复启动时的探活，以及重启前的锁文件、鉴权和监听配置检查，避免无效配置先停掉可用进程。涉及同端口重新绑定的检查留在停服后。
-- 第一阶段保留原有七对入口和路径。新入口复用现有实现，同一动作只维护一份平台逻辑。Windows 原有 `build.ps1` 仅作旧调用兼容和本地打包验证，不进入正式发布流程。后续若要移除旧路径，单独安排兼容性变更。
+- 服务根不保留原七对独立脚本。工作区归档使用 `bash dev.sh build` 或 `.\dev.ps1 build`，正式发布使用 Linux 发布命令。
 
 ## 3. Linux 构建与发布
 
-建议保留仓根模板发版与业务应用发版两条独立命令。业务发布扩展现有 `scripts/release.py`，新增 `--artifact source|image`，旧命令不传该参数时沿用镜像逻辑。两种产物可单独发布，也可针对同一业务标签分别执行。
+建议保留仓根模板发版与业务应用发版两条独立命令。业务发布扩展现有 `scripts/release.py`，新增 `--artifact source|image`，省略该参数时发布镜像。两种产物可单独发布，也可针对同一业务标签分别执行。
 
 ```text
 模板仓指定提交 ── release_template.py ── 模板标签、Release、stable
@@ -109,7 +110,7 @@ python scripts/release.py agent/v1.0.0 --artifact image --registry registry.exam
 ```
 
 1. **同一份发布输入。** 两条路径共用现有应用名、版本、挂载目录、模板基线、干净工作树与标签检查，支持仓级和服务级标签。从指定提交读取服务子树，排除本机私有文件和未跟踪资源。源码保留经校验的 `.env.example`。构建时核对业务提示词、迁移文件等必要资源在两种产物中都可用。
-2. **源码包。** 复用 `build_artifact.py` 的归档逻辑，新增 Linux 部署清单，包含应用代码及资源、应用与模板清单、Python 版本、依赖声明、锁文件、包源配置、配置示例、部署脚本及 systemd 单元模板。正式包不带开发启停、测试、Windows 工具、发布工具、虚拟环境或工作区。保留旧 `build.sh` 归档格式供现有调用使用。新路径只在显式要求时生成额外的 SHA 校验文件。
+2. **源码包。** 复用 `build_artifact.py` 的归档逻辑，新增 Linux 部署清单，包含应用代码及资源、应用与模板清单、Python 版本、依赖声明、锁文件、包源配置、配置示例、部署脚本及 systemd 单元模板。正式包不带开发启停、测试、Windows 工具、发布工具、虚拟环境或工作区。新路径只在显式要求时生成额外的 SHA 校验文件。
 3. **镜像。** 继续从标签子树直接构建 Dockerfile，不依赖源码部署包。指定 `--output` 时额外交付独立的 Compose 目录及明确的镜像全名。只有显式 `--push` 才推送。仅推送时仍需从同一标签取得部署文件，由业务仓纳入现场编排。
 4. **版本追溯。** 源码包记录应用名、应用版本、业务提交与模板基线，镜像沿用现有标签元数据。现场据此核对目标版本。开发打包不要求 Git 标签，不触发远端发布。正式源码发布无需 Docker，镜像现场无需 Python 或 uv。
 
@@ -155,8 +156,8 @@ python scripts/release.py agent/v1.0.0 --artifact image --registry registry.exam
 
 | 顺序 | 改动 | 重点验证 |
 | --- | --- | --- |
-| 1 | 新增双端开发入口，保留旧路径，更新使用说明 | 双端验证安装、选例、启停、重复启动、无效配置重启、进程身份不符和清理保护。扩充 [test_build_artifact.py](../../backend/tests/framework/test_build_artifact.py) 与 [RepeatedStart.Tests.ps1](../../backend/windows/tests/RepeatedStart.Tests.ps1) |
-| 2 | 共用发布校验，分开旧源码归档和正式 Linux 包 | 单仓及独立仓标签、版本冲突、未跟踪文件、业务资源、错误环境及旧命令兼容。复用 [test_release.py](../../backend/scripts/tests/test_release.py) 和 [test_lifecycle.py](../../backend/scripts/tests/test_lifecycle.py) |
+| 1 | 统一双端开发入口，移除旧路径，更新使用说明 | 双端验证安装、选例、启停、重复启动、无效配置重启、进程身份不符和清理保护。扩充 [test_build_artifact.py](../../backend/tests/framework/test_build_artifact.py) 与 [RepeatedStart.Tests.ps1](../../backend/scripts/windows/tests/RepeatedStart.Tests.ps1) |
+| 2 | 共用发布校验，分开本地工作区归档和正式 Linux 包 | 单仓及独立仓标签、版本冲突、未跟踪文件、业务资源、错误环境及镜像参数。复用 [test_release.py](../../backend/scripts/tests/test_release.py) 和 [test_lifecycle.py](../../backend/scripts/tests/test_lifecycle.py) |
 | 3 | 增加生产预检和源码部署文件 | 在有 systemd 的 Linux 上验证空机准备、离线安装、配置错误不影响旧进程、开机启动、停机、升级及恢复。无 Docker 也可运行 |
 | 4 | 交付生产 Compose 文件和操作脚本 | 扩展 [test_container.py](../../backend/scripts/tests/test_container.py)，分别验证在线拉取和离线导入、无源码启动、错误镜像拒绝、配置变更和卷复用。模板发版及业务挂载边界保持不变 |
 

@@ -23,7 +23,7 @@ Status: done
 
 以下为临时环境授权前的记录。SS07–09 的最终结果见[Linux 实机验收](#linux-实机验收)。
 
-- **SS01–03 开发、进程和兼容。** 模板 0.2.0 的隔离副本，Windows PowerShell 5.1、Python 3.13.9 离线安装并核对 142 个包。在 CentOS 10 WSL 的 Docker 环境使用构建依赖阶段的 Python 3.13.18 和 uv 0.9.26，调用宿主的 ps 和 curl。两端分别执行开发入口的 install、start、重复 start、status、logs、错误端口 restart、修改 API 前缀后 restart、stop、clean。实际 SQLite 后端在重复启动和错误重启时保持原 PID 和健康响应，成功重启后 PID 和健康地址改变，停服后状态码为 3。Windows 在运行时选跑单节点通过。Linux 通过开发入口选跑生命周期和打包模块，20 项通过，跳过 2 项 Windows 专用测试。Windows 单独运行挂载升级和模板发版用例，29 项通过。全量发现范围、进程保护和 Windows 专项见[工单 01](01-dev.md)。
+- **SS01–03 开发、进程和测试。** 模板 0.2.0 的隔离副本，Windows PowerShell 5.1、Python 3.13.9 离线安装并核对 142 个包。在 CentOS 10 WSL 的 Docker 环境使用构建依赖阶段的 Python 3.13.18 和 uv 0.9.26，调用宿主的 ps 和 curl。两端分别执行开发入口的 install、start、重复 start、status、logs、错误端口 restart、修改 API 前缀后 restart、stop、clean。实际 SQLite 后端在重复启动和错误重启时保持原 PID 和健康响应，成功重启后 PID 和健康地址改变，停服后状态码为 3。Windows 在运行时选跑单节点通过。Linux 通过开发入口选跑生命周期和打包模块，20 项通过，跳过 2 项 Windows 专用测试。Windows 单独运行挂载升级和模板发版用例，29 项通过。全量发现范围、进程保护和 Windows 专项见[工单 01](01-dev.md)。
 - **SS04–05 同版交付。** 取集成提交 `725d75b` 的后端构造独立业务仓，装配仅供测试的双用户访问策略。Windows 控制端使用 Git、uv 和 Python，Docker 在 Linux 运行。未跟踪文件阻止发布，提交后从同一业务标签 `agent/v1.0.0` 分别导出 `qa-ss-bc362b2` 1.0.0 源码包和单镜像及编排文件。未推送。镜像成功打包无依赖示例 Skill。版本拒绝、嵌套挂载与仅推送分支见[工单 03](03-release.md)和[工单 05](05-compose.md)。
 - **SS06 预检。** 在断网 Linux 容器中解开正式源码包，直接使用构建阶段 uv 缓存安装，135 个运行依赖兼容。预检通过，重复 prepare 和错误目标版本均被拒绝。实际 Compose 部署目录从离线归档重新导入镜像，通过生产 check，随后移除数据库配置，activate 返回非零并指出数据库配置无效，未启动常驻服务。使用占位配置验证预检，不连接模型或数据库。负例和进程保护分别见[工单 02](02-preflight.md)、[工单 04](04-systemd.md)及[工单 05](05-compose.md)。
 - **SS07 未完成。** 已通过上述源码包准备、预检、systemd 单元静态验证和命令替身用例。未在系统中注册真实单元，未用独立 wheels 目录或实测开机启动、进程异常恢复、上线及升级回退。临时环境及主机变更尚无授权。

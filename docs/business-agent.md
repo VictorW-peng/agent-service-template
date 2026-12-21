@@ -34,8 +34,8 @@ flowchart LR
 
 | 模板路径 | 业务单仓示例 | 作用 |
 | --- | --- | --- |
-| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及 Linux 和 Windows 脚本 |
-| [backend/scripts/](../backend/scripts/) | `agent/scripts/` | 挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
+| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及开发入口 `dev.sh` 和 `dev.ps1` |
+| [backend/scripts/](../backend/scripts/) | `agent/scripts/` | Linux 和 Windows 开发脚本实现、挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
 | [backend/template.json](../backend/template.json) | `agent/template.json` | 模板来源和版本。初始化另生成 `agent/application.json` 记录业务身份和基线 |
 | [frontend-module/](../frontend-module/index.ts) | `frontend/src/modules/agent/` | 可选的白盒模块，依赖和构建配置由宿主统一维护 |
 | [test-host/](../test-host/src/main.tsx) | 不挂载 | 测试宿主、开发代理、导入检查及浏览器回归 |
@@ -72,16 +72,16 @@ backend/
 ├── Dockerfile、.dockerignore         后端镜像与构建上下文
 ├── build.env.example、compose.yaml   构建源配置示例与单服务调试编排
 ├── dev.sh、dev.ps1                   Linux 和 Windows 开发入口
-├── deploy/                           生产源码包的 systemd 文件与 Compose 部署脚本
-├── *.sh                              原 Linux 安装、验证、构建、启停与清理入口
-├── windows/                          Windows 对应入口、进程管理和 tests/
+├── deploy/                           源码包和 Compose 的生产部署模板
 ├── scripts/
+│   ├── linux/                        dev.sh 的命令实现和进程管理
+│   ├── windows/                      dev.ps1 的命令实现和进程管理
+│   │   └── tests/                    Windows 脚本测试
 │   ├── template.py                   初始化、补挂前端和模板升级
-│   ├── build_artifact.py             校验并打包后端源码
+│   ├── build_artifact.py             校验并归档本地工作区源码
 │   ├── release.py                    从业务标签发布源码包或单服务镜像
 │   ├── package_skill.py              离线 Skill 打包
 │   ├── package_sources.py            解析依赖包源
-│   ├── common.sh                     Linux 生命周期脚本的共用逻辑
 │   ├── listener.py                   Linux 与 Windows 共用的监听配置和探活地址
 │   └── tests/                        脚本与交付测试
 ├── app/
@@ -245,7 +245,7 @@ backend/tests/
 │   └── test_*.py                       通用回归，含业务扩展契约
 └── business/                           预留给业务自有用例，带 __init__.py
 backend/scripts/tests/                 服务脚本、挂载升级与交付
-backend/windows/tests/                 Windows 挂载路径与环境检查
+backend/scripts/windows/tests/         Windows 挂载路径、环境与重复启动检查
 scripts/tests/                         模板仓发版
 test-host/tests/
 └── framework/

@@ -7,6 +7,7 @@ Usage: .\dev.ps1 <action> [arguments]
   start | restart [local|test] [--show-model-requests (local only)]
   stop | status | logs            Manage the service or inspect .runtime/windows/
   test <pytest selectors>         Run selected tests without stopping
+  build [local|test|production]    Archive the workspace in dist/ (default: production)
   verify | clean                  Run all tests or clean outputs while stopped
 Configuration: .env.local (default) or .env.test. Copy .env.example to get started.
 '@
@@ -14,24 +15,50 @@ Configuration: .env.local (default) or .env.test. Copy .env.example to get start
 }
 $action = $args[0]
 $arguments = @($args | Select-Object -Skip 1)
-if ($action -ceq 'test') {
-    if (!$arguments.Count) { [Console]::Error.WriteLine('Specify a pytest selection.'); exit 2 }
-    . (Join-Path $PSScriptRoot 'windows/common.ps1')
-    $python = Assert-SafePath (Join-Path $script:Root '.venv-windows/Scripts/python.exe')
-    if (-not (Test-Path -LiteralPath $python)) { throw 'Run .\dev.ps1 install first.' }
-    exit (Invoke-Tool $python (@('-E', '-X', 'utf8', '-m', 'pytest') + $arguments) -ExitCode)
-}
-if ($action -cin @('status', 'logs')) {
-    if ($arguments.Count) { throw "Unexpected arguments for $action." }
-    . (Join-Path $PSScriptRoot 'windows/common.ps1')
-    if ($action -eq 'logs') { Show-ServiceLogs; exit 0 }
-    Show-ServiceStatus
-    exit 0
-}
-if ($action -cnotin @('install', 'start', 'restart', 'stop', 'verify', 'clean')) {
-    [Console]::Error.WriteLine('Unsupported action. Run .\dev.ps1 for help.')
+. (Join-Path $PSScriptRoot 'scripts/windows/common.ps1')
+. (Join-Path $PSScriptRoot 'scripts/windows/project.ps1')
+
+function Stop-InvalidArguments {
+    [Console]::Error.WriteLine('Invalid arguments. Run .\dev.ps1 for help.')
     exit 2
 }
-$LASTEXITCODE = 0
-& (Join-Path $PSScriptRoot "windows/$action.ps1") @arguments
-exit $LASTEXITCODE
+
+switch -CaseSensitive ($action) {
+    'test' {
+        if (!$arguments.Count) { Stop-InvalidArguments }
+        $python = Assert-SafePath (Join-Path $script:Root '.venv-windows/Scripts/python.exe')
+        if (-not (Test-Path -LiteralPath $python)) { throw 'Run .\dev.ps1 install first.' }
+        exit (Invoke-Tool $python (@('-E', '-X', 'utf8', '-m', 'pytest') + $arguments) -ExitCode)
+    }
+    'install' {
+        if ($arguments.Count -gt 1 -or ($arguments.Count -and $arguments[0] -cne '--refresh-lock')) {
+            Stop-InvalidArguments
+        }
+        Invoke-WindowsAction install -RefreshLock:($arguments.Count -eq 1)
+    }
+    'build' {
+        $target = if ($arguments.Count) { $arguments[0] } else { 'production' }
+        if ($arguments.Count -gt 1 -or $target -cnotin @('local', 'test', 'production')) { Stop-InvalidArguments }
+        Invoke-WindowsAction build -Environment $target
+    }
+    { $_ -cin @('start', 'restart') } {
+        $target = 'local'
+        if ($arguments.Count -and $arguments[0] -cin @('local', 'test')) {
+            $target = $arguments[0]
+            $arguments = @($arguments | Select-Object -Skip 1)
+        }
+        if ($arguments.Count -and ($arguments.Count -ne 1 -or $arguments[0] -cne '--show-model-requests' -or $target -ne 'local')) {
+            Stop-InvalidArguments
+        }
+        Invoke-WindowsAction $action -Environment $target -ShowModelRequests:($arguments.Count -eq 1)
+    }
+    default {
+        if ($arguments.Count) { Stop-InvalidArguments }
+        switch -CaseSensitive ($action) {
+            'status' { Show-ServiceStatus }
+            'logs' { Show-ServiceLogs }
+            { $_ -cin @('stop', 'verify', 'clean') } { Invoke-WindowsAction $action }
+            default { Stop-InvalidArguments }
+        }
+    }
+}

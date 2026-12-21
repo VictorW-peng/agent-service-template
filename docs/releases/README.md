@@ -101,7 +101,7 @@ python scripts/release.py agent/v1.0.0 --artifact source --output ../../delivery
 
 交付 `quality-agent-1.0.0-source.tar.gz`。包内有应用源码和资源、应用与模板清单、Python 版本、锁定依赖声明与包源配置、`.env.example`、`deploy.sh` 和 `agent.service.in`。`release.json` 记录应用名、版本、业务提交和模板基线。包内不带解释器、wheels 或开发脚本。
 
-原 `bash build.sh production` 与 `.\windows\build.ps1 production` 保留给已有工作区归档流程。旧包名以 `-production.tar.gz` 结尾，不能按下文的 `deploy.sh` 流程上线。
+如只需归档本地工作区，停服后在服务根目录执行 `bash dev.sh build` 或 `.\dev.ps1 build`。可追加 `local`、`test` 或 `production`，默认 `production`。生成的 `dist/<应用名>-<版本>-<环境>.tar.gz` 不含 `deploy.sh`，不能按下文流程上线。
 
 ### 单服务镜像
 

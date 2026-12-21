@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Use the Linux entrypoints on this operating system.' }
-$script:Root = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
+$script:Root = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
 $script:Runtime = Join-Path $script:Root '.runtime/windows'
 $script:StatePath = Join-Path $script:Runtime 'service.json'
 $script:Utf8 = New-Object Text.UTF8Encoding($false)
@@ -107,7 +107,7 @@ function Get-OwnedProcess($State) {
 }
 
 function Assert-Stopped {
-    if (Test-Path -LiteralPath $script:StatePath) { throw 'Windows process record exists; run windows/stop.ps1 first.' }
+    if (Test-Path -LiteralPath $script:StatePath) { throw 'Windows process record exists; run dev.ps1 stop first.' }
     Assert-NoConflictingRecord
 }
 
@@ -199,7 +199,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
             if (-not (Test-ServiceReady $HealthUrl)) { throw "Service running but not ready: $HealthUrl" }
             Write-Output 'Windows service is already running.'; return
         }
-        throw 'Stale process record exists; run windows/stop.ps1 first.'
+        throw 'Stale process record exists; run dev.ps1 stop first.'
     }
     Assert-Stopped
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid listening port.' }
@@ -228,7 +228,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
         }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Readiness timed out. Run windows/stop.ps1. Process record and logs retained.'
+    throw 'Readiness timed out. Run dev.ps1 stop. Process record and logs retained.'
 }
 
 function Remove-Outputs([string[]]$Names) {

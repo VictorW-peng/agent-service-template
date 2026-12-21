@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
-$service = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
+$service = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.Parent.FullName
 . (Join-Path $PSScriptRoot '../common.ps1')
 . (Join-Path $PSScriptRoot '../project.ps1')
 
