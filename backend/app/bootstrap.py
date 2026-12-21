@@ -3,17 +3,23 @@ import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction, isfunction, signature
+from tempfile import TemporaryFile
 
 from agentscope.agent import Agent
 from agentscope.app.storage import AgentData
 from fastapi import APIRouter
 from pydantic import BaseModel, TypeAdapter
+from sqlalchemy.exc import SQLAlchemyError
 
 from .framework.config.settings import (
     api_prefix as configured_api_prefix,
     PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window, server_listener,
 )
-from .framework.config.paths import skills_directory, static_mcp_file
+from .framework.config import health, settings
+from .framework.config.health import CheckError
+from .framework.config.environment import CONFIG_KEYS
+from .framework.config.paths import skills_directory, static_mcp_file, workspace_directory
+from .framework.db.connection import parse_database_url
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -95,18 +101,75 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.database must be BusinessSchema")
 
 
+def _runtime_settings(app, business, debug_model_requests, catalog_factory):
+    from .framework.agentscope.generation import resolve_generation
+    from .framework.agentscope.tools import validate_internal_names
+    from .framework.tools.static_mcp import load_static
+
+    mode = auth_mode()
+    if mode == "required" and business.access is None:
+        raise CheckError("app.business.application.access is required for formal authentication")
+    if mode == "required" and debug_model_requests:
+        raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
+    generation = resolve_generation(business, os.environ)
+    window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
+    timeouts = TimeoutSettings()
+    app.state.missing = missing_settings()
+    branding = business.branding
+    suggestions = os.getenv("AGENT_SUGGESTIONS")
+    app.state.branding = {
+        "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
+        "welcome": os.getenv("AGENT_WELCOME") or branding.welcome,
+        "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
+                        if suggestions else branding.suggestions),
+    }
+    static = {} if catalog_factory else load_static(static_mcp_file())
+    skills_dir = skills_directory()
+    validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
+    return mode, generation, window, timeouts, static, skills_dir
+
+
+def check_production(expected_name, expected_version):
+    health.check_identity(expected_name, expected_version)
+    if settings.APP_ENV != "production":
+        raise CheckError("APP_ENV must be production")
+    try:
+        app = create_app(business=application)
+        _runtime_settings(app, application, False, None)
+    except CheckError:
+        raise
+    except Exception as error:
+        # Business validators and parsing errors can contain untrusted input.
+        key = str(error).split(" ", 1)[0].split(".", 1)[0].rstrip(":")
+        field = key if key in CONFIG_KEYS else "app.business.application or runtime settings"
+        raise CheckError(f"invalid {field}") from None
+    if app.state.missing:
+        raise CheckError("missing " + ", ".join(app.state.missing))
+    try:
+        parse_database_url(os.getenv("POSTGRESQL_DATABASE_URL", ""))
+    except (ValueError, SQLAlchemyError):
+        raise CheckError("invalid POSTGRESQL_DATABASE_URL") from None
+    if "AGENT_WORKSPACE_DIR" in os.environ and not os.environ["AGENT_WORKSPACE_DIR"].strip():
+        raise CheckError("AGENT_WORKSPACE_DIR must not be blank")
+    try:
+        workspace = workspace_directory()
+        if not os.access(workspace, os.R_OK | os.X_OK):
+            raise CheckError("AGENT_WORKSPACE_DIR is not accessible")
+        with TemporaryFile(dir=workspace) as probe:
+            probe.write(b"check")
+    except OSError:
+        raise CheckError("AGENT_WORKSPACE_DIR must be a writable directory") from None
+
+
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
                debug_model_requests=False, api_prefix: str | None = None):
-    from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.service import open_agent_service
-    from sqlalchemy.exc import SQLAlchemyError
     from .framework.api.app import build_app
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
     from .framework.runtime.runs import Runs
-    from .framework.agentscope.tools import public_tools, validate_internal_names, validate_local_tools
+    from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
-    from .framework.tools.static_mcp import load_static
 
     prefix = configured_api_prefix(api_prefix)
     validate_business(business)
@@ -120,30 +183,13 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                     f"app.business.application.local_tools[{index}] ({tool.__name__}): "
                     "name is reserved for structured output")
     validate_local_tools(business.local_tools, tool_results)
+
     @asynccontextmanager
     async def lifespan(app):
-        mode = auth_mode()
-        if mode == "required" and business.access is None:
-            raise ValueError("app.business.application.access is required for formal authentication")
-        if mode == "required" and debug_model_requests:
-            raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
-        generation = resolve_generation(business, os.environ)
-        window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
+        mode, generation, window, timeouts, static, skills_dir = _runtime_settings(
+            app, business, debug_model_requests, catalog_factory)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
-        timeouts = TimeoutSettings()
-        app.state.missing = missing_settings()
-        branding = business.branding
-        suggestions = os.getenv("AGENT_SUGGESTIONS")
-        app.state.branding = {
-            "name": os.getenv("AGENT_DISPLAY_NAME") or branding.name or PROJECT["name"],
-            "welcome": os.getenv("AGENT_WELCOME") or branding.welcome,
-            "suggestions": (TypeAdapter(list[str]).validate_json(suggestions, strict=True)
-                            if suggestions else branding.suggestions),
-        }
-        static = {} if catalog_factory else load_static(static_mcp_file())
-        skills_dir = skills_directory()
-        validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
             static_bindings=static)

@@ -4,7 +4,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 
-def create_engine(url):
+def parse_database_url(url):
     parsed = make_url(url)
     if parsed.drivername != "postgresql+asyncpg":
         raise ValueError("POSTGRESQL_DATABASE_URL requires postgresql+asyncpg")
@@ -12,6 +12,11 @@ def create_engine(url):
     if tls not in ("disable", "allow", "prefer", "require", "verify-ca", "verify-full"):
         raise ValueError("Invalid PostgreSQL SSL mode")
     parsed = parsed.difference_update_query(["ssl", "sslmode"])
+    return parsed, tls
+
+
+def create_engine(url):
+    parsed, tls = parse_database_url(url)
     return create_async_engine(
         parsed,
         hide_parameters=True,

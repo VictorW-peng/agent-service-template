@@ -1,6 +1,7 @@
 import os
 import json
 import math
+from collections import ChainMap
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
@@ -21,8 +22,13 @@ def api_prefix(override: str | None = None) -> str:
     return resolve_api_prefix(os.environ if override is None else {"AGENT_API_PREFIX": override})
 
 
-def server_listener() -> tuple[str, int]:
-    return resolve_server_listener(os.environ)
+def server_listener(host: str | None = None, port: str | None = None) -> tuple[str, int]:
+    overrides = {}
+    if host is not None:
+        overrides["SERVER_HOST"] = host
+    if port is not None:
+        overrides["SERVER_PORT"] = port
+    return resolve_server_listener(ChainMap(overrides, os.environ))
 
 
 def service_identity() -> tuple[str, str]:
