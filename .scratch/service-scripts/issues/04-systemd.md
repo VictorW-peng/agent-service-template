@@ -21,6 +21,10 @@ Status: done
 - SS05　主代理在项目 dependencies 镜像内断网，使用已有 uv 缓存执行 `bash deploy.sh prepare`，`uv pip check` 确认 135 项兼容，成功导入 `agentscope.app.storage` 和 `asyncpg`。独立 wheels 目录只验证命令参数。
 - SS05、SS06　从服务目录在 WSL CentOS 10 执行 `python3 -B -m unittest discover -s scripts/tests -p test_source_deploy.py -v`，测试应用 billing 1.2.3，9 项通过。以替身验证 uv 离线参数、拒绝覆盖和安装失败保护、运行账号与生效配置、清单不一致、配置变更后拒绝切换、脱敏、保护其他单元、启用与重启、错误服务不能通过探活。另将生成的单元用 GNU install 写至临时目录，`systemd-analyze verify` 通过。没有安装系统单元、切换真实服务或访问外部依赖。
 
+### 2026-12-21 实机补验
+
+CentOS Stream 10 的全新离线安装复现了仅允许 wheel 导致依赖解析失败的问题。当前锁内 `alibabacloud-endpoint-util`、`alibabacloud-tea`、`alibabacloud-tea-openapi`、`alibabacloud-tea-xml` 只有源码包。修复保留 `--offline --no-index --require-hashes`，允许用现场预置的构建工具安装这些依赖。补测先失败后通过，`python3.13 -B -m unittest scripts.tests.test_source_deploy` 10 项通过。实机结果见[工单 06](06-acceptance.md#linux-实机验收)。
+
 ## 操作约定
 
 独立版本目录执行 `bash deploy.sh prepare [--wheels DIR]`。已有 .venv 或安装中断时换全新目录。使用 `bash deploy.sh check [--user USER]` 和 `bash deploy.sh activate [--user USER]`，部署员需有 sudo 权限或由管理员执行，默认服务账号 agent。使用受信制品和独立部署账号，运行账号只需能读取源码并执行解释器。系统提供 python3，准备阶段另需本机 Python 3.13 和 uv。
