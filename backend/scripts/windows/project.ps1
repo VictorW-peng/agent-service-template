@@ -1,5 +1,6 @@
+$script:Venv = Join-Path $script:Root '.venv'
+
 function Get-PythonEnvironment {
-    $script:Venv = Join-Path $script:Root '.venv-windows'
     $script:Python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
     $env:UV_PROJECT_ENVIRONMENT = $script:Venv
     $env:PYTHONPATH = $script:Root
@@ -9,7 +10,7 @@ function Get-PythonEnvironment {
 }
 
 function Assert-PythonReady {
-    if (-not (Test-Path -LiteralPath $script:Python)) { throw 'Run windows/install.ps1 first.' }
+    if (-not (Test-Path -LiteralPath $script:Python)) { throw 'Run dev.ps1 install first.' }
     Invoke-Tool $script:Python @('-c', 'import sys; assert sys.platform == "win32" and sys.version_info[:2] == (3,13)')
 }
 
@@ -43,13 +44,20 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
         'install' { Install-Python }
         'verify' { Invoke-Tool $script:Python @('-m', 'pytest', '-q') }
         'build' { Invoke-Tool $script:Python @('scripts/build_artifact.py', $Environment) }
-        'start' {
+        { $_ -in @('run', 'start', 'restart') } {
             $env:APP_ENV = $Environment
-            $details = (Invoke-Tool $script:Python @('-m', 'scripts.listener') -Capture) -split "\r?\n"
+            $debugArgs = @()
+            if ($ShowModelRequests) { $debugArgs += '--show-model-requests' }
+            $details = (Invoke-Tool $script:Python (@('-m', 'scripts.listener') + $debugArgs) -Capture) -split "\r?\n"
             if (@($details).Count -ne 3) { throw 'Invalid listener configuration.' }
-            $argsList = @('-m', 'app.serve', '--host', $details[0], '--port', $details[1])
-            if ($ShowModelRequests) { $argsList += '--show-model-requests' }
+            $argsList = @('-u', '-m', 'app.serve', '--host', $details[0], '--port', $details[1]) + $debugArgs
+            if ($Action -eq 'run') {
+                # Inherit the console so Python receives Ctrl+C and streams both outputs.
+                & $script:Python @argsList
+                exit $LASTEXITCODE
+            }
             $projectName = Invoke-Tool $script:Python @('-I', 'scripts/template.py', 'project-name') -Capture
+            if ($Action -eq 'restart') { Stop-OwnedService }
             Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName
         }
         'clean' {
@@ -58,19 +66,4 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
         }
         default { throw 'Unsupported action.' }
     }
-}
-
-function Invoke-Launch([string]$Action, [string]$Environment, [object[]]$Extra, [switch]$ShowModelRequests) {
-    if ($Environment -ceq '--show-model-requests') {
-        $Environment = 'local'
-        $ShowModelRequests = $true
-    }
-    if ($Extra.Count -eq 1 -and $Extra[0] -ceq '--show-model-requests') {
-        $ShowModelRequests = $true
-    } elseif ($Extra.Count) { exit 2 }
-    if ($Environment -cnotin @('local', 'test') -or ($ShowModelRequests -and $Environment -ne 'local')) {
-        [Console]::Error.WriteLine('Expected local or test. Production is externally managed.')
-        exit 2
-    }
-    Invoke-WindowsAction -Action $Action -Environment $Environment -ShowModelRequests:$ShowModelRequests
 }

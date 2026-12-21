@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Shared paths and fail-closed process identity checks; source from root entrypoints.
-SERVICE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Linux process management for dev.sh.
 RUNTIME_DIR="${SERVICE_ROOT}/.runtime"
 UV_CONFIG="${SERVICE_ROOT}/uv.toml"
 VENV_PYTHON="${SERVICE_ROOT}/.venv/bin/python"
@@ -8,18 +7,65 @@ export UV_PROJECT_ENVIRONMENT="${SERVICE_ROOT}/.venv"
 unset PYTHONPATH VIRTUAL_ENV
 
 require_python() {
-  test -x "${VENV_PYTHON}" || { echo "Run bash ./install.sh first." >&2; return 1; }
+  test -x "${VENV_PYTHON}" || { echo "Run bash dev.sh install first." >&2; return 1; }
 }
 
 # Use the build identity even when a deployment overrides the Nacos service name.
-set_process_paths() {
+resolve_process_paths() {
   require_python || return 1
   local project_name
-  project_name="$("${VENV_PYTHON}" -I "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
+  project_name="$("${VENV_PYTHON}" -I -B "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
   [[ "${project_name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid project name." >&2; return 1; }
   PID_FILE="${RUNTIME_DIR}/${project_name}.pid"
   PROCESS_LOG_FILE="${RUNTIME_DIR}/${project_name}.log"
+}
+
+set_process_paths() {
+  resolve_process_paths
   check_process_records "${PID_FILE}"
+}
+
+show_logs() {
+  resolve_process_paths
+  [ -f "$PROCESS_LOG_FILE" ] && [ ! -L "$PROCESS_LOG_FILE" ] ||
+    { echo "No regular log file: $PROCESS_LOG_FILE" >&2; exit 1; }
+  exec tail -n 100 -f -- "$PROCESS_LOG_FILE"
+}
+
+show_status() {
+  local pid
+  local -a records=("$RUNTIME_DIR"/*.pid)
+  if [ ! -e "${records[0]}" ]; then
+    check_process_records
+    echo "Service is not running."; exit 3
+  fi
+  set_process_paths
+  pid="$(<"$PID_FILE")"
+  process_alive "$pid" || { echo "Stale process record. Run stop." >&2; exit 1; }
+  managed_process "$pid" || { echo "PID identity mismatch." >&2; exit 1; }
+  report_readiness "$pid"
+}
+
+service_ready() {
+  [[ "$(curl -q --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "$1")" = 200 ]]
+}
+
+report_readiness() {
+  local pid="$1" entry env_name='' listener='' url
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      APP_ENV=*) env_name="${entry#*=}" ;;
+      AGENT_TEMPLATE_MANAGED_LISTENER=*) listener="${entry#*=}" ;;
+    esac
+  done < "/proc/$pid/environ"
+  url="${listener#* }"
+  [[ "$env_name" =~ ^(local|test)$ && "$url" =~ ^http://[^[:space:]/?#@]+:[0-9]+(/[A-Za-z0-9_-]+)+/health$ ]] ||
+    { echo "Invalid listener record. Use restart." >&2; exit 1; }
+  if service_ready "$url"; then
+    echo "Service ready: PID $pid, $env_name, $url"
+  else
+    echo "Service running but not ready: PID $pid, $env_name, $url" >&2; exit 1
+  fi
 }
 
 check_process_records() {
@@ -88,48 +134,67 @@ prepare_start() {
   if [ "$#" -eq 1 ] && [ "$1" = --show-model-requests ] && [ "$APP_ENV" = local ]; then
     SERVER_ARGS+=("$1")
   elif [ "$#" -ne 0 ]; then
-    echo "Usage: $0 [local|test] [--show-model-requests (local only)]" >&2; exit 2
+    echo "Usage: bash dev.sh $action [local|test] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
-  for cmd in setsid ps tr grep curl; do
-    command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
-  done
-  lock_runtime
-  set_process_paths
-  cd "${SERVICE_ROOT}"
+  if [ "$action" = run ]; then
+    prepare_workspace
+    require_python
+  else
+    for cmd in setsid ps tr grep curl stat tail cat; do
+      command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
+    done
+    lock_runtime
+    set_process_paths
+    cd "${SERVICE_ROOT}"
+  fi
   export APP_ENV
-  mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener)
+  mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener "${SERVER_ARGS[@]}")
   [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
+  SERVER_COMMAND=("$VENV_PYTHON" -u -m app.serve --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}")
 }
 
 start_service() {
-  local pid listener="${LISTENER[0]} ${LISTENER[2]}"
+  local pid offset listener="${LISTENER[0]} ${LISTENER[2]}"
   if [ -f "$PID_FILE" ]; then
     pid="$(<"$PID_FILE")"
-    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run stop.sh." >&2; exit 1; }
+    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run bash dev.sh stop." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "APP_ENV=$APP_ENV" >/dev/null ||
       { echo "Use restart to switch environment." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
       { echo "Use restart to switch listener or API prefix." >&2; exit 1; }
-  else
-    "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
-    [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
-    setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
-      "${VENV_PYTHON}" -m app.serve \
-      --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
-      >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
-    pid="$!"
-    printf '%s\n' "$pid" > "$PID_FILE.next"
-    mv "$PID_FILE.next" "$PID_FILE"
+    report_readiness "$pid"
+    return
   fi
-  local deadline=$((SECONDS+90))
+  "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
+  [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
+  : >>"$PROCESS_LOG_FILE"
+  offset=$(stat -c %s "$PROCESS_LOG_FILE")
+  setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
+    "${SERVER_COMMAND[@]}" \
+    >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
+  pid="$!"
+  printf '%s\n' "$pid" > "$PID_FILE.next"
+  mv "$PID_FILE.next" "$PID_FILE"
+  wait_for_start "$pid" "$offset" <"$PROCESS_LOG_FILE"
+}
+
+wait_for_start() {
+  local pid="$1" offset="$2" deadline=$((SECONDS+90))
+  # Keep a single read position. Each cat drains only newly appended bytes.
+  tail -c "+$((offset+1))"
   while ((SECONDS < deadline)); do
     sleep 0.3
+    cat
     managed_process "$pid" || break
-    if [[ "$(curl --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "${LISTENER[2]}")" = 200 ]]; then
-      echo "Service ready: ${LISTENER[2]}. Log: $PROCESS_LOG_FILE"
+    if service_ready "${LISTENER[2]}"; then
+      cat
+      echo "Service ready: PID $pid, $APP_ENV, ${LISTENER[2]}"
+      echo "Log: $PROCESS_LOG_FILE"
+      echo "Running in background. Follow with bash dev.sh logs. Stop with bash dev.sh stop"
       return 0
     fi
   done
-  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run stop.sh." >&2; exit 1
+  cat
+  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run bash dev.sh stop." >&2; exit 1
 }

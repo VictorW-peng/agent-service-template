@@ -18,11 +18,12 @@ def check_bind(host, port):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-bind", nargs=2, metavar=("HOST", "PORT"))
+    parser.add_argument("--show-model-requests", action="store_true")
     args = parser.parse_args()
     if args.check_bind:
         check_bind(args.check_bind[0], int(args.check_bind[1]))
         raise SystemExit(0)
-    auth_mode()
+    auth_mode(debug_model_requests=args.show_model_requests)
     host, port = server_listener()
     target = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     if ":" in target:

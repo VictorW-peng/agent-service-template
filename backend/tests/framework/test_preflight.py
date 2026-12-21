@@ -1,0 +1,163 @@
+import json
+import socket
+import subprocess
+import sys
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import bootstrap, serve
+from app.framework.config import settings
+from app.framework.db.errors import DatabaseStartupError
+from support.access import TestAccess
+
+
+@pytest.fixture
+def production(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "PROJECT", {"name": "fixture", "version": "1.2.3"})
+    business = replace(bootstrap.application, access=TestAccess().policy)
+    monkeypatch.setattr(bootstrap, "application", business)
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
+    monkeypatch.setenv("OPENAI_MODEL", "fixture")
+    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    return business
+
+
+def command(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["app.serve", *args])
+    serve.main()
+
+
+def test_preflight_does_not_listen_or_connect(production, monkeypatch, tmp_path):
+    def unexpected(*args):
+        pytest.fail("preflight attempted network I/O")
+
+    monkeypatch.setattr(socket.socket, "bind", unexpected)
+    monkeypatch.setattr(socket.socket, "connect", unexpected)
+    command(monkeypatch, "--check", "--expected-name", "fixture", "--expected-version", "1.2.3")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("key", "value", "reason"), [
+    ("APP_ENV", "test", "APP_ENV"),
+    ("AGENT_AUTH_MODE", "development", "AGENT_AUTH_MODE"),
+    ("OPENAI_API_KEY", "", "OPENAI_API_KEY"),
+    ("OPENAI_BASE_URL", " ", "OPENAI_BASE_URL"),
+    ("OPENAI_MODEL", "", "OPENAI_MODEL"),
+    ("POSTGRESQL_DATABASE_URL", "", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "sqlite:///test-secret", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:0/app", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:99999/app", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://db/app?ssl=test-secret", "POSTGRESQL_DATABASE_URL"),
+    ("AGENT_WORKSPACE_DIR", __file__, "AGENT_WORKSPACE_DIR"),
+    ("AGENT_WORKSPACE_DIR", "", "AGENT_WORKSPACE_DIR"),
+    ("AGENT_API_PREFIX", "test-secret", "AGENT_API_PREFIX"),
+    ("MODEL_GENERATION_PARAMS", '{"test-secret": 1}', "MODEL_GENERATION_PARAMS"),
+])
+def test_reject_configuration(production, monkeypatch, capsys, key, value, reason):
+    if key == "APP_ENV":
+        monkeypatch.setattr(settings, key, value)
+    else:
+        monkeypatch.setenv(key, value)
+    with pytest.raises(SystemExit) as exit:
+        command(monkeypatch, "--check")
+    assert exit.value.code != 0
+    out, err = capsys.readouterr()
+    assert reason in err
+    assert "test-secret" not in out + err
+
+
+def test_formal_access_policy_required(production, monkeypatch, capsys):
+    monkeypatch.setattr(bootstrap, "application", replace(production, access=None))
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check")
+    assert "application.access" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("field", ["name", "version"])
+def test_reject_wrong_manifest_identity(production, monkeypatch, capsys, field):
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check", "--expected-" + field, "test-secret")
+    err = capsys.readouterr().err
+    assert "mismatch" in err and field in err
+    assert "test-secret" not in err
+
+
+def test_invalid_listener_rejected_without_echoing_input(production, monkeypatch, capsys):
+    monkeypatch.setenv("SERVER_PORT", "test-secret")
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check")
+    err = capsys.readouterr().err
+    assert "SERVER_PORT" in err and "test-secret" not in err
+
+
+def test_production_startup_never_falls_back_to_sqlite(production, monkeypatch, tmp_path):
+    monkeypatch.delenv("POSTGRESQL_DATABASE_URL")
+    with pytest.raises(DatabaseStartupError, match="POSTGRESQL_DATABASE_URL"):
+        with TestClient(bootstrap.create_app(business=production)):
+            pytest.fail("unexpected startup")
+    assert not (tmp_path / ".storage").exists()
+
+
+@pytest.fixture
+def listener(monkeypatch, production):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.server.paths.append(self.path)
+            self.send_response(self.server.status)
+            self.end_headers()
+            self.wfile.write(json.dumps(self.server.body).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.paths = []
+        server.status = 200
+        server.body = {"app": "fixture", "version": "1.2.3", "status": "ok", "model_configured": True}
+        monkeypatch.setenv("SERVER_HOST", "0.0.0.0")
+        monkeypatch.setenv("SERVER_PORT", str(server.server_port))
+        monkeypatch.setenv("AGENT_API_PREFIX", "/custom/prefix")
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_health_targets_actual_listener(listener, monkeypatch):
+    command(monkeypatch, "--check-health", "--expected-name", "fixture", "--expected-version", "1.2.3")
+    monkeypatch.setenv("SERVER_HOST", "192.0.2.1")
+    monkeypatch.setenv("SERVER_PORT", "1")
+    command(monkeypatch, "--check-health", "--host", "127.0.0.1", "--port", str(listener.server_port))
+    assert listener.paths == ["/custom/prefix/health"] * 2
+
+
+def test_lightweight_probe_checks_the_installed_manifest_without_sdk(listener):
+    listener.body.update(app=bootstrap.PROJECT["name"], version=bootstrap.PROJECT["version"])
+    probe = [sys.executable, "-B", "-S", "-m", "app.framework.config.health"]
+    subprocess.run([*probe, "--expected-name", listener.body["app"]], check=True)
+    reject = subprocess.run([*probe, "--expected-version", "wrong"], capture_output=True)
+    assert reject.returncode and b"version mismatch" in reject.stderr
+    assert listener.paths == ["/custom/prefix/health"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("status", "test-secret"), ("app", "other"), ("version", "1.2.2"),
+    ("model_configured", False), ("model_configured", 1), ("HTTP", 503),
+])
+def test_health_rejects_unready_or_incorrect_instance(listener, monkeypatch, capsys, field, value):
+    if field == "HTTP":
+        listener.status = value
+    else:
+        listener.body[field] = value
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check-health")
+    err = capsys.readouterr().err
+    assert field in err
+    assert "test-secret" not in err

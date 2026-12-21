@@ -4,6 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from ..config import settings
 from ..config.paths import workspace_directory
 from .connection import create_engine
 from .declarations import BusinessSchema
@@ -19,6 +20,8 @@ def runtime_database(sdk, business: BusinessSchema | None = None):
     if os.getenv("POSTGRESQL_DATABASE_URL"):
         logger.info("Agent storage: PostgreSQL")
         return postgres_database(sdk, business)
+    if settings.APP_ENV == "production":
+        raise DatabaseStartupError("Production requires POSTGRESQL_DATABASE_URL")
     if business is not None:
         raise DatabaseStartupError("BusinessApp.database requires PostgreSQL. Set POSTGRESQL_DATABASE_URL")
     path = workspace_directory() / ".storage" / "agent.sqlite3"

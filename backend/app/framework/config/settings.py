@@ -1,6 +1,7 @@
 import os
 import json
 import math
+from collections import ChainMap
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
@@ -21,8 +22,13 @@ def api_prefix(override: str | None = None) -> str:
     return resolve_api_prefix(os.environ if override is None else {"AGENT_API_PREFIX": override})
 
 
-def server_listener() -> tuple[str, int]:
-    return resolve_server_listener(os.environ)
+def server_listener(host: str | None = None, port: str | None = None) -> tuple[str, int]:
+    overrides = {}
+    if host is not None:
+        overrides["SERVER_HOST"] = host
+    if port is not None:
+        overrides["SERVER_PORT"] = port
+    return resolve_server_listener(ChainMap(overrides, os.environ))
 
 
 def service_identity() -> tuple[str, str]:
@@ -32,12 +38,14 @@ def service_identity() -> tuple[str, str]:
     return user, uuid5(NAMESPACE_URL, f"template:{len(user)}:{user}:{agent_name}").hex
 
 
-def auth_mode() -> str:
+def auth_mode(*, debug_model_requests: bool = False) -> str:
     mode = os.getenv("AGENT_AUTH_MODE", "required")
     if mode not in ("required", "development"):
         raise ValueError("AGENT_AUTH_MODE must be required or development")
     if APP_ENV != "local" and mode != "required":
         raise ValueError(f"AGENT_AUTH_MODE must be required in {APP_ENV}")
+    if debug_model_requests and mode != "development":
+        raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
     return mode
 
 

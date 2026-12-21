@@ -1,0 +1,33 @@
+name: ${RELEASE_NAME:?missing release name}
+
+services:
+  app:
+    image: ${RELEASE_IMAGE:?missing release image}
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      APP_ENV: production
+      AGENT_WORKSPACE_DIR: /service/workspace
+    volumes:
+      - agent-workspace:/service/workspace
+      - type: bind
+        source: ${AGENT_ENV_FILE:-../.env.production}
+        target: /service/backend/.env.production
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-m", "app.framework.config.health",
+             "--host", "127.0.0.1", "--port", "8000",
+             "--expected-name", "${RELEASE_NAME:?missing release name}",
+             "--expected-version", "${RELEASE_VERSION:?missing release version}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  agent-workspace:

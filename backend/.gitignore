@@ -6,7 +6,6 @@
 __pycache__/
 .pytest_cache/
 dist/
-.venv-windows/
 .runtime/
 .ruff_cache/
 .mypy_cache/

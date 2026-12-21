@@ -1,0 +1,18 @@
+# Managed by deploy.sh for {name}
+[Unit]
+Description={name} agent backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User={user}
+WorkingDirectory={root}
+EnvironmentFile={config}
+ExecStart={start}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

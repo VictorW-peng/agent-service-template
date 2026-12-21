@@ -19,16 +19,39 @@ class AgentServer(uvicorn.Server):
 
 
 def main():
-    from .bootstrap import create_app, create_debug_app, server_listener
-
-    host, port = server_listener()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default=host)
-    parser.add_argument("--port", type=int, default=port)
-    parser.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
+    parser.add_argument("--host")
+    parser.add_argument("--port")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="Validate production configuration offline")
+    action.add_argument("--check-health", action="store_true", help="Probe the running service")
+    parser.add_argument("--expected-name")
+    parser.add_argument("--expected-version")
+    action.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
     args = parser.parse_args()
+    try:
+        from .bootstrap import CheckError, check_production, create_app, create_debug_app, health, server_listener
+    except Exception:
+        if args.check or args.check_health:
+            parser.error("cannot load APP_ENV settings, application manifest or app.business.application")
+        raise
+    if args.check or args.check_health:
+        try:
+            if args.check:
+                server_listener(args.host, args.port)
+                check_production(args.expected_name, args.expected_version)
+            else:
+                health.check_health(args.host, args.port, args.expected_name, args.expected_version)
+        except CheckError as error:
+            parser.error(str(error))
+        except Exception:
+            parser.error("check application.json, SERVER_HOST, SERVER_PORT and AGENT_API_PREFIX")
+        return
+    if args.expected_name is not None or args.expected_version is not None:
+        parser.error("expected identity requires --check or --check-health")
+    host, port = server_listener(args.host, args.port)
     app = create_debug_app() if args.show_model_requests else create_app()
-    server = AgentServer(app, host=args.host, port=args.port)
+    server = AgentServer(app, host=host, port=port)
     try:
         server.run()
     except KeyboardInterrupt:

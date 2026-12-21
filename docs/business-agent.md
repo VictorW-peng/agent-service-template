@@ -34,8 +34,8 @@ flowchart LR
 
 | 模板路径 | 业务单仓示例 | 作用 |
 | --- | --- | --- |
-| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及 Linux 和 Windows 脚本 |
-| [backend/scripts/](../backend/scripts/) | `agent/scripts/` | 挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
+| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及开发入口 `dev.sh` 和 `dev.ps1` |
+| [backend/scripts/](../backend/scripts/) | `agent/scripts/` | Linux 和 Windows 开发脚本实现、挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
 | [backend/template.json](../backend/template.json) | `agent/template.json` | 模板来源和版本。初始化另生成 `agent/application.json` 记录业务身份和基线 |
 | [frontend-module/](../frontend-module/index.ts) | `frontend/src/modules/agent/` | 可选的白盒模块，依赖和构建配置由宿主统一维护 |
 | [test-host/](../test-host/src/main.tsx) | 不挂载 | 测试宿主、开发代理、导入检查及浏览器回归 |
@@ -71,15 +71,17 @@ backend/
 ├── .gitignore、.gitattributes         忽略本机文件，固定 Shell 脚本行尾
 ├── Dockerfile、.dockerignore         后端镜像与构建上下文
 ├── build.env.example、compose.yaml   构建源配置示例与单服务调试编排
-├── *.sh                              Linux 安装、验证、构建、启停与清理入口
-├── windows/                          Windows 对应入口、进程管理和 tests/
+├── dev.sh、dev.ps1                   Linux 和 Windows 开发入口
+├── deploy/                           源码包和 Compose 的生产部署模板
 ├── scripts/
+│   ├── linux/                        dev.sh 的命令实现和进程管理
+│   ├── windows/                      dev.ps1 的命令实现和进程管理
+│   │   └── tests/                    Windows 脚本测试
 │   ├── template.py                   初始化、补挂前端和模板升级
-│   ├── build_artifact.py             校验并打包后端源码
-│   ├── release.py                    单服务镜像发布
+│   ├── build_artifact.py             校验并归档本地工作区源码
+│   ├── release.py                    从业务标签发布源码包或单服务镜像
 │   ├── package_skill.py              离线 Skill 打包
 │   ├── package_sources.py            解析依赖包源
-│   ├── common.sh                     Linux 生命周期脚本的共用逻辑
 │   ├── listener.py                   Linux 与 Windows 共用的监听配置和探活地址
 │   └── tests/                        脚本与交付测试
 ├── app/
@@ -243,7 +245,7 @@ backend/tests/
 │   └── test_*.py                       通用回归，含业务扩展契约
 └── business/                           预留给业务自有用例，带 __init__.py
 backend/scripts/tests/                 服务脚本、挂载升级与交付
-backend/windows/tests/                 Windows 挂载路径与环境检查
+backend/scripts/windows/tests/         Windows 挂载路径、环境与重复启动检查
 scripts/tests/                         模板仓发版
 test-host/tests/
 └── framework/
@@ -343,7 +345,14 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 - **独立后端**在仅含 `.git` 的空仓中省略前端参数并增加 `--dir .`。脚本改从 `scripts/template.py` 调用。根目录挂载覆盖整个仓库范围，不能在其内部补挂前端。
 - **旧版整仓项目**按 [v0.2.0 手工迁移指引](releases/notes/v0.2.0.md)处理，不能直接跨结构升级。
 
-在服务根目录将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置并[启动服务](../README.md#启动开发服务)。默认助手无需工具或业务表。用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。
+进入服务根目录，业务单仓默认是 `agent/`。将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置。默认助手无需工具或业务表。
+
+| 操作 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 首次安装依赖 | `.\dev.ps1 install` | `bash dev.sh install` |
+| 前台运行并查看日志 | `.\dev.ps1 run` | `bash dev.sh run` |
+
+保留前台终端，另开终端用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。验证完按 Ctrl+C 停服。需要后台运行时，见[启动开发服务](../README.md#启动开发服务)。
 
 ### 接入已有登录和权限
 
@@ -423,7 +432,17 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
-临时核对请求时，在服务根目录运行 `bash start.sh local --show-model-requests` 或 `.\windows\start.ps1 local -ShowModelRequests`。按运行标识和序号对照 `.runtime/` 日志中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，停止服务后日志仍会保留。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
+临时核对模型请求时，使用 `local` 环境并设置 `AGENT_AUTH_MODE=development`。在服务根目录按当前运行方式选择命令。
+
+| 场景 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 前台调试，先结束原实例 | `.\dev.ps1 run local --show-model-requests` | `bash dev.sh run local --show-model-requests` |
+| 已在后台运行，重启以启用调试 | `.\dev.ps1 restart local --show-model-requests` | `bash dev.sh restart local --show-model-requests` |
+| 跟随后台日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
+
+按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
+
+请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
 
 ### 扩展原生执行过程
 
@@ -764,5 +783,6 @@ export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 
 **核对宿主体积预算**　`app-service-platform` 的 Python React 宿主在 `4fc2dfa` 上接入模块后，保留全部系统管理路由时，JavaScript 总量为 1,389,812 B，超过 1,300,000 B 的构建预算。去掉系统管理路由的对照副本总量为 1,021,912 B 并通过原预算。懒加载仍计入总量。请以实际产品路由执行构建，评估依赖体积与预算，单独通过类型检查不能说明构建达标。
 
-- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证后端直连 API，另在宿主验证网页与同源代理，再按[发布指南](releases/README.md)交付。
+- **交付**前验证后端直连 API、宿主网页与同源代理。按[发布指南](releases/README.md#发布应用)交付后，在各目标环境完成[部署核对](first-deployment.md#启动与核对)。
 - [升级已挂载的子树](releases/README.md#升级已挂载的子树)时，在干净的升级分支（避开 `main`、`stable`）上从业务仓根目录执行 `python agent/scripts/template.py upgrade <目标标签>`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，解决冲突并暂存，再验证旧会话、业务迁移与自定义行为。提交前执行 `python agent/scripts/template.py finish` 更新基线。
+│       │   ├── health.py             核对运行服务的身份、版本和就绪状态

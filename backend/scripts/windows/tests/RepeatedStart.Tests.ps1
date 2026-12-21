@@ -10,6 +10,8 @@ function Invoke-Tool($File, $Arguments, [switch]$Capture) {
     if ($Arguments -contains 'scripts.listener') { return "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health" }
 }
 function Get-OwnedProcess($State) { return $true }
+function Get-ServiceProcessId($State, $HealthUrl) { return 12345 }
+function Test-ServiceReady($HealthUrl) { return $true }
 function Read-State { return $script:record }
 function Start-Process { throw 'Repeated start must not launch a worker.' }
 
@@ -18,7 +20,7 @@ $script:record = [pscustomobject]@{
     projectName = 'chat-agent'
     listener = '127.0.0.1 http://127.0.0.1:15002/api/health'
 }
-if ((Invoke-ProjectAction start local) -ne 'Windows service is already running.') {
+if ((Invoke-ProjectAction start local) -ne 'Service ready: PID 12345, local, http://127.0.0.1:15002/api/health') {
     throw 'An unchanged listener must allow repeated start.'
 }
 
