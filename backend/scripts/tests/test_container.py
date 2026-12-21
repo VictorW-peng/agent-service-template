@@ -38,3 +38,21 @@ def test_production_image_and_single_service_debug_compose():
     assert app["environment"]["AGENT_WORKSPACE_DIR"] == "/service/workspace"
     assert app["volumes"] == ["agent-workspace:/service/workspace"]
     assert app["ports"] == ["${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"]
+
+
+def test_production_compose_uses_existing_image_and_read_only_runtime_configuration():
+    config = yaml.safe_load((ROOT / "deploy/compose/compose.yaml").read_text(encoding="utf-8"))
+    assert list(config["services"]) == ["app"]
+    app = config["services"]["app"]
+    assert "build" not in app and app["pull_policy"] == "never"
+    assert app["restart"] == "unless-stopped"
+    assert app["environment"] == {"APP_ENV": "production", "AGENT_WORKSPACE_DIR": "/service/workspace"}
+    assert "env_file" not in app
+    workspace, private = app["volumes"]
+    assert workspace == "agent-workspace:/service/workspace"
+    assert private["target"] == "/service/backend/.env.production"
+    assert private["read_only"] and not private["bind"]["create_host_path"]
+    assert app["ports"] == ["${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"]
+    probe = app["healthcheck"]["test"]
+    assert probe[:4] == ["CMD", ".venv/bin/python", "-m", "app.framework.config.health"]
+    assert "--expected-name" in probe and "--expected-version" in probe

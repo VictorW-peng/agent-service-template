@@ -58,6 +58,7 @@ class ImageRelease(unittest.TestCase):
 
     def application(self, mount, app_name, tag):
         self.root = self.template / mount
+        shutil.copytree(ROOT / "deploy/compose", self.root / "deploy/compose")
         (self.root / "scripts").mkdir(parents=True, exist_ok=True)
         for script in ("release.py", "package_sources.py", "template.py"):
             shutil.copy2(ROOT / "scripts" / script, self.root / "scripts")
@@ -72,9 +73,11 @@ class ImageRelease(unittest.TestCase):
         git("tag", tag)
         return commit
 
-    def release(self, tag, registry="local", push=True):
+    def release(self, tag, registry="local", push=True, *, export=True):
         cli = self.root / "scripts/release.py"
-        argv = [str(cli), tag, "--registry", registry, "--output", str(self.directory)]
+        argv = [str(cli), tag, "--registry", registry]
+        if export:
+            argv.extend(["--output", str(self.directory)])
         if push:
             argv.append("--push")
         with patch.object(sys, "argv", argv):
@@ -233,6 +236,22 @@ class ImageRelease(unittest.TestCase):
     def test_standalone_service(self):
         self.check_delivery(".", "v1.0.0", with_source=True)
 
+    def test_wrong_local_image_does_not_publish_deployment_files(self):
+        self.application(".", "equipment-agent", "v1.0.0")
+        popen = subprocess.Popen
+
+        def wrong_image(command, *args, **kwargs):
+            if command[0] != "docker":
+                return popen(command, *args, **kwargs)
+            self.assertEqual(command[1], "image")
+            output = "built" if command[2] == "ls" else '[{"Config":{"Labels":{}}}]'
+            return popen([sys.executable, "-c", f"print({output!r})"], **kwargs)
+
+        with patch("subprocess.Popen", side_effect=wrong_image), patch.dict(os.environ, {"AGENT_DOCKER_WSL": ""}):
+            with self.assertRaisesRegex(SystemExit, "conflicts"):
+                self.release("v1.0.0", push=False)
+        self.assertFalse((self.directory / "equipment-agent-1.0.0-compose").exists())
+
     def test_tracked_runtime_files_never_enter_build_context(self):
         Path("agent/app").mkdir(parents=True)
         for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test"):
@@ -242,8 +261,11 @@ class ImageRelease(unittest.TestCase):
     def check_delivery(self, mount, tag, *, with_source=False):
         root = Path(mount)
         root.mkdir(parents=True, exist_ok=True)
-        (root / "Dockerfile").write_text("FROM scratch AS backend")
-        (root / ".gitignore").write_text("/build.env\n")
+        for path in ("Dockerfile", ".dockerignore", "build.env.example", "pyproject.toml",
+                     "uv.toml", "uv.lock", "app/serve.py"):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, root / path)
+        (root / ".gitignore").write_text("/build.env\n/dist/\n")
         (root / "build.env").write_text("PIP_INDEX_URL=https://mirror.lan/simple")
         if with_source:
             commit = self.source_project(mount, tag)
@@ -254,6 +276,9 @@ class ImageRelease(unittest.TestCase):
         else:
             commit = self.application(mount, "equipment-agent", tag)
         image = "local/equipment-agent:1.0.0"
+        script = root / "deploy/compose/deploy.sh"
+        git("update-index", "--assume-unchanged", script.as_posix())
+        script.write_bytes(b"local edit")
         pushed = []
         labels = {}
         popen = subprocess.Popen
@@ -268,13 +293,13 @@ class ImageRelease(unittest.TestCase):
                 self.assertIn("PIP_INDEX_URL=https://mirror.lan/simple", command)
                 with tarfile.open(fileobj=kwargs["stdin"], mode="r|") as archive:
                     members = {m.name for m in archive if m.isfile()}
+                    expected = {"Dockerfile", ".dockerignore", "scripts/package_sources.py",
+                                "build.env.example", "pyproject.toml", "uv.toml", "uv.lock",
+                                "application.json", "template.json", "app/serve.py"}
                     if with_source:
-                        self.assertTrue({"app/business/prompt.jinja", "app/migrations/01.sql"} <= members)
-                        self.assertNotIn("app/.env.test", members)
-                    else:
-                        self.assertEqual(members, {
-                            ".gitignore", "Dockerfile", "scripts/package_sources.py", "scripts/release.py",
-                            "scripts/template.py", "application.json", "template.json"})
+                        expected.update({"app/business/prompt.jinja", "app/migrations/01.sql",
+                                         "app/business/data.csv", "app/framework/config/environment.py"})
+                    self.assertEqual(members, expected)
                 labels.update(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--label")
                 output = ""
             else:
@@ -308,6 +333,19 @@ class ImageRelease(unittest.TestCase):
                 self.assertEqual(labels["io.agentos.template.version"], release["baseline"]["version"])
             self.release(tag)
             self.release(tag)
+            if with_source:
+                self.release(tag, export=False)
+                self.release(tag, export=False)
+                self.assertEqual(list((root / "dist").glob("*.tar.gz")), [])
+                with self.assertRaisesRegex(SystemExit, "conflicts"):
+                    self.release(tag, registry="elsewhere", export=False)
+                archive = self.directory / "equipment-agent-1.0.0.tar.gz"
+                original = archive.read_bytes()
+                archive.write_bytes(b"another release")
+                with self.assertRaisesRegex(SystemExit, "conflicts"):
+                    self.release(tag, push=False)
+                self.assertEqual(archive.read_bytes(), b"another release")
+                archive.write_bytes(original)
             self.assertEqual(labels["io.agentos.image.role"], "backend")
             labels["io.agentos.image.role"] = "other"
             with self.assertRaisesRegex(SystemExit, "conflicts"):
@@ -315,6 +353,16 @@ class ImageRelease(unittest.TestCase):
         self.assertEqual(pushed, [image])
         self.assertEqual(labels["org.opencontainers.image.revision"], commit)
         self.assertEqual(labels["org.opencontainers.image.version"], "1.0.0")
+        for output in ([self.directory, root / "dist"] if with_source else [self.directory]):
+            deploy = output / "equipment-agent-1.0.0-compose"
+            self.assertEqual({p.name for p in deploy.iterdir()}, {"deploy.sh", "compose.yaml", "release.env"})
+            for resource in ("deploy.sh", "compose.yaml"):
+                tagged = (ROOT / "deploy/compose" / resource).read_bytes().replace(b"\r\n", b"\n")
+                self.assertEqual((deploy / resource).read_bytes(), tagged)
+            self.assertEqual(dict(line.split("=", 1) for line in (deploy / "release.env").read_text().splitlines()),
+                             {"RELEASE_IMAGE": image, "RELEASE_NAME": "equipment-agent", "RELEASE_VERSION": "1.0.0",
+                              "RELEASE_COMMIT": commit, "BASELINE_VERSION": "0.1.0",
+                              "BASELINE_COMMIT": labels["io.agentos.template.revision"]})
         with gzip.open(self.directory / "equipment-agent-1.0.0.tar.gz", "rt") as archive:
             self.assertEqual(archive.read().strip(), image)
 
@@ -351,15 +399,18 @@ class ImageRelease(unittest.TestCase):
         Path("agent").mkdir()
         Path("agent/.gitignore").write_text("/build.env\n__pycache__/\n")
         if full:
-            for name in ("Dockerfile", ".dockerignore", "build.env.example", "pyproject.toml", "uv.toml",
-                         "uv.lock"):
-                shutil.copy2(ROOT / name, "agent")
             shutil.copytree(ROOT / "app", "agent/app", ignore=shutil.ignore_patterns("__pycache__", ".env*"))
         else:
             Path("agent/Dockerfile").write_text("FROM scratch AS backend\nARG PIP_INDEX_URL\n"
                                                 "LABEL test.pypi=$PIP_INDEX_URL\n"
                                                 "COPY application.json /application.json\n")
             Path("agent/build.env").write_text("PIP_INDEX_URL=http://packages.lan/simple\n")
+            Path("agent/app").mkdir()
+            shutil.copyfile(ROOT / "app/serve.py", "agent/app/serve.py")
+        for name in (".dockerignore", "build.env.example", "pyproject.toml", "uv.toml", "uv.lock"):
+            shutil.copy2(ROOT / name, "agent")
+        if full:
+            shutil.copy2(ROOT / "Dockerfile", "agent")
         self.application("agent", app_name, "v1.0.0")
         self.addCleanup(subprocess.run, docker("image", "rm", image), capture_output=True)
         push = "TEST_IMAGE_REGISTRY" in os.environ

@@ -53,19 +53,23 @@ def matches_remote(details, remote):
     return (descriptor["digest"] == remote["manifest"] if descriptor else details["Id"] == remote["config"])
 
 
-def export_image(image, destination):
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
-        temporary = Path(output.name)
+def publish_archive(staged, destination):
     try:
+        os.link(staged, destination)
+    except FileExistsError:
+        if destination.is_symlink() or not filecmp.cmp(staged, destination, shallow=False):
+            raise ValueError(f"Existing archive conflicts with the requested release: {destination}") from None
+
+
+def export_image(image, destination):
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / destination.name
         with subprocess.Popen(docker("save", image), stdout=subprocess.PIPE) as process:
-            with gzip.open(temporary, "wb", compresslevel=1) as packed:
+            with gzip.GzipFile(staged, "wb", compresslevel=1, mtime=0) as packed:
                 shutil.copyfileobj(process.stdout, packed)
             if process.wait():
                 raise ValueError("Docker image export failed")
-        temporary.replace(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+        publish_archive(staged, destination)
 
 
 def prepare_image(image, tree, labels, remote):
@@ -76,10 +80,16 @@ def prepare_image(image, tree, labels, remote):
         flags = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
         for key, address in package_sources(ROOT).items():
             flags.extend(["--build-arg", f"{key}={address}"])
-        # Exclude runtime configuration before streaming the tar, even if it was committed.
+        # Limit even the tar sent to Docker, independently of the Dockerfile's COPY rules.
         repo = git("rev-parse", "--show-toplevel")
+        context = ("Dockerfile", ".dockerignore", "build.env.example", "scripts/package_sources.py",
+                   "application.json", "template.json", "pyproject.toml", "uv.lock", "uv.toml", "app",
+                   ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
+                   ":(exclude,glob)app/**/__pycache__/**", ":(exclude,glob)app/**/tests/**",
+                   ":(exclude,glob)app/**/dist/**",
+                   ":(exclude,glob)app/**/*.py[co]")
         with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree, "--",
-                               ":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*"],
+                               *context],
                               stdout=subprocess.PIPE) as archive:
             run(*docker("build", "--target", "backend", "--provenance=false", *flags, "-t", image, "-"),
                 stdin=archive.stdout)
@@ -99,14 +109,12 @@ def runtime_path(name):
                         for part in name.split("/")))
 
 
-def source_files(tree):
-    required = ("application.json", "template.json", ".python-version", "pyproject.toml",
-                "uv.lock", "uv.toml", ".env.example", "deploy/source/deploy.sh",
-                "deploy/source/agent.service.in")
+def tagged_files(tree, required, *, include_app=False):
     files = {}
     repo = git("rev-parse", "--show-toplevel")
+    paths = (*required, "app") if include_app else required
     with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree, "--",
-                           *required, "app"], stdout=subprocess.PIPE) as archive:
+                           *paths], stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as bundle:
             for entry in bundle:
                 if entry.isdir():
@@ -118,23 +126,55 @@ def source_files(tree):
                 if not entry.isfile():
                     raise ValueError(f"Expected regular file: {name}")
                 data = bundle.extractfile(entry).read()
-                if name.endswith((".sh", ".service.in")):
+                if name.endswith((".sh", ".service.in")) or name == "deploy/compose/compose.yaml":
                     data = data.replace(b"\r\n", b"\n")
-                files[name.removeprefix("deploy/source/")] = data
+                files[name] = data
         # tarfile stops at the first end marker. Drain Git's block padding before waiting.
         archive.stdout.read()
         if archive.wait():
             raise ValueError("Could not read tagged source")
-    for name in (*required, "app/serve.py"):
-        if name.removeprefix("deploy/source/") not in files:
+    if include_app:
+        required = (*required, "app/serve.py")
+    for name in required:
+        if name not in files or (name.startswith("deploy/") and not files[name].strip()):
             raise ValueError(f"Missing required release file: {name}")
     return files
+
+
+def compose_files(tree, image, release, destination):
+    required = ("deploy/compose/deploy.sh", "deploy/compose/compose.yaml")
+    files = {Path(k).name: v for k, v in tagged_files(tree, required).items()}
+    metadata = {"RELEASE_IMAGE": image, "RELEASE_NAME": release["name"], "RELEASE_VERSION": release["version"],
+                "RELEASE_COMMIT": release["commit"], "BASELINE_VERSION": release["baseline"]["version"],
+                "BASELINE_COMMIT": release["baseline"]["commit"]}
+    files["release.env"] = "".join(f"{key}={value}\n" for key, value in metadata.items()).encode()
+    if destination.exists() or destination.is_symlink():
+        if (destination.is_symlink() or not destination.is_dir()
+                or {p.name for p in destination.iterdir()} != files.keys()
+                or any((destination / key).is_symlink() or not (destination / key).is_file()
+                       or (destination / key).read_bytes() != data for key, data in files.items())):
+            raise ValueError(f"Existing Compose directory conflicts with the requested release: {destination}")
+        return {}
+    return files
+
+
+def export_compose(destination, files):
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / destination.name
+        staged.mkdir()
+        for key, data in files.items():
+            (staged / key).write_bytes(data)
+        (staged / "deploy.sh").chmod(0o755)
+        staged.rename(destination)
 
 
 def export_source(tree, release, output):
     from build_artifact import check_lock, read_example, write_archive
 
-    files = source_files(tree)
+    required = ("application.json", "template.json", ".python-version", "pyproject.toml",
+                "uv.lock", "uv.toml", ".env.example", "deploy/source/deploy.sh",
+                "deploy/source/agent.service.in")
+    files = {k.removeprefix("deploy/source/"): v for k, v in tagged_files(tree, required, include_app=True).items()}
     files["release.json"] = (json.dumps(release, indent=2) + "\n").encode()
     release_name = f"{release['name']}-{release['version']}"
     output.mkdir(parents=True, exist_ok=True)
@@ -150,11 +190,7 @@ def export_source(tree, release, output):
             raise ValueError("Check uv.lock and pyproject.toml for the tagged release") from None
         staged = root / destination.name
         write_archive(staged, release_name, files)
-        try:
-            os.link(staged, destination)
-        except FileExistsError:
-            if destination.is_symlink() or not filecmp.cmp(staged, destination, shallow=False):
-                raise ValueError(f"Existing archive conflicts with the requested release: {destination}") from None
+        publish_archive(staged, destination)
     print(destination)
 
 
@@ -188,8 +224,8 @@ def tagged_application(tag):
 def application_release(args):
     tree, commit, app = tagged_application(args.tag)
     name, number = app["name"], app["version"]
+    release = {"name": name, "version": number, "commit": commit, "baseline": app["baseline"]}
     if args.artifact == "source":
-        release = {"name": name, "version": number, "commit": commit, "baseline": app["baseline"]}
         return export_source(tree, release, Path(args.output))
     labels = {"io.agentos.image.role": "backend",
               "org.opencontainers.image.version": number, "org.opencontainers.image.revision": commit,
@@ -197,15 +233,24 @@ def application_release(args):
               "io.agentos.template.version": app["baseline"]["version"],
               "io.agentos.template.revision": app["baseline"]["commit"]}
     image = f"{args.registry.rstrip('/')}/{name}:{number}"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._:/-]+", image):
+        raise ValueError("Expected a registry and repository prefix without credentials")
+    output = Path(args.output) if args.output else ROOT / "dist"
+    compose = output / f"{name}-{number}-compose"
+    files = compose_files(tree, image, release, compose)
     remote = inspect_remote(image) if args.push else None
     details = prepare_image(image, tree, labels, remote)
+    output.mkdir(parents=True, exist_ok=True)
+    if args.output:
+        export_image(image, output / f"{name}-{number}.tar.gz")
+    if files:
+        export_compose(compose, files)
     if args.push and not remote:
         run(*docker("push", image))
         published = inspect_remote(image)
         if not published or not matches_remote(details, published):
             raise ValueError(f"Registry does not identify the built image: {image}")
-    if args.output:
-        export_image(image, Path(args.output) / f"{name}-{number}.tar.gz")
+    print(compose)
 
 
 def main():
