@@ -28,7 +28,7 @@
 
 ## 数据结构
 
-不改数据库和 HTTP 协议。源码 release.json 必含 name、version、commit、baseline，baseline 与 application.json 同形。镜像沿用后端角色、应用名、版本、业务提交及模板基线标签。现场配置与可写工作区独立于版本，归档和镜像不引入开发机私有配置。保留旧版归档与脚本，新增接口不要求现有业务仓搬目录。
+不改数据库和 HTTP 协议。源码 release.json 必含 name、version、commit、baseline，baseline 与 application.json 同形。镜像沿用后端角色、应用名、版本、业务提交及模板基线标签。现场配置与可写工作区独立于版本目录，归档和镜像不引入开发机私有配置。本地工作区归档只保留 `dev.sh` 和 `dev.ps1` 两个开发入口及其平台实现。正式源码包使用独立的 `deploy.sh`，不包含开发入口。
 
 ## 关键流程
 

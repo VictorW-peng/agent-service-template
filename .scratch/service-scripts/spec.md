@@ -1,6 +1,8 @@
 # 后端开发脚本、Linux 构建发布与双轨部署
 
-Status: ready-for-agent
+Status: done
+
+2026-12-22 关闭。六张工单和 SS01–SS09 均已通过验收。参见[正式评审](review.md)、[双端开发验证](issues/01-dev.md#验证记录)、[Linux 实机验收](issues/06-acceptance.md#linux-实机验收)和[合入前验证](issues/06-acceptance.md#合入前验证)。
 
 ## Problem Statement
 
@@ -132,6 +134,6 @@ Status: ready-for-agent
 
 ## Further Notes
 
-沿用 ADR 0021 的分轨挂载和业务归属约定。对 ADR 0022 的增量是为 Linux 提供可选的 systemd 单元和仅含单后端的生产 Compose 交付文件。业务仓仍负责整套产品编排和环境配置。现有调试编排及旧源码归档继续可用。
+沿用 ADR 0021 的分轨挂载和业务归属约定。在 ADR 0022 的单后端交付边界内，Linux 新增可选的 systemd 单元和生产 Compose 文件，保留原调试编排。业务仓仍负责整套产品编排和环境配置。本地工作区通过 `dev.sh build` 或 `dev.ps1 build` 归档，旧脚本入口已移除。正式源码包通过业务标签生成，默认不生成 SHA 校验文件。
 
 当前最小业务应用未装配正式访问策略，直接切换生产环境会在启动阶段失败。该样例适合验证预检拒绝行为。两项部署实机验收均须使用已完成正式鉴权接入的业务应用。

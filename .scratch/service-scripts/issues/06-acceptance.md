@@ -88,3 +88,13 @@ Status: done
 ### 清理
 
 已停用并移除测试单元、配置、工作区、Compose 容器、网络、卷、临时镜像标签、数据库、模型替身和本地镜像仓库，移除 WSL 临时依赖与测试目录。复查单元为 not-found，测试端口无监听，既有 Docker 镜像保留。未清除共享构建缓存或系统日志。
+
+## 合入前验证
+
+2026-12-22，在 Windows、Python 3.13.9、`11c333c` 的 `backend/` 下使用已安装的 `.venv`。执行 `uv lock --check --offline` 通过。以下命令通过 `--no-sync` 复用本地依赖，关闭 pytest 缓存和字节码写入。收尾提交只更新规格、设计与验证记录。
+
+- [x] `uv run --locked --no-sync pytest -q -n 4 --dist worksteal --durations=15 --basetemp="$env:TEMP\full" --tb=short`，828 项和 384 个子测试通过。首次将临时目录置于仓库深层路径时，14 项上下文与 Skill 用例失败。在系统临时目录下使用独立短路径后，先单独复验这 14 项通过，再完整复跑通过。两次之间没有修改代码。
+- [x] `uv run --locked --no-sync pytest -q ../scripts/tests --tb=short`，仓根 7 项通过。
+- 条件跳过 23 项，包括仅 Linux 的部署脚本 14 项、需要 PostgreSQL 的 7 项、真实镜像 1 项、Windows 无符号链接创建权限 1 项。4 条警告均来自 Nacos 依赖对 Pydantic 类配置的弃用提示。
+- Linux 部署、PostgreSQL 及真实镜像复用上文专项验收。自 `3886856` 起生产应用、部署模板、镜像构建和正式发布入口均未改变。后续双端开发脚本验证见[工单 01](01-dev.md#验证记录)。
+- [x] 用户确认验收通过。[正式评审](../review.md)第 1 轮通过。R01 已在规格和设计中同步，明确移除旧开发入口，保留本地工作区归档。此次不涉及页面或交互原型。
