@@ -50,13 +50,24 @@ def save(path, data, *, create=False):
         temp.unlink(missing_ok=True)
 
 
-def fetch_release(repo, number):
+def fetch_source(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("source must not be blank")
+    path = Path(value)
+    # A Windows drive prefix can also contain a colon before the first slash.
+    if path.is_absolute() or (not path.drive and re.match(r"[^/\\]+:", value)):
+        return value
+    return str(path.resolve())
+
+
+def fetch_release(repo, number, fetch_from):
     version(number)
     if number.startswith("0.1."):
         raise ValueError("Legacy v0.1.x whole-repository templates require manual migration")
     # Fetch explicitly so the business repository keeps its own vX.Y.Z tags.
     ref = "refs/template-tags/v" + number
-    git("fetch", "--no-tags", "--", repo, f"refs/tags/v{number}:{ref}")
+    source = repo if fetch_from is None else fetch_from
+    git("fetch", "--no-tags", "--", source, f"refs/tags/v{number}:{ref}")
     commit = git("rev-parse", ref + "^{commit}")
     if json.loads(git("show", commit + ":backend/template.json")) != {"repository": repo, "version": number}:
         raise ValueError("Template declaration and requested release disagree")
@@ -206,7 +217,7 @@ def initialize(args):
     for mount in selected:
         require_empty(mount.target_dir)
     number = tag_version(args.tag)
-    commit = fetch_release(args.repo, number)
+    commit = fetch_release(args.repo, number, args.fetch_from)
     temporary_index(mapped_entries(commit, selected), "checkout-index", "--all")
     baseline = {"version": number, "commit": commit}
     save(selected[0].path("application.json"), {
@@ -216,9 +227,9 @@ def initialize(args):
     }, create=True)
 
 
-def recorded_baseline(app):
+def recorded_baseline(app, fetch_from):
     baseline = app["baseline"]
-    commit = fetch_release(app["template"], baseline["version"])
+    commit = fetch_release(app["template"], baseline["version"], fetch_from)
     if commit != baseline["commit"]:
         raise ValueError("Recorded baseline and upstream tag disagree")
     return commit
@@ -229,12 +240,13 @@ def require_clean(pending):
         raise ValueError("Start with a clean working tree and no pending upgrade")
 
 
-def add_frontend(manifest, app, target):
+def add_frontend(manifest, app, target, fetch_from):
     if app["frontend_dir"] is not None:
         raise ValueError("Frontend is already mounted")
     _, frontend = mounts(app["backend_dir"], target)
     require_empty(target)
-    temporary_index(mapped_entries(recorded_baseline(app), [frontend]), "checkout-index", "--all")
+    baseline = recorded_baseline(app, fetch_from)
+    temporary_index(mapped_entries(baseline, [frontend]), "checkout-index", "--all")
     save(manifest, dict(app, frontend_dir=target))
 
 
@@ -289,7 +301,7 @@ def check_invariants(selected, start, snapshot):
                 raise ValueError(f"Change outside permitted paths: {os.fsdecode(name)}")
 
 
-def upgrade(tag, pending, app, selected):
+def upgrade(tag, pending, app, selected, fetch_from):
     number = tag_version(tag)
     branch = git("branch", "--show-current")
     if branch in ("", "main", "stable"):
@@ -298,8 +310,8 @@ def upgrade(tag, pending, app, selected):
     if tuple(map(int, number.split("."))) <= tuple(map(int, old.split("."))):
         raise ValueError("Choose a newer template release")
     start = git("rev-parse", "HEAD")
-    base = recorded_baseline(app)
-    target = fetch_release(app["template"], number)
+    base = recorded_baseline(app, fetch_from)
+    target = fetch_release(app["template"], number, fetch_from)
     if subprocess.run(["git", "merge-base", "--is-ancestor", base, target]).returncode:
         raise ValueError("Recorded baseline must be an ancestor of the target release")
     previous, release = mapped_entries(base, selected), mapped_entries(target, selected)
@@ -364,8 +376,13 @@ def main():
     init.add_argument("--tag", required=True)
     init.add_argument("--dir", default="agent")
     init.add_argument("--frontend-dir")
-    commands.add_parser("add-frontend").add_argument("--frontend-dir", required=True)
-    commands.add_parser("upgrade").add_argument("tag")
+    add = commands.add_parser("add-frontend")
+    add.add_argument("--frontend-dir", "--f", required=True)
+    update = commands.add_parser("upgrade")
+    update.add_argument("tag")
+    for command in (init, add, update):
+        command.add_argument("--fetch-from", type=fetch_source, metavar="SOURCE",
+                             help="Fetch tags from a local clone or mirror without changing the template identity")
     commands.add_parser("finish")
     commands.add_parser("project-name")
     args = parser.parse_args()
@@ -393,9 +410,9 @@ def main():
         return
     require_clean(pending)
     if args.command == "add-frontend":
-        add_frontend(manifest, app, args.frontend_dir)
+        add_frontend(manifest, app, args.frontend_dir, args.fetch_from)
     else:
-        upgrade(args.tag, pending, app, selected)
+        upgrade(args.tag, pending, app, selected, args.fetch_from)
 
 
 if __name__ == "__main__":

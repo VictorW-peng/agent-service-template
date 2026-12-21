@@ -34,6 +34,23 @@ python ../agent-service-template/backend/scripts/template.py init quality-agent 
 - 提交挂载结果，包括 `agent/application.json`、`agent/template.json` 和 `agent/.env.example`。核对宿主仓的忽略规则，确保示例可提交，三个私有环境文件均被忽略。挂载、暂存和后续升级保持一致的 Git 行尾转换策略，避免整文件换行差异引发合并冲突。
 - 纯 API 接入可先省略 `--frontend-dir`。以后在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent`，按当前基线补挂，再提交模块与清单。挂载只提供源码，[路由、鉴权与代理](../business-agent.md#开发业务前端)由宿主接入。
 
+### 从本地副本或内网镜像拉取
+
+离线时，可在 `init`、`add-frontend` 和 `upgrade` 后加 `--fetch-from`，指定可信的本地 Git 仓库或内网镜像。相对路径以执行命令时所在的目录为准。该参数仅对本次拉取生效，省略时从权威仓库拉取，不能传空值。初始化仍用 `--from` 指定权威仓库，后续命令沿用 `application.json` 中的 `template`，不会把本地路径或镜像地址写入清单。
+
+例如，先从本地副本初始化后端，提交后再按当前基线补挂前端。两个命令都需要对应的正式版标签 `vX.Y.Z`，标签中的模板声明必须与权威仓库和版本一致。
+
+```sh
+python ../agent-service-template/backend/scripts/template.py init quality-agent 1.0.0 \
+  --from https://github.com/VictorW-peng/agent-service-template --tag v0.2.0 \
+  --fetch-from ../agent-service-template
+# 提交初始化结果，确认工作区干净后执行
+python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent \
+  --fetch-from ../agent-service-template
+```
+
+升级时，镜像须同时包含当前基线和目标版本的正式标签及其提交历史。例如，在下节的升级分支执行 `python agent/scripts/template.py upgrade v0.3.0 --fetch-from https://git.example.com/team/agent-service-template.git`。后续 `finish` 只使用本地数据。
+
 ### 升级已挂载的子树
 
 仅适用于新版布局。若旧基线跟踪了后端私有环境文件，先按[迁移旧配置](#迁移旧配置)手工迁移，不能直接运行旧版 `upgrade`。后续示例假定已有更新的 `v0.3.0` 标签，独立仓将 `agent/scripts/` 换成 `scripts/`。
