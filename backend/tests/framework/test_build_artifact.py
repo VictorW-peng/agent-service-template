@@ -71,7 +71,7 @@ def control(service, *args):
 def test_dev_help_is_read_only(service):
     result = control(service)
     assert result.returncode == 0, result.stderr
-    for word in ("install", "start", "restart", "stop", "status", "logs", "test", "verify", "build", "clean",
+    for word in ("install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "build", "clean",
                  ".env.local", ".env.test", ".runtime"):
         assert word.encode() in result.stdout
     assert control(service, "unknown").returncode == 2
@@ -105,6 +105,14 @@ def test_dev_forwards_selectors_and_pytest_exit_codes(service, monkeypatch):
     assert full.returncode and b"3 failed, 3 passed" in full.stdout
 
 
+def wait_for_output(process, output, marker):
+    deadline = time.monotonic() + 20
+    while marker not in output.read_bytes() and process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marker in output.read_bytes(), output.read_bytes()
+    assert process.poll() is None
+
+
 def test_dev_diagnostics_are_read_only(service):
     runtime = service / ".runtime"
     assert control(service, "status").returncode == 3
@@ -124,8 +132,19 @@ def test_dev_diagnostics_are_read_only(service):
     log.write_text("first line\n" + "middle\n" * 100 + "last line\n")
     result = control(service, "status")
     assert result.returncode not in (0, 3) and b"stale" in (result.stderr + result.stdout).lower()
-    logs = control(service, "logs")
-    assert logs.returncode == 0 and b"last line" in logs.stdout and b"first line" not in logs.stdout
+    output = service / "console"
+    with output.open("wb") as stream, subprocess.Popen(
+        dev_command(service, "logs"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+    ) as logs:
+        try:
+            wait_for_output(logs, output, b"last line")
+            assert b"first line" not in output.read_bytes()
+            with log.open("a") as target:
+                target.write("new event\n")
+            wait_for_output(logs, output, b"new event")
+            assert output.read_bytes().count(b"last line") == 1
+        finally:
+            logs.terminate()
     assert record.read_text() == stale
     assert set(runtime.iterdir()) == {record, log}
 
@@ -172,6 +191,26 @@ def running_service(http_service):
     return http_service
 
 
+def test_run_streams_in_foreground_without_background_state(http_service):
+    service = http_service
+    gate = service / "wait"
+    gate.touch()
+    (service / "fail").touch()
+    output = service / "console"
+    with output.open("wb") as stream, subprocess.Popen(
+        dev_command(service, "run", "test"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+    ) as foreground:
+        try:
+            wait_for_output(foreground, output, b"started test ")
+            assert control(service, "status").returncode == 3
+            assert not list((service / ".runtime").rglob("*.log"))
+        finally:
+            gate.unlink()
+        assert foreground.wait(timeout=20) != 0
+    assert b"failed before listening" in output.read_bytes()
+    assert control(service, "run", "test", "--show-model-requests").returncode == 2
+
+
 def test_start_streams_only_new_logs_then_reports_server_pid(http_service):
     service = http_service
     log = service / ".runtime" / ("windows/service.log" if os.name == "nt" else "agent-service-template-backend.log")
@@ -184,11 +223,7 @@ def test_start_streams_only_new_logs_then_reports_server_pid(http_service):
         dev_command(service, "start"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
     ) as launch:
         try:
-            deadline = time.monotonic() + 20
-            while b"started local " not in output.read_bytes() and launch.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.1)
-            assert b"started local " in output.read_bytes(), output.read_bytes()
-            assert launch.poll() is None
+            wait_for_output(launch, output, b"started local ")
         finally:
             gate.unlink()
         assert launch.wait(timeout=30) == 0, output.read_bytes()
@@ -214,6 +249,7 @@ def test_failed_start_prints_final_log(http_service):
 def test_dev_checks_health_of_the_recorded_listener(running_service, monkeypatch):
     service = running_service
     assert control(service, "start").returncode == 0
+    assert control(service, "run").returncode != 0
     with monkeypatch.context() as changes:
         changes.setenv("AGENT_API_PREFIX", "/different")
         status = control(service, "status")
@@ -224,7 +260,6 @@ def test_dev_checks_health_of_the_recorded_listener(running_service, monkeypatch
     for action in ("status", "start"):
         result = control(service, action)
         assert result.returncode and b"not ready" in (result.stdout + result.stderr).lower()
-    assert control(service, "logs").stdout.count(b"started local") == 1
 
 
 def test_dev_restart_preserves_service_until_preflight_succeeds(running_service, monkeypatch):
@@ -265,7 +300,7 @@ def test_windows_project_scripts(service, name):
                     "-File", service / script], cwd=service.parent, check=True, timeout=30)
 
 
-@pytest.mark.parametrize("action", ["start", "restart"])
+@pytest.mark.parametrize("action", ["run", "start", "restart"])
 def test_production_never_starts_or_restarts(action, service):
     assert control(service, action, "production").returncode == 2
 

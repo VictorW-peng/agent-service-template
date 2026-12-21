@@ -29,7 +29,7 @@ show_logs() {
   resolve_process_paths
   [ -f "$PROCESS_LOG_FILE" ] && [ ! -L "$PROCESS_LOG_FILE" ] ||
     { echo "No regular log file: $PROCESS_LOG_FILE" >&2; exit 1; }
-  tail -n 100 -- "$PROCESS_LOG_FILE"
+  exec tail -n 100 -f -- "$PROCESS_LOG_FILE"
 }
 
 show_status() {
@@ -137,15 +137,21 @@ prepare_start() {
     echo "Usage: bash dev.sh $action [local|test] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
-  for cmd in setsid ps tr grep curl stat tail cat; do
-    command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
-  done
-  lock_runtime
-  set_process_paths
-  cd "${SERVICE_ROOT}"
+  if [ "$action" = run ]; then
+    prepare_workspace
+    require_python
+  else
+    for cmd in setsid ps tr grep curl stat tail cat; do
+      command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
+    done
+    lock_runtime
+    set_process_paths
+    cd "${SERVICE_ROOT}"
+  fi
   export APP_ENV
   mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener "${SERVER_ARGS[@]}")
   [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
+  SERVER_COMMAND=("$VENV_PYTHON" -u -m app.serve --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}")
 }
 
 start_service() {
@@ -165,8 +171,7 @@ start_service() {
   : >>"$PROCESS_LOG_FILE"
   offset=$(stat -c %s "$PROCESS_LOG_FILE")
   setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
-    "${VENV_PYTHON}" -u -m app.serve \
-    --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
+    "${SERVER_COMMAND[@]}" \
     >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
   pid="$!"
   printf '%s\n' "$pid" > "$PID_FILE.next"
@@ -186,7 +191,7 @@ wait_for_start() {
       cat
       echo "Service ready: PID $pid, $APP_ENV, ${LISTENER[2]}"
       echo "Log: $PROCESS_LOG_FILE"
-      echo "Running in background. Stop with bash dev.sh stop"
+      echo "Running in background. Follow with bash dev.sh logs. Stop with bash dev.sh stop"
       return 0
     fi
   done

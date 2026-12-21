@@ -150,20 +150,23 @@ services:
 | --- | --- | --- |
 | 查看帮助 | `.\dev.ps1` | `bash dev.sh` |
 | 安装 | `.\dev.ps1 install` | `bash dev.sh install` |
+| 前台运行 | `.\dev.ps1 run` | `bash dev.sh run` |
 | 后台启动 | `.\dev.ps1 start` | `bash dev.sh start` |
 | 查看状态 | `.\dev.ps1 status` | `bash dev.sh status` |
-| 查看日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
+| 跟随后台日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
 | 重启 | `.\dev.ps1 restart` | `bash dev.sh restart` |
 | 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
 | 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 
-`start` 和 `restart` 在终端实时显示本次启动日志。健康检查通过后，终端显示实际监听端口的服务 PID、环境和健康地址，随后返回命令行，服务继续在后台运行。用 `status` 核对 PID，用 `logs` 查看最近日志，用 `stop` 停服。
+**前台调试**用 `run`。服务直接在当前终端运行并持续输出日志。按 Ctrl+C 清理订阅并停服。如果已有后台实例，先用 `stop` 停掉它。
+
+**后台运行**用 `start` 或 `restart`。终端实时显示本次启动日志，健康检查通过后显示服务 PID、环境和健康地址，随后返回命令行。用 `status` 核对 PID，`logs` 显示最近 100 行服务日志并持续跟随。此时按 Ctrl+C 只退出查看，服务继续运行。用 `stop` 停服。
 
 启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。同一环境和监听配置下，重复执行 `start` 会复用健康进程，只显示当前状态。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
 
 停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
 
-前台调试可单独运行 `.\.venv\Scripts\python.exe -m app.serve` 或 `.venv/bin/python -m app.serve`。按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
+重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
 模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 

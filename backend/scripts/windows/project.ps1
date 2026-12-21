@@ -44,13 +44,18 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
         'install' { Install-Python }
         'verify' { Invoke-Tool $script:Python @('-m', 'pytest', '-q') }
         'build' { Invoke-Tool $script:Python @('scripts/build_artifact.py', $Environment) }
-        { $_ -in @('start', 'restart') } {
+        { $_ -in @('run', 'start', 'restart') } {
             $env:APP_ENV = $Environment
             $debugArgs = @()
             if ($ShowModelRequests) { $debugArgs += '--show-model-requests' }
             $details = (Invoke-Tool $script:Python (@('-m', 'scripts.listener') + $debugArgs) -Capture) -split "\r?\n"
             if (@($details).Count -ne 3) { throw 'Invalid listener configuration.' }
             $argsList = @('-u', '-m', 'app.serve', '--host', $details[0], '--port', $details[1]) + $debugArgs
+            if ($Action -eq 'run') {
+                # Inherit the console so Python receives Ctrl+C and streams both outputs.
+                & $script:Python @argsList
+                exit $LASTEXITCODE
+            }
             $projectName = Invoke-Tool $script:Python @('-I', 'scripts/template.py', 'project-name') -Capture
             if ($Action -eq 'restart') { Stop-OwnedService }
             Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName

@@ -42,3 +42,9 @@ Windows 安装、启动、测试和本地归档改用服务根目录下的 `.ven
 - [x] Windows PowerShell 5.1 和 WSL CentOS Stream 10 通过公开入口启动隔离 HTTP 进程。暂停监听期间终端已收到新日志，放行后命令返回，`status` 和重复 `start` 均报告服务自身的 PID，没有重放历史日志。启动失败时能看到退出前的错误信息。
 - [x] `tests/framework/test_build_artifact.py` 关联用例 Windows 13 项通过，Linux 11 项通过、跳过 2 项 Windows 专用用例。调整后台提示后，两端分别复验日志与 PID、启动失败两项，均通过。
 - [x] Windows 隔离副本启动真实 SQLite 后端，核对 Uvicorn、启动结果、`status` 和系统监听 PID 一致。终端返回后再次访问健康接口成功，随后正常停服。
+
+### 2026-12-22 前台运行与持续跟随后台日志
+
+- [x] `tests/framework/test_build_artifact.py` 关联用例 Windows 10 项、Linux 9 项通过，覆盖前台实时输出和失败退出、环境限制、已有后台进程保护、最近 100 行和新增日志、重复启动及 PID。
+- [x] Windows PowerShell 5.1 在隔离副本以 `run` 启动 SQLite 后端，健康接口返回 200，按 Ctrl+C 后 Uvicorn 正常关闭。再用 `start` 启动，`logs` 收到追加的日志，按 Ctrl+C 退出查看后 PID 不变，健康接口仍返回 200。最后用 `stop` 停止测试实例。
+- [x] WSL CentOS Stream 10 使用隔离 HTTP 进程，在伪终端分别验证 `run` 和 `logs` 显示新请求。前者按 Ctrl+C 后释放端口，后者按 Ctrl+C 后后台 PID 和健康状态不变，最后正常停服。

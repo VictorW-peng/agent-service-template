@@ -18,9 +18,10 @@
 | --- | --- | --- |
 | 查看帮助 | `bash dev.sh` | `.\dev.ps1` |
 | 安装 | `bash dev.sh install` | `.\dev.ps1 install` |
-| 启动 | `bash dev.sh start` | `.\dev.ps1 start` |
+| 前台运行 | `bash dev.sh run` | `.\dev.ps1 run` |
+| 后台启动 | `bash dev.sh start` | `.\dev.ps1 start` |
 | 状态 | `bash dev.sh status` | `.\dev.ps1 status` |
-| 日志 | `bash dev.sh logs` | `.\dev.ps1 logs` |
+| 跟随后台日志 | `bash dev.sh logs` | `.\dev.ps1 logs` |
 | 重启 | `bash dev.sh restart` | `.\dev.ps1 restart` |
 | 停止 | `bash dev.sh stop` | `.\dev.ps1 stop` |
 | 按名称选例 | `bash dev.sh test -q -k dependency_matrix` | `.\dev.ps1 test -q -k dependency_matrix` |
@@ -28,11 +29,13 @@
 | 归档本地工作区 | `bash dev.sh build` | `.\dev.ps1 build` |
 | 清理构建与检查缓存 | `bash dev.sh clean` | `.\dev.ps1 clean` |
 
-`start` 和 `restart` 默认使用 `local`，可指定 `test`。同一环境、监听地址和 API 前缀下，重复启动复用健康进程。配置变更用 `restart`，重启前检查锁、鉴权模式和监听参数。仅在本机调试时追加 `local --show-model-requests`，请求可能包含敏感信息，会写入日志。
+`run`、`start` 和 `restart` 默认使用 `local`，可指定 `test`。仅在本机调试时追加 `local --show-model-requests`，请求可能包含敏感信息，会写入日志。
 
-启动新进程时，终端实时显示本次启动日志。就绪后显示实际监听端口的服务 PID、环境和健康地址，服务在后台运行，终端可继续使用。重复启动已有健康进程时仅显示当前状态。
+`run` 在前台持续输出日志，按 Ctrl+C 停服。切换到前台前先用 `stop` 停掉已有后台服务。`status`、`logs` 和 `stop` 只管理后台实例。
 
-`status` 按启动记录检查进程归属与健康地址，显示同一服务 PID。已就绪返回 0，未运行返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。`logs` 查看各日志末尾 100 行。两端都使用服务根目录下的 `.venv/`。Linux 的进程记录和日志放在 `.runtime/`，Windows 放在 `.runtime/windows/`。
+`start` 和 `restart` 实时显示本次启动日志。就绪后显示实际监听端口的服务 PID、环境和健康地址，服务在后台运行，终端可继续使用。相同环境、监听地址和 API 前缀下重复启动仅显示当前状态。配置变更用 `restart`，重启前检查锁、鉴权模式和监听参数。
+
+`status` 按启动记录检查进程归属与健康地址，显示同一服务 PID。已就绪返回 0，未运行返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。`logs` 显示服务日志末尾 100 行并持续跟随，按 Ctrl+C 只退出查看。两端都使用服务根目录下的 `.venv/`。Linux 的进程记录和日志放在 `.runtime/`，Windows 放在 `.runtime/windows/`。
 
 日常用 `test` 传入 pytest 路径、节点或筛选条件，无需停服，未选中用例返回非零。只改一个平台时只在该平台选例，共享逻辑影响两端时分别验证。`install`、`verify`、`build` 和 `clean` 前先停服。`verify` 检查锁并运行框架、业务和服务脚本测试，模板发布测试单独执行。`clean` 清除 `dist/` 和检查缓存，保留配置、依赖和运行记录。
 

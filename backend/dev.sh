@@ -4,8 +4,11 @@ if [ "$#" -eq 0 ]; then
   cat <<'HELP'
 Usage: bash dev.sh <action> [arguments]
   install [--refresh-lock]         Install locked dependencies in .venv
-  start | restart [local|test] [--show-model-requests (local only)]
-  stop | status | logs            Manage the service or inspect .runtime/
+  run [local|test]                Run in foreground (Ctrl+C stops the service)
+  start | restart [local|test]    Start or restart in background
+    Append --show-model-requests to run, start or restart for local debugging only
+  stop | status                   Manage the background service
+  logs                            Follow the service log in .runtime/ (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
   build [local|test|production]    Archive the workspace in dist/ (default: production)
   verify | clean                  Run all tests or clean outputs while stopped
@@ -25,10 +28,15 @@ usage_error() {
 action=$1
 shift
 case "$action" in
-  start|restart)
+  run|start|restart)
     prepare_start "$@"
-    if [ "$action" = restart ]; then
+    if [ "$action" != start ]; then
       uv lock --check --offline --no-python-downloads
+    fi
+    if [ "$action" = run ]; then
+      exec "${SERVER_COMMAND[@]}"
+    fi
+    if [ "$action" = restart ]; then
       stop_service
     fi
     start_service ;;

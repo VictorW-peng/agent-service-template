@@ -121,16 +121,9 @@ function Assert-NoConflictingRecord {
 }
 
 function Show-ServiceLogs {
-    $found = $false
-    foreach ($name in @('service.log', 'worker.log')) {
-        $path = Assert-SafePath (Join-Path $script:Runtime $name)
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $found = $true
-            Write-Output "== $name =="
-            Get-Content -Encoding UTF8 -LiteralPath $path -Tail 100
-        }
-    }
-    if (-not $found) { throw 'No logs found under .runtime/windows/.' }
+    $path = Assert-SafePath (Join-Path $script:Runtime 'service.log')
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "No service log: $path" }
+    Get-Content -Encoding UTF8 -LiteralPath $path -Tail 100 -Wait
 }
 
 function Show-ServiceStatus {
@@ -255,7 +248,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
                 Write-Host -NoNewline $reader.ReadToEnd()
                 Show-ServiceReadiness $state $HealthUrl -Ready
                 Write-Output "Log: $log"
-                Write-Output 'Running in background. Stop with .\dev.ps1 stop'
+                Write-Output 'Running in background. Follow with .\dev.ps1 logs. Stop with .\dev.ps1 stop'
                 return
             }
             Start-Sleep -Milliseconds 300

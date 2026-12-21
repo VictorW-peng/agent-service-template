@@ -4,8 +4,11 @@ if (!$args.Count) {
     @'
 Usage: .\dev.ps1 <action> [arguments]
   install [--refresh-lock]         Install locked dependencies in .venv
-  start | restart [local|test] [--show-model-requests (local only)]
-  stop | status | logs            Manage the service or inspect .runtime/windows/
+  run [local|test]                Run in foreground (Ctrl+C stops the service)
+  start | restart [local|test]    Start or restart in background
+    Append --show-model-requests to run, start or restart for local debugging only
+  stop | status                   Manage the background service
+  logs                            Follow .runtime/windows/service.log (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
   build [local|test|production]    Archive the workspace in dist/ (default: production)
   verify | clean                  Run all tests or clean outputs while stopped
@@ -41,7 +44,7 @@ switch -CaseSensitive ($action) {
         if ($arguments.Count -gt 1 -or $target -cnotin @('local', 'test', 'production')) { Stop-InvalidArguments }
         Invoke-WindowsAction build -Environment $target
     }
-    { $_ -cin @('start', 'restart') } {
+    { $_ -cin @('run', 'start', 'restart') } {
         $target = 'local'
         if ($arguments.Count -and $arguments[0] -cin @('local', 'test')) {
             $target = $arguments[0]
