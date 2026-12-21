@@ -50,7 +50,12 @@ case "$1 $2" in
             *" run "*)
                 [[ "$*" == *" --pull never "* && "$*" == *" app.serve --check "* &&
                    "$*" != *" --service-ports "* ]] || exit 1
-                if [[ $CHECK == fail ]]; then echo secret >&2; exit 1; fi
+                if [[ $CHECK == read ]]; then cat >/dev/null; fi
+                if [[ $CHECK == fail ]]; then
+                    echo secret >&2
+                    echo 'serve.py: error: invalid POSTGRESQL_DATABASE_URL' >&2
+                    exit 1
+                fi
                 if [[ $CHECK == retag ]]; then touch "$TRACE.changed"; fi;;
             *" up "*)
                 [[ "$*" == *" --no-build"* && "$*" == *" --pull never "* &&
@@ -90,6 +95,13 @@ esac
         self.deploy("activate", ok=False)
         self.assertFalse(Path(self.env["TRACE"] + ".active").exists())
 
+    def test_check_preserves_remaining_commands_in_piped_script(self):
+        self.env["CHECK"] = "read"
+        result = subprocess.run(["bash", "-se", "--", self.cli], cwd=self.root, env=self.env,
+                                input='bash "$1" check\necho continued\n', text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("continued", result.stdout)
+
     def test_activate_rechecks_target_and_configuration_before_replacing_service(self):
         active = Path(self.env["TRACE"] + ".active")
         self.deploy("check")
@@ -97,6 +109,7 @@ esac
         self.env["CHECK"] = "fail"
         diagnostic = self.deploy("activate", ok=False)
         self.assertIn("activate", diagnostic)
+        self.assertIn("serve.py: error: invalid POSTGRESQL_DATABASE_URL", diagnostic)
         self.assertNotIn("secret", diagnostic)
         self.assertFalse(active.exists())
         self.env["CHECK"] = "pass"

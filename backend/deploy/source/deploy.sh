@@ -82,10 +82,14 @@ class Service:
         return system("systemd-run", "--wait", "--pipe", "--quiet", "--collect",
                       f"--uid={self.user}", f"--working-directory={root}",
                       f"--property=EnvironmentFile={self.config}", *self.command,
-                      *module, *self.identity).returncode == 0
+                      *module, *self.identity)
 
     def check(self):
-        if not self.probe("app.serve", "--check"):
+        result = self.probe("app.serve", "--check")
+        if result.returncode:
+            for line in result.stderr.splitlines():
+                if line.startswith("serve.py: error: "):
+                    print(line, file=sys.stderr)
             raise ValueError(f"preflight failed: check systemd permissions, {self.config}, access policy, "
                              "PostgreSQL, model and workspace")
 
@@ -117,7 +121,7 @@ class Service:
     def wait_ready(self):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            healthy = self.probe("app.framework.config.health")
+            healthy = self.probe("app.framework.config.health").returncode == 0
             state = self.status()
             if (state.get("WorkingDirectory") != str(root)
                     or state.get("ActiveState") in {"failed", "inactive"}):

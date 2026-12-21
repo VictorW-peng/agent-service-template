@@ -63,7 +63,7 @@ check() {
     # Only show the application's sanitized preflight diagnostics.
     compose run --rm --no-deps -T --pull never app .venv/bin/python -m app.serve --check \
         --host 0.0.0.0 --port 8000 --expected-name "$RELEASE_NAME" --expected-version "$RELEASE_VERSION" \
-        2>&1 | sed -n '/^serve\.py: error: /p' >&2 ||
+        </dev/null 2>&1 | sed -n '/^serve\.py: error: /p' >&2 ||
         fail 'preflight failed, check production settings, access policy and workspace'
 }
 

@@ -52,6 +52,8 @@ def test_preflight_does_not_listen_or_connect(production, monkeypatch, tmp_path)
     ("OPENAI_MODEL", "", "OPENAI_MODEL"),
     ("POSTGRESQL_DATABASE_URL", "", "POSTGRESQL_DATABASE_URL"),
     ("POSTGRESQL_DATABASE_URL", "sqlite:///test-secret", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:0/app", "POSTGRESQL_DATABASE_URL"),
+    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:99999/app", "POSTGRESQL_DATABASE_URL"),
     ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://db/app?ssl=test-secret", "POSTGRESQL_DATABASE_URL"),
     ("AGENT_WORKSPACE_DIR", __file__, "AGENT_WORKSPACE_DIR"),
     ("AGENT_WORKSPACE_DIR", "", "AGENT_WORKSPACE_DIR"),

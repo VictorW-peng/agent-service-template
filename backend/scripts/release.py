@@ -17,6 +17,11 @@ from package_sources import package_sources
 from template import application_name, tag_version, validate_path, version
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_PATHS = (
+    "app", ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
+    ":(exclude,glob)app/**/__pycache__/**", ":(exclude,glob)app/**/tests/**",
+    ":(exclude,glob)app/**/dist/**", ":(exclude,glob)app/**/*.py[co]",
+)
 
 
 def run(*args, **kwargs):
@@ -83,11 +88,7 @@ def prepare_image(image, tree, labels, remote):
         # Limit even the tar sent to Docker, independently of the Dockerfile's COPY rules.
         repo = git("rev-parse", "--show-toplevel")
         context = ("Dockerfile", ".dockerignore", "build.env.example", "scripts/package_sources.py",
-                   "application.json", "template.json", "pyproject.toml", "uv.lock", "uv.toml", "app",
-                   ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
-                   ":(exclude,glob)app/**/__pycache__/**", ":(exclude,glob)app/**/tests/**",
-                   ":(exclude,glob)app/**/dist/**",
-                   ":(exclude,glob)app/**/*.py[co]")
+                   "application.json", "template.json", "pyproject.toml", "uv.lock", "uv.toml", *RUNTIME_PATHS)
         with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree, "--",
                                *context],
                               stdout=subprocess.PIPE) as archive:
@@ -103,16 +104,10 @@ def prepare_image(image, tree, labels, remote):
     return details
 
 
-def runtime_path(name):
-    return (name.startswith("app/") and not name.endswith((".pyc", ".pyo"))
-            and not any(part.startswith(".") or part in {"tests", "dist", "__pycache__"}
-                        for part in name.split("/")))
-
-
 def tagged_files(tree, required, *, include_app=False):
     files = {}
     repo = git("rev-parse", "--show-toplevel")
-    paths = (*required, "app") if include_app else required
+    paths = (*required, *RUNTIME_PATHS) if include_app else required
     with subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", tree, "--",
                            *paths], stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as bundle:
@@ -120,7 +115,7 @@ def tagged_files(tree, required, *, include_app=False):
                 if entry.isdir():
                     continue
                 name = entry.name
-                if name not in required and not runtime_path(name):
+                if name not in required and not (include_app and name.startswith("app/")):
                     continue
                 validate_path(name)
                 if not entry.isfile():

@@ -8,6 +8,8 @@ def parse_database_url(url):
     parsed = make_url(url)
     if parsed.drivername != "postgresql+asyncpg":
         raise ValueError("POSTGRESQL_DATABASE_URL requires postgresql+asyncpg")
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError("POSTGRESQL_DATABASE_URL port must be between 1 and 65535")
     tls = parsed.query.get("ssl", parsed.query.get("sslmode", "prefer"))
     if tls not in ("disable", "allow", "prefer", "require", "verify-ca", "verify-full"):
         raise ValueError("Invalid PostgreSQL SSL mode")

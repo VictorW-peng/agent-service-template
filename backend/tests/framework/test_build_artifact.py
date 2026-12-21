@@ -184,6 +184,11 @@ def test_dev_restart_preserves_service_until_preflight_succeeds(running_service,
             failed = control(service, "dev", "restart")
             assert failed.returncode and key.encode() in failed.stdout + failed.stderr
             assert control(service, "dev", "status").stdout == status
+    with monkeypatch.context() as changes:
+        changes.setenv("AGENT_AUTH_MODE", "required")
+        failed = control(service, "dev", "restart", "local", "--show-model-requests")
+        assert failed.returncode and b"AGENT_AUTH_MODE=development" in failed.stdout + failed.stderr
+        assert control(service, "dev", "status").stdout == status
     lock = service / "uv.lock"
     original = lock.read_bytes()
     lock.write_text("version = [")

@@ -119,6 +119,19 @@ if [[ "$1" == pip ]]; then grep -q dependency==1; fi
         self.assertNotIn("systemctl", self.log.read_text())
         self.assertNotIn("install ", self.log.read_text())
 
+    def test_check_only_reports_sanitized_preflight_diagnostic(self):
+        self.staged_release()
+        self.command("systemd-run", """
+echo 'credential-values'
+echo 'systemd: credential-values' >&2
+echo 'serve.py: error: invalid POSTGRESQL_DATABASE_URL' >&2
+exit 1
+""")
+        result = self.deploy("check", "--user", "nobody")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("serve.py: error: invalid POSTGRESQL_DATABASE_URL", result.stderr)
+        self.assertNotIn("credential-values", result.stdout + result.stderr)
+
     def manager(self):
         self.env.update(UNIT=str(self.base / "unit"), RELEASE=str(self.release))
         # Capture system writes in the fixture. Never use the host manager or sudo.

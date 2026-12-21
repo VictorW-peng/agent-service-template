@@ -145,7 +145,7 @@ prepare_start() {
   set_process_paths
   cd "${SERVICE_ROOT}"
   export APP_ENV
-  mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener)
+  mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener "${SERVER_ARGS[@]}")
   [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
 }
 

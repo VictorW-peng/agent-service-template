@@ -2,7 +2,9 @@
 import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from inspect import iscoroutinefunction, isfunction, signature
+from pathlib import Path
 from tempfile import TemporaryFile
 
 from agentscope.agent import Agent
@@ -101,16 +103,24 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.database must be BusinessSchema")
 
 
-def _runtime_settings(app, business, debug_model_requests, catalog_factory):
+@dataclass(frozen=True, kw_only=True)
+class _RuntimeSettings:
+    auth_mode: str
+    generation: dict
+    window: settings.Window
+    timeouts: TimeoutSettings
+    static_bindings: dict
+    skills_dir: Path | None
+
+
+def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.tools import validate_internal_names
     from .framework.tools.static_mcp import load_static
 
-    mode = auth_mode()
+    mode = auth_mode(debug_model_requests=debug_model_requests)
     if mode == "required" and business.access is None:
         raise CheckError("app.business.application.access is required for formal authentication")
-    if mode == "required" and debug_model_requests:
-        raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
     generation = resolve_generation(business, os.environ)
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
@@ -126,7 +136,8 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory):
     static = {} if catalog_factory else load_static(static_mcp_file())
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
-    return mode, generation, window, timeouts, static, skills_dir
+    return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
+                            static_bindings=static, skills_dir=skills_dir)
 
 
 def check_production(expected_name, expected_version):
@@ -186,31 +197,31 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     @asynccontextmanager
     async def lifespan(app):
-        mode, generation, window, timeouts, static, skills_dir = _runtime_settings(
-            app, business, debug_model_requests, catalog_factory)
+        runtime = _runtime_settings(app, business, debug_model_requests, catalog_factory)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         tools = catalog_factory() if catalog_factory else open_catalog(
-            local_tools=business.local_tools, call_timeout=timeouts.mcp_call,
-            static_bindings=static)
+            local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
+            static_bindings=runtime.static_bindings)
         db = database() if database else runtime_database(sdk_schema(), business.database)
         async with db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
-                                                         skills_enabled=skills_dir is not None)
+                                                         skills_enabled=runtime.skills_dir is not None)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
-                                          timeouts=timeouts, generation=generation, window=window,
+                                          timeouts=runtime.timeouts, generation=runtime.generation,
+                                          window=runtime.window,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results,
-                                          skills_dir=skills_dir) as service:
+                                          skills_dir=runtime.skills_dir) as service:
                 app.state.app_id = service.agent_id
-                app.state.auth_mode = mode
+                app.state.auth_mode = runtime.auth_mode
                 app.state.access_policy = business.access
-                app.state.timeouts = timeouts
+                app.state.timeouts = runtime.timeouts
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
-                                            timeout=timeouts.run)
+                                            timeout=runtime.timeouts.run)
                 await runs.restore()
                 try:
                     yield

@@ -38,12 +38,14 @@ def service_identity() -> tuple[str, str]:
     return user, uuid5(NAMESPACE_URL, f"template:{len(user)}:{user}:{agent_name}").hex
 
 
-def auth_mode() -> str:
+def auth_mode(*, debug_model_requests: bool = False) -> str:
     mode = os.getenv("AGENT_AUTH_MODE", "required")
     if mode not in ("required", "development"):
         raise ValueError("AGENT_AUTH_MODE must be required or development")
     if APP_ENV != "local" and mode != "required":
         raise ValueError(f"AGENT_AUTH_MODE must be required in {APP_ENV}")
+    if debug_model_requests and mode != "development":
+        raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
     return mode
 
 
