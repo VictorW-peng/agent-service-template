@@ -51,8 +51,9 @@ def test_service_root_has_only_two_development_scripts():
 
 
 def create_venv(service):
-    path = service / (".venv-windows" if os.name == "nt" else ".venv")
+    path = service / ".venv"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", path], check=True)
+    return path
 
 
 def control(service, *args):
@@ -75,8 +76,7 @@ def test_dev_help_is_read_only(service):
 
 
 def test_dev_forwards_selectors_and_pytest_exit_codes(service, monkeypatch):
-    create_venv(service)
-    venv = service / (".venv-windows" if os.name == "nt" else ".venv")
+    venv = create_venv(service)
     site = next(venv.rglob("site-packages"))
     (site / "local-pytest.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -220,7 +220,7 @@ def test_production_never_starts_or_restarts(action, service):
 
 def test_clean_only_removes_outputs_after_stop(service):
     preserved = [".env.local", ".env.test", ".env.production",
-                 ".runtime/service.log", ".venv/file", ".venv-windows/file"]
+                 ".runtime/service.log", ".venv/file"]
     for name in [*preserved, "dist/build", ".pytest_cache/file"]:
         (service / name).parent.mkdir(exist_ok=True)
         (service / name).write_text("keep")

@@ -78,9 +78,8 @@ def write_archive(staged: Path, release_name: str, files: dict[str, bytes]):
 
 
 def check_lock(root: Path):
-    venv = root / (".venv-windows" if os.name == "nt" else ".venv")
     subprocess.run(["uv", "lock", "--check", "--offline", "--no-python-downloads"], cwd=root,
-                   env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(venv)}, check=True)
+                   env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(root / ".venv")}, check=True)
 
 
 def build_artifact(root: Path, environment: str) -> Path:

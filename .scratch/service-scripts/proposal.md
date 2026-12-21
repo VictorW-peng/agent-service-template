@@ -25,7 +25,7 @@
 | 内部实现 | 职责与需要保留的行为 |
 | --- | --- |
 | [scripts/linux/service.sh](../../backend/scripts/linux/service.sh) | Linux 使用 `.venv/`、`flock`、`setsid`、PID 与进程组，日志在 `.runtime/<应用名>.log` |
-| [scripts/windows/project.ps1](../../backend/scripts/windows/project.ps1)、[common.ps1](../../backend/scripts/windows/common.ps1)、[worker.ps1](../../backend/scripts/windows/worker.ps1)、[process-job.cs](../../backend/scripts/windows/process-job.cs) | Windows 使用 `.venv-windows/`、进程身份记录与 Job Object，日志在 `.runtime/windows/`。当前不会注册 Windows 服务 |
+| [scripts/windows/project.ps1](../../backend/scripts/windows/project.ps1)、[common.ps1](../../backend/scripts/windows/common.ps1)、[worker.ps1](../../backend/scripts/windows/worker.ps1)、[process-job.cs](../../backend/scripts/windows/process-job.cs) | Windows 使用 `.venv/`、进程身份记录与 Job Object，日志在 `.runtime/windows/`。当前不会注册 Windows 服务 |
 | [scripts/listener.py](../../backend/scripts/listener.py)、[app/serve.py](../../backend/app/serve.py) | 解析监听地址、端口和带前缀的健康地址。最终由 `python -m app.serve` 前台运行单 worker，关闭时处理 SSE 订阅 |
 | [app/migrate.py](../../backend/app/migrate.py) | 独立执行数据库迁移。正常启动已执行迁移与权限核对，部署不重复运行 |
 
@@ -84,7 +84,7 @@
 | 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 | 停服后全量验证或清理 | `.\dev.ps1 verify`、`.\dev.ps1 clean` | `bash dev.sh verify`、`bash dev.sh clean` |
 
-- `test` 将路径、节点或筛选条件传给本平台已安装的 pytest，避免在 Windows 上误用 Linux 的 `.venv`。`verify` 保留服务全量语义。仓根发版测试仍按[项目验证规则](../../README.md#完整离线测试)另跑。
+- `test` 将路径、节点或筛选条件传给服务根目录 `.venv` 中安装的 pytest。`verify` 保留服务全量语义。仓根发版测试仍按[项目验证规则](../../README.md#完整离线测试)另跑。
 - `status` 分别报告进程归属和 HTTP 健康状态，区分未启动、进程不匹配、存活但未就绪。读取启动记录中的监听信息，改配置后提示重启。`logs` 只读本服务日志。两者均不发停止信号，不清除记录。
 - 保留各自的进程管理实现。补齐 Windows 重复启动时的探活，以及重启前的锁文件、鉴权和监听配置检查，避免无效配置先停掉可用进程。涉及同端口重新绑定的检查留在停服后。
 - 服务根不保留原七对独立脚本。工作区归档使用 `bash dev.sh build` 或 `.\dev.ps1 build`，正式发布使用 Linux 发布命令。

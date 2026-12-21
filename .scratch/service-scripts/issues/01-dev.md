@@ -32,3 +32,7 @@ Status: done
 - Windows PowerShell 5.1、Python 3.13.9 运行 `tests/framework/test_build_artifact.py` 和 `scripts/tests/test_release.py`，排除真实镜像专项。初次 38 项通过，归档用例未计入夹具预置文件，修正断言后单项复验通过。另在隔离服务副本离线安装 142 项依赖，默认 build 和 clean 通过。
 - WSL CentOS Stream 10、Python 3.13.18 运行 `tests/framework/test_build_artifact.py`，21 项通过，跳过 2 项 Windows 专用用例。另用无外部依赖的临时项目执行 install、默认 build 和 clean，核对归档入口及保留的虚拟环境。
 - 两端使用临时 HTTP 进程验证启停、重复启动、健康探测和错误重启保护。正式交付的部署模板及运行代码未变，沿用[工单 06 的实机结果](06-acceptance.md#linux-实机验收)。
+
+### 2026-12-21 统一虚拟环境路径
+
+Windows 安装、启动、测试和本地归档改用服务根目录下的 `.venv/`，Linux 路径不变。Windows PowerShell 5.1、Python 3.13.9 在隔离副本离线安装并校验 142 项依赖，实际运行 SQLite 后端，通过 `dev.ps1 status` 和自定义健康接口核对就绪，随后正常停服。运行 `tests/framework/test_build_artifact.py` 和 `scripts/tests/test_lifecycle.py::test_protected_snapshot_limits_git_scan_to_business_and_root_files`，24 项通过。未修改原工作区虚拟环境和配置。

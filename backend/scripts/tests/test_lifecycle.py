@@ -303,13 +303,13 @@ def test_protected_snapshot_limits_git_scan_to_business_and_root_files(repos, mo
     tracked = [f"{service}/application.json", f"{service}/app/business/entry.py"]
     for path in tracked:
         put(root / path, "tracked")
-    put(root / ".gitignore", ".env*\n.venv*/\nnode_modules/\nignored\n")
+    put(root / ".gitignore", ".env*\n.venv/\nnode_modules/\nignored\n")
     commit(root)
     ignored = [f"{service}/.env", f"{service}/.ENV.TEST", f"{service}/tests/business/ignored",
                f"{FRONT}/.env.private", f"{FRONT}/renderers/ignored"]
     untracked = f"{service}/app/business/new.py"
     for path in [*ignored, untracked, f"{service}/.env.example", f"{service}/.venv/pkg/.env.local",
-                 f"{service}/.venv-windows/pkg/library.py", f"{FRONT}/node_modules/pkg/.env.private"]:
+                 f"{service}/.venv/pkg/library.py", f"{FRONT}/node_modules/pkg/.env.private"]:
         put(root / path, "local")
 
     run = template.run

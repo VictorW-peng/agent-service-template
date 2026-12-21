@@ -1,5 +1,6 @@
+$script:Venv = Join-Path $script:Root '.venv'
+
 function Get-PythonEnvironment {
-    $script:Venv = Join-Path $script:Root '.venv-windows'
     $script:Python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
     $env:UV_PROJECT_ENVIRONMENT = $script:Venv
     $env:PYTHONPATH = $script:Root

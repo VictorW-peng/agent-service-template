@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if (!$args.Count) {
     @'
 Usage: .\dev.ps1 <action> [arguments]
-  install [--refresh-lock]         Install locked dependencies in .venv-windows
+  install [--refresh-lock]         Install locked dependencies in .venv
   start | restart [local|test] [--show-model-requests (local only)]
   stop | status | logs            Manage the service or inspect .runtime/windows/
   test <pytest selectors>         Run selected tests without stopping
@@ -26,7 +26,7 @@ function Stop-InvalidArguments {
 switch -CaseSensitive ($action) {
     'test' {
         if (!$arguments.Count) { Stop-InvalidArguments }
-        $python = Assert-SafePath (Join-Path $script:Root '.venv-windows/Scripts/python.exe')
+        $python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
         if (-not (Test-Path -LiteralPath $python)) { throw 'Run .\dev.ps1 install first.' }
         exit (Invoke-Tool $python (@('-E', '-X', 'utf8', '-m', 'pytest') + $arguments) -ExitCode)
     }

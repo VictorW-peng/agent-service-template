@@ -144,7 +144,7 @@ services:
 
 ### 启动开发服务
 
-在 `backend/` 运行。Windows 原生使用 PowerShell，无需 WSL 或 Docker。Linux 另需 Bash、flock、setsid 和 curl。切换平台后分别安装依赖，Windows 使用 `.venv-windows/`，Linux 使用 `.venv/`。
+在 `backend/` 运行。Windows 原生使用 PowerShell，无需 WSL 或 Docker。Linux 另需 Bash、flock、setsid 和 curl。两端都在服务根目录的 `.venv/` 安装依赖。虚拟环境由所在平台创建，不能跨系统复用。
 
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
@@ -161,7 +161,7 @@ services:
 
 停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
 
-前台调试可单独运行 `.\.venv-windows\Scripts\python.exe -m app.serve` 或 `.venv/bin/python -m app.serve`。按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
+前台调试可单独运行 `.\.venv\Scripts\python.exe -m app.serve` 或 `.venv/bin/python -m app.serve`。按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
 模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 
