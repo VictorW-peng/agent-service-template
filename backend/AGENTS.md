@@ -6,24 +6,29 @@
 
 运行配置只提交带注释的 `.env.example`。本机调试可复制为 `.env.local`，填写模型配置，保留示例中的 `AGENT_AUTH_MODE=development`。示例不参与加载。
 
-进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，不要写入文件。只加载对应的 `.env.local`、`.env.test` 或 `.env.production`，同名进程变量优先。可完全通过进程注入。三个私有文件均不提交、不打包。`test` 和 `production` 禁用 `development`，仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须接入正式鉴权。生产服务由部署平台托管。
+进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，不要写入文件。只加载对应的 `.env.local`、`.env.test` 或 `.env.production`，同名进程变量优先。可完全通过进程注入。三个私有文件均不提交、不打包。`test` 和 `production` 禁用 `development`，仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须接入正式鉴权。生产还须配置 PostgreSQL。
 
 ## 验证与启停
 
-需要 Python 3.13 和 uv。Linux 另需 Bash、flock、setsid、curl。安装使用锁定依赖，修改依赖后用 `install --refresh-lock` 刷新锁文件。验证在含测试的源码树内执行。
-
-日常开发和修复先用 `uv run --locked pytest -q <测试文件或节点>` 验证受影响的行为。只改 Windows 或 Linux 脚本时，只在对应平台选例。共享配置或启停逻辑影响两端时，两端分别检查变化的场景。需要验证真实进程行为时再执行对应的启停命令。
-
-下表的 `verify` 会运行本服务的完整离线测试，要求先停止脚本管理的服务。日常选例无需执行 `verify`，也无需为此停服。
+在含测试的服务源码根目录执行。需要 Python 3.13 和 uv。Linux 另需 Bash、flock、setsid、curl。Windows 原生使用 PowerShell。两端分别安装锁定依赖，修改依赖后才用 `install --refresh-lock` 更新锁。
 
 | 操作 | Linux | Windows PowerShell |
 | --- | --- | --- |
-| 安装 | `bash install.sh` | `.\windows\install.ps1` |
-| 服务全量离线验证 | `bash verify.sh` | `.\windows\verify.ps1` |
-| 构建生产源码包 | `bash build.sh production` | `.\windows\build.ps1 production` |
-| 启动 | `bash start.sh local` | `.\windows\start.ps1 local` |
-| 重启 | `bash restart.sh local` | `.\windows\restart.ps1 local` |
-| 停止 | `bash stop.sh` | `.\windows\stop.ps1` |
-| 清理构建与检查缓存 | `bash clean.sh` | `.\windows\clean.ps1` |
+| 查看帮助 | `bash dev.sh` | `.\dev.ps1` |
+| 安装 | `bash dev.sh install` | `.\dev.ps1 install` |
+| 启动 | `bash dev.sh start` | `.\dev.ps1 start` |
+| 状态 | `bash dev.sh status` | `.\dev.ps1 status` |
+| 日志 | `bash dev.sh logs` | `.\dev.ps1 logs` |
+| 重启 | `bash dev.sh restart` | `.\dev.ps1 restart` |
+| 停止 | `bash dev.sh stop` | `.\dev.ps1 stop` |
+| 按名称选例 | `bash dev.sh test -q -k dependency_matrix` | `.\dev.ps1 test -q -k dependency_matrix` |
+| 服务全量离线验证 | `bash dev.sh verify` | `.\dev.ps1 verify` |
+| 清理构建与检查缓存 | `bash dev.sh clean` | `.\dev.ps1 clean` |
 
-启动和重启可将 `local` 换为 `test`。仅在本地开发临时调试时追加 `--show-model-requests`，请求可能包含敏感信息，会写入 `.runtime/` 下的日志。
+`start` 和 `restart` 默认使用 `local`，可指定 `test`。同一环境、监听地址和 API 前缀下，重复启动复用健康进程。配置变更用 `restart`，重启前检查锁、鉴权模式和监听参数。仅在本机调试时追加 `local --show-model-requests`，请求可能包含敏感信息，会写入日志。
+
+`status` 按启动记录检查进程归属与健康地址，已就绪返回 0，未运行返回 3。记录异常或进程未就绪时查看诊断，归属不明时保留记录并核对原服务目录。`logs` 查看各日志末尾 100 行。Linux 用 `.venv/`、`.runtime/`，Windows 用 `.venv-windows/`、`.runtime/windows/`。
+
+日常用 `test` 传入 pytest 路径、节点或筛选条件，无需停服，未选中用例返回非零。只改一个平台时只在该平台选例，共享逻辑影响两端时分别验证。安装、`verify`、工作区打包和 `clean` 前先停服。`verify` 检查锁并运行框架、业务和服务脚本测试，模板发布测试单独执行。`clean` 清除 `dist/` 和检查缓存，保留配置、依赖和运行记录。
+
+原七组独立脚本继续可用。`bash build.sh production` 和 `.\windows\build.ps1 production` 只归档本地工作区。正式发布在 Linux 从业务标签运行 `python scripts/release.py`，选择 `--artifact source` 或 `--artifact image`。生产使用随交付物提供的 `deploy.sh` 或由现有平台托管前台进程。

@@ -43,9 +43,11 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 ## 首次挂载
 
-以下 `./skills` 位于仓库外的部署目录，和现场的 `docker-compose.yaml` 同级。容器通过 `/service/skills` 读取这份目录。模板仓的 `backend/app/framework/agentscope/skills/` 只存放框架代码。
+使用[生产 Compose](releases/README.md#部署正式镜像)时，在交付的 `compose.yaml` 中合入下方字段，保留已有工作区卷和私有配置挂载。将示例的 `./skills` 换成版本目录外的绝对路径，升级时复用。首次挂载按交付脚本执行 `check` 和 `activate`。
 
-无 Skill 时可沿用[单后端 Compose 示例](../backend/compose.yaml)，不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
+以下命令针对业务自行维护的编排。`./skills` 位于仓库外的部署目录，和现场的 `docker-compose.yaml` 同级。容器通过 `/service/skills` 读取这份目录。模板仓的 `backend/app/framework/agentscope/skills/` 只存放框架代码。
+
+无 Skill 时不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。若基于[本地调试编排](../backend/compose.yaml)自行配置，正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
 
 ```yaml
 services:

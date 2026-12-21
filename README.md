@@ -49,7 +49,7 @@ POSTGRESQL_DATABASE_URL=
 
 ### 选择存储
 
-本机和镜像都只需改环境变量，再用原命令启动。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
+本机调试和调试容器按环境变量选择存储。生产环境必须配置 PostgreSQL。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
 
 - **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
 - **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
@@ -85,7 +85,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 - 用 `GET /api/app` 检查模型工具。示例只开放 `sample_status`，业务代码还可用 `await run.call_mcp("samples", "read_internal", arguments)`。端点离线后后台重试发现，不重放调用。输入定义以进程首次核验通过的版本为准。变更后暂停该工具，恢复原定义可重新启用，接受新定义需重启并重新核验。
 - 可同时启用 Nacos。首次读到 Nacos 配置前无法核实同名冲突。发现同名服务后，两边都停用该服务，修正后重启。其他服务不受影响。
 
-容器部署时，在服务根目录新建 `compose.static.yaml`，用以下内容只读挂载清单。以 `docker compose -f compose.yaml -f compose.static.yaml up -d --force-recreate --wait` 启动或应用变更。未启用时沿用默认 Compose 命令。
+使用本地调试编排时，在服务根目录新建 `compose.static.yaml`，用以下内容只读挂载清单。以 `docker compose -f compose.yaml -f compose.static.yaml up -d --force-recreate --wait` 启动或应用变更。未启用时沿用默认 Compose 命令。
 
 ```yaml
 services:
@@ -136,24 +136,29 @@ services:
 | 目录 | 项目配置 | 默认源 | 本机安装 |
 | --- | --- | --- | --- |
 | `test-host/` | [.npmrc](test-host/.npmrc) 中的 `registry` | npmmirror | `npm install`；按锁文件安装用 `npm ci` |
-| `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `uv sync`；校验锁文件用 `uv sync --locked` |
+| `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `bash dev.sh install` 或 `.\dev.ps1 install` |
 
-切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 执行 `uv sync`，让 uv 更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
+切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 按平台执行 `bash dev.sh install --refresh-lock` 或 `.\dev.ps1 install --refresh-lock`，更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
 
 后端镜像构建默认使用服务目录的包源配置。仅需为构建机换源时，复制 [backend/build.env.example](backend/build.env.example) 为同目录的 `build.env`，取消所需配置项的注释并填写地址。构建时同名环境变量优先于 `build.env`。
 
 ### 启动开发服务
 
-在 `backend/` 中按[本目录说明](backend/AGENTS.md#验证与启停)运行脚本。Linux 另需 Bash、flock、setsid 和 curl。
+在 `backend/` 运行。Windows 原生使用 PowerShell，无需 WSL 或 Docker。Linux 另需 Bash、flock、setsid 和 curl。切换平台后分别安装依赖，Windows 使用 `.venv-windows/`，Linux 使用 `.venv/`。
 
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
-| 安装 | `.\windows\install.ps1` | `bash install.sh` |
-| 后台启动 | `.\windows\start.ps1 local` | `bash start.sh local` |
-| 重启 | `.\windows\restart.ps1 local` | `bash restart.sh local` |
-| 停止 | `.\windows\stop.ps1` | `bash stop.sh` |
+| 查看帮助 | `.\dev.ps1` | `bash dev.sh` |
+| 安装 | `.\dev.ps1 install` | `bash dev.sh install` |
+| 后台启动 | `.\dev.ps1 start` | `bash dev.sh start` |
+| 查看状态 | `.\dev.ps1 status` | `bash dev.sh status` |
+| 查看日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
+| 重启 | `.\dev.ps1 restart` | `bash dev.sh restart` |
+| 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
 
-启动和重启可改用 `test`，生产服务由部署平台托管。后端默认监听 `127.0.0.1:15002`，检查 `http://127.0.0.1:15002/api/health`，运行记录和日志在 `.runtime/`。如需前台调试，单独用 `uv run --locked python -m app.serve`，按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
+启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。重复启动会复用同一环境和监听配置下的健康进程。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
+
+前台调试可单独运行 `.\.venv-windows\Scripts\python.exe -m app.serve` 或 `.venv/bin/python -m app.serve`。按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
 模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 
@@ -236,7 +241,7 @@ docker compose up -d --wait
 
 访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
 
-正式部署按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access`，选择 `production`，设置 `POSTGRESQL_DATABASE_URL` 并核对启动日志显示 PostgreSQL。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
+正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码与 systemd](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
 
 ### 流式输出部署与回退
 
@@ -262,7 +267,7 @@ docker compose up -d --wait
 
 日常开发和评审修复先选能覆盖改动的最小范围，已有有效结果可复用。纯文档只查内容和引用。只改某个平台的脚本时，在该平台验证即可。共享逻辑影响 Windows 和 Linux 时，两端各验证受影响的场景。何时扩大范围见[分级验证规则](docs/contributing.md#验证范围)。
 
-在 `backend/` 用 `uv sync --locked` 安装开发依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
+在 `backend/` [安装开发依赖](#启动开发服务)后，无需停服即可执行 `.\dev.ps1 test -q tests/framework/fast -k dependency_matrix` 或 `bash dev.sh test -q tests/framework/fast -k dependency_matrix`。以下命令的 `uv run --locked pytest` 可替换为本平台的 `test` 入口，以复用已安装的依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
 
 | 验证范围 | 命令 |
 | --- | --- |
@@ -299,7 +304,7 @@ uv run --locked pytest -q ../scripts/tests
 - **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_business_database framework.test_storage_startup`，验证并发、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
 - **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
 - **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
-- **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。部署按 [Compose 部署与检查](#compose-部署与检查)验收。
+- **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。生产部署分别按[源码与 Compose 验收步骤](docs/first-deployment.md#启动与核对)核对。
 
 重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 

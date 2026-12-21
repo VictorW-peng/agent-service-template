@@ -71,12 +71,14 @@ backend/
 ├── .gitignore、.gitattributes         忽略本机文件，固定 Shell 脚本行尾
 ├── Dockerfile、.dockerignore         后端镜像与构建上下文
 ├── build.env.example、compose.yaml   构建源配置示例与单服务调试编排
-├── *.sh                              Linux 安装、验证、构建、启停与清理入口
+├── dev.sh、dev.ps1                   Linux 和 Windows 开发入口
+├── deploy/                           生产源码包的 systemd 文件与 Compose 部署脚本
+├── *.sh                              原 Linux 安装、验证、构建、启停与清理入口
 ├── windows/                          Windows 对应入口、进程管理和 tests/
 ├── scripts/
 │   ├── template.py                   初始化、补挂前端和模板升级
 │   ├── build_artifact.py             校验并打包后端源码
-│   ├── release.py                    单服务镜像发布
+│   ├── release.py                    从业务标签发布源码包或单服务镜像
 │   ├── package_skill.py              离线 Skill 打包
 │   ├── package_sources.py            解析依赖包源
 │   ├── common.sh                     Linux 生命周期脚本的共用逻辑
@@ -423,7 +425,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
-临时核对请求时，在服务根目录运行 `bash start.sh local --show-model-requests` 或 `.\windows\start.ps1 local -ShowModelRequests`。按运行标识和序号对照 `.runtime/` 日志中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，停止服务后日志仍会保留。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
+临时核对请求时，在服务根目录运行 `bash dev.sh start local --show-model-requests` 或 `.\dev.ps1 start local --show-model-requests`。按运行标识和序号对照 `.runtime/` 日志中的参数、消息和工具。请求头不会打印，但历史、输入和工具结果可能含敏感业务数据，停止服务后日志仍会保留。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话，调试后去掉开关重新启动。常规启动和 Compose 默认关闭。
 
 ### 扩展原生执行过程
 
@@ -764,5 +766,6 @@ export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 
 **核对宿主体积预算**　`app-service-platform` 的 Python React 宿主在 `4fc2dfa` 上接入模块后，保留全部系统管理路由时，JavaScript 总量为 1,389,812 B，超过 1,300,000 B 的构建预算。去掉系统管理路由的对照副本总量为 1,021,912 B 并通过原预算。懒加载仍计入总量。请以实际产品路由执行构建，评估依赖体积与预算，单独通过类型检查不能说明构建达标。
 
-- **交付**前按 [Compose 部署与检查](../README.md#compose-部署与检查)验证后端直连 API，另在宿主验证网页与同源代理，再按[发布指南](releases/README.md)交付。
+- **交付**前验证后端直连 API、宿主网页与同源代理。按[发布指南](releases/README.md#发布应用)交付后，在各目标环境完成[部署核对](first-deployment.md#启动与核对)。
 - [升级已挂载的子树](releases/README.md#升级已挂载的子树)时，在干净的升级分支（避开 `main`、`stable`）上从业务仓根目录执行 `python agent/scripts/template.py upgrade <目标标签>`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，解决冲突并暂存，再验证旧会话、业务迁移与自定义行为。提交前执行 `python agent/scripts/template.py finish` 更新基线。
+│       │   ├── health.py             核对运行服务的身份、版本和就绪状态
