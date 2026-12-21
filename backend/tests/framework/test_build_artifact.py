@@ -60,6 +60,15 @@ def control(service, action, *args):
     return subprocess.run([*entry, *args], cwd=service.parent, capture_output=True, timeout=120)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell entrypoints")
+def test_windows_project_paths_are_local_to_the_mount(service):
+    script = Path("windows/tests/Project.Tests.ps1")
+    (service / script).parent.mkdir()
+    shutil.copyfile(ROOT / script, service / script)
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", service / script], cwd=service.parent, check=True, timeout=30)
+
+
 @pytest.mark.parametrize("action", ["start", "restart"])
 def test_production_never_starts_or_restarts(action, service):
     assert control(service, action, "production").returncode == 2

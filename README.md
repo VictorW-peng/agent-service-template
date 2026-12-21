@@ -161,6 +161,8 @@ npm ci
 npm run dev
 ```
 
+本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local.local`，无需在测试宿主中复制凭据。
+
 [Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
@@ -273,7 +275,7 @@ docker compose up -d --wait
 
 ### 完整离线测试
 
-在 `backend/` 运行以下命令，**不要给第一条追加测试路径**。第一条默认发现框架、已有的业务测试和服务脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `scripts/tests`。模板仓另用第二条覆盖仓库级发版测试，业务挂载后只需第一条。初始模板无需创建业务测试目录。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
+在 `backend/` 运行以下命令，**不要给第一条追加测试路径**。第一条默认发现框架、已有的业务测试和服务脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `scripts/tests`。模板仓另用第二条覆盖仓库结构和发版测试，业务挂载后只需第一条。初始模板已预留 `tests/business/`。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
 
 ```sh
 uv run --locked pytest -q -n 4 --dist worksteal --durations=15

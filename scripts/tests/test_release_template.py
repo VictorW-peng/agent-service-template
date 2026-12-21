@@ -16,6 +16,21 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode().strip()
 
 
+def test_template_checkout_has_separate_delivery_roots():
+    files = set(git("-C", str(CLI.parents[1]), "ls-files", "-z").split("\0"))
+    assert {
+        "backend/template.json", "backend/tests/business/__init__.py",
+        "frontend-module/index.ts", "frontend-module/renderers/index.ts",
+        "test-host/package.json", "test-host/vite.config.ts",
+    } <= files
+    assert any(path.startswith("backend/app/business/db/versions/") for path in files)
+    assert not any(path.startswith("frontend/") for path in files)
+    assert files.isdisjoint({
+        ".env", ".env.example", "template.json", "scripts/dev.py",
+        "backend/app/framework/api/site.py", "backend/.env.local.local", "test-host/.env.local",
+    })
+
+
 @pytest.fixture
 def origin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

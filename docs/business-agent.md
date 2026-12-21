@@ -75,7 +75,7 @@ backend/
 │   │   ├── __init__.py               导出 application
 │   │   ├── agent.py                  AgentData、BusinessApp、展示配置
 │   │   ├── prompts/system.md         Agent 专属指令
-│   │   └── db/versions/              可选，派生项目的独立修订
+│   │   └── db/versions/              预留给派生项目的独立修订
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
 │       ├── config/
@@ -138,7 +138,10 @@ backend/
 │                   ├── 0005_context_fragments.py
 │                   ├── 0005_session_access.py
 │                   └── 0006_context_fragments.py
-└── tests/                             框架回归、测试支持和可选业务用例
+└── tests/
+    ├── business/                     受保护，预留给业务回归用例
+    ├── framework/                    框架回归
+    └── support/                      测试支持
 ```
 
 </details>
@@ -266,7 +269,7 @@ sequenceDiagram
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
 | 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
-| 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`、`db/versions/` | [router 与 database](#增加业务接口和表) |
+| 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`，业务修订放在 `db/versions/` | [router 与 database](#增加业务接口和表) |
 | 调整首页、嵌入助手或展示工具结果 | 宿主路由、页面及模块 `renderers/` | [对话组件与 ToolRenderer](#开发业务前端) |
 
 ### 初始化并跑通默认助手
@@ -695,7 +698,7 @@ export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 
 | 改动 | 运行位置与命令 | 验收重点 |
 | --- | --- | --- |
-| 业务 Agent | 在 `backend/tests/business/` 加入 `__init__.py` 和 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 新用例自动进入全量。模板没有业务用例时无需建目录。 |
+| 业务 Agent | 在 `backend/tests/business/` 加入 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 模板已提供 `__init__.py`，新用例自动进入全量。 |
 | 工具、运行规则 | 在 `backend/` [选择关联模块](../README.md#日常验证)，如 `uv run --locked pytest -q tests/framework/test_tool_boundary.py` | 按改动核对导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
 | 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 宿主接入 | 在业务前端运行宿主的类型检查和生产构建，如 `npm run typecheck`、`npm run build` | 验证代理、登录和 SSE。切换账号后旧内容应清空，退出后订阅应关闭。 |

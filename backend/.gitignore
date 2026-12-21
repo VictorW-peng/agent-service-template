@@ -11,3 +11,5 @@ dist/
 .ruff_cache/
 .mypy_cache/
 /build.env
+**/.storage/agent.sqlite3
+**/.storage/agent.sqlite3-*
