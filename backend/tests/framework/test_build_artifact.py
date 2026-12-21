@@ -61,8 +61,9 @@ def control(service, action, *args):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell entrypoints")
-def test_windows_project_paths_are_local_to_the_mount(service):
-    script = Path("windows/tests/Project.Tests.ps1")
+@pytest.mark.parametrize("name", ["Project", "RepeatedStart"])
+def test_windows_project_scripts(service, name):
+    script = Path(f"windows/tests/{name}.Tests.ps1")
     (service / script).parent.mkdir()
     shutil.copyfile(ROOT / script, service / script)
     subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",

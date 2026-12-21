@@ -94,14 +94,12 @@ class MountSpec:
                 or any(relative.startswith(p + "/") for p in self.protected_rel_paths))
 
     def private_environment(self, relative):
-        for part in relative.split("/"):
-            name = part.casefold()
-            if self.source_prefix == "backend":
-                if name == ".env" or (name.startswith(".env.") and part != ".env.example"):
-                    return True
-            elif name == ".env.private" or re.fullmatch(r"\.env\..*\.local", name):
-                return True
-        return False
+        if "/" in relative:
+            return False
+        name = relative.casefold()
+        if self.source_prefix == "backend":
+            return name == ".env" or (name.startswith(".env.") and relative != ".env.example")
+        return name == ".env.private" or re.fullmatch(r"\.env\..*\.local", name) is not None
 
     def path(self, relative):
         return relative if self.target_dir == "." else f"{self.target_dir}/{relative}"
@@ -167,7 +165,8 @@ def validate_entry(mount, name, metadata):
     folded = name.casefold()
     if metadata.split()[0] not in (b"100644", b"100755"):
         raise ValueError(f"Expected a regular template path: {name}")
-    if mount.private_environment(name):
+    # Reject private names anywhere upstream, even outside the local snapshot.
+    if any(mount.private_environment(part) for part in name.split("/")):
         raise ValueError(f"Private environment path in template: {name}. Manual migration required.")
     if folded.split("/")[0] == "application.json":
         raise ValueError(f"Template release touches protected path: {name}")
@@ -249,22 +248,24 @@ def managed(path, selected):
 
 
 def protected_snapshot(selected):
-    # Include untracked and ignored files, which status and diff cannot see.
-    snapshot = {}
+    # Limit recursive enumeration to business directories, including ignored files.
+    directories = []
+    files = []
     for mount in selected:
         for rel in mount.protected_rel_paths:
             root = local_path(mount.path(rel))
             if root.exists() and not root.is_dir():
                 raise ValueError(f"Unsafe protected path: {root}")
-    data = run("git", "--literal-pathspecs", "ls-files", "-coz", "--",
-               *(m.target_dir for m in selected), stdout=subprocess.PIPE).stdout
-    for entry in data.split(b"\0"):
-        if not entry:
-            continue
-        path = os.fsdecode(entry)
-        if managed(path, selected):
-            continue
-        item = Path(path)
+            directories.append(root.as_posix())
+        target = Path(mount.target_dir)
+        if target.is_dir():
+            files.extend(item for item in target.iterdir()
+                         if mount.protected(item.name) and (item.is_symlink() or not item.is_dir()))
+    data = run("git", "--literal-pathspecs", "ls-files", "-coz", "--", *directories,
+               stdout=subprocess.PIPE).stdout
+    files.extend(Path(os.fsdecode(entry)) for entry in data.split(b"\0") if entry)
+    snapshot = {}
+    for item in files:
         info = item.lstat()
         if item.is_symlink():
             content = os.readlink(item)
@@ -273,7 +274,7 @@ def protected_snapshot(selected):
                 content = hashlib.file_digest(stream, "blake2b").digest()
         else:
             raise ValueError(f"Unsafe protected path: {item}")
-        snapshot[path] = (info.st_mode, content)
+        snapshot[item.as_posix()] = (info.st_mode, content)
     return snapshot
 
 

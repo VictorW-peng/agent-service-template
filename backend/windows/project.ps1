@@ -50,7 +50,7 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
             $argsList = @('-m', 'app.serve', '--host', $details[0], '--port', $details[1])
             if ($ShowModelRequests) { $argsList += '--show-model-requests' }
             $projectName = Invoke-Tool $script:Python @('-I', 'scripts/template.py', 'project-name') -Capture
-            Start-OwnedService $script:Python $argsList $details[1] $details[2] $Environment $projectName
+            Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName
         }
         'clean' {
             Remove-Outputs @('dist', '.pytest_cache', '.ruff_cache', '.mypy_cache')

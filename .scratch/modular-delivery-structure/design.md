@@ -2,7 +2,7 @@
 
 规格：[spec.md](spec.md) · 决策：[ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md) · [ADR 0022](../../docs/adr/0022-single-service-delivery-and-runtime-contract.md) · 术语：[GLOSSARY.md](../../docs/GLOSSARY.md)
 
-评审人：待填 · 预计工时：待填
+集成验收与评审修复记录见[工单 06](issues/06-docs-host-compat-and-full-acceptance.md)。
 
 ---
 
@@ -139,7 +139,8 @@ agent-service-template/                      # 模板仓库根（研发态，不
   - `python <dir>/scripts/template.py upgrade <vX.Y.Z>`
     - 要求干净工作区、非 `main`/`stable`/detached 分支、无未完成升级记录。
     - 从同目录 `application.json` 读取 `backend_dir`、`frontend_dir`、`template` 与 `baseline`；校验目标版本严格递增且为原基线后代。
-    - 在执行合并前对全部受保护路径（含未跟踪/被忽略文件）拍字节级快照，并在合并后校验：（1）受保护路径快照与暂存差异完全不变；（2）挂载目录外任意路径的 `git diff --raw <start>` 为空。
+    - 合并前只递归扫描后端 `app/business/`、`tests/business/` 和前端 `renderers/`，另检查各挂载根级的 `application.json` 与私有环境文件。快照包含未跟踪和被忽略的受保护文件，跳过挂载根下的虚拟环境与依赖目录。上游模板任意层级的私有环境文件仍拒绝合入。
+    - 合并后校验受保护路径的字节级快照与暂存差异完全不变，且挂载目录外任意路径的 `git diff --raw <start>` 为空。
     - 将升级挂起状态写入 `git rev-parse --git-path template-upgrade.json`。
   - `python <dir>/scripts/template.py finish`
     - 校验分支、`HEAD`、无未解决冲突（`git ls-files -u` 为空）且 `<backend_dir>/template.json` 与目标版本一致；更新 `<backend_dir>/application.json` 的 `baseline`、`git add` 并删除挂起状态文件。
@@ -160,6 +161,7 @@ agent-service-template/                      # 模板仓库根（研发态，不
    - `scripts/release_template.py`（模板仓根，不交付）：承接原 `release.py template <tag> --commit <rev>`，改为校验 `commit:backend/template.json`、`commit:docs/releases/notes/{tag}.md` 与 `commit:docs/feature-catalog.md`。
 3. **双端 7 入口脚本（`backend/*.sh` 与 `backend/windows/*.ps1`）**：
    - 统一入口：`install [--refresh-lock]`、`verify`、`build [local|test|production]`、`start [local|test] [--show-model-requests]`、`stop`、`restart [local|test]`、`clean`。
+   - 双端重复 `start` 时核对运行环境、绑定地址和健康检查 URL（含端口及 API 前缀）。信息一致时保留原进程，监听配置变化或旧记录缺少监听信息时提示使用 `restart`。
    - 对齐 `mcp-service-template` 机制：Linux 使用 `.venv/` + `.runtime/<name>.pid` + `flock` + `setsid` + `AGENT_TEMPLATE_MANAGED_ROOT` 进程环境变量身份核验；Windows 使用 `.venv-windows/` + `.runtime/windows/service.json` + `process-job.cs` 作业对象 + 健康探针（读 `resolve_api_prefix` 的 `{prefix}/health`）。
    - `start` 仅接受 `local` / `test`（拒绝 `production`），按 `APP_ENV` 读取 `resolve_server_listener` 启动 `python -m app.serve --host <host> --port <port>`；`verify` 执行 `uv lock --check --offline` 与 `pytest -q`（覆盖 `tests` 与 `scripts/tests`）。
 

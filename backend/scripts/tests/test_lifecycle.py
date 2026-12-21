@@ -4,9 +4,12 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 
 import pytest
+
+from scripts import template
 
 SCRIPT = Path(__file__).resolve().parents[1] / "template.py"
 FRONT = "frontend/src/modules/agent"
@@ -209,6 +212,38 @@ def test_upgrade_protects_business_renderers_and_private_files(repos):
     assert "agent/app/business/new.py" in output and "renderers/Chart.ts" in output
     assert not (root / "agent/app/business/new.py").exists()
     assert (root / "agent/app/business_extra.py").read_bytes() == b"upstream"
+
+
+def test_protected_snapshot_limits_git_scan_to_business_and_root_files(repos, monkeypatch):
+    root, _, _ = repos
+    service = "services/assistant"
+    selected = template.mounts(service, FRONT)
+    tracked = [f"{service}/application.json", f"{service}/app/business/entry.py"]
+    for path in tracked:
+        put(root / path, "tracked")
+    put(root / ".gitignore", ".env*\n.venv*/\nnode_modules/\nignored\n")
+    commit(root)
+    ignored = [f"{service}/.env", f"{service}/.ENV.TEST", f"{service}/tests/business/ignored",
+               f"{FRONT}/.env.private", f"{FRONT}/renderers/ignored"]
+    untracked = f"{service}/app/business/new.py"
+    for path in [*ignored, untracked, f"{service}/.env.example", f"{service}/.venv/pkg/.env.local",
+                 f"{service}/.venv-windows/pkg/library.py", f"{FRONT}/node_modules/pkg/.env.private"]:
+        put(root / path, "local")
+
+    run = template.run
+
+    def check_scan(*args, **kwargs):
+        result = run(*args, **kwargs)
+        if "ls-files" in args:
+            assert b"/.venv" not in result.stdout and b"/node_modules/" not in result.stdout
+        return result
+
+    monkeypatch.setattr(template, "run", check_scan)
+    with chdir(root):
+        snapshot = template.protected_snapshot(selected)
+        assert set(snapshot) == {*tracked, *ignored, untracked}
+        put(root / service / ".ENV.TEST", "changed")
+        assert template.protected_snapshot(selected) != snapshot
 
 
 def test_standalone_conflict_requires_staged_resolution_on_original_branch(repos):

@@ -136,12 +136,18 @@ function Stop-OwnedService {
     Write-Output 'Windows service stopped; logs retained.'
 }
 
-function Start-OwnedService([string]$File, [string[]]$Arguments, [int]$Port, [string]$HealthUrl, [string]$Environment = 'local', [string]$ProjectName = '') {
+function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHost, [int]$Port, [string]$HealthUrl,
+                            [string]$Environment = 'local', [string]$ProjectName = '') {
+    # The health URL includes the port and API prefix but maps wildcard hosts to loopback.
+    $listener = "$BindHost $HealthUrl"
     $state = Read-State
     if ($state) {
         if ($state.projectName -cne $ProjectName) { throw 'Project name changed. Stop the previous service first.' }
         if (Get-OwnedProcess $state) {
             if ($state.environment -ne $Environment) { throw 'Service is running in another environment. Use restart to switch.' }
+            if (-not $state.PSObject.Properties['listener'] -or $state.listener -cne $listener) {
+                throw 'Use restart to switch listener or API prefix.'
+            }
             Write-Output 'Windows service is already running.'; return
         }
         throw 'Stale process record exists; run windows/stop.ps1 first.'
@@ -162,7 +168,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [int]$Port, [st
     if (-not $process) { throw 'Windows worker exited; inspect .runtime/windows/worker.log.' }
     $pendingState = Join-Path $script:Runtime 'service.next.json'
     Write-Utf8 $pendingState (@{ root = $script:Root; projectName = $ProjectName; processId = $child.Id; token = $token; environment = $Environment;
-        created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
+        listener = $listener; created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
     [IO.File]::Move($pendingState, $script:StatePath)
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     do {
