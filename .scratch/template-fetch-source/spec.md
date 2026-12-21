@@ -1,6 +1,6 @@
 # 模板生命周期脚本支持独立拉取源（`--fetch-from`）
 
-Status: ready-for-agent
+Status: done
 
 对应现行架构决策见 [ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md) 与 [ADR 0022](../../docs/adr/0022-single-service-delivery-and-runtime-contract.md)，领域用语见[术语表](../../docs/GLOSSARY.md)。本次扩展不修改既有架构决策或领域术语。
 
@@ -102,7 +102,13 @@ Status: ready-for-agent
 - `uv run --locked pytest -q -n 4 --dist worksteal --durations=15` 通过 779 项测试和 384 个子测试。跳过 9 项，其中 7 项需要 PostgreSQL 测试库，1 项需要 Windows 符号链接权限，1 项需要 Docker。Nacos 依赖产生 4 条 Pydantic 弃用警告。
 - `uv run --locked pytest -q ../scripts/tests` 通过 7 项仓根脚本测试。
 
-[现行文档索引](../../docs/current/README.md)和[业务开发指南](../../docs/business-agent.md#初始化并跑通默认助手)已同步。待合入 `main` 并验证后关闭规格。
+### 合入验证与关闭
+
+[PR #26](https://github.com/VictorW-peng/agent-service-template/pull/26) 已通过 Squash 合入 `main`。合并提交 `2ba407c` 与 PR 最终提交 `e9eed1a` 的文件树完全一致，生命周期脚本和测试与正式评审通过的 `63aa64a` 一致。
+
+在 `main` 的 `2ba407c` 上，从 `backend/` 运行 `uv run --locked pytest -q scripts/tests/test_lifecycle.py -n 4 -p no:cacheprovider`，22 项全部通过。AC01–AC07 均已通过，无未解决的阻塞项。
+
+[现行文档索引](../../docs/current/README.md)、[业务开发指南](../../docs/business-agent.md#初始化并跑通默认助手)、发布指南和功能清单均已同步。本次仅扩展命令行参数，未改变页面交互、领域术语或架构决策。
 
 ## Out of Scope
 
