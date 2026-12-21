@@ -12,10 +12,14 @@
 
 需要 Python 3.13 和 uv。Linux 另需 Bash、flock、setsid、curl。安装使用锁定依赖，修改依赖后用 `install --refresh-lock` 刷新锁文件。验证在含测试的源码树内执行。
 
+日常开发和修复先用 `uv run --locked pytest -q <测试文件或节点>` 验证受影响的行为。只改 Windows 或 Linux 脚本时，只在对应平台选例。共享配置或启停逻辑影响两端时，两端分别检查变化的场景。需要验证真实进程行为时再执行对应的启停命令。
+
+下表的 `verify` 会运行本服务的完整离线测试，要求先停止脚本管理的服务。日常选例无需执行 `verify`，也无需为此停服。
+
 | 操作 | Linux | Windows PowerShell |
 | --- | --- | --- |
 | 安装 | `bash install.sh` | `.\windows\install.ps1` |
-| 离线验证 | `bash verify.sh` | `.\windows\verify.ps1` |
+| 服务全量离线验证 | `bash verify.sh` | `.\windows\verify.ps1` |
 | 构建生产源码包 | `bash build.sh production` | `.\windows\build.ps1 production` |
 | 启动 | `bash start.sh local` | `.\windows\start.ps1 local` |
 | 重启 | `bash restart.sh local` | `.\windows\restart.ps1 local` |

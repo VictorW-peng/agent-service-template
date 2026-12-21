@@ -260,7 +260,7 @@ docker compose up -d --wait
 
 ### 日常验证
 
-开发、评审和临时集成 PR 按改动选关联用例。仅在向 `main` 创建非纯文档 PR 前需要通过[完整离线测试](#完整离线测试)，可复用覆盖拟提交版本的结果。组合版本、纯文档与混合改动见[验证范围和 PR 示例](docs/contributing.md#验证范围)。
+日常开发和评审修复先选能覆盖改动的最小范围，已有有效结果可复用。纯文档只查内容和引用。只改某个平台的脚本时，在该平台验证即可。共享逻辑影响 Windows 和 Linux 时，两端各验证受影响的场景。何时扩大范围见[分级验证规则](docs/contributing.md#验证范围)。
 
 在 `backend/` 用 `uv sync --locked` 安装开发依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
 
@@ -269,6 +269,9 @@ docker compose up -d --wait
 | 单个导入规则用例 | `uv run --locked pytest -q tests/framework/fast/test_imports.py::ImportPolicy::test_dependency_matrix` |
 | 按名称筛选 | `uv run --locked pytest -q tests/framework/fast -k dependency_matrix` |
 | 快速单元组 | `uv run --locked pytest -q tests/framework/fast` |
+| Windows 重复启动提示（在 Windows 上执行） | `uv run --locked pytest -q "tests/framework/test_build_artifact.py::test_windows_project_scripts[RepeatedStart]"` |
+| Linux 启动环境限制（在 Linux 上执行） | `uv run --locked pytest -q tests/framework/test_build_artifact.py::test_production_never_starts_or_restarts` |
+| 模板挂载与升级 | `uv run --locked pytest -q scripts/tests/test_lifecycle.py` |
 | 工具授权集成测试 | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
 | 生成参数的应用行为与规则 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py` |
 | 同时验证生成参数与工具授权 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py tests/framework/test_tool_boundary.py` |
@@ -276,6 +279,8 @@ docker compose up -d --wait
 按归属单选时，在 `uv run --locked pytest -q` 后加 `tests/framework`、`tests/business`（如有）或 `scripts/tests`。仅选脚本时可追加 `-ra` 查看跳过原因。用 `uv run --locked pytest --collect-only -q` 查看默认清单，加路径或 `-k` 可预览选择范围。未选中用例不算通过。
 
 ### 完整离线测试
+
+仅在向 `main` 创建非纯文档 PR 前，PR 作者须确保拟提交版本在本地通过以下测试。可复用覆盖该版本的结果。无需在 Windows 和 Linux 各跑一次全量，也无需连带执行所有[专项验收](#专项验收)。
 
 在 `backend/` 运行以下命令，**不要给第一条追加测试路径**。第一条默认发现框架、已有的业务测试和服务脚本，包含较慢的离线集成用例。`pytest tests` 会漏掉 `scripts/tests`。模板仓另用第二条覆盖仓库结构和发版测试，业务挂载后只需第一条。初始模板已预留 `tests/business/`。新业务用例建议命名为 `test_*.py`，全量也会收集旧版 unittest 支持的 `test*.py` 和 pytest 的 `*_test.py`。
 
