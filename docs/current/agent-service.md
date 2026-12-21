@@ -6,7 +6,13 @@
 
 [装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。业务团队通过 [BusinessApp](../business-agent.md#开发业务-agent) 接入既有登录和权限规则，声明提示词、工具、中间件、Agent 子类、保存后处理和业务路由。
 
-本文用默认前缀 `/api` 举例。按[三环境配置](../releases/README.md#三环境配置)设置 `AGENT_API_PREFIX`。透传时可设为 `/api/agent`，健康检查、助手与业务接口、订阅和访问控制一起生效。网页和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
+### 服务入口与配置
+
+后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按进程变量 `APP_ENV` 选择一份可选的私有文件，进程变量优先。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
+
+本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
+
+Linux 和 Windows 的[启动脚本](../../README.md#启动开发服务)识别已托管的进程。同一环境和监听配置下重复 `start` 会保留原进程。变更绑定地址、端口或 API 前缀后，脚本会提示使用 `restart`。其他配置变更也要重启才能生效。
 
 ## 业务规则
 

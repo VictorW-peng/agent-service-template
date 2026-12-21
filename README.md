@@ -155,7 +155,7 @@ services:
 
 启动和重启可改用 `test`，生产服务由部署平台托管。后端默认监听 `127.0.0.1:15002`，检查 `http://127.0.0.1:15002/api/health`，运行记录和日志在 `.runtime/`。如需前台调试，单独用 `uv run --locked python -m app.serve`，按一次 Ctrl+C 清理订阅并退出。重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
-模板维护者在另一个终端从仓库根目录启动测试宿主。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
+模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 
 ```sh
 cd test-host

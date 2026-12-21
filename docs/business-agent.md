@@ -211,7 +211,8 @@ backend/
 
 [子树升级](adr/0021-split-delivery-and-subtree-mounting.md)只合并清单记录的挂载目录。相邻业务后端、算法服务、宿主路由和静态资源等由业务仓独立维护。
 
-- **升级保护范围**包括服务中的 `app/business/`、`tests/business/`，前端模块的 `renderers/`，以及 `application.json` 和后端私有环境文件（`.env` 和除 `.env.example` 外的 `.env.*`）。业务团队按差异提示决定是否采用样板变化。后端只加载[所选环境](releases/README.md#三环境配置)对应的一个私有文件。
+- **目录保护**覆盖后端 `app/business/`、`tests/business/` 和前端模块 `renderers/`，包括其中未跟踪和被忽略的文件。业务团队按差异提示决定是否采用样板变化。
+- **挂载根目录的文件保护**包括 `application.json`、后端的 `.env` 和除 `.env.example` 外的 `.env.*`，以及前端模块的 `.env.private` 和 `.env.*.local`。[升级脚本](../backend/scripts/template.py)不递归扫描挂载根下的虚拟环境或 `node_modules/`。若上游基线或目标子树的任意层级包含对应的私有环境文件，脚本会在写入前中止并提示手工迁移。后端实际只加载[所选环境](releases/README.md#三环境配置)对应的一个私有文件。
 - **参与三方合并**的文件包括后端框架、依赖和部署文件、`.env.example`、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。`app.db.errors` 供历史修订使用。
 
 <details>

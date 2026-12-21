@@ -412,10 +412,10 @@ sequenceDiagram
 
 ## 待确认问题
 
-本次设计已全部落地前序两轮澄清与规格决策，**暂无阻塞拆单或实施的未决问题**。以下两项轻量约定采用推荐默认值，如你在评审设计时有不同偏好可直接指出：
+无未决问题。以下两项已按实现和[工单 06 验收记录](issues/06-docs-host-compat-and-full-acceptance.md#首轮评审修复与专项复验)核对。
 
-1. **单服务容器镜像命名**：`backend/scripts/release.py` 交付的单后端镜像默认命名为 `{registry}/{app_name}:{version}`（不再附加 `-backend` 后缀，镜像标签仍保留 `io.agentos.image.role=backend`）；如更希望沿用 `{app_name}-backend:{version}` 以区别其他服务镜像，可在实施前指定。
-2. **Linux 脚本在当前 Windows 环境的验收方式**：工单实施时 Windows 原生通过 `windows/*.ps1` 实测；Linux `*.sh` 与容器专项将按可用环境（WSL / Docker）实测或按 [contributing.md](../../docs/contributing.md#验证范围) 如实记录未执行原因。
+1. **单服务容器镜像命名**　`backend/scripts/release.py` 发布 `{registry}/{app_name}:{version}`，保留 `io.agentos.image.role=backend` 标签。
+2. **双端验收**　Windows 原生运行 PowerShell 脚本，CentOS 10 WSL 直接运行 Linux 脚本，单后端镜像与 Compose 在 WSL Docker 中验证。
 
 ---
 
@@ -424,3 +424,5 @@ sequenceDiagram
 | 日期 | 改动 | 原因 |
 | --- | --- | --- |
 | 2026-12-20 | 初版技术设计定稿，完成目录迁移、6 个核心模块接口、数据结构、关键时序与 4 条测试接缝设计 | 基于 [spec.md](spec.md)、[ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md) 与 [ADR 0022](../../docs/adr/0022-single-service-delivery-and-runtime-contract.md) 展开可独立实施的技术方案 |
+| 2026-12-21 | 每个环境只读取一份可选私有配置，保留进程变量优先级 | 消除本机配置的重复后缀和多层覆盖，统一原生启动与容器配置来源 |
+| 2026-12-21 | R01 对齐双端重复启动检查，R02 限定升级快照范围 | 防止监听配置变更后误报启动成功，避免递归枚举虚拟环境和前端依赖 |
