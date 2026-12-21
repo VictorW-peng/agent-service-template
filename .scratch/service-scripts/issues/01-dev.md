@@ -36,3 +36,9 @@ Status: done
 ### 2026-12-21 统一虚拟环境路径
 
 Windows 安装、启动、测试和本地归档改用服务根目录下的 `.venv/`，Linux 路径不变。Windows PowerShell 5.1、Python 3.13.9 在隔离副本离线安装并校验 142 项依赖，实际运行 SQLite 后端，通过 `dev.ps1 status` 和自定义健康接口核对就绪，随后正常停服。运行 `tests/framework/test_build_artifact.py` 和 `scripts/tests/test_lifecycle.py::test_protected_snapshot_limits_git_scan_to_business_and_root_files`，24 项通过。未修改原工作区虚拟环境和配置。
+
+### 2026-12-21 启动日志和服务 PID
+
+- [x] Windows PowerShell 5.1 和 WSL CentOS Stream 10 通过公开入口启动隔离 HTTP 进程。暂停监听期间终端已收到新日志，放行后命令返回，`status` 和重复 `start` 均报告服务自身的 PID，没有重放历史日志。启动失败时能看到退出前的错误信息。
+- [x] `tests/framework/test_build_artifact.py` 关联用例 Windows 13 项通过，Linux 11 项通过、跳过 2 项 Windows 专用用例。调整后台提示后，两端分别复验日志与 PID、启动失败两项，均通过。
+- [x] Windows 隔离副本启动真实 SQLite 后端，核对 Uvicorn、启动结果、`status` 和系统监听 PID 一致。终端返回后再次访问健康接口成功，随后正常停服。

@@ -50,7 +50,7 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
             if ($ShowModelRequests) { $debugArgs += '--show-model-requests' }
             $details = (Invoke-Tool $script:Python (@('-m', 'scripts.listener') + $debugArgs) -Capture) -split "\r?\n"
             if (@($details).Count -ne 3) { throw 'Invalid listener configuration.' }
-            $argsList = @('-m', 'app.serve', '--host', $details[0], '--port', $details[1]) + $debugArgs
+            $argsList = @('-u', '-m', 'app.serve', '--host', $details[0], '--port', $details[1]) + $debugArgs
             $projectName = Invoke-Tool $script:Python @('-I', 'scripts/template.py', 'project-name') -Capture
             if ($Action -eq 'restart') { Stop-OwnedService }
             Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName

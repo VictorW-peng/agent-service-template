@@ -142,9 +142,29 @@ function Show-ServiceStatus {
         $state.listener -cnotmatch '^\S+ (http://[^\s/?#@]+:[0-9]+(?:/[A-Za-z0-9_-]+)+/health)$') {
         throw 'Invalid listener record. Use restart.'
     }
-    $url = $Matches[1]
-    $description = "PID $($state.processId), $($state.environment), $url"
-    if (-not (Test-ServiceReady $url)) { throw "Service running but not ready: $description" }
+    Show-ServiceReadiness $state $Matches[1]
+}
+
+function Get-ServiceProcessId($State, [uri]$HealthUrl) {
+    # The venv launcher may run the listening interpreter as its own child.
+    $listeners = Get-NetTCPConnection -State Listen -LocalPort $HealthUrl.Port -ErrorAction SilentlyContinue
+    $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($State.processId) AND Name = 'python.exe'"
+    foreach ($listener in $listeners) {
+        $owner = $listener.OwningProcess
+        foreach ($child in $children) {
+            if ($child.ProcessId -eq $owner) { return $owner }
+            if (Get-CimInstance Win32_Process -Filter "ProcessId = $owner AND ParentProcessId = $($child.ProcessId)") {
+                return $owner
+            }
+        }
+    }
+}
+
+function Show-ServiceReadiness($State, [string]$HealthUrl, [switch]$Ready) {
+    $serverId = Get-ServiceProcessId $State $HealthUrl
+    if (-not $serverId) { throw "Service running but not ready: no managed listener at $HealthUrl" }
+    $description = "PID $serverId, $($State.environment), $HealthUrl"
+    if (-not $Ready -and -not (Test-ServiceReady $HealthUrl)) { throw "Service running but not ready: $description" }
     Write-Output "Service ready: $description"
 }
 
@@ -196,8 +216,8 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
             if (-not $state.PSObject.Properties['listener'] -or $state.listener -cne $listener) {
                 throw 'Use restart to switch listener or API prefix.'
             }
-            if (-not (Test-ServiceReady $HealthUrl)) { throw "Service running but not ready: $HealthUrl" }
-            Write-Output 'Windows service is already running.'; return
+            Show-ServiceReadiness $state $HealthUrl
+            return
         }
         throw 'Stale process record exists; run dev.ps1 stop first.'
     }
@@ -212,23 +232,37 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
     $worker = Join-Path $PSScriptRoot 'worker.ps1'
     # Quoted paths are passed as arguments, never interpolated into executable code.
     $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Token {1}' -f $worker, $token
-    $child = Start-Process -FilePath $shell -ArgumentList $argLine -WorkingDirectory $script:Root -WindowStyle Hidden -PassThru
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.Id)"
-    if (-not $process) { throw 'Windows worker exited; inspect .runtime/windows/worker.log.' }
-    $pendingState = Join-Path $script:Runtime 'service.next.json'
-    Write-Utf8 $pendingState (@{ root = $script:Root; projectName = $ProjectName; processId = $child.Id; token = $token; environment = $Environment;
-        listener = $listener; created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
-    [IO.File]::Move($pendingState, $script:StatePath)
-    $deadline = [DateTime]::UtcNow.AddSeconds(90)
-    do {
-        if (-not (Get-OwnedProcess (Read-State))) { throw 'Service exited. Inspect .runtime/windows/service.log and worker.log, then run stop.' }
-        if (Test-ServiceReady $HealthUrl) {
-            Write-Output "Service ready: $HealthUrl. Logs: .runtime/windows/"
-            return
-        }
-        Start-Sleep -Milliseconds 300
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Readiness timed out. Run dev.ps1 stop. Process record and logs retained.'
+    # Follow only this launch. Open the log before creating a worker or pending state.
+    $log = Assert-SafePath (Join-Path $script:Runtime 'service.log')
+    $stream = [IO.File]::Open($log, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+    $reader = [IO.StreamReader]::new($stream, $script:Utf8)
+    try {
+        $null = $stream.Seek(0, 'End')
+        $child = Start-Process -FilePath $shell -ArgumentList $argLine -WorkingDirectory $script:Root -WindowStyle Hidden -PassThru
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.Id)"
+        if (-not $process) { throw 'Windows worker exited; inspect .runtime/windows/worker.log.' }
+        $pendingState = Join-Path $script:Runtime 'service.next.json'
+        Write-Utf8 $pendingState (@{ root = $script:Root; projectName = $ProjectName; processId = $child.Id; token = $token; environment = $Environment;
+            listener = $listener; created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
+        [IO.File]::Move($pendingState, $script:StatePath)
+        $state = Read-State
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        do {
+            $running = Get-OwnedProcess $state
+            Write-Host -NoNewline $reader.ReadToEnd()
+            if (-not $running) { throw 'Service exited. Inspect .runtime/windows/service.log and worker.log, then run stop.' }
+            if (Test-ServiceReady $HealthUrl) {
+                Write-Host -NoNewline $reader.ReadToEnd()
+                Show-ServiceReadiness $state $HealthUrl -Ready
+                Write-Output "Log: $log"
+                Write-Output 'Running in background. Stop with .\dev.ps1 stop'
+                return
+            }
+            Start-Sleep -Milliseconds 300
+        } while ([DateTime]::UtcNow -lt $deadline)
+        Write-Host -NoNewline $reader.ReadToEnd()
+        throw 'Readiness timed out. Run dev.ps1 stop. Process record and logs retained.'
+    } finally { $reader.Dispose() }
 }
 
 function Remove-Outputs([string[]]$Names) {

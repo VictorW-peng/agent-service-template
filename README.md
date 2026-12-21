@@ -157,7 +157,9 @@ services:
 | 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
 | 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
 
-启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。重复启动会复用同一环境和监听配置下的健康进程。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
+`start` 和 `restart` 在终端实时显示本次启动日志。健康检查通过后，终端显示实际监听端口的服务 PID、环境和健康地址，随后返回命令行，服务继续在后台运行。用 `status` 核对 PID，用 `logs` 查看最近日志，用 `stop` 停服。
+
+启动和重启默认用 `local`，可追加 `test`。默认健康地址为 `http://127.0.0.1:15002/api/health`。同一环境和监听配置下，重复执行 `start` 会复用健康进程，只显示当前状态。修改配置后用 `restart`。记录和日志保留在 `.runtime/` 下，异常时先看 [状态与日志说明](backend/AGENTS.md#验证与启停)。
 
 停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
 

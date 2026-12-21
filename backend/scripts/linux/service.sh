@@ -137,7 +137,7 @@ prepare_start() {
     echo "Usage: bash dev.sh $action [local|test] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
-  for cmd in setsid ps tr grep curl; do
+  for cmd in setsid ps tr grep curl stat tail cat; do
     command -v "$cmd" >/dev/null || { echo "$cmd is required." >&2; exit 1; }
   done
   lock_runtime
@@ -149,7 +149,7 @@ prepare_start() {
 }
 
 start_service() {
-  local pid listener="${LISTENER[0]} ${LISTENER[2]}"
+  local pid offset listener="${LISTENER[0]} ${LISTENER[2]}"
   if [ -f "$PID_FILE" ]; then
     pid="$(<"$PID_FILE")"
     managed_process "$pid" || { echo "PID identity mismatch or stale record. Run bash dev.sh stop." >&2; exit 1; }
@@ -159,25 +159,37 @@ start_service() {
       { echo "Use restart to switch listener or API prefix." >&2; exit 1; }
     report_readiness "$pid"
     return
-  else
-    "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
-    [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
-    setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
-      "${VENV_PYTHON}" -m app.serve \
-      --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
-      >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
-    pid="$!"
-    printf '%s\n' "$pid" > "$PID_FILE.next"
-    mv "$PID_FILE.next" "$PID_FILE"
   fi
-  local deadline=$((SECONDS+90))
+  "${VENV_PYTHON}" -m scripts.listener --check-bind "${LISTENER[0]}" "${LISTENER[1]}"
+  [ ! -L "$PROCESS_LOG_FILE" ] || { echo "Refusing linked log file." >&2; exit 1; }
+  : >>"$PROCESS_LOG_FILE"
+  offset=$(stat -c %s "$PROCESS_LOG_FILE")
+  setsid env AGENT_TEMPLATE_MANAGED_ROOT="${SERVICE_ROOT}" AGENT_TEMPLATE_MANAGED_LISTENER="$listener" \
+    "${VENV_PYTHON}" -u -m app.serve \
+    --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}" \
+    >>"$PROCESS_LOG_FILE" 2>&1 < /dev/null 9>&- &
+  pid="$!"
+  printf '%s\n' "$pid" > "$PID_FILE.next"
+  mv "$PID_FILE.next" "$PID_FILE"
+  wait_for_start "$pid" "$offset" <"$PROCESS_LOG_FILE"
+}
+
+wait_for_start() {
+  local pid="$1" offset="$2" deadline=$((SECONDS+90))
+  # Keep a single read position. Each cat drains only newly appended bytes.
+  tail -c "+$((offset+1))"
   while ((SECONDS < deadline)); do
     sleep 0.3
+    cat
     managed_process "$pid" || break
     if service_ready "${LISTENER[2]}"; then
-      echo "Service ready: ${LISTENER[2]}. Log: $PROCESS_LOG_FILE"
+      cat
+      echo "Service ready: PID $pid, $APP_ENV, ${LISTENER[2]}"
+      echo "Log: $PROCESS_LOG_FILE"
+      echo "Running in background. Stop with bash dev.sh stop"
       return 0
     fi
   done
+  cat
   echo "Startup failed. Inspect $PROCESS_LOG_FILE and run bash dev.sh stop." >&2; exit 1
 }

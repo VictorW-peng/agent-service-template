@@ -7,6 +7,7 @@ import subprocess
 import sys
 import sysconfig
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -56,13 +57,15 @@ def create_venv(service):
     return path
 
 
-def control(service, *args):
+def dev_command(service, *args):
     if os.name == "nt":
-        entry = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", service / "dev.ps1"]
-    else:
-        entry = ["bash", service / "dev.sh"]
-    return subprocess.run([*entry, *args], cwd=service.parent, capture_output=True, timeout=120)
+        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", service / "dev.ps1", *args]
+    return ["bash", service / "dev.sh", *args]
+
+
+def control(service, *args):
+    return subprocess.run(dev_command(service, *args), cwd=service.parent, capture_output=True, timeout=120)
 
 
 def test_dev_help_is_read_only(service):
@@ -128,7 +131,7 @@ def test_dev_diagnostics_are_read_only(service):
 
 
 @pytest.fixture
-def running_service(service, monkeypatch):
+def http_service(service, monkeypatch):
     """A real managed process with a controllable HTTP response, no application dependencies."""
     create_venv(service)
     with socket.socket() as sock:
@@ -140,6 +143,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 import os
 import sys
+import time
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -147,16 +151,64 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200 if ready else 503)
         self.end_headers()
 
-print("started", os.environ["APP_ENV"], os.getpid(), flush=True)
+print("started", os.environ["APP_ENV"], os.getpid())
+while Path("wait").exists():
+    time.sleep(0.05)
+if Path("fail").exists():
+    sys.exit("failed before listening")
 HTTPServer((sys.argv[2], int(sys.argv[4])), Handler).serve_forever()
 """)
     try:
-        started = control(service, "start")
-        assert started.returncode == 0, started.stderr + started.stdout
         yield service
     finally:
         stopped = control(service, "stop")
         assert stopped.returncode == 0, stopped.stderr
+
+
+@pytest.fixture
+def running_service(http_service):
+    started = control(http_service, "start")
+    assert started.returncode == 0, started.stderr + started.stdout
+    return http_service
+
+
+def test_start_streams_only_new_logs_then_reports_server_pid(http_service):
+    service = http_service
+    log = service / ".runtime" / ("windows/service.log" if os.name == "nt" else "agent-service-template-backend.log")
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"previous launch\n")
+    gate = service / "wait"
+    gate.touch()
+    output = service / "console"
+    with output.open("wb") as stream, subprocess.Popen(
+        dev_command(service, "start"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+    ) as launch:
+        try:
+            deadline = time.monotonic() + 20
+            while b"started local " not in output.read_bytes() and launch.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert b"started local " in output.read_bytes(), output.read_bytes()
+            assert launch.poll() is None
+        finally:
+            gate.unlink()
+        assert launch.wait(timeout=30) == 0, output.read_bytes()
+    console = output.read_bytes()
+    assert b"previous launch" not in console and console.count(b"started local ") == 1
+    pid = console.split(b"started local ")[1].split()[0]
+    ready = b"Service ready: PID " + pid + b", local, http://127.0.0.1:"
+    assert ready in console
+    for action in ("status", "start"):
+        result = control(service, action)
+        assert result.returncode == 0 and ready in result.stdout
+        assert b"started local " not in result.stdout
+    assert b"previous launch" in log.read_bytes()
+
+
+def test_failed_start_prints_final_log(http_service):
+    (http_service / "fail").touch()
+    result = control(http_service, "start")
+    assert result.returncode != 0
+    assert b"failed before listening" in result.stdout + result.stderr
 
 
 def test_dev_checks_health_of_the_recorded_listener(running_service, monkeypatch):
