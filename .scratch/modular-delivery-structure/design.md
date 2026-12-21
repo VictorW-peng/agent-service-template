@@ -19,15 +19,16 @@ agent-service-template/                      # 模板仓库根（研发态，不
 ├── backend/                                 # [交付物 A] 100% 自包含纯 Agent 后端（挂载为 <project>/agent/ 或 .）
 │   ├── app/                                 #   [KEEP] main.py, serve.py, migrate.py, bootstrap.py, extensions.py
 │   │   ├── framework/                       #     [MODIFY] config/environment.py(+), paths.py, settings.py, api/*, 移除 site.py
-│   │   └── business/                        #     [KEEP][强保护] agent.py, prompts/, db/versions/
-│   ├── tests/                               #   [MODIFY] framework/, business/[强保护], support/, browser_service.py(去 AgentSite), conftest.py
-│   ├── scripts/                             #   [PROMOTE/ADD] template.py, release.py(单后端镜像), build_artifact.py, package_skill.py, package_sources.py, common.sh, tests/
+│   │   ├── db/errors.py                     #     [KEEP] 已发布迁移 0003_run_context 的异常导入入口
+│   │   └── business/                        #     [KEEP][强保护] __init__.py, agent.py, prompts/, db/versions/.gitkeep
+│   ├── tests/                               #   [MODIFY] framework/, business/[强保护], support/, browser_service.py, check_restart.py, conftest.py
+│   ├── scripts/                             #   [PROMOTE/ADD] template.py, release.py, build_artifact.py, package_skill.py, package_sources.py, listener.py, common.sh, tests/
 │   ├── windows/                             #   [ADD] common.ps1, project.ps1, worker.ps1, process-job.cs, install/verify/build/start/stop/restart/clean.ps1, README.md, tests/
 │   ├── install.sh / verify.sh / build.sh / start.sh / stop.sh / restart.sh / clean.sh   # [ADD]
-│   ├── .env.example                        # [ADD] 环境配置示例，实际配置只在本机或部署端创建
+│   ├── .env.example                         #   [ADD] 环境配置示例，实际配置只在本机或部署端创建
 │   ├── template.json                        #   [MOVE] 唯一版本真源（原仓根 template.json 迁入）
 │   ├── Dockerfile / .dockerignore / build.env.example / compose.yaml                    # [MOVE+MODIFY] 单后端镜像与单服务调试参考
-│   ├── pyproject.toml / uv.lock / uv.toml / .python-version / .gitignore                # [KEEP/MODIFY]
+│   ├── pyproject.toml / uv.lock / uv.toml / .python-version / .gitignore / .gitattributes # [KEEP/MODIFY]
 │   └── AGENTS.md                            #   [ADD] 精简版局部技术契约（不含 SDD .scratch/ 流程）
 │
 ├── frontend-module/                         # [交付物 B，可选] 白盒前端对话模块（挂载为 frontend/src/modules/agent/）
@@ -41,7 +42,7 @@ agent-service-template/                      # 模板仓库根（研发态，不
 │   │   ├── hooks/                           #     [MODIFY] useSession.ts(改用 transport.subscribe), useConversation.ts, useChatBinding.ts, paint.ts
 │   │   └── index.ts                         #     core 唯一对外出口
 │   ├── components/                          #   [EXTRACT+MODIFY] 白盒 UI 层（业务可自由修改）
-│   │   ├── ChatPage.tsx / ChatDrawer.tsx / ChatPanel.tsx
+│   │   ├── ChatPage.tsx / ChatDrawer.tsx / ChatPanel.tsx / ChatAccess.tsx
 │   │   ├── Conversation.tsx / MessageList.tsx / Answer.tsx / MessageInput.tsx
 │   │   ├── Navigation.tsx / Outline.tsx / RunDetails.tsx / ToolResult.tsx
 │   │   └── Icon.tsx / Modal.tsx / useCopy.ts
@@ -51,7 +52,8 @@ agent-service-template/                      # 模板仓库根（研发态，不
 │   └── index.ts                             #   模块唯一出口（导出 core + components + renderers）
 │
 ├── test-host/                               # [仅研发测试，永不交付] 模拟宿主前端与 Playwright 回归套件
-│   ├── package.json / package-lock.json / tsconfig.json / .npmrc
+│   ├── package.json / package-lock.json / tsconfig.json / .npmrc / .gitignore
+│   ├── index.html                           #   Vite 页面入口
 │   ├── vite.config.ts                       #   配置 /api/agent -> backend 代理（支持环境变量切换前缀）
 │   ├── scripts/check-imports.mjs            #   校验 frontend-module/ 与 test-host/ 单向导入边界
 │   ├── playwright.config.ts / playwright.contract.config.ts
@@ -62,11 +64,12 @@ agent-service-template/                      # 模板仓库根（研发态，不
 │   ├── release_template.py                  #   原 release.py 的 template 子命令拆出（校验 backend/template.json）
 │   └── tests/test_release_template.py
 ├── examples/                                # [KEEP][不交付] direct-tools/, nacos/
-├── skills/                                  # [KEEP][不交付] wafer-check/ 样例
 ├── docs/                                    # [KEEP][不交付] 架构、ADR、术语、指南
 ├── .scratch/                                # [KEEP][不交付] 模板自身 SDD 规格与工单
 ├── AGENTS.md / README.md / .gitignore       # [MODIFY][不交付] 模板仓级 SDD 规则与总览
 ```
+
+后端各层的文件职责见[开发指南](../../docs/business-agent.md#后端)。`app/framework/agentscope/skills/` 实现 Skill 加载与执行。实际 Skill 包和 `enabled.json` 在仓库外管理，按需通过 `AGENT_SKILLS_DIR` 指定，与运行工作区分开。
 
 **移除的旧文件**：根 `frontend/`（拆入 `frontend-module/` 与 `test-host/`）、根 `.env.example`（由 `backend/.env.example` 取代）、根 `scripts/dev.py`（由 `backend/*.sh` 与 `backend/windows/*.ps1` 取代）、`backend/app/framework/api/site.py`（移除生产静态站托管）。
 

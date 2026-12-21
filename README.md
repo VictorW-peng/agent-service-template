@@ -12,7 +12,7 @@
 
 模板维护者可查[文档索引](docs/README.md)、[已有功能清单](docs/feature-catalog.md)、[现行规格与 ADR](docs/current/README.md)、[SDD 开发流程](docs/sdd-workflow.md)和[模板协作说明](docs/contributing.md)。
 
-需要将说明、模板、脚本及其依赖带到离线现场时，参见[制作 Skill 离线包](docs/package-skill.md)、[首次挂载](docs/package-skill.md#首次挂载)和[更新与整包回退](docs/package-skill.md#更新与整包回退)。
+本地 Skill 包和 `enabled.json` 放在仓库外。需要启用时，在 `backend/.env.local` 中将 `AGENT_SKILLS_DIR` 设为该目录的绝对路径，留空时不启用。离线部署参见[制作 Skill 离线包](docs/package-skill.md)、[首次挂载](docs/package-skill.md#首次挂载)和[更新与整包回退](docs/package-skill.md#更新与整包回退)。
 
 ## 本机启动
 

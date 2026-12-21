@@ -41,7 +41,7 @@ flowchart LR
 | [test-host/](../test-host/src/main.tsx) | 不挂载 | 测试宿主、开发代理、导入检查及浏览器回归 |
 | `scripts/`、`docs/`、`.scratch/`、`examples/` | 不挂载 | 模板发版、文档、规格、工单与参考示例 |
 
-业务单仓根目录维护自己的协作规则和工单，服务内的 [AGENTS.md](../backend/AGENTS.md) 只描述局部技术约定。
+业务单仓根目录维护自己的协作规则和工单，服务内的 [AGENTS.md](../backend/AGENTS.md) 只描述局部技术约定。模板仓的示例分为[直连工具](../examples/direct-tools/)和 [Nacos 配置](../examples/nacos/)。[本地 Skill 包](package-skill.md)及其启用清单由开发者或部署方在仓库外维护，按需设置 `AGENT_SKILLS_DIR`。
 
 ### 后端
 
@@ -59,11 +59,29 @@ flowchart LR
 | `framework/config/` | 解析路径、清单、环境变量和连接参数。 |
 
 <details>
-<summary>展开后端文件树与各文件职责</summary>
+<summary>展开后端目录与应用源码职责</summary>
 
 ```text
 backend/
+├── AGENTS.md                         服务开发约定与启停命令
+├── template.json                     模板来源与版本，挂载后另生成 application.json
+├── .env.example                      私有环境配置的复制起点
+├── .python-version                   Python 版本
 ├── pyproject.toml、uv.lock、uv.toml  依赖、锁定版本和下载源
+├── .gitignore、.gitattributes         忽略本机文件，固定 Shell 脚本行尾
+├── Dockerfile、.dockerignore         后端镜像与构建上下文
+├── build.env.example、compose.yaml   构建源配置示例与单服务调试编排
+├── *.sh                              Linux 安装、验证、构建、启停与清理入口
+├── windows/                          Windows 对应入口、进程管理和 tests/
+├── scripts/
+│   ├── template.py                   初始化、补挂前端和模板升级
+│   ├── build_artifact.py             校验并打包后端源码
+│   ├── release.py                    单服务镜像发布
+│   ├── package_skill.py              离线 Skill 打包
+│   ├── package_sources.py            解析依赖包源
+│   ├── common.sh                     Linux 生命周期脚本的共用逻辑
+│   ├── listener.py                   Linux 与 Windows 共用的监听配置和探活地址
+│   └── tests/                        脚本与交付测试
 ├── app/
 │   ├── main.py                       app.main:app、create_app
 │   ├── serve.py                      python -m app.serve
@@ -75,10 +93,12 @@ backend/
 │   │   ├── __init__.py               导出 application
 │   │   ├── agent.py                  AgentData、BusinessApp、展示配置
 │   │   ├── prompts/system.md         Agent 专属指令
-│   │   └── db/versions/              预留给派生项目的独立修订
+│   │   └── db/versions/.gitkeep      为业务数据库修订保留目录
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
+│       ├── outputs.py                编译和校验业务声明的输出类型
 │       ├── config/
+│       │   ├── environment.py        校验示例配置，按 APP_ENV 加载单份私有配置
 │       │   ├── paths.py              服务根、清单、应用和资源路径
 │       │   └── settings.py           配置、稳定身份与连接参数
 │       ├── api/
@@ -105,11 +125,35 @@ backend/
 │       ├── agentscope/
 │       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
 │       │   ├── agent.py              组装原生子类、中间件与每轮绑定
+│       │   ├── prompt.py             组合通用约束和助手专属指令
+│       │   ├── common.md             框架通用约束
+│       │   ├── generation.py         校验应用与部署环境的生成参数
 │       │   ├── model.py              模型客户端、分阶段超时、流式分片和模型异常
 │       │   ├── events.py             RunBus、Attempt 和 SDK 事件转换
+│       │   ├── capabilities.py       绑定本次执行可用的能力
+│       │   ├── discovery.py          检索已授权能力的公开信息
+│       │   ├── direct.py             HTTP 和 SDK 直连工具
 │       │   ├── tools.py              RunToolkit、ModelTool 与 FunctionTool 适配
 │       │   ├── tool_access.py        工具参数、身份与委托绑定
+│       │   ├── results.py            工具结果规则与输出投影
+│       │   ├── structured.py         结构化输出适配
 │       │   ├── history_access.py     重建历史时按窗口保留完整轮次
+│       │   ├── context/
+│       │   │   ├── __init__.py       准备本轮模型上下文
+│       │   │   ├── history.py        历史消息分组与工具调用配对
+│       │   │   ├── readback.py       回读当前分支的历史工具结果
+│       │   │   ├── retention.py      选择保留的历史和证据
+│       │   │   └── window.py         计算实际请求的上下文预算
+│       │   ├── skills/
+│       │   │   ├── catalog.py        加载启用清单，固定本次执行的 Skill 版本
+│       │   │   ├── files.py          校验并复制包文件
+│       │   │   ├── resources.py      读取已选 Skill 的资源
+│       │   │   ├── runner.py         校验并分派脚本执行
+│       │   │   ├── process.py        管理隔离解释器与子进程
+│       │   │   ├── bootstrap_script.py  隔离解释器的脚本入口
+│       │   │   ├── package.py        检查待打包的 Skill
+│       │   │   └── install_wheels.py 打包容器内安装依赖
+│       │   ├── workspace.py          将 SDK 工作区绑定到会话目录
 │       │   ├── storage.py            SDK 回复、标题、工作区读取及清理
 │       │   └── schema.py             提供 SDK 表清单和官方修订路径
 │       ├── tools/
@@ -117,6 +161,8 @@ backend/
 │       │   ├── runtime.py            RunTools、本轮快照、分发与发送前复核
 │       │   ├── policy.py             版本、范围、重名与参数约束
 │       │   ├── audit.py              调用身份、审计状态与公开摘要
+│       │   ├── schema.py             校验工具 JSON Schema 和引用
+│       │   ├── static_mcp.py         校验静态 MCP 服务清单
 │       │   ├── nacos.py              注册发现和订阅
 │       │   └── mcp_transport.py      MCP 连接、列举和调用
 │       └── db/
@@ -127,6 +173,7 @@ backend/
 │           ├── migrations.py         迁移锁与独立修订历史
 │           ├── permissions.py        应用账号的表和序列权限校验
 │           ├── schema.py             agent_app 表、索引和约束
+│           ├── sqlite.py             单工作区 SQLite 文件存储
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
 │           └── alembic/
 │               ├── env.py            迁移执行环境
@@ -139,6 +186,9 @@ backend/
 │                   ├── 0005_session_access.py
 │                   └── 0006_context_fragments.py
 └── tests/
+    ├── browser_service.py            浏览器联调后端
+    ├── check_restart.py              进程中断与恢复专项
+    ├── conftest.py                   隔离本机环境与离线测试
     ├── business/                     受保护，预留给业务回归用例
     ├── framework/                    框架回归
     └── support/                      测试支持
@@ -153,7 +203,7 @@ backend/
 | `frontend-module/` 下的文件 | 职责与依赖 |
 | --- | --- |
 | [core/](../frontend-module/core/index.ts) | 请求、流式订阅、会话状态、身份复核和绑定。仅依赖协议和 React 运行时，不能导入组件、样式、UI 库或 Markdown 渲染库 |
-| [components/](../frontend-module/components/) | 完整页和面板共用 `Conversation`，侧栏承载面板。通过核心层调用协议，不依赖宿主 |
+| [components/](../frontend-module/components/) | 完整页和面板共用 `Conversation` 与 [ChatAccess.tsx](../frontend-module/components/ChatAccess.tsx)，后者展示打开状态、访问错误和重试入口。侧栏承载面板。组件通过核心层调用协议，不依赖宿主 |
 | [renderers/](../frontend-module/renderers/index.ts) | 维护工具结果展示函数，向宿主导出 `businessToolRenderers` |
 | [style.css](../frontend-module/style.css) | 样式限定在 `.agent-chat-root`，优先读取宿主的 `--app-color-text`、`--app-color-brand`、`--app-font-family-sans` 等变量，缺省时使用内置值 |
 
@@ -169,6 +219,7 @@ backend/
 
 ```text
 backend/tests/
+├── conftest.py                         隔离本机环境变量与私有配置
 ├── browser_service.py                  Playwright 后端、测试登录与可控模型
 ├── check_restart.py                    多阶段进程中断与恢复
 ├── support/
@@ -176,18 +227,22 @@ backend/tests/
 │   ├── http_fixture.py                 HTTP 测试库
 │   ├── access.py                       仅供测试的双用户身份与可调权限
 │   ├── store_fixture.py                会话与运行数据
+│   ├── output_aliases.py               输出类型的跨模块引用样例
+│   ├── run_tasks.py                    运行任务查询与开发身份测试装配
 │   ├── runs.py                         with_model、model_stream、wait_run、replay
 │   ├── streaming.py                    可控模型分片、暂停正文写入与测量
 │   ├── mcp.py                          注册中心、端点、目录测试工厂
 │   └── migrations.py                   迁移链辅助函数
 ├── framework/
 │   ├── __init__.py
+│   ├── fast/test_environment.py        环境示例、配置优先级与监听参数
 │   ├── fast/test_imports.py            Python 静态依赖检查
 │   ├── fast/test_runtime.py            运行生命周期
 │   ├── fast/test_generation_rules.py   生成参数规则
 │   └── test_*.py                       通用回归，含业务扩展契约
-└── business/                           可选，业务自有用例，带 __init__.py
+└── business/                           预留给业务自有用例，带 __init__.py
 backend/scripts/tests/                 服务脚本、挂载升级与交付
+backend/windows/tests/                 Windows 挂载路径与环境检查
 scripts/tests/                         模板仓发版
 test-host/tests/
 └── framework/

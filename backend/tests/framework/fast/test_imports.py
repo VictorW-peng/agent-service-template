@@ -39,7 +39,7 @@ class ImportPolicy(unittest.TestCase):
             ("tests/business/test_agent.py", "from framework import test_runs"),
             ("tests/business/test_agent.py", "from ..framework import test_runs"),
             ("tests/business/fast/test_agent.py", "from ...framework.fast import test_runtime"),
-            ("tests/framework/test_agent.py", "import examples.clock"),
+            ("tests/framework/test_agent.py", "import examples.demo"),
         ]:
             with self.subTest(file=file, text=text):
                 self.assertTrue(violations(file, text))

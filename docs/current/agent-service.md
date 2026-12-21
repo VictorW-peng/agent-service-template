@@ -68,7 +68,9 @@
 
 ### 本地 Skill
 
-`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。相对路径从服务根目录解析，例如 `./skills`。该目录应与 `AGENT_WORKSPACE_DIR` 分开。每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
+`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。包和 `enabled.json` 在仓库外管理，目录须与 `AGENT_WORKSPACE_DIR` 分开。原生开发建议填写绝对路径，相对路径从后端服务根解析。容器部署填写[容器内挂载路径](../package-skill.md#首次挂载)。
+
+每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
 
 服务端保留索引，按[当前任务](#模型参数与分层提示词)提供匹配项。模型选用后先读取 `SKILL.md`，再按需读取引用文件。只有显式启用 `allow_scripts` 并满足运行权限与确认要求后，才能运行包内 Python 脚本。脚本使用后端 Python 环境，仅部署可信代码。挂载、随包依赖与回退见[制作和部署 Skill 离线包](../package-skill.md)。
 
