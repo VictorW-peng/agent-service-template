@@ -66,12 +66,29 @@ def release_files(root: Path) -> dict[str, bytes]:
     return files
 
 
-def build_artifact(root: Path, environment: str) -> Path:
-    files = release_files(root)
-    name, version = project_identity(root)
+def write_archive(staged: Path, release_name: str, files: dict[str, bytes]):
+    with (
+        staged.open("wb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as bundle,
+    ):
+        for path, data in sorted(files.items()):
+            member = tarfile.TarInfo(f"{release_name}/{path}")
+            member.size = len(data)
+            member.mode = 0o755 if path.endswith(".sh") else 0o644
+            bundle.addfile(member, io.BytesIO(data))
+
+
+def check_lock(root: Path):
     venv = root / (".venv-windows" if os.name == "nt" else ".venv")
     subprocess.run(["uv", "lock", "--check", "--offline", "--no-python-downloads"], cwd=root,
                    env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(venv)}, check=True)
+
+
+def build_artifact(root: Path, environment: str) -> Path:
+    files = release_files(root)
+    name, version = project_identity(root)
+    check_lock(root)
     release_name = f"{name}-{version}"
     files["BUILD_ENV"] = f"{environment}\n".encode()
     files["MANIFEST.sha256"] = "".join(
@@ -84,16 +101,7 @@ def build_artifact(root: Path, environment: str) -> Path:
     # Temporary output is only promoted after all members have been written successfully.
     with tempfile.TemporaryDirectory(prefix=".build-", dir=output) as temporary:
         staged = Path(temporary) / archive.name
-        with (
-            staged.open("wb") as raw,
-            gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz,
-        ):
-            with tarfile.open(fileobj=gz, mode="w") as bundle:
-                for path, data in sorted(files.items()):
-                    member = tarfile.TarInfo(f"{release_name}/{path}")
-                    member.size = len(data)
-                    member.mode = 0o755 if path.endswith(".sh") else 0o644
-                    bundle.addfile(member, io.BytesIO(data))
+        write_archive(staged, release_name, files)
         checksum = Path(temporary) / f"{archive.name}.sha256"
         checksum.write_text(
             f"{hashlib.sha256(staged.read_bytes()).hexdigest()}  {archive.name}\n",
