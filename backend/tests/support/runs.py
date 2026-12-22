@@ -20,13 +20,30 @@ from .run_tasks import active_task
 DEFAULT_WAIT_SECONDS = 15
 
 
-def model_stream(delta, finish):
+def model_stream(delta, finish, *, usage=None):
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
     chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1,
              "model": "test-model", "choices": [choice]}
+    if usage is not None:
+        chunk["usage"] = usage
     terminal = "data: [DONE]\n\n" if finish else ""
     return httpx.Response(200, headers={"content-type": "text/event-stream"},
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
+
+
+def run_metrics(client, rid):
+    """Read private evidence by public run number, outside the user API."""
+    from sqlalchemy import select
+    from app.framework.db.schema import observations, runs, steps
+
+    async def read():
+        run = select(runs.c.id).where(runs.c.run_no == rid).scalar_subquery()
+        async with client.app.state.runs.store.engine.connect() as conn:
+            summary = await conn.execute(select(observations).where(observations.c.run_id == run))
+            details = await conn.execute(select(steps).where(steps.c.run_id == run).order_by(steps.c.seq))
+            return summary.one(), details.all()
+
+    return client.portal.call(read)
 
 
 def find_response(*tools, skills=()):

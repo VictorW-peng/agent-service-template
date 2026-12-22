@@ -84,7 +84,7 @@ class InvocationAudit:
             if attempt.observation is None:
                 raise AuditUnavailable()
             sdk_key = attempt.call_ids.get(self.call.invocation_id)
-            parent = getattr(attempt, "model_parents", {}).get(sdk_key)
+            parent = attempt.model_parents.get(sdk_key)
             self.audit = attempt.observation.tool(self.ref, started=self.call.started, parent_step_id=parent)
         return self.audit
 

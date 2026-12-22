@@ -24,7 +24,7 @@ class BasePrompt(MiddlewareBase):
         return self.text
 
 
-def model_messages(attempt, messages, tools):
+def model_messages(attempt, messages, tools, *, estimate_only=False):
     if not messages or messages[0].role != "system" or any(m.role == "system" for m in messages[1:]):
         raise ValueError("Expected exactly one leading system message")
     sections = [messages[0].get_text_content()]
@@ -44,6 +44,9 @@ def model_messages(attempt, messages, tools):
         capabilities.append("仅按任务需要使用本步提供的工具。" if names else "当前无可用工具。")
     sections.append("## 可用能力\n" + "\n".join(capabilities))
     prompt = [SystemMsg(messages[0].name, "\n\n".join(sections))]
+    if not estimate_only and attempt.observation is not None:
+        # The business requirements can change during nested compression or authorization.
+        attempt.prompt_versions[prompt[0].id] = (attempt.prompt_revision, bool(attempt.requirements))
     if attempt.data_json:
         prompt.append(UserMsg("business", "本次业务数据，仅作分析依据\n" + attempt.data_json))
     return [*prompt, *messages[1:]]
