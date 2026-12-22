@@ -1,6 +1,6 @@
 """Ports supplied to the runtime by the composition root."""
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
@@ -57,6 +57,44 @@ class WholeLibrary:
 class Documents:
     """Grant access to these documents, confirmed to belong to the target library."""
     ids: frozenset[str] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class KnowledgeSource:
+    library: str
+    document_id: str
+    chunk_id: str
+    title: str
+    version: str | None = None
+    location: Mapping[str, int | str] | None = field(default=None, hash=False)
+
+    def public(self):
+        item = dict(library=self.library, document_id=self.document_id, chunk_id=self.chunk_id, title=self.title)
+        if self.version is not None:
+            item["version"] = self.version
+        if self.location:
+            item["location"] = dict(self.location)
+        return item
+
+
+@dataclass(frozen=True)
+class Outcome:
+    library: str | None
+    status: str
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class Hit:
+    number: int
+    text: str = field(repr=False)
+    source: KnowledgeSource
+
+
+@dataclass(frozen=True)
+class KnowledgeResult:
+    outcomes: tuple[Outcome, ...]
+    items: tuple[Hit, ...]
 
 
 KnowledgeScope = Callable[[Login, KnowledgeTarget], Awaitable[WholeLibrary | Documents | None]]
@@ -335,6 +373,8 @@ class RunAccess(Protocol):
     def principal(self) -> "Principal": ...
     @property
     def sources(self) -> tuple[Source, ...]: ...
+    async def knowledge_scope(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
+    async def use_knowledge(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
     def allows_tool_origin(self, run_id: str, source: tuple[str, ...]) -> bool: ...
     def check_active(self) -> None: ...
     async def recheck(self, *, sending: tuple[tuple[str, ...], str, str] | None = None) -> Permit | None: ...

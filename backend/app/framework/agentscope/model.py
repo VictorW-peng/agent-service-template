@@ -68,6 +68,9 @@ def show_request(request, attempt):
               "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
+    if attempt.knowledge:
+        # Messages can contain temporary fragments and private lookup arguments.
+        selected.pop("messages", None)
     attempt.request_sequence += 1
     known = attempt.debug_secrets
     known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name))
@@ -95,6 +98,8 @@ async def start_request(request):
     budget.start("model_connect", budget.timeouts.connect)
     if budget.call is not None:
         budget.call.sent()
+        if attempt.knowledge and budget.batch is None:
+            attempt.knowledge.delivered(budget.call.model_call_id, budget.knowledge_numbers)
 
 
 def model_call(attempt, model_name, messages, tools):
@@ -360,6 +365,11 @@ class EnvironmentModel(OpenAIChatModel):
             await self.attempt.access.recheck()
         self.attempt.check_active()
         budget = ModelBudget(self.attempt, model_call(self.attempt, model_name, messages, tools))
+        budget.knowledge_numbers = frozenset()
+        if self.attempt.knowledge_message and budget.batch is None:
+            message_id, numbers = self.attempt.knowledge_message
+            if any(msg.id == message_id for msg in messages):
+                budget.knowledge_numbers = numbers
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):

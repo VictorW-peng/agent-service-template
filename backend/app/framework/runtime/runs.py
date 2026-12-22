@@ -337,6 +337,7 @@ class UserRuns:
         finally:
             access.on_failure = None
             await checks.close()
+            access.release_knowledge()
             if active and active.interrupt:
                 await asyncio.gather(active.interrupt, return_exceptions=True)
             if active is None or active.committed_status is None:

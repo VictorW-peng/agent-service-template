@@ -1,34 +1,15 @@
 """One WeKnora connection pool and binding state per application lifespan."""
 import asyncio
 import os
-from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
 import httpx
 
-from ..runtime.contracts import Documents, WholeLibrary
+from ..runtime.contracts import Documents, KnowledgeSource as Source, WholeLibrary
 from ..runtime.errors import valid_public_text
 from .config import KnowledgeConfig, valid_name
-
-
-@dataclass(frozen=True)
-class Source:
-    library: str
-    document_id: str
-    chunk_id: str
-    title: str
-    version: str | None = None
-    location: Mapping[str, int | str] | None = field(default=None, hash=False)
-
-    def public(self):
-        item = dict(library=self.library, document_id=self.document_id, chunk_id=self.chunk_id, title=self.title)
-        if self.version is not None:
-            item["version"] = self.version
-        if self.location:
-            item["location"] = dict(self.location)
-        return item
 
 
 def _location(locators):

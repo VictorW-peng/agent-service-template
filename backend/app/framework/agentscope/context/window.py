@@ -101,6 +101,35 @@ async def prepare(agent, attempt, raw, tools, choice):
     return budget.assemble(messages, count)
 
 
+async def include_knowledge(agent, attempt, messages, tools, choice):
+    """Fit after final tool narrowing. Never move history or consume the output reserve."""
+    knowledge = attempt.knowledge
+    attempt.knowledge_message = None
+    rows = knowledge.candidates()
+    if not rows and not knowledge.notice():
+        return messages
+    index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
+
+    def assemble(count):
+        payload = canonical_json(dict(items=rows[:count], notice=knowledge.notice()))
+        temporary = UserMsg("knowledge", "知识片段\n" + payload)
+        return [*messages[:index], temporary, *messages[index:]]
+
+    async def fits(count):
+        size = await agent.model.request_tokens(assemble(count), tools, choice)
+        return size <= attempt.window.available
+
+    count = len(rows)
+    if not await fits(count):
+        knowledge.window_limited = True
+        count = await largest(max(0, count - 1), fits)
+        if not count and not await fits(0):
+            return messages
+    request = assemble(count)
+    attempt.knowledge_message = request[index].id, frozenset(row["number"] for row in rows[:count])
+    return request
+
+
 def candidates(attempt, messages):
     for msg in messages:
         for block in msg.content:

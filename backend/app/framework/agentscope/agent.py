@@ -33,6 +33,8 @@ class RunToolBinding(MiddlewareBase):
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
         self.attempt.check_budget()
+        if self.attempt.knowledge:
+            await self.attempt.knowledge.prequery(self.attempt.run.input)
         tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice)
@@ -50,6 +52,8 @@ class RunToolBinding(MiddlewareBase):
             if skills.sent_selected != candidates:
                 tools, choice = self.toolkit.model_input(tools, choice)
                 messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools)[0]
+        if self.attempt.knowledge:
+            messages = await window.include_knowledge(agent, self.attempt, messages, tools, choice)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 

@@ -36,6 +36,8 @@ class Attempt:
         self.run_id = run_id
         self.input_id = input_id
         self.access = None
+        self.knowledge = None
+        self.knowledge_message = None
         self.queue_id = None
         self.sink = emit
         self.loop = asyncio.get_running_loop()
@@ -196,6 +198,8 @@ class Attempt:
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
         elif kind == "TEXT_BLOCK_DELTA":
+            if self.knowledge:
+                await self.access.recheck()
             await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
                                              "text": event["delta"]})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):

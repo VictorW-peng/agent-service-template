@@ -11,7 +11,8 @@ from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatMode
 from agentscope.message import AssistantMsg, UserMsg
 from agentscope.state import AgentState
 
-from ..extensions import Run, RunHooks, RunResult
+from ..extensions import Run, RunHooks, RunResult, knowledge_plan
+from ..knowledge.run import RunKnowledge
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
 from ..runtime.contracts import AcceptedRun, ExecutionState
@@ -138,6 +139,16 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if self.knowledge is not None:
+                    try:
+                        plan = knowledge_plan(self.knowledge.config, self.business.knowledge, attempt.hooks.knowledge)
+                    except ValueError:
+                        raise HookConfigurationError() from None
+                    if plan:
+                        attempt.knowledge = RunKnowledge(
+                            self.knowledge, attempt.access, plan, invocation=attempt.tools.invocation,
+                            emit=attempt.sink, check_budget=attempt.check_budget,
+                        )
                 if self.business.memory is not None:
                     memory = self.business.memory(attempt.access.owner)
                     attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
@@ -300,6 +311,14 @@ class AgentService(SessionStorage):
                 structured_value = verified_structured(record, session_id, attempt)
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
+            if attempt.knowledge:
+                await attempt.access.recheck()
+                if notice := attempt.knowledge.notice():
+                    reply = attempt.reply_ids[-1]
+                    text = ("\n\n" if answer else "") + notice
+                    await emit("answer.delta", dict(reply_id=reply, block_index=len(attempt.text_indices[reply]),
+                                                    text=text))
+                    answer += text
             state = attempt.retention.save(record.state, declaration, structured_value)
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
@@ -354,6 +373,7 @@ class AgentService(SessionStorage):
             return ExecutionState(state, attempt.offloader.fragments)
         finally:
             attempt.closed = True
+            attempt.knowledge = None
             try:
                 await attempt.exit_stack.aclose()
             finally:

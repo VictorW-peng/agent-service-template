@@ -25,7 +25,9 @@ from .framework.db.connection import parse_database_url
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
-from .framework.extensions import AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
+from .framework.extensions import (
+    AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType, knowledge_plan,
+)
 from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
 from .framework.knowledge.weknora import open_knowledge
@@ -151,9 +153,11 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     static = {} if catalog_factory else load_static(static_mcp_file())
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
+    knowledge = load_config()
+    knowledge_plan(knowledge, business.knowledge)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
                             token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
-                            knowledge=load_config())
+                            knowledge=knowledge)
 
 
 def check_production(expected_name, expected_version):
