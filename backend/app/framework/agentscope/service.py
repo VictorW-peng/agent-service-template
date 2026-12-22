@@ -314,10 +314,11 @@ class AgentService(SessionStorage):
                     attempt.check_budget()
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
-                final_start = len(texts)
+                reply_start = final_start = len(texts)
                 for block in msg.content:
                     if block.type == "tool_result":
-                        final_start = len(texts)
+                        if not (attempt.structured and attempt.structured.is_internal(reply, block.id)):
+                            final_start = len(texts)
                     elif block.type == "text":
                         texts.append(block.text)
             answer = "".join(texts)
@@ -334,13 +335,12 @@ class AgentService(SessionStorage):
             delivery = None
             if attempt.knowledge:
                 await attempt.access.recheck()
-                answer = attempt.knowledge.answer()
-                if notice := attempt.knowledge.notice():
-                    reply = attempt.reply_ids[-1]
-                    text = ("\n\n" if answer else "") + notice
+                reply = attempt.reply_ids[-1]
+                answer, pending = attempt.knowledge.finalize_text(
+                    reply, final_start - reply_start, "".join(texts[final_start:]))
+                if pending:
                     await emit("answer.delta", dict(reply_id=reply, block_index=len(attempt.text_indices[reply]),
-                                                    text=text))
-                    answer += text
+                                                    text=pending))
                 citations = attempt.knowledge.citations()
                 delivery = attempt.knowledge.delivery(answer, citations)
                 saved_state = delivered_state(saved_state, attempt.reply_ids, answer)

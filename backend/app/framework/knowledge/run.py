@@ -4,7 +4,7 @@ from hashlib import blake2b
 from uuid import uuid4
 
 from ..runtime.contracts import Citation, Hit, KnowledgeResult, Outcome
-from ..runtime.errors import AccessUnavailable, AuditUnavailable, valid_public_text
+from ..runtime.errors import AccessUnavailable, AuditUnavailable, IncompleteModelReply, valid_public_text
 from .weknora import LibraryResult
 
 
@@ -74,6 +74,7 @@ class RunKnowledge:
         self.emit = emit
         self.check_budget = check_budget
         self.automatic = plan.mode in ("auto", "combined")
+        self.strict = plan.evidence == "required"
         self._numbers = {}
         self.selected = {}
         self.truncated = False
@@ -82,8 +83,9 @@ class RunKnowledge:
         self.step = None
         self.available = {}
         self.sent = {}
-        self.outcomes = {}
+        self.outcomes = {name: Outcome(None, "not_queried") for name in plan.required}
         self.successful = set()
+        self.step_ready = False
         self.blocks = {}
 
     async def readable(self):
@@ -218,14 +220,44 @@ class RunKnowledge:
             self.selected = chosen | {n: hit for n, hit in self.selected.items() if n not in chosen}
         return result
 
+    @property
+    def required_met(self):
+        return self.successful.issuperset(self.plan.required)
+
     def verify_text(self, reply, index, delta):
+        if not self.step_ready:
+            return ""
         key = self.step, reply, index
         if key not in self.blocks:
             self.blocks[key] = CitedText(self.available)
-        return self.blocks[key].append(delta)
+        visible = self.blocks[key].append(delta)
+        return "" if self.strict else visible
 
-    def answer(self):
-        return "".join(part for block in self.blocks.values() for part in block.parts)
+    def finalize_text(self, reply, start, saved_text):
+        """Return the public answer and only the part still waiting to be emitted."""
+        extra = ""
+        if not self.step_ready and self.required_met:
+            extra = "必查资料在回答生成后才取得，请重新提问。"
+        elif self.strict and self.step_ready:
+            self.blocks = {key: block for key, block in self.blocks.items()
+                           if key[1] == reply and key[2] >= start}
+            if not saved_text.strip():
+                # A validated structured result may have no accompanying prose.
+                self.blocks.clear()
+            elif self.invalid_markers() or not any(block.used for block in self.blocks.values()):
+                self.blocks.clear()
+                extra = "无法核验回答所需的文档依据，请补充资料。"
+        answer = "".join(part for block in self.blocks.values() for part in block.parts)
+        if self.strict and answer and answer != saved_text:
+            raise IncompleteModelReply("Saved knowledge answer differs from the verified reply")
+        suffix = self.notice() + extra
+        if answer and suffix:
+            suffix = "\n\n" + suffix
+        answer += suffix
+        return answer, answer if self.strict else suffix
+
+    def invalid_markers(self):
+        return any(block.invalid or block.pending for block in self.blocks.values())
 
     def citations(self):
         used = {}
@@ -241,11 +273,13 @@ class RunKnowledge:
 
     def notice(self):
         messages = dict.fromkeys(MESSAGES[o.status] for o in self.outcomes.values() if o.status in MESSAGES)
+        if not self.required_met and all(o.status != "not_queried" for o in self.outcomes.values()):
+            messages["必查知识库未查成功，无法给出结论。"] = None
         if self.truncated or any(o.truncated for o in self.outcomes.values()):
             messages["部分知识片段已截短或省略。"] = None
         if self.window_limited:
             messages["模型窗口不足，部分知识片段未提供。"] = None
-        if any(block.invalid or block.pending for block in self.blocks.values()):
+        if self.invalid_markers():
             messages["部分知识引用无效，已省略。"] = None
         return "".join(messages)
 
@@ -265,6 +299,7 @@ class RunKnowledge:
 
     def delivered(self, step, numbers):
         self.step = step
+        self.step_ready = self.required_met
         self.current = self.sent[step] = numbers
         # Pin the source seen by this step even if a later lookup repeats its number.
         self.available = {str(n): (n, self.selected[n].source) for n in numbers}
