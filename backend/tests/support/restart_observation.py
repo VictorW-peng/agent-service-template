@@ -1,5 +1,6 @@
 """Hard stops with one authenticated run and private database evidence per workspace."""
 import asyncio
+from contextlib import ExitStack
 from dataclasses import replace
 import json
 import os
@@ -14,6 +15,7 @@ from app.extensions import RunHooks
 from app.framework.db.schema import audits, events, fragments, observations, runs, sessions, steps
 from app.framework.db.store import NAMES, _OwnerStore as Store
 from app.main import create_app
+from framework.test_timeouts import stream
 from support.runs import find_response, model_client, model_stream
 
 
@@ -181,10 +183,11 @@ def assert_public(client, window, sid, rid, invocation_id, replay_all):
 
 def restart_observation(directory, window, phase, access, headers, log_call, wait_until, replay_all):
     reached = threading.Event()
+    release = asyncio.Event()
 
     async def barrier():
         reached.set()
-        await asyncio.Event().wait()
+        await release.wait()
 
     blocked, stopped = threading.Event(), asyncio.Event()
     finish, prepare = Store.finish, Store.prepare_audit
@@ -225,10 +228,17 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
             await barrier()
         if window == "archive-failed":
             return model_stream({"content": "final answer"}, "stop", usage={"prompt_tokens": 8, "completion_tokens": 2})
+        # Separate first response, usage and stream closure on the remote store.
+        # A zero-latency mock can exhaust the optional write deadline before the
+        # chosen crash point. The parent still requires the actual persisted rows.
+        delay = 1.1 if backend == "postgresql" else 0
         if not any(tool["function"]["name"] == "record" for tool in json.loads(request.content)["tools"]):
-            return find_response("record")
+            return stream((delay, find_response("record").content))
         call = dict(index=0, id="record-1", type="function", function=dict(name="record", arguments="{}"))
-        return model_stream({"tool_calls": [call]}, "tool_calls", usage={"prompt_tokens": 7 if window in PENDING else 10})
+        response = model_stream({"tool_calls": [call]}, "tool_calls",
+                                usage={"prompt_tokens": 7 if window in PENDING else 10})
+        chunk, done = response.content.split(b"data: [DONE]")
+        return stream((delay, chunk), (delay, b"data: [DONE]" + done))
 
     def open_client(**kwargs):
         return model_client(model, **kwargs)
@@ -240,6 +250,7 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
         patch.object(Store, "finish", finish_at_boundary),
         patch.object(Store, "prepare_audit", prepare_audit),
         TestClient(app) as client,
+        ExitStack() as cleanup,
     ):
         client.headers.update(headers)
         backend = app.state.runs.store.engine.dialect.name
@@ -247,6 +258,9 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
         print(f"{window} {phase}: {backend}", flush=True)
 
         if phase == "create":
+            # An assertion before the hard stop must not strand TestClient shutdown.
+            cleanup.callback(client.portal.call, release.set)
+            cleanup.callback(client.portal.call, stopped.set)
             accepted = client.post("/api/runs", json={"input": "crash-window"})
             assert accepted.status_code == 202, accepted.text
             sid, rid = accepted.json()["session_id"], accepted.json()["run_id"]
