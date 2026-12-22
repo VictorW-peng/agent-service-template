@@ -73,35 +73,39 @@ def main():
     options.mcp_python = options.mcp_python.absolute()
     if not __debug__:
         parser.error("Assertions must be enabled")
-    # Both services use disposable identities. Never load local deployment settings.
+    sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "backend/tests")]
+    from app.framework.config.environment import CONFIG_KEYS
+
+    # Clear Agent settings and the MCP template's own configuration before either starts.
+    for key in (*CONFIG_KEYS, "APP_ENV", "STORE_TEST_POSTGRESQL_URL"):
+        os.environ.pop(key, None)
     for key in list(os.environ):
-        if key.upper().startswith(("AGENT_", "MODEL_", "MCP_", "NACOS_", "POSTGRESQL_", "OPENAI_",
-                                   "SERVER_", "APP_", "EQUIPMENT_", "OBSERVABILITY_", "SECURITY_")):
+        if key.upper().startswith(("APP_", "MCP_", "NACOS_", "SERVER_", "DEMO_", "EQUIPMENT_",
+                                   "OBSERVABILITY_", "SECURITY_")):
             del os.environ[key]
     os.environ.update(PYTHON_DOTENV_DISABLED="1", NO_PROXY="127.0.0.1,localhost", APP_ENV="local")
     credentials = {key: secrets.token_urlsafe(36) for key in (
         "SECURITY_BEARER_TOKEN", "MCP_DELEGATION_SECRET", "OBSERVABILITY_AUDIT_HMAC_SECRET")}
     temp = ROOT / ".codex-temp"
     temp.mkdir(exist_ok=True)
-    sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "backend/tests")]
     with tempfile.TemporaryDirectory(prefix="equipment-", dir=temp) as folder:
         directory = Path(folder)
         with service(options, directory, credentials) as (url, app, log):
             captured = io.StringIO()
             with redirect_stderr(captured), redirect_stdout(captured):
                 from agent_probe import exercise
-                rows = exercise(url, app, credentials)
+                probe = exercise(url, app, credentials)
             deadline = time.monotonic() + 12
             while True:
                 text = log.read_text("utf-8")
                 finished = list(audit_events(text, "tool.finished"))
-                if len(finished) >= len(rows.sent):
+                if len(finished) >= len(probe.sent):
                     break
                 if time.monotonic() > deadline:
                     raise TimeoutError("missing MCP audit events")
                 time.sleep(0.1)
-            rows.verify(captured.getvalue(), text, finished, list(audit_events(text, "tool.started")),
-                        [json.loads(line) for line in (app / "source.jsonl").read_text("utf-8").splitlines()])
+            probe.verify(captured.getvalue(), text, finished, list(audit_events(text, "tool.started")),
+                         [json.loads(line) for line in (app / "source.jsonl").read_text("utf-8").splitlines()])
     print("J01 PASS")
 
 

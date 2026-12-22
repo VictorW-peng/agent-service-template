@@ -2,13 +2,14 @@
 
 import asyncio
 from collections import Counter
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 import json
 import re
 import runpy
 import secrets
+from unittest.mock import patch
 
 from app.bootstrap import application
 from app.extensions import AccessPolicy, Login, Permit, Principal, RunHooks
@@ -17,6 +18,18 @@ from app.framework.tools.mcp_transport import MCPTransport
 from app.framework.tools.static_mcp import load_static
 from support.runs import model_stream, replay, wait_run, with_model
 from support.tool_audit import audit_rows
+
+USER_INPUT = "Check equipment"
+SCENARIOS = (
+    # Mode, user, expected run status, audit rows.
+    ("normal", "u1", "completed", 4),
+    ("reverse", "u1", "completed", 2),
+    ("limited", "u2", "completed", 1),
+    ("local-denial", "u1", "failed", 1),
+    ("remote-denial", "u2", "failed", 1),
+    ("timeout", "u1", "failed", 1),
+    ("client", "u1", "failed", 1),
+)
 
 
 class Probe(MCPTransport):
@@ -149,18 +162,16 @@ class Probe(MCPTransport):
 
         return RunHooks(after_result=after_result)
 
-    def submit(self, client, app, mode):
+    def submit(self, client, app, mode, uid, expected, row_count):
         self.mode = mode
         (app / "mode").write_text(mode, encoding="ascii")
-        uid = "u2" if mode in ("remote-denial", "limited") else "u1"
         headers = {"Authorization": "Bearer " + self.users[uid]}
         client.headers.update(headers)
-        accepted = client.post("/api/runs", json={"input": "Check equipment"})
+        accepted = client.post("/api/runs", json={"input": USER_INPUT})
         assert accepted.status_code == 202
         rid, sid = accepted.json()["run_id"], accepted.json()["session_id"]
         run = wait_run(client, rid, timeout=30)
         self.scenarios[rid] = mode
-        expected = "completed" if mode in ("normal", "reverse", "limited") else "failed"
         assert run["status"] == expected, (mode, run["status"], "unexpected run status")
         assert run["tools"] == []
         self.visible.append(run)
@@ -172,7 +183,7 @@ class Probe(MCPTransport):
             assert [e["status"] for e in events if e["type"] == "run.ended"] == [expected]
             self.visible.append(events)
         rows = [row for row in audit_rows(client) if row["run_no"] == rid]
-        assert len(rows) == {"normal": 4, "reverse": 2}.get(mode, 1), mode
+        assert len(rows) == row_count, mode
         for row in rows:
             assert row["owner_id"] == uid and row["owner_kind"] == "user"
             assert (row["source"], row["service_name"], row["initiator"]) == ("static", "equipment", "business")
@@ -193,19 +204,23 @@ class Probe(MCPTransport):
         for item in source:
             event = server[item["invocation_id"]]
             assert all(item[key] == event[key] for key in ("request_id", "run_id"))
-        reverse = [e["invocation_id"] for e in source if self.scenarios[e["run_id"]] == "reverse"]
-        assert len(reverse) == 2 and [i for i in server if i in reverse] == reverse[::-1]
-        assert self.sent[reverse[0]][2] is not self.sent[reverse[1]][2]
+        arrival = [e["invocation_id"] for e in source if self.scenarios[e["run_id"]] == "reverse"]
+        completion = [e["invocation_id"] for e in finished if self.scenarios[e["run_id"]] == "reverse"]
+        assert len(arrival) == 2 and completion == arrival[::-1]
+        assert self.sent[arrival[0]][2] is not self.sent[arrival[1]][2]
         regular = [http for rid, _, http in self.sent.values() if self.scenarios[rid] == "normal"]
         assert len(regular) == 4 and all(http is regular[0] for http in regular)
         assert [name for rid, name, _ in self.sent.values() if self.scenarios[rid] == "normal"] == [
             "public_info", "status", "alarms", "public_info"]
-        print("Concurrent arrival", *(inv[:8] for inv in reverse), "completion", *(inv[:8] for inv in reversed(reverse)))
+        print("Concurrent arrival", *(inv[:8] for inv in arrival), "completion", *(inv[:8] for inv in completion))
         return server, calls
 
     def check_disclosure(self, logs, server):
         visible = json.dumps(self.visible, ensure_ascii=False)
-        evidence = logs + str(self.rows) + visible
+        assert not re.search(r"\b(?:u1|u2)\b", logs), "user ID in ordinary logs"
+        internal = logs + "\n" + str(self.rows)
+        assert USER_INPUT not in internal, "user input in logs or audit"
+        evidence = internal + visible
         for marker in (*self.credentials.values(), *self.tokens, *self.users.values(),
                        "TEMP_001", "主轴温度异常", "J08_PUBLIC_PROBE", "device_id", "workshop_id"):
             assert marker not in evidence, "restricted test marker found"
@@ -239,7 +254,7 @@ class Probe(MCPTransport):
 
     def verify(self, agent_log, service_log, finished, started, source):
         server, calls = self.match_requests(finished, started, source)
-        self.check_disclosure(agent_log + service_log, server)
+        self.check_disclosure(agent_log + "\n" + service_log, server)
         print("case tool run invocation MCP_request Agent_outcome MCP_status execution source_count")
         for inv, row in self.rows.items():
             rid, name = row["run_no"], row["tool_name"]
@@ -293,8 +308,8 @@ def exercise(url, app, credentials):
 
     with with_model(respond, business=business, catalog_factory=catalog, AGENT_AUTH_MODE="required",
                     MCP_SERVICE_AUTH_VALUE="Bearer " + credentials["SECURITY_BEARER_TOKEN"]) as client:
-        for mode in ("normal", "reverse", "limited", "local-denial", "remote-denial", "timeout", "client"):
-            if mode == "client":
-                client.app.state.catalog.call_timeout = 0.6
-            probe.submit(client, app, mode)
+        for mode, uid, expected, row_count in SCENARIOS:
+            timeout = patch.object(client.app.state.catalog, "call_timeout", 0.6) if mode == "client" else nullcontext()
+            with timeout:
+                probe.submit(client, app, mode, uid, expected, row_count)
     return probe
