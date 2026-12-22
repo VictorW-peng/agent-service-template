@@ -329,6 +329,8 @@ sequenceDiagram
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
 | 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
+| 检索企业文档、要求正文或报告给出依据 | 服务私有配置、`agent.py`、`access.py` | [WeKnora 与知识引用](#接入外部知识库) |
+| 按应用和用户创建记忆中间件 | `agent.py` | [BusinessApp.memory](#注册长期记忆中间件) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -467,6 +469,45 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 在已有的同步 `bind(run)` 中返回 `RunHooks(token_limit=10000)`，其他中间件和回调仍放在同一个 `RunHooks` 中。仅接受 1 至 9223372036854775807 的整数，布尔值、字符串和越界值都会使本次运行在首次执行前失败。默认值 `None` 表示业务不设限。若同时设置[部署上限](../README.md#单次运行的用量预算)，取两者较小值，绑定后本次运行不再改变。不要从用户请求或模型生成的参数直接取值。
 
 达到上限后，仍会校验和保存已经取得的完整回答或合法终稿。必要的 `after_saved` 或 `after_result` 回调可按既有授权和审计调用工具。回调失败时运行仍会失败。需要下一次模型请求或执行模型新提出的业务操作时，用户会看到执行限制提示，后续追问从最近一次成功运行继续。
+
+### 接入外部知识库
+
+未设置 `AGENT_KNOWLEDGE_CONFIG` 时检索关闭。启用时，按 [环境示例](../backend/.env.example) 在服务目录内放置私有 JSON，通过服务端环境提供 `key_env` 指定的密钥。每个环境只连一个 WeKnora 实例。业务代码使用逻辑名，切换实际库或停用某个库时更新部署配置并重启。
+
+先在 [AccessPolicy](#接入已有登录和权限) 配置两个独立判断。
+
+- `decide(login, target)` 遇到 `target.kind == "knowledge_manage"` 时，按企业规则决定谁能检测连接、查看目录和试查。默认 API 前缀下依次调用 `POST /api/knowledge/check`、`GET /api/knowledge/libraries` 和 `POST /api/knowledge/test`。前两项无参数。试查可发送 `{"query":"A08 振动报警","libraries":["manual"]}`，不会创建会话。目录可以包含未绑定的库，查看目录不会改变绑定。
+- 异步 `knowledge_scope(login, target)` 根据应用、本人、实际库 ID 与已授权的业务上下文返回 `WholeLibrary()`、`Documents(frozenset(...))` 或 `None`。文件 ID 必须由授权源确认属于该库。管理请求没有业务上下文，未绑定库没有逻辑名。开发身份和管理人员同样需要阅读授权。仅限文件时，请求只携带获准的文件 ID。
+
+部署模式可选 `off`、`auto`（首次推理前预查）、`agentic`（由模型发现并调用 `search_knowledge`）或 `combined`（两者结合）。在 `BusinessApp.knowledge` 声明应用策略，在已有的同步 `bind` 中按任务调整。省略的设置继承上层策略。选库只能收窄，关闭后下层不能重新开启。普通运行请求无需增加参数。
+
+```python
+from app.extensions import KnowledgePlan, RunHooks
+
+def bind(run):
+    if run.output_type == "risk_report":
+        return RunHooks(knowledge=KnowledgePlan(
+            libraries=("safety", "manual"), required=("safety",),
+            evidence="required", fields=("/risk_level", "/shutdown_advice"),
+        ))
+    return RunHooks()
+
+async def lookup_alarm(run, alarm_code):
+    return await run.search_knowledge(
+        alarm_code, libraries=("manual",),
+        for_model=lambda batch: [hit.number for hit in batch.items[:2]],
+    )
+```
+
+在异步业务步骤中拿到已授权的报警代码后调用 `lookup_alarm`。省略 `for_model` 时只有业务代码收到本批结果。选材函数同步返回本批编号，所选片段从下一次推理开始参与窗口分配。不要把片段复制到提示词、普通工具结果或记忆中。
+
+`required` 指定必须成功查询的库，正常空结果也算查过。`evidence="required"` 要求核验依据后才显示结论，`fields` 按最终业务对象的 JSON Pointer 指定哪些字段必须有依据。缺少依据时普通回答只说明原因，无法生成合规对象时结构化运行失败。模板核对来源和编号，业务方仍需判断条款是否适用。
+
+收到 `run.ended` 后重读运行详情或会话快照。正文中的 `[n]` 对应本次运行 `citations` 的 `number`，字段关联见 `paths`。`after_result` 可通过 `RunResult.citations` 读取出处，原业务对象保持独立。要打开原文，注册异步 `BusinessApp.open_original(login, source)`，仅返回仍需登录和鉴权的可信入口。调用 `GET /api/runs/{rid}/citations/{number}/original` 时重新检查本人权限和当前绑定。历史回答可供解释，核实最新规程时请重新查询。
+
+### 注册长期记忆中间件
+
+在 `BusinessApp(memory=...)` 传入同步工厂，每次运行绑定时用可信的 `Owner` 创建一个 AgentScope 中间件。按 `scope.app_id`、`scope.kind` 和 `scope.user_id` 隔离业务数据。默认不注册工厂，会话保存和恢复照常工作。开启知识检索不会开启长期记忆，模板也不提供跨会话写回或召回服务。
 
 ### 扩展原生执行过程
 
