@@ -23,10 +23,11 @@ async def read_pipe(stream, limit):
     return data
 
 
-async def send(stream, data):
+async def send(stream, data, release_input):
     try:
-        stream.write(data)
-        await stream.drain()
+        async with release_input():
+            stream.write(data)
+            await stream.drain()
     finally:
         stream.close()
 
@@ -79,7 +80,7 @@ async def stop_tree(start, job, pipes):
     await done
 
 
-async def run_process(root, path, work, data):
+async def run_process(root, path, work, data, release_input):
     env = {"LANG": "C.UTF-8", "TEMP": str(work), "TMP": str(work), "TMPDIR": str(work)}
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
@@ -95,7 +96,8 @@ async def run_process(root, path, work, data):
         if os.name == "nt":
             job = windows_job(process.pid)
         pipes = [asyncio.create_task(op) for op in (
-            send(process.stdin, data), read_pipe(process.stdout, 1024 * 1024), read_pipe(process.stderr, 65536))]
+            send(process.stdin, data, release_input), read_pipe(process.stdout, 1024 * 1024),
+            read_pipe(process.stderr, 65536))]
         _, stdout, _ = await asyncio.gather(*pipes)
         if await process.wait() != 0:
             raise ValueError
