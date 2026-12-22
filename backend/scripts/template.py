@@ -74,16 +74,6 @@ def fetch_release(repo, number, fetch_from):
     return commit
 
 
-def project_identity(root: Path) -> tuple[str, str]:
-    application = root / "application.json"
-    manifest = application if application.exists() else root / "template.json"
-    if manifest.is_symlink():
-        raise ValueError(f"Expected a regular file: {manifest}")
-    data = read(manifest)
-    name = data.get("name") if manifest == application else "agent-service-template-backend"
-    return application_name(name), version(data.get("version", ""))
-
-
 def application_name(name):
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise ValueError("Application name must use lowercase words separated by hyphens")
@@ -384,11 +374,7 @@ def main():
         command.add_argument("--fetch-from", type=fetch_source, metavar="SOURCE",
                              help="Fetch tags from a local clone or mirror without changing the template identity")
     commands.add_parser("finish")
-    commands.add_parser("project-name")
     args = parser.parse_args()
-    if args.command == "project-name":
-        print(project_identity(Path(__file__).resolve().parents[1])[0])
-        return
     os.chdir(git("rev-parse", "--show-toplevel"))
     pending = Path(git("rev-parse", "--git-path", "template-upgrade.json"))
     if args.command == "init":

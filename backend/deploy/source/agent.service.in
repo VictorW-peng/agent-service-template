@@ -1,15 +1,17 @@
-# Managed by deploy.sh for {name}
+# Copy to /etc/systemd/system/agent-quality-agent.service and adjust the account and paths.
 [Unit]
-Description={name} agent backend
+Description=Quality agent backend
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=exec
-User={user}
-WorkingDirectory={root}
-EnvironmentFile={config}
-ExecStart={start}
+User=agent
+WorkingDirectory=/opt/quality-agent/current
+EnvironmentFile=/etc/quality-agent/production.env
+ExecStart=/usr/bin/env PYTHON_DOTENV_DISABLED=1 /bin/bash service.sh run production
+ExecStartPost=/usr/bin/env APP_ENV=production PYTHON_DOTENV_DISABLED=1 /bin/bash -c 'until .venv/bin/python -m app.framework.config.health 2>/dev/null; do sleep 1; done'
+TimeoutStartSec=90
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=90

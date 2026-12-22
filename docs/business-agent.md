@@ -34,7 +34,7 @@ flowchart LR
 
 | 模板路径 | 业务单仓示例 | 作用 |
 | --- | --- | --- |
-| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及开发入口 `dev.sh` 和 `dev.ps1` |
+| [backend/](../backend/AGENTS.md) | `agent/` | 服务根目录，含 `app/`、`tests/`、锁文件、配置示例及服务入口 `service.sh` 和 `service.ps1` |
 | [backend/scripts/](../backend/scripts/) | `agent/scripts/` | Linux 和 Windows 开发脚本实现、挂载与升级、源码制包、镜像发布、Skill 打包和服务脚本测试 |
 | [backend/template.json](../backend/template.json) | `agent/template.json` | 模板来源和版本。初始化另生成 `agent/application.json` 记录业务身份和基线 |
 | [frontend-module/](../frontend-module/index.ts) | `frontend/src/modules/agent/` | 可选的白盒模块，依赖和构建配置由宿主统一维护 |
@@ -71,14 +71,14 @@ backend/
 ├── .gitignore、.gitattributes         忽略本机文件，固定 Shell 脚本行尾
 ├── Dockerfile、.dockerignore         后端镜像与构建上下文
 ├── build.env.example、compose.yaml   构建源配置示例与单服务调试编排
-├── dev.sh、dev.ps1                   Linux 和 Windows 开发入口
-├── deploy/                           源码包和 Compose 的生产部署模板
+├── service.sh、service.ps1           Linux 和 Windows 服务入口
+├── deploy/                           可选的 systemd 单元模板和生产 Compose 部署文件
 ├── scripts/
-│   ├── linux/                        dev.sh 的命令实现和进程管理
-│   ├── windows/                      dev.ps1 的命令实现和进程管理
+│   ├── linux/                        service.sh 的命令实现和进程管理
+│   ├── windows/                      service.ps1 的命令实现和进程管理
 │   │   └── tests/                    Windows 脚本测试
 │   ├── template.py                   初始化、补挂前端和模板升级
-│   ├── build_artifact.py             校验并归档本地工作区源码
+│   ├── service_identity.py           Linux 源码运行时的应用身份检查
 │   ├── release.py                    从业务标签发布源码包或单服务镜像
 │   ├── package_skill.py              离线 Skill 打包
 │   ├── package_sources.py            解析依赖包源
@@ -349,8 +349,8 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
-| 首次安装依赖 | `.\dev.ps1 install` | `bash dev.sh install` |
-| 前台运行并查看日志 | `.\dev.ps1 run` | `bash dev.sh run` |
+| 首次安装依赖 | `.\service.ps1 install` | `bash service.sh install` |
+| 前台运行并查看日志 | `.\service.ps1 run` | `bash service.sh run` |
 
 保留前台终端，另开终端用 [HTTP API](../README.md#http-api) 让助手记住一个标记，等回答完成，再用同一个 `session_id` 追问。确认 `POST /api/runs` 返回 202 和新的 `run_id`，`GET /api/runs/{run_id}` 最终为 `completed`。接入[宿主页面](#开发业务前端)后，核对同一身份能看到两轮记录。验证完按 Ctrl+C 停服。需要后台运行时，见[启动开发服务](../README.md#启动开发服务)。
 
@@ -436,9 +436,9 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 | 场景 | Windows PowerShell | Linux |
 | --- | --- | --- |
-| 前台调试，先结束原实例 | `.\dev.ps1 run local --show-model-requests` | `bash dev.sh run local --show-model-requests` |
-| 已在后台运行，重启以启用调试 | `.\dev.ps1 restart local --show-model-requests` | `bash dev.sh restart local --show-model-requests` |
-| 跟随后台日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
+| 前台调试，先结束原实例 | `.\service.ps1 run local --show-model-requests` | `bash service.sh run local --show-model-requests` |
+| 已在后台运行，重启以启用调试 | `.\service.ps1 restart local --show-model-requests` | `bash service.sh restart local --show-model-requests` |
+| 跟随后台日志 | `.\service.ps1 logs` | `bash service.sh logs` |
 
 按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
 

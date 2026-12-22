@@ -85,18 +85,19 @@ class ImageRelease(unittest.TestCase):
 
     def source_project(self, mount=".", tag="v1.0.0"):
         root = Path(mount)
-        (root / "deploy/source").mkdir(parents=True)
-        (root / "deploy/source/deploy.sh").write_bytes(b"#!/bin/bash\r\nexit 0\r\n")
-        (root / "deploy/source/agent.service.in").write_bytes(b"[Service]\r\n")
-        (root / "scripts").mkdir()
-        for path in ("scripts/build_artifact.py", ".env.example", "uv.toml", ".python-version",
+        for path in ("service.sh", "scripts/linux/service.sh", "scripts/linux/project.sh",
+                     "scripts/listener.py", "scripts/service_identity.py", "deploy/source/agent.service.in",
+                     ".env.example", "uv.toml", ".python-version",
                      "pyproject.toml", "uv.lock", "app/serve.py", "app/framework/config/environment.py"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / path, root / path)
+            data = (ROOT / path).read_bytes()
+            if path.endswith((".sh", ".service.in")):
+                data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            (root / path).write_bytes(data)
         for path in ("app/business/prompt.jinja", "app/migrations/01.sql", "app/business/data.csv"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_bytes(b"tagged")
-        for path in ("scripts/windows/project.ps1", "scripts/linux/service.sh", "dev.sh", "dev.ps1",
+        for path in ("scripts/windows/project.ps1", "service.ps1", "scripts/tests/example.py",
                      "tests/test.py", ".env.production",
                      "app/.env.test", "app/.venv/lib.py", "app/.runtime/log", "app/.agent-workspace/data",
                      "app/tests/hidden.py", "app/__pycache__/cached.pyc", "app/dist/file", "build.env"):
@@ -124,15 +125,30 @@ class ImageRelease(unittest.TestCase):
             for member in bundle:
                 self.assertTrue(member.isfile() and member.name.startswith("equipment-agent-1.0.0/"))
                 files[member.name.split("/", 1)[1]] = bundle.extractfile(member).read()
-            self.assertTrue(bundle.getmember("equipment-agent-1.0.0/deploy.sh").mode & 0o111)
+                if member.name.endswith(".sh"):
+                    self.assertTrue(member.mode & 0o111)
+            bundle.extractall(output, filter="data")
         self.assertEqual(set(files), {
             "application.json", "template.json", ".python-version", "pyproject.toml", "uv.lock",
-            "uv.toml", ".env.example", "deploy.sh", "agent.service.in", "release.json", "app/serve.py",
+            "uv.toml", ".env.example", "service.sh", "deploy/source/agent.service.in", "release.json",
+            "scripts/linux/service.sh", "scripts/linux/project.sh", "scripts/listener.py",
+            "scripts/service_identity.py", "app/serve.py",
             "app/framework/config/environment.py", "app/business/prompt.jinja", "app/business/data.csv",
             "app/migrations/01.sql",
         })
-        self.assertEqual(files["deploy.sh"], b"#!/bin/bash\nexit 0\n")
-        self.assertEqual(files["agent.service.in"], b"[Service]\n")
+        for name, data in files.items():
+            if name.endswith((".sh", ".service.in")):
+                self.assertEqual(data, (ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
+        extracted = output / "equipment-agent-1.0.0"
+        identity = subprocess.check_output(
+            [sys.executable, "-I", "-B", extracted / "scripts/service_identity.py", "--production"],
+            cwd=output, text=True)
+        self.assertEqual(identity.strip(), "equipment-agent 1.0.0")
+        if sys.platform == "linux":
+            entry = extracted / "service.sh"
+            help_text = subprocess.check_output(["bash", entry], cwd=output, text=True)
+            self.assertIn("production", help_text)
+            self.assertEqual(subprocess.run(["bash", entry, "status"], cwd=output).returncode, 3)
         self.assertEqual(json.loads(files["release.json"]), {
             "name": "equipment-agent", "version": "1.0.0", "commit": commit,
             "baseline": json.loads(files["application.json"])["baseline"],

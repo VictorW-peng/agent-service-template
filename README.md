@@ -138,9 +138,9 @@ services:
 | 目录 | 项目配置 | 默认源 | 本机安装 |
 | --- | --- | --- | --- |
 | `test-host/` | [.npmrc](test-host/.npmrc) 中的 `registry` | npmmirror | `npm install`；按锁文件安装用 `npm ci` |
-| `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `bash dev.sh install` 或 `.\dev.ps1 install` |
+| `backend/` | [uv.toml](backend/uv.toml) 中默认索引的 `url` | 清华 PyPI | `bash service.sh install` 或 `.\service.ps1 install` |
 
-切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 按平台执行 `bash dev.sh install --refresh-lock` 或 `.\dev.ps1 install --refresh-lock`，更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
+切换内网源时，直接编辑对应配置文件中的 URL。后端首次换源后在 `backend/` 按平台执行 `bash service.sh install --refresh-lock` 或 `.\service.ps1 install --refresh-lock`，更新 `uv.lock` 中的索引和下载地址。团队共用该源时，将配置和核对过的锁文件一并提交。
 
 后端镜像构建默认使用服务目录的包源配置。仅需为构建机换源时，复制 [backend/build.env.example](backend/build.env.example) 为同目录的 `build.env`，取消所需配置项的注释并填写地址。构建时同名环境变量优先于 `build.env`。
 
@@ -150,15 +150,14 @@ services:
 
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
-| 查看帮助 | `.\dev.ps1` | `bash dev.sh` |
-| 安装 | `.\dev.ps1 install` | `bash dev.sh install` |
-| 前台运行 | `.\dev.ps1 run` | `bash dev.sh run` |
-| 后台启动 | `.\dev.ps1 start` | `bash dev.sh start` |
-| 查看状态 | `.\dev.ps1 status` | `bash dev.sh status` |
-| 跟随后台日志 | `.\dev.ps1 logs` | `bash dev.sh logs` |
-| 重启 | `.\dev.ps1 restart` | `bash dev.sh restart` |
-| 停止 | `.\dev.ps1 stop` | `bash dev.sh stop` |
-| 归档本地工作区 | `.\dev.ps1 build` | `bash dev.sh build` |
+| 查看帮助 | `.\service.ps1` | `bash service.sh` |
+| 安装 | `.\service.ps1 install` | `bash service.sh install` |
+| 前台运行 | `.\service.ps1 run` | `bash service.sh run` |
+| 后台启动 | `.\service.ps1 start` | `bash service.sh start` |
+| 查看状态 | `.\service.ps1 status` | `bash service.sh status` |
+| 跟随后台日志 | `.\service.ps1 logs` | `bash service.sh logs` |
+| 重启 | `.\service.ps1 restart` | `bash service.sh restart` |
+| 停止 | `.\service.ps1 stop` | `bash service.sh stop` |
 
 **前台调试**用 `run`。服务直接在当前终端运行并持续输出日志。另开一个终端调用 API 或启动测试宿主。按 Ctrl+C 清理订阅并停服。修改配置后重新执行 `run`。如果已有后台实例，先用 `stop` 停掉它。
 
@@ -168,7 +167,7 @@ services:
 
 **验证服务**时，在浏览器打开默认健康地址 [http://127.0.0.1:15002/api/health](http://127.0.0.1:15002/api/health)，确认返回 HTTP 200。若修改了端口或 API 前缀，请使用实际地址。服务默认关闭 Uvicorn 访问日志，健康检查成功时终端也可能没有新输出。要查看模型请求，见[生成参数与本地调试](docs/business-agent.md#生成参数与本地调试)。
 
-停服后用 `build` 将当前工作区的服务源码归档到 `dist/`。可追加 `local`、`test` 或 `production`，默认 `production`。正式交付按[发布应用](docs/releases/README.md#发布应用)从业务标签构建。
+Linux 支持[直接运行生产源码](docs/releases/README.md#部署正式源码包)。在已完成鉴权接入和[生产配置](docs/first-deployment.md)的业务服务目录，依次执行 `bash service.sh install production` 和 `bash service.sh start production`。前台托管可用 `bash service.sh run production`。要交付源码包或镜像，在 Linux 从业务标签通过 [`scripts/release.py`](docs/releases/README.md#发布应用) 构建。
 
 重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
@@ -253,7 +252,7 @@ docker compose up -d --wait
 
 访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
 
-正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码与 systemd](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
+正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码直接运行或可选的 systemd 托管](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
 
 ### 流式输出部署与回退
 
@@ -279,15 +278,15 @@ docker compose up -d --wait
 
 日常开发和评审修复先选能覆盖改动的最小范围，已有有效结果可复用。纯文档只查内容和引用。只改某个平台的脚本时，在该平台验证即可。共享逻辑影响 Windows 和 Linux 时，两端各验证受影响的场景。何时扩大范围见[分级验证规则](docs/contributing.md#验证范围)。
 
-在 `backend/` [安装开发依赖](#启动开发服务)后，无需停服即可执行 `.\dev.ps1 test -q tests/framework/fast -k dependency_matrix` 或 `bash dev.sh test -q tests/framework/fast -k dependency_matrix`。以下命令的 `uv run --locked pytest` 可替换为本平台的 `test` 入口，以复用已安装的依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
+在 `backend/` [安装开发依赖](#启动开发服务)后，无需停服即可执行 `.\service.ps1 test -q tests/framework/fast -k dependency_matrix` 或 `bash service.sh test -q tests/framework/fast -k dependency_matrix`。以下命令的 `uv run --locked pytest` 可替换为本平台的 `test` 入口，以复用已安装的依赖。保留 unittest 用例，使用 pytest 统一收集并执行 unittest 用例和函数式测试。日常默认单进程，按需选一条命令。
 
 | 验证范围 | 命令 |
 | --- | --- |
 | 单个导入规则用例 | `uv run --locked pytest -q tests/framework/fast/test_imports.py::ImportPolicy::test_dependency_matrix` |
 | 按名称筛选 | `uv run --locked pytest -q tests/framework/fast -k dependency_matrix` |
 | 快速单元组 | `uv run --locked pytest -q tests/framework/fast` |
-| Windows 重复启动提示（在 Windows 上执行） | `uv run --locked pytest -q "tests/framework/test_build_artifact.py::test_windows_project_scripts[RepeatedStart]"` |
-| Linux 启动环境限制（在 Linux 上执行） | `uv run --locked pytest -q tests/framework/test_build_artifact.py::test_production_never_starts_or_restarts` |
+| Windows 重复启动提示（在 Windows 上执行） | `uv run --locked pytest -q "tests/framework/test_service.py::test_windows_project_scripts[RepeatedStart]"` |
+| Linux 重启前检查（在 Linux 上执行） | `uv run --locked pytest -q tests/framework/test_service.py::test_service_restart_preserves_service_until_preflight_succeeds` |
 | 模板挂载与升级 | `uv run --locked pytest -q scripts/tests/test_lifecycle.py` |
 | 工具授权集成测试 | `uv run --locked pytest -q tests/framework/test_tool_boundary.py` |
 | 生成参数的应用行为与规则 | `uv run --locked pytest -q tests/framework/test_generation.py tests/framework/fast/test_generation_rules.py` |

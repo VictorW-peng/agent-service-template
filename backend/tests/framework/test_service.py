@@ -6,7 +6,6 @@ import socket
 import subprocess
 import sys
 import sysconfig
-import tarfile
 import time
 from pathlib import Path
 
@@ -20,8 +19,7 @@ def service(tmp_path):
     for name in ("template.json", "pyproject.toml", "uv.lock", "uv.toml", ".python-version",
                  ".env.example", ".gitignore", "AGENTS.md"):
         shutil.copyfile(ROOT / name, tmp_path / name)
-    shutil.copy(ROOT / "dev.sh", tmp_path)
-    shutil.copy(ROOT / "dev.ps1", tmp_path)
+    shutil.copy(ROOT / ("service.ps1" if os.name == "nt" else "service.sh"), tmp_path)
     for directory in ("app", "scripts"):
         shutil.copytree(ROOT / directory, tmp_path / directory,
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
@@ -35,7 +33,7 @@ def command(service, script, *args):
 
 def test_project_name_is_local_to_the_service_and_safe_for_pid_files(service):
     def name():
-        return command(service, "template.py", "project-name")
+        return command(service, "service_identity.py")
 
     assert name().stdout.strip() == "agent-service-template-backend"
     manifest = service / "application.json"
@@ -43,11 +41,13 @@ def test_project_name_is_local_to_the_service_and_safe_for_pid_files(service):
     assert name().stdout.strip() == "chat-agent"
     manifest.write_text('{"name":"../other","version":"1.0.0"}')
     assert name().returncode != 0
+    manifest.write_text('{"name":"chat-agent","version":"01.0.0"}')
+    assert name().returncode != 0
 
 
-def test_service_root_has_only_two_development_scripts():
+def test_service_root_has_only_two_entrypoints():
     scripts = {p.name for p in ROOT.iterdir() if p.suffix in {".sh", ".ps1", ".bat", ".cmd"}}
-    assert scripts == {"dev.sh", "dev.ps1"}
+    assert scripts == {"service.sh", "service.ps1"}
     assert not (ROOT / "windows").exists()
 
 
@@ -57,28 +57,30 @@ def create_venv(service):
     return path
 
 
-def dev_command(service, *args):
+def service_command(service, *args):
     if os.name == "nt":
         return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", service / "dev.ps1", *args]
-    return ["bash", service / "dev.sh", *args]
+                "-File", service / "service.ps1", *args]
+    return ["bash", service / "service.sh", *args]
 
 
 def control(service, *args):
-    return subprocess.run(dev_command(service, *args), cwd=service.parent, capture_output=True, timeout=120)
+    return subprocess.run(service_command(service, *args), cwd=service.parent, capture_output=True, timeout=120)
 
 
-def test_dev_help_is_read_only(service):
+def test_service_help_is_read_only(service):
     result = control(service)
     assert result.returncode == 0, result.stderr
-    for word in ("install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "build", "clean",
+    for word in ("install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "clean",
                  ".env.local", ".env.test", ".runtime"):
         assert word.encode() in result.stdout
+    assert b"build" not in result.stdout
+    assert control(service, "build").returncode == 2
     assert control(service, "unknown").returncode == 2
     assert not (service / ".runtime").exists()
 
 
-def test_dev_forwards_selectors_and_pytest_exit_codes(service, monkeypatch):
+def test_service_forwards_selectors_and_pytest_exit_codes(service, monkeypatch):
     venv = create_venv(service)
     site = next(venv.rglob("site-packages"))
     (site / "local-pytest.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
@@ -113,7 +115,7 @@ def wait_for_output(process, output, marker):
     assert process.poll() is None
 
 
-def test_dev_diagnostics_are_read_only(service):
+def test_service_diagnostics_are_read_only(service):
     runtime = service / ".runtime"
     assert control(service, "status").returncode == 3
     assert control(service, "logs").returncode != 0
@@ -134,7 +136,7 @@ def test_dev_diagnostics_are_read_only(service):
     assert result.returncode not in (0, 3) and b"stale" in (result.stderr + result.stdout).lower()
     output = service / "console"
     with output.open("wb") as stream, subprocess.Popen(
-        dev_command(service, "logs"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+        service_command(service, "logs"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
     ) as logs:
         try:
             wait_for_output(logs, output, b"last line")
@@ -160,15 +162,27 @@ def http_service(service, monkeypatch):
     (service / "app/serve.py").write_text("""
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+import json
 import os
 import sys
 import time
+
+if "--check" in sys.argv:
+    assert os.environ["APP_ENV"] == "production"
+    assert sys.argv[1:] == ["--check", "--expected-name", "quality-agent", "--expected-version", "1.0.0"]
+    if Path("invalid").exists():
+        sys.exit("invalid production config")
+    sys.exit(0)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         ready = self.path == os.environ["AGENT_API_PREFIX"] + "/health" and not Path("busy").exists()
         self.send_response(200 if ready else 503)
         self.end_headers()
+        if os.environ["APP_ENV"] == "production":
+            version = "0.9.0" if Path("wrong-version").exists() else "1.0.0"
+            self.wfile.write(json.dumps(dict(status="ok", app="quality-agent", version=version,
+                                             model_configured=True)).encode())
 
 print("started", os.environ["APP_ENV"], os.getpid())
 while Path("wait").exists():
@@ -191,6 +205,65 @@ def running_service(http_service):
     return http_service
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime installation")
+def test_production_install_uses_only_locked_runtime_dependencies(service, monkeypatch):
+    # Use the actual lock and venv. Intercept only package downloads.
+    monkeypatch.setenv("REAL_UV", shutil.which("uv"))
+    uv = service / "uv"
+    uv.write_text("""#!/bin/bash
+if [[ $1 == pip && $2 == sync ]]; then
+    printf '%s\\n' "$@" > sync-args
+    exit 0
+fi
+exec "$REAL_UV" "$@"
+""")
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{service}:{os.environ['PATH']}")
+    wheels = service / "target wheels"
+    wheels.mkdir()
+    assert control(service, "install", "production", "--refresh-lock").returncode == 2
+    result = control(service, "install", "production", "--wheels", wheels.relative_to(service.parent))
+    assert result.returncode == 0, result.stderr
+    assert (service / ".venv/bin/python").is_file()
+    packages = (service / ".runtime/requirements.lock.txt").read_text()
+    assert "fastapi==" in packages and "pytest==" not in packages
+    args = (service / "sync-args").read_text().splitlines()
+    assert {"--require-hashes", "--offline", "--no-index"} <= set(args)
+    assert args[args.index("--find-links") + 1] == str(wheels)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux production lifecycle")
+def test_production_preflight_and_readiness(http_service, monkeypatch):
+    service = http_service
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    app = dict(name="quality-agent", version="1.0.0", baseline=dict(version="0.1.0", commit="a" * 40))
+    (service / "application.json").write_text(json.dumps(app))
+    checked = control(service, "check", "production")
+    assert checked.returncode == 0, checked.stderr
+    started = control(service, "start", "production")
+    assert started.returncode == 0, started.stdout + started.stderr
+    pid = (service / ".runtime/quality-agent.pid").read_bytes().strip()
+    ready = b"Service ready: PID " + pid + b", production,"
+    assert ready in started.stdout
+    (service / "invalid").touch()
+    failed = control(service, "restart", "production")
+    assert failed.returncode and b"invalid production config" in failed.stderr
+    monkeypatch.setenv("AGENT_API_PREFIX", "/new")
+    assert ready in control(service, "status").stdout
+    (service / "wrong-version").touch()
+    assert b"not ready" in control(service, "status").stderr
+    assert control(service, "stop").returncode == 0
+    (service / "invalid").unlink()
+    record = service / "release.json"
+    record.write_text(json.dumps(dict(app, commit="b" * 40, version="2.0.0")))
+    failed = control(service, "run", "production")
+    assert failed.returncode and b"release.json" in failed.stderr
+    record.write_text(json.dumps(dict(app, commit="b" * 40)))
+    (service / "fail").touch()
+    foreground = control(service, "run", "production")
+    assert b"started production" in foreground.stdout and b"failed before listening" in foreground.stderr
+
+
 def test_run_streams_in_foreground_without_background_state(http_service):
     service = http_service
     gate = service / "wait"
@@ -198,7 +271,7 @@ def test_run_streams_in_foreground_without_background_state(http_service):
     (service / "fail").touch()
     output = service / "console"
     with output.open("wb") as stream, subprocess.Popen(
-        dev_command(service, "run", "test"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+        service_command(service, "run", "test"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
     ) as foreground:
         try:
             wait_for_output(foreground, output, b"started test ")
@@ -220,7 +293,7 @@ def test_start_streams_only_new_logs_then_reports_server_pid(http_service):
     gate.touch()
     output = service / "console"
     with output.open("wb") as stream, subprocess.Popen(
-        dev_command(service, "start"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
+        service_command(service, "start"), cwd=service.parent, stdout=stream, stderr=subprocess.STDOUT
     ) as launch:
         try:
             wait_for_output(launch, output, b"started local ")
@@ -246,7 +319,7 @@ def test_failed_start_prints_final_log(http_service):
     assert b"failed before listening" in result.stdout + result.stderr
 
 
-def test_dev_checks_health_of_the_recorded_listener(running_service, monkeypatch):
+def test_service_checks_health_of_the_recorded_listener(running_service, monkeypatch):
     service = running_service
     assert control(service, "start").returncode == 0
     assert control(service, "run").returncode != 0
@@ -262,7 +335,7 @@ def test_dev_checks_health_of_the_recorded_listener(running_service, monkeypatch
         assert result.returncode and b"not ready" in (result.stdout + result.stderr).lower()
 
 
-def test_dev_restart_preserves_service_until_preflight_succeeds(running_service, monkeypatch):
+def test_service_restart_preserves_service_until_preflight_succeeds(running_service, monkeypatch):
     service = running_service
     status = control(service, "status").stdout
     for key, value in (("AGENT_AUTH_MODE", "unknown"), ("SERVER_PORT", "70000"),
@@ -300,32 +373,33 @@ def test_windows_project_scripts(service, name):
                     "-File", service / script], cwd=service.parent, check=True, timeout=30)
 
 
-@pytest.mark.parametrize("action", ["run", "start", "restart"])
-def test_production_never_starts_or_restarts(action, service):
+@pytest.mark.skipif(os.name != "nt", reason="Linux supports production")
+@pytest.mark.parametrize("action", ["install", "run", "start", "restart", "check"])
+def test_windows_rejects_production(action, service):
     assert control(service, action, "production").returncode == 2
+    assert not (service / ".runtime").exists()
 
 
-def test_clean_only_removes_outputs_after_stop(service):
-    preserved = [".env.local", ".env.test", ".env.production",
-                 ".runtime/service.log", ".venv/file"]
-    for name in [*preserved, "dist/build", ".pytest_cache/file"]:
-        (service / name).parent.mkdir(exist_ok=True)
+def test_clean_only_removes_caches_after_stop(service):
+    preserved = [".env.local", ".env.test", ".env.production", ".runtime/service.log",
+                 ".venv/file", "dist/agent-1.0.0-compose/release.env"]
+    caches = [".pytest_cache", ".ruff_cache", ".mypy_cache"]
+    for name in [*preserved, *(f"{cache}/file" for cache in caches)]:
+        (service / name).parent.mkdir(parents=True, exist_ok=True)
         (service / name).write_text("keep")
     record = service / ".runtime/other.pid"
     record.write_text(str(os.getpid()))
     assert control(service, "clean").returncode != 0
-    assert (service / "dist/build").exists()
+    assert all((service / cache / "file").exists() for cache in caches)
     record.unlink()
     result = control(service, "clean")
     assert result.returncode == 0, result.stderr
-    assert not (service / "dist").exists() and not (service / ".pytest_cache").exists()
+    assert all(not (service / cache).exists() for cache in caches)
     assert all((service / name).read_text() == "keep" for name in preserved)
 
 
-@pytest.mark.parametrize("action", ["install", "verify", "build"])
+@pytest.mark.parametrize("action", ["install", "verify"])
 def test_scripts_refuse_malformed_lock(service, action):
-    if action == "build":
-        create_venv(service)
     (service / "uv.lock").write_text("version = [")
     failed = control(service, action)
     assert failed.returncode != 0
@@ -372,57 +446,8 @@ def test_listener_uses_only_the_selected_file_or_process(service):
     assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/test/health"]
 
 
-def test_build_deployable_archive(service):
-    create_venv(service)
-    for name in ("app/tests/hidden.py", "app/.venv-custom/a.py", "app/.agent-workspace/file.md",
-                 "app/.runtime/run.py", "app/__pycache__/file.py", "scripts/tests/example.py",
-                 "scripts/dev.py", "scripts/windows/tests/check.ps1", "dist/private.py",
-                 ".env.local", ".env.test", ".env.production", ".env.local.local",
-                 "app/.env.private", ".env.private", ".venv/lib.py", "local.sh"):
-        (service / name).parent.mkdir(parents=True, exist_ok=True)
-        (service / name).write_bytes(b"EXCLUDED")
-    (service / "application.json").write_text('{"name":"chat-agent","version":"1.0.0"}')
-    if os.name == "nt":
-        entry = service / "scripts/linux/project.sh"
-        entry.write_bytes(entry.read_bytes().replace(b"\n", b"\r\n"))
-    result = control(service, "build", "test")
-    assert result.returncode == 0, result.stderr
-    archive = service / "dist/chat-agent-1.0.0-test.tar.gz"
-    assert set(archive.parent.iterdir()) == {archive, service / "dist/private.py"}
-    with tarfile.open(archive) as bundle:
-        files = {}
-        for member in bundle:
-            assert member.isfile() and member.name.startswith("chat-agent-1.0.0/")
-            content = bundle.extractfile(member).read()
-            assert content != b"EXCLUDED"
-            if member.name.endswith(".sh"):
-                assert b"\r" not in content and member.mode & 0o111
-            files[member.name.split("/", 1)[1]] = content
-    assert files["BUILD_ENV"] == b"test\n"
-    assert {"app/serve.py", "application.json", "template.json", "uv.lock", ".python-version",
-            ".env.example", "scripts/template.py",
-            "scripts/build_artifact.py", "scripts/windows/process-job.cs", "scripts/listener.py"} <= files.keys()
-    assert {"dev.sh", "dev.ps1", "scripts/linux/service.sh", "scripts/linux/project.sh",
-            "scripts/windows/common.ps1", "scripts/windows/project.ps1", "scripts/windows/worker.ps1"} <= files.keys()
-    assert {name for name in files if "/" not in name and name.endswith((".ps1", ".sh"))} == {"dev.ps1", "dev.sh"}
-
-
-@pytest.mark.parametrize("action", ["start", "restart"])
-def test_debug_requires_local(action, service):
-    assert control(service, action, "test", "--show-model-requests").returncode == 2
-
-
-def test_example_is_checked_before_publication(service):
-    example = service / ".env.example"
-    text = example.read_text("utf-8").replace("OPENAI_API_KEY=", "OPENAI_API_KEY=unsafe")
-    example.write_text(text, "utf-8")
-    result = command(service, "build_artifact.py", "local")
-    assert result.returncode != 0 and ".env.example" in result.stderr
-    assert not (service / "dist").exists()
-
-
-def test_build_rejects_invalid_lockfile(service):
-    (service / "uv.lock").write_text("")
-    result = command(service, "build_artifact.py", "local")
-    assert result.returncode != 0 and "uv.lock" in result.stderr
-    assert not (service / "dist").exists()
+@pytest.mark.parametrize("action", ["run", "start", "restart"])
+@pytest.mark.parametrize("environment", ["test", "production"])
+def test_debug_requires_local(action, environment, service):
+    assert control(service, action, environment, "--show-model-requests").returncode == 2
+    assert not (service / ".runtime").exists()

@@ -107,7 +107,7 @@ function Get-OwnedProcess($State) {
 }
 
 function Assert-Stopped {
-    if (Test-Path -LiteralPath $script:StatePath) { throw 'Windows process record exists; run dev.ps1 stop first.' }
+    if (Test-Path -LiteralPath $script:StatePath) { throw 'Windows process record exists. Run .\service.ps1 stop first.' }
     Assert-NoConflictingRecord
 }
 
@@ -212,7 +212,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
             Show-ServiceReadiness $state $HealthUrl
             return
         }
-        throw 'Stale process record exists; run dev.ps1 stop first.'
+        throw 'Stale process record exists. Run .\service.ps1 stop first.'
     }
     Assert-Stopped
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid listening port.' }
@@ -248,13 +248,13 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
                 Write-Host -NoNewline $reader.ReadToEnd()
                 Show-ServiceReadiness $state $HealthUrl -Ready
                 Write-Output "Log: $log"
-                Write-Output 'Running in background. Follow with .\dev.ps1 logs. Stop with .\dev.ps1 stop'
+                Write-Output 'Running in background. Follow with .\service.ps1 logs. Stop with .\service.ps1 stop'
                 return
             }
             Start-Sleep -Milliseconds 300
         } while ([DateTime]::UtcNow -lt $deadline)
         Write-Host -NoNewline $reader.ReadToEnd()
-        throw 'Readiness timed out. Run dev.ps1 stop. Process record and logs retained.'
+        throw 'Readiness timed out. Run .\service.ps1 stop. Process record and logs retained.'
     } finally { $reader.Dispose() }
 }
 

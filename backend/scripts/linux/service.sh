@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux process management for dev.sh.
+# Linux process management for service.sh.
 RUNTIME_DIR="${SERVICE_ROOT}/.runtime"
 UV_CONFIG="${SERVICE_ROOT}/uv.toml"
 VENV_PYTHON="${SERVICE_ROOT}/.venv/bin/python"
@@ -7,15 +7,14 @@ export UV_PROJECT_ENVIRONMENT="${SERVICE_ROOT}/.venv"
 unset PYTHONPATH VIRTUAL_ENV
 
 require_python() {
-  test -x "${VENV_PYTHON}" || { echo "Run bash dev.sh install first." >&2; return 1; }
+  test -x "${VENV_PYTHON}" || { echo "Run bash service.sh install first." >&2; return 1; }
 }
 
 # Use the build identity even when a deployment overrides the Nacos service name.
 resolve_process_paths() {
   require_python || return 1
   local project_name
-  project_name="$("${VENV_PYTHON}" -I -B "${SERVICE_ROOT}/scripts/template.py" project-name)" || return 1
-  [[ "${project_name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid project name." >&2; return 1; }
+  project_name="$("$VENV_PYTHON" -I -B "$SERVICE_ROOT/scripts/service_identity.py")" || return 1
   PID_FILE="${RUNTIME_DIR}/${project_name}.pid"
   PROCESS_LOG_FILE="${RUNTIME_DIR}/${project_name}.log"
 }
@@ -47,6 +46,10 @@ show_status() {
 }
 
 service_ready() {
+  if [ "$2" = production ]; then
+    (cd "$SERVICE_ROOT" && APP_ENV=production PYTHON_DOTENV_DISABLED=1 "$VENV_PYTHON" -m scripts.listener --check-health "$1")
+    return
+  fi
   [[ "$(curl -q --noproxy '*' -s --max-time 1 -o /dev/null -w '%{http_code}' -- "$1")" = 200 ]]
 }
 
@@ -59,9 +62,9 @@ report_readiness() {
     esac
   done < "/proc/$pid/environ"
   url="${listener#* }"
-  [[ "$env_name" =~ ^(local|test)$ && "$url" =~ ^http://[^[:space:]/?#@]+:[0-9]+(/[A-Za-z0-9_-]+)+/health$ ]] ||
+  [[ "$env_name" =~ ^(local|test|production)$ && "$url" =~ ^http://[^[:space:]/?#@]+:[0-9]+(/[A-Za-z0-9_-]+)+/health$ ]] ||
     { echo "Invalid listener record. Use restart." >&2; exit 1; }
-  if service_ready "$url"; then
+  if service_ready "$url" "$env_name"; then
     echo "Service ready: PID $pid, $env_name, $url"
   else
     echo "Service running but not ready: PID $pid, $env_name, $url" >&2; exit 1
@@ -127,14 +130,25 @@ stop_service() {
   exit 1
 }
 
+check_lock() {
+  uv lock --check --offline --no-python-downloads
+}
+
+check_production() {
+  local name version
+  check_lock
+  read -r name version < <("$VENV_PYTHON" -I -B "$SERVICE_ROOT/scripts/service_identity.py" --production)
+  "$VENV_PYTHON" -m app.serve --check --expected-name "$name" --expected-version "$version"
+}
+
 prepare_start() {
   APP_ENV=local
   SERVER_ARGS=()
-  if [[ "${1:-}" = local || "${1:-}" = test ]]; then APP_ENV="$1"; shift; fi
+  if [[ "${1:-}" =~ ^(local|test|production)$ ]]; then APP_ENV="$1"; shift; fi
   if [ "$#" -eq 1 ] && [ "$1" = --show-model-requests ] && [ "$APP_ENV" = local ]; then
     SERVER_ARGS+=("$1")
   elif [ "$#" -ne 0 ]; then
-    echo "Usage: bash dev.sh $action [local|test] [--show-model-requests (local only)]" >&2; exit 2
+    echo "Usage: bash service.sh $action [local|test|production] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
   if [ "$action" = run ]; then
@@ -149,6 +163,11 @@ prepare_start() {
     cd "${SERVICE_ROOT}"
   fi
   export APP_ENV
+  if [ "$APP_ENV" = production ]; then
+    check_production
+  elif [ "$action" != start ]; then
+    check_lock
+  fi
   mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener "${SERVER_ARGS[@]}")
   [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
   SERVER_COMMAND=("$VENV_PYTHON" -u -m app.serve --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}")
@@ -158,7 +177,7 @@ start_service() {
   local pid offset listener="${LISTENER[0]} ${LISTENER[2]}"
   if [ -f "$PID_FILE" ]; then
     pid="$(<"$PID_FILE")"
-    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run bash dev.sh stop." >&2; exit 1; }
+    managed_process "$pid" || { echo "PID identity mismatch or stale record. Run bash service.sh stop." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "APP_ENV=$APP_ENV" >/dev/null ||
       { echo "Use restart to switch environment." >&2; exit 1; }
     tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "AGENT_TEMPLATE_MANAGED_LISTENER=$listener" >/dev/null ||
@@ -187,14 +206,14 @@ wait_for_start() {
     sleep 0.3
     cat
     managed_process "$pid" || break
-    if service_ready "${LISTENER[2]}"; then
+    if service_ready "${LISTENER[2]}" "$APP_ENV"; then
       cat
       echo "Service ready: PID $pid, $APP_ENV, ${LISTENER[2]}"
       echo "Log: $PROCESS_LOG_FILE"
-      echo "Running in background. Follow with bash dev.sh logs. Stop with bash dev.sh stop"
+      echo "Running in background. Follow with bash service.sh logs. Stop with bash service.sh stop"
       return 0
     fi
   done
   cat
-  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run bash dev.sh stop." >&2; exit 1
+  echo "Startup failed. Inspect $PROCESS_LOG_FILE and run bash service.sh stop." >&2; exit 1
 }

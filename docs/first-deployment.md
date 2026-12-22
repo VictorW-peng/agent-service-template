@@ -1,6 +1,6 @@
 # 首次部署准备
 
-正式部署选择 [Linux 源码包](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。`production` 缺少 `POSTGRESQL_DATABASE_URL` 会失败。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
+正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。`production` 缺少 `POSTGRESQL_DATABASE_URL` 会失败。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
 
 准备一个从应用主机或容器可达的 PostgreSQL 14+ 实例，以及支持流式 Chat Completions 的模型端点、模型名和 API Key。[生产编排](../backend/deploy/compose/compose.yaml)只启动后端服务，网页由宿主前端提供。使用已有数据库实例时，在其中为本项目和环境建立独立的 UTF8 数据库。若通过 Nacos 发现 MCP 工具，另备 Nacos 配置，见[本机启动](../README.md#本机启动)。
 
@@ -37,9 +37,10 @@ CREATE DATABASE ai_agent_prod
 
 | 托管方式 | 配置位置 | 持久工作区 |
 | --- | --- | --- |
-| systemd | `/etc/<应用名>/production.env`，单元设置生产环境 | 预建 `/var/lib/<应用名>/workspace`，授予运行账号读写权限 |
+| Linux 直接运行 | 服务目录的 `.env.production` 或进程环境变量 | `AGENT_WORKSPACE_DIR` 指向预建的外部持久目录，运行账号可读写 |
+| systemd | 单元的 `EnvironmentFile`，示例为 `/etc/quality-agent/production.env` | 在配置文件中指定 `AGENT_WORKSPACE_DIR`，例如 `/var/lib/quality-agent/workspace` |
 | 生产 Compose | 编排目录的上一级 `.env.production`，可用 `AGENT_ENV_FILE` 指定绝对路径 | 项目内的 `agent-workspace` 卷 |
-| 已有平台 | 平台设置 `APP_ENV=production` 并注入配置 | 用 `AGENT_WORKSPACE_DIR` 指定版本目录外的可写路径 |
+| 已有平台 | 平台注入正式配置，托管 `bash service.sh run production` | 用 `AGENT_WORKSPACE_DIR` 指定版本目录外的可写路径 |
 
 ```dotenv
 AGENT_AUTH_MODE=required
@@ -48,6 +49,8 @@ OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
+
+Linux 源码部署还需在上述配置中追加 `AGENT_WORKSPACE_DIR=/var/lib/quality-agent/workspace`，按实际持久目录调整，并提前授予运行账号读写权限。生产 Compose 使用编排文件挂载的卷。
 
 首次连接空库时，后端自动创建 `agentscope` 和 `agent_app` 两个 schema，并通过迁移创建表、索引和序列，无需手动执行迁移命令。切换连接不会将旧库的数据复制到新库。
 
@@ -61,9 +64,13 @@ POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.examp
 
 ## 启动与核对
 
-按[现场上线](releases/README.md#现场上线)依次执行 `prepare`、`check`、`activate`。`check` 以目标环境验证应用身份、访问策略、模型必填项、数据库连接配置和工作区读写。它不监听端口、不执行迁移、不调用模型。数据库能否连接、模型能否回答，仍须在启动后核实。
+按[现场上线](releases/README.md#现场上线)选择运行方式。Linux 源码用 `bash service.sh install production` 安装依赖，`bash service.sh check production` 预检。直接后台运行用 `bash service.sh start production`，由 systemd 或平台托管时改用前台命令 `bash service.sh run production`。
 
-服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，在后端服务根目录（模板仓 `backend/`，业务单仓默认 `agent/`）以同一套环境和 PostgreSQL 连接运行 `uv run --locked python -m app.migrate`。
+生产 Compose 先用 `bash deploy.sh prepare --pull` 拉取镜像，离线时改用 `bash deploy.sh prepare --load <镜像文件>`。再依次执行 `bash deploy.sh check` 和 `bash deploy.sh activate`。
+
+预检以目标环境验证应用身份、访问策略、模型必填项、数据库连接配置和工作区读写。它不监听端口、不执行迁移、不调用模型。数据库能否连接、模型能否回答，仍须在启动后核实。
+
+服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，在后端服务根目录（模板仓 `backend/`，业务单仓默认 `agent/`）以同一套生产配置和 PostgreSQL 连接运行 `APP_ENV=production .venv/bin/python -m app.migrate`。
 
 如需核对初始化结果，可在启动成功后使用应用账号连接目标库，检查身份和版本。下面两个 schema 应都有 `USAGE`、`CREATE` 权限，版本表分别返回一条当前修订。启用了业务表时，同时核对业务 schema 和版本表。
 

@@ -2,17 +2,18 @@
 set -euo pipefail
 if [ "$#" -eq 0 ]; then
   cat <<'HELP'
-Usage: bash dev.sh <action> [arguments]
-  install [--refresh-lock]         Install locked dependencies in .venv
-  run [local|test]                Run in foreground (Ctrl+C stops the service)
-  start | restart [local|test]    Start or restart in background
+Usage: bash service.sh <action> [arguments]
+  install [--refresh-lock]               Install development dependencies in .venv
+  install production [--wheels DIR]      Install locked runtime dependencies only
+  check production                       Validate production settings without starting
+  run [local|test|production]            Run in foreground (Ctrl+C stops the service)
+  start | restart [local|test|production] Start or restart in background
     Append --show-model-requests to run, start or restart for local debugging only
   stop | status                   Manage the background service
   logs                            Follow the service log in .runtime/ (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
-  build [local|test|production]    Archive the workspace in dist/ (default: production)
-  verify | clean                  Run all tests or clean outputs while stopped
-Configuration: .env.local (default) or .env.test. Copy .env.example to get started.
+  verify | clean                  Run all tests or clean caches while stopped
+Configuration: .env.local (default), .env.test or .env.production. See .env.example.
 HELP
   exit 0
 fi
@@ -21,7 +22,7 @@ source "$SERVICE_ROOT/scripts/linux/service.sh"
 source "$SERVICE_ROOT/scripts/linux/project.sh"
 
 usage_error() {
-  echo "Invalid arguments. Run bash dev.sh for help." >&2
+  echo "Invalid arguments. Run bash service.sh for help." >&2
   exit 2
 }
 
@@ -30,9 +31,6 @@ shift
 case "$action" in
   run|start|restart)
     prepare_start "$@"
-    if [ "$action" != start ]; then
-      uv lock --check --offline --no-python-downloads
-    fi
     if [ "$action" = run ]; then
       exec "${SERVER_COMMAND[@]}"
     fi
@@ -40,6 +38,13 @@ case "$action" in
       stop_service
     fi
     start_service ;;
+  check)
+    [[ $# == 1 && $1 == production ]] || usage_error
+    cd "$SERVICE_ROOT"
+    require_python
+    export APP_ENV=production
+    check_production
+    echo "Production checks passed." ;;
   stop)
     [ "$#" -eq 0 ] || usage_error
     [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
@@ -56,14 +61,14 @@ case "$action" in
     require_python
     exec "$VENV_PYTHON" -m pytest "$@" ;;
   install)
-    [[ $# == 0 || ( $# == 1 && "$1" == --refresh-lock ) ]] || usage_error
+    [[ $# == 0 || ( $# == 1 && ( $1 == --refresh-lock || $1 == production ) ) ||
+       ( $# == 3 && $1 == production && $2 == --wheels && -d $3 ) ]] || usage_error
+    if [ "$#" -eq 3 ]; then
+      wheels="$(CDPATH= cd -- "$3" && pwd -P)"
+      set -- production --wheels "$wheels"
+    fi
     prepare_workspace
     install_dependencies "$@" ;;
-  build)
-    [[ $# == 0 || ( $# == 1 && "$1" =~ ^(local|test|production)$ ) ]] || usage_error
-    prepare_workspace
-    require_python
-    "$VENV_PYTHON" scripts/build_artifact.py "${1:-production}" ;;
   verify)
     [ "$#" -eq 0 ] || usage_error
     prepare_workspace
