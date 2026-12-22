@@ -155,6 +155,15 @@ class ExecutionState:
 
 
 @dataclass(frozen=True, kw_only=True)
+class DeliveredTurn:
+    run_id: str
+    question: str
+    answer: str
+    structured_output: dict | None
+    citations: list[dict]
+
+
+@dataclass(frozen=True, kw_only=True)
 class ObservationSnapshot:
     run_id: str
     session_id: str
@@ -309,7 +318,7 @@ Emit = Callable[[str, dict], Awaitable[None]]
 
 class Executor(Protocol):
     def can_reuse(self, source: "Source") -> bool: ...
-    def rebuild(self, session_id: str, turns: list[tuple[str, str, dict | None]]) -> dict: ...
+    def rebuild(self, session_id: str, turns: list[DeliveredTurn]) -> dict: ...
 
     async def execute(self, session_id: str, run_id: str, input: str, input_message_id: str,
                       base_state: dict | None, emit: Emit, stop_requested: Callable[[], bool],

@@ -82,6 +82,13 @@ def validate_business(business: BusinessApp) -> None:
                 signature(fn).bind(*args)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"app.business.application.access.{name} must accept {len(args)} arguments") from exc
+    if (resolver := business.open_original) is not None:
+        if not iscoroutinefunction(resolver):
+            raise ValueError("app.business.application.open_original must be async")
+        try:
+            signature(resolver).bind(None, None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.open_original must accept login and source") from exc
     if (policy := business.context) is not None:
         if not isinstance(policy, ContextPolicy):
             raise ValueError("app.business.application.context must be a ContextPolicy")
@@ -228,6 +235,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
                     db as (engine, url), tools as catalog):
             app.state.knowledge = knowledge
+            app.state.open_original = business.open_original
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),

@@ -511,7 +511,11 @@ async def lookup_alarm(run, alarm_code):
 
 `required` 指定必须成功查询的库，正常空结果也算查过。`evidence="required"` 要求核验依据后才显示结论，`fields` 按最终业务对象的 JSON Pointer 指定哪些字段必须有依据。缺少依据时普通回答只说明原因，无法生成合规对象时结构化运行失败。模板核对来源和编号，业务方仍需判断条款是否适用。
 
-收到 `run.ended` 后重读运行详情或会话快照。正文中的 `[n]` 对应本次运行 `citations` 的 `number`，字段关联见 `paths`。`after_result` 可通过 `RunResult.citations` 读取出处，原业务对象保持独立。要打开原文，注册异步 `BusinessApp.open_original(login, source)`，仅返回仍需登录和鉴权的可信入口。调用 `GET /api/runs/{rid}/citations/{number}/original` 时重新检查本人权限和当前绑定。历史回答可供解释，核实最新规程时请重新查询。
+收到 `run.ended` 后重读运行详情或会话快照。正文中的 `[n]` 对应本次运行 `citations` 的 `number`，字段关联见 `paths`。`after_result` 可通过 `RunResult.citations` 读取出处，原业务对象保持独立。追问可用历史回答和带原运行编号的公开出处解释当时的判断。核实最新规程时，在 `bind` 中指定必查库，按当前权限重新检索。重试从原问题之前的成功起点开始，引用重新编号。
+
+需要打开原文时，在 `BusinessApp` 注册异步回调 `open_original(login: Login, source: KnowledgeSource) -> str | None`。按逻辑库、文档和片段标识解析受信文档系统的 HTTP(S) 地址，可带页面定位参数或前端路由片段。版本和位置可能为空。无法确认目标时返回 `None`。业务方负责限定可信站点、正确编码标识，并确保文档系统在每次打开时按当前登录身份重新授权，包括再次访问旧地址。禁止返回携带密钥、令牌、签名或自带授权的链接。
+
+客户端只传运行编号和引用编号，调用 `GET /api/runs/{rid}/citations/{number}/original`。服务核对本人归属、已交付引用、当前实例和绑定，在解析入口前后调用 `knowledge_scope` 核验该文档。此时没有本轮业务对象，`target.context` 为空。成功返回 `{"url": "…"}`，禁止缓存。没有可用入口时返回 404，撤权时返回 403，核验异常时返回 503。本人仍有应用和 Agent 准入时可以回看已公开的出处。
 
 ### 注册长期记忆中间件
 

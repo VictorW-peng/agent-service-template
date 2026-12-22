@@ -38,6 +38,10 @@ Blocked by: 04 Agent 自主检索与业务主动检索、05 正文引用与持�
 - **D03、D04 依据**　`test_strict_rejects_unverified_answer_as_a_whole` 核对业务未选片段、无效编号、未闭合编号、无引用、空结果共五例，事件、业务回调和详情只有说明，无正式出处。`test_strict_only_accepts_final_answer_after_last_investigation` 核对预查与补查重复命中、先写后送达的编号、终答未引用时不能借用调查草稿引用。另回归组合检索选材、跨增量编号和窗口挤出。
 - **C02、E01 异常**　`test_unverified_text_never_becomes_restart_history` 依次覆盖暂停后撤权、停止和核验通过后必要回调失败。前两项不交付正文，后一项仅保留已公开的合规正文。三项均无正式引用，重启后快照和下一次模型输入无草稿、伪造编号及迟到正文，追问基于上一次成功运行。
 
+合入 08 的 `9005173` 后，复验 `test_knowledge_required.py::test_unverified_text_never_becomes_restart_history` 和 `test_knowledge_history.py::test_current_checks_and_retry_use_fresh_grants_evidence_and_numbering`，共 4 项通过。核对历史出处保留原运行编号，当前必查和重试仍按本次授权独立编号，未交付正文不会进入追问。
+
 ## 后续工单接口
 
 07 在结构化工具校验时使用 `RunKnowledge.step_ready` 判断本次生成开始时是否已满足必查，`required_met` 表示当前是否全部查过，`strict` 表示强制依据。`available` 按本步实际送达的字符串编号映射到整数编号和出处。不要从后续查询追认先前的字段。`finalize_text(reply, start, saved_text)` 仅筛选正文，返回已交付全文和仍须发送的部分，内部结构化工具不截断正文。纯对象的字段核验、引用合并和必要的纠错由 07 完成。
+
+07 需同步调整 `tests/framework/test_knowledge_auto.py::test_compression_and_correction_never_run_an_extra_prequery_or_send_summary_evidence`。该用例启用了知识检索，模型模拟仍给 `structured_call` 传裸业务对象。接入外层后将错误和纠正两次参数按新契约包装，保留压缩、纠错、预查次数及实际送达编号的断言。

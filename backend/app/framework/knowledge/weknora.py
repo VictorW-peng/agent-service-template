@@ -80,6 +80,9 @@ class WeKnora:
             return "disabled"
         return "invalid_binding" if name in self.invalid else "enabled"
 
+    def contains_key(self, text: str) -> bool:
+        return self.client.headers["X-API-Key"] in text
+
     async def search(self, name: str, query: str, scope: WholeLibrary | Documents) -> LibraryResult:
         if (status := self.status(name)) != "enabled":
             return LibraryResult(status)
