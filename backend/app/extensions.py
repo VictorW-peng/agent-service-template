@@ -2,6 +2,7 @@
 
 from .framework.extensions import (
     AccessPolicy, AccessTarget, Login, Owner, Permit, Principal, principal_for,
+    Documents, KnowledgeTarget, WholeLibrary,
     AuditFields, ToolAuditView, ToolCallRef, current_tool_call,
     current_delegation, current_tool_principal,
     Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
@@ -11,6 +12,7 @@ from .framework.extensions import (
 
 __all__ = [
     "AccessPolicy", "AccessTarget", "Login", "Owner", "Permit", "Principal", "principal_for",
+    "Documents", "KnowledgeTarget", "WholeLibrary",
     "AuditFields", "ToolAuditView", "ToolCallRef", "current_tool_call",
     "current_delegation", "current_tool_principal",
     "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",

@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from .contracts import AccessTarget, Login, Owner, Permit, Principal
+from .contracts import Documents, KnowledgeScope, KnowledgeTarget, WholeLibrary
 from .errors import AccessDenied, AccessUnavailable, valid_public_text
 
 log = logging.getLogger(__name__)
@@ -58,12 +59,32 @@ class Access:
     decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = field(repr=False)
     timeout: float
     recheck_seconds: float
+    read_knowledge: KnowledgeScope | None = field(default=None, repr=False)
 
     @classmethod
-    def development(cls, app_id, *, decide=None, timeout=5, recheck_seconds=15):
+    def development(cls, app_id, *, decide=None, timeout=5, recheck_seconds=15, read_knowledge=None):
         return cls(owner=Owner(app_id=app_id, kind="development", user_id="local"),
                    login=Login(principal=Principal(user_id="local")), decide=decide,
-                   timeout=timeout, recheck_seconds=recheck_seconds)
+                   timeout=timeout, recheck_seconds=recheck_seconds, read_knowledge=read_knowledge)
+
+    async def knowledge_scope(self, library_id, name, context=None) -> WholeLibrary | Documents | None:
+        if self.read_knowledge is None:
+            return None
+        target = KnowledgeTarget(app_id=self.owner.app_id, library_id=library_id, name=name,
+                                 context=deepcopy(context))
+        try:
+            async with access_timeout(self.timeout):
+                scope = await self.read_knowledge(self.login, target)
+        except PermissionError:
+            return None
+        except Exception:
+            raise AccessUnavailable from None
+        if scope is None or type(scope) is WholeLibrary:
+            return scope
+        if (type(scope) is Documents and type(scope.ids) is frozenset
+                and all(valid_public_text(doc) and doc.strip() == doc for doc in scope.ids)):
+            return scope if scope.ids else None
+        raise AccessUnavailable
 
     @property
     def principal(self) -> Principal:
@@ -84,7 +105,7 @@ class Access:
         if target.app_id != self.owner.app_id:
             raise AccessDenied
         if self.decide is None:
-            if self.owner.kind != "development":
+            if self.owner.kind != "development" or target.kind == "knowledge_manage":
                 raise AccessDenied
             return Permit(public=True)
         try:

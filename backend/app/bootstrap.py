@@ -27,6 +27,8 @@ from .framework.db.startup import postgres_database as open_database, runtime_da
 from .business import application
 from .framework.extensions import AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
 from .framework.outputs import compile_output_types
+from .framework.knowledge.config import KnowledgeConfig, load_config
+from .framework.knowledge.weknora import open_knowledge
 from .framework.agentscope.results import compile_tool_results
 
 
@@ -68,8 +70,10 @@ def validate_business(business: BusinessApp) -> None:
     if (access := business.access) is not None:
         if not isinstance(access, AccessPolicy):
             raise ValueError("app.business.application.access must be an AccessPolicy")
-        for name, args in (("resolve", (None,)), ("decide", (None, None))):
+        for name, args in (("resolve", (None,)), ("decide", (None, None)), ("knowledge_scope", (None, None))):
             fn = getattr(access, name)
+            if name == "knowledge_scope" and fn is None:
+                continue
             if not iscoroutinefunction(fn):
                 raise ValueError(f"app.business.application.access.{name} must be async")
             try:
@@ -120,6 +124,7 @@ class _RuntimeSettings:
     token_limit: int | None
     static_bindings: dict
     skills_dir: Path | None
+    knowledge: KnowledgeConfig | None
 
 
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
@@ -147,7 +152,8 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
-                            token_limit=token_limit, static_bindings=static, skills_dir=skills_dir)
+                            token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
+                            knowledge=load_config())
 
 
 def check_production(expected_name, expected_version):
@@ -215,14 +221,16 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
             static_bindings=runtime.static_bindings)
         db = database() if database else runtime_database(sdk_schema(), business.database)
-        async with console_logging(), db as (engine, url), tools as catalog:
+        async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
+                    db as (engine, url), tools as catalog):
+            app.state.knowledge = knowledge
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
                                                          skills_enabled=runtime.skills_dir is not None)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=runtime.timeouts, generation=runtime.generation,
-                                          window=runtime.window,
+                                          window=runtime.window, knowledge=knowledge,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results,
                                           skills_dir=runtime.skills_dir) as service:

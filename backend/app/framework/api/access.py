@@ -64,6 +64,7 @@ async def resolve(request: Request) -> Access:
     timeouts = state.timeouts
     if state.auth_mode == "development":
         return Access.development(state.app_id, decide=policy.decide if policy else None,
+                                  read_knowledge=policy.knowledge_scope if policy else None,
                                   timeout=timeouts.access, recheck_seconds=timeouts.access_recheck)
     try:
         login = await policy.resolve(request)
@@ -80,7 +81,7 @@ async def resolve(request: Request) -> Access:
             or (login.session_ref is not None and not valid_public_text(login.session_ref))):
         raise AccessUnavailable
     return Access(owner=Owner(app_id=state.app_id, kind="user", user_id=user_id),
-                  login=login, decide=policy.decide, timeout=timeouts.access,
+                  login=login, decide=policy.decide, read_knowledge=policy.knowledge_scope, timeout=timeouts.access,
                   recheck_seconds=timeouts.access_recheck)
 
 

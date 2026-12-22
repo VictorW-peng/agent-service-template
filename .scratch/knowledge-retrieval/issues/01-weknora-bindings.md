@@ -1,6 +1,6 @@
 # 01: WeKnora 接入与绑定管理
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: None (can start immediately)
 
@@ -18,11 +18,22 @@ Blocked by: None (can start immediately)
 
 ## 验收
 
-- [ ] **A01 关闭与兼容**　不配置知识端点、凭据和记忆中间件，启动后连续提问并恢复历史。普通流式对话可用，未发出知识请求，模型看不到检索工具。
-- [ ] **A02 环境和启停**　以同一业务声明切换两套部署配置，覆盖单库、多库、部分停用和全部停用。连接检测与目录反映当前映射。缺少密钥、重名、格式错误或越界配置在显式启用时阻止启动，错误信息不含密钥。
-- [ ] **A03 管理与阅读范围**　分别以获准和未获准身份检测连接、查询目录。未显式授权时拒绝管理操作。目录只返回本人可读项，能看到获准但未绑定的库，列表查询前后绑定不变。响应不暴露凭据或未过滤的总数。
-- [ ] **A04 连接故障**　模拟服务不可达和凭据被上游拒绝。启动不依赖远端在线，普通对话仍可用。诊断能区分连接、认证和管理权限问题，未改写绑定或切换本地知识源。
+- [x] **A01 关闭与兼容**　不配置知识端点、凭据和记忆中间件，启动后连续提问并恢复历史。普通流式对话可用，未发出知识请求，模型看不到检索工具。
+- [x] **A02 环境和启停**　以同一业务声明切换两套部署配置，覆盖单库、多库、部分停用和全部停用。连接检测与目录反映当前映射。缺少密钥、重名、格式错误或越界配置在显式启用时阻止启动，错误信息不含密钥。
+- [x] **A03 管理与阅读范围**　分别以获准和未获准身份检测连接、查询目录。未显式授权时拒绝管理操作。目录只返回本人可读项，能看到获准但未绑定的库，列表查询前后绑定不变。响应不暴露凭据或未过滤的总数。
+- [x] **A04 连接故障**　模拟服务不可达和凭据被上游拒绝。启动不依赖远端在线，普通对话仍可用。诊断能区分连接、认证和管理权限问题，未改写绑定或切换本地知识源。
 
 ## 验收记录
 
-尚未实施，验收未执行。验证后逐项记录方法、结果和证据，失败或未执行的项注明原因。
+2026-12-22，`codex/kr-01` 合入工单 09 后，在 Windows 工作树的 `backend/` 复用主仓后端 Python 执行下列关联测试。44 项、46 个子用例通过，仅有 Nacos 依赖的 Pydantic 弃用警告。测试使用临时 SQLite 和模拟 HTTP，未连接真实服务。
+
+```powershell
+../../../../backend/.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider -q --tb=short tests/framework/test_knowledge_management.py tests/framework/fast/test_environment.py::test_listener_rejects_invalid_knowledge_before_restart tests/framework/fast/test_environment.py::test_example_is_safe_to_copy_for_local_development tests/framework/fast/test_imports.py tests/framework/test_access.py::AccessTests::test_policy_declarations_checked_at_startup tests/framework/test_memory.py::test_default_has_no_memory_and_preserves_business_middleware_and_sessions_after_restart
+```
+
+- **A01**　`test_unconfigured_chat_preserves_stream_and_followup` 核对两轮模型请求、SSE 增量和会话快照，未调用知识服务或暴露检索工具。工单 09 的默认关闭用例同时核对了重启恢复。
+- **A02**　`test_directory_follows_deployment_and_personal_scope_without_binding_changes` 用同一应用切换两份环境配置，核对请求地址、映射和部分停用。`test_all_disabled_still_checks_connection_and_current_read_access` 在上游空目录时仍显示本人可见的停用提示。启动反例覆盖密钥缺失、重复键与库 ID、非法地址、越界参数及目录外路径。Windows 的 `scripts.listener` 预检拒绝无效路径，不回显配置值。
+- **A03**　`test_management_needs_explicit_grant_even_when_off` 和目录用例通过自定义前缀、开发身份与两名用户核对 401、403、无参数限制和管理授权。检查已绑定与未绑定可读项、额外字段过滤、配置原文不变。非法或失败的阅读核验返回 503。
+- **A04**　`test_connection_failures_do_not_block_chat_or_change_bindings` 确认启动不探测上游，连接失败后仍可对话。连接失败、超时和上游拒绝凭据返回不同状态。含义不明的 404 和异常响应均保留绑定，恢复后目录仍显示启用。
+
+工单 02 继续复用 `manage(request)`、`Access.knowledge_scope` 与 `request.app.state.knowledge`，核对试查、明确删除信号和其他有效绑定。

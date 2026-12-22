@@ -18,6 +18,10 @@ class ImportPolicy(unittest.TestCase):
         for file, text in [
             ("app/bootstrap.py", "from .business import application"),
             ("app/serve.py", "from .bootstrap import create_app"),
+            ("app/framework/knowledge/config.py", "from ..config import paths"),
+            ("app/framework/knowledge/run.py", "from ..runtime.contracts import Documents"),
+            ("app/framework/api/knowledge.py", "from ..knowledge.weknora import WeKnora"),
+            ("app/framework/agentscope/service.py", "from ..knowledge.run import RunKnowledge"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import Run"),
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
@@ -30,6 +34,13 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/runtime/runs.py", "from ..db import store"),
             ("app/framework/runtime/runs.py", "import pydantic as p"),
             ("app/framework/tools/catalog.py", "import agentscope"),
+            ("app/framework/knowledge/run.py", "import agentscope"),
+            ("app/framework/knowledge/run.py", "import fastapi"),
+            ("app/framework/knowledge/run.py", "from ..db import store"),
+            ("app/framework/knowledge/run.py", "from ..api import knowledge"),
+            ("app/framework/knowledge/run.py", "from ..agentscope import service"),
+            ("app/framework/knowledge/run.py", "from ..runtime import runs"),
+            ("app/framework/knowledge/run.py", "from ...business import application"),
             ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
             ("app/business/agent.py", "from app.main import create_app"),
@@ -141,8 +152,9 @@ DEPENDENCIES = {
     "runtime": (),
     "config": (),
     "extensions": (*CONTRACTS, "db.declarations"),
-    "api": ("runtime", "extensions"),
-    "agentscope": (*CONTRACTS, "extensions", "tools", "config"),
+    "knowledge": (*CONTRACTS, "config"),
+    "api": ("runtime", "extensions", "knowledge"),
+    "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge"),
     "tools": ("config",),
     "db": (*CONTRACTS, "config"),
     "outputs": ("runtime", "extensions"),
@@ -165,6 +177,8 @@ def allowed(file, target):
     if file.startswith("app/framework/runtime/") and target.partition(".")[0] in sys.stdlib_module_names:
         return True
     if not under(target, "app"):
+        if file.startswith("app/framework/knowledge/"):
+            return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic")
         if file.startswith(("app/framework/api/", "app/framework/tools/", "app/framework/db/")):
             return not under(target, "agentscope")
         return not file.startswith("app/framework/runtime/")

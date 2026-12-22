@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from .runtime.errors import BusinessFailure, valid_public_text
 from .runtime.contracts import (
     AccessTarget, AuditFields, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
+    Documents, KnowledgeScope, KnowledgeTarget, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
 
@@ -28,6 +29,7 @@ from .db.declarations import BusinessSchema, TableGrant
 class AccessPolicy:
     resolve: Callable[[Request], Awaitable[Login | None]]
     decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]]
+    knowledge_scope: KnowledgeScope | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

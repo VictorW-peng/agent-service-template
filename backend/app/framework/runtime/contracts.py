@@ -29,7 +29,7 @@ class Login:
 @dataclass(frozen=True, kw_only=True)
 class AccessTarget:
     app_id: str
-    kind: Literal["app", "agent", "object", "data", "tool", "reuse"]
+    kind: Literal["app", "agent", "object", "data", "tool", "reuse", "knowledge_manage"]
     source: tuple[str, ...] = ()
     initiator: Literal["business", "model"] | None = None
     arguments: dict | None = field(default=None, repr=False)
@@ -38,6 +38,28 @@ class AccessTarget:
     origin_run_id: str | None = None
     session_id: str | None = None
     run_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class KnowledgeTarget:
+    app_id: str
+    library_id: str
+    name: str | None
+    context: dict | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class WholeLibrary:
+    """Grant read access to the entire target library."""
+
+
+@dataclass(frozen=True)
+class Documents:
+    """Grant access to these documents, confirmed to belong to the target library."""
+    ids: frozenset[str] = field(repr=False)
+
+
+KnowledgeScope = Callable[[Login, KnowledgeTarget], Awaitable[WholeLibrary | Documents | None]]
 
 
 @dataclass(frozen=True, kw_only=True)

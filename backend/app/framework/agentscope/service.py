@@ -87,7 +87,8 @@ def verified_structured(record, session_id, attempt):
 
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
-                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None):
+                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None, knowledge=None):
+        self.knowledge = knowledge
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -390,13 +391,13 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None, window=None, skills_dir=None):
+                             tool_results=None, window=None, skills_dir=None, knowledge=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results, skills_dir=skills_dir)
+                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

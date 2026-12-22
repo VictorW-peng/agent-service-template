@@ -27,6 +27,8 @@ def test_example_is_safe_to_copy_for_local_development():
     assert example["AGENT_API_PREFIX"] == "/api"
     assert example["AGENT_RUN_TOKEN_LIMIT"] == ""
     assert "AGENT_RUN_TOKEN_LIMIT" not in os.environ
+    assert example["AGENT_KNOWLEDGE_CONFIG"] == ""
+    assert "AGENT_KNOWLEDGE_CONFIG" not in os.environ
     for key in ("OPENAI_API_KEY", "NACOS_USERNAME", "NACOS_PASSWORD",
                 "MCP_SERVICE_AUTH_VALUE", "POSTGRESQL_DATABASE_URL"):
         assert example[key] == ""
@@ -118,6 +120,16 @@ def test_listener_preflight_rejects_an_occupied_address_until_released(monkeypat
         assert result.returncode != 0
         assert f"Cannot bind {host}:{port}" in result.stderr
     subprocess.run(command, check=True)
+
+
+def test_listener_rejects_invalid_knowledge_before_restart():
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "scripts.listener"],
+        env=dict(os.environ, AGENT_KNOWLEDGE_CONFIG="../private-marker.json"),
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "AGENT_KNOWLEDGE_CONFIG" in result.stderr and "private-marker" not in result.stderr
 
 
 def test_run_token_limit_is_optional_positive_decimal_int64():
