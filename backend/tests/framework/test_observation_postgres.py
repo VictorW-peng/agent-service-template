@@ -14,7 +14,7 @@ from app.framework.db.migrations import migration_config
 from app.framework.db.schema import observations, steps
 from app.framework.db.store import Store
 from app.framework.runtime.contracts import ObservationSnapshot, ObservationStep, Owner
-from app.framework.runtime.errors import Missing
+from app.framework.runtime.errors import Missing, StorageError
 
 
 @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires a dedicated PostgreSQL test database")
@@ -45,6 +45,9 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             second, replace(step, step_id="second", kind="discovery", seq=2, revision=2)))
         with self.assertRaises(Missing):
             await bob.save_observation(replace(first, revision=3))
+        # An invalid detail must also roll back its summary update.
+        with self.assertRaises(StorageError):
+            await alice.save_observation(replace(first, revision=4), replace(step, seq=-1, revision=4))
         async with engine.connect() as conn:
             row = (await conn.execute(sa.select(observations).where(observations.c.created_by == app_id))).one()
             self.assertEqual((row.input_tokens, row.revision), (1, 2))
