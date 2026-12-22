@@ -23,7 +23,8 @@ def derive(template: Path, root: Path) -> None:
     archive = subprocess.check_output(
         [
             "git", "archive", "HEAD", "--", "src", "scripts", "examples/equipment",
-            "pyproject.toml", "template.json", ".env.local", ".env.test", ".env.production",
+            "pyproject.toml", "template.json", "tests/support/signing.py",
+            ".env.local", ".env.test", ".env.production",
         ],
         cwd=template,
     )
