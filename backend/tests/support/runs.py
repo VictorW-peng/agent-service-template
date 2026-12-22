@@ -92,7 +92,8 @@ def model_client(respond, *, connect=None, **kwargs):
 
 
 @contextmanager
-def model_environment(respond, *, connect=None, loopback=False, data_id="", default_storage=False, **environment):
+def model_environment(respond, *, connect=None, loopback=False, data_id="", default_storage=False,
+                      single_connection=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
@@ -108,7 +109,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
                 yield None
             else:
-                yield sqlite_database(Path(directory) / "test.db")
+                yield sqlite_database(Path(directory) / "test.db", single_connection=single_connection)
 
 
 @contextmanager

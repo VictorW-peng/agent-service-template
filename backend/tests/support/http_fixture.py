@@ -9,12 +9,13 @@ from app.framework.agentscope.schema import sdk_schema
 from app.framework.db.schema import metadata
 
 
-def sqlite_database(path):
+def sqlite_database(path, *, single_connection=False):
     url = "sqlite+aiosqlite:///" + Path(path).resolve().as_posix()
 
     @asynccontextmanager
     async def database():
-        engine = create_async_engine(url, execution_options={"schema_translate_map": {"agent_app": None}})
+        pool = dict(pool_size=1, max_overflow=0) if single_connection else {}
+        engine = create_async_engine(url, execution_options={"schema_translate_map": {"agent_app": None}}, **pool)
 
         @event.listens_for(engine.sync_engine, "connect")
         def configure(connection, _):

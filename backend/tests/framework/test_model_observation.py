@@ -62,7 +62,8 @@ def test_independent_usage_frames_report_only_present_fields(tails, expected):
         return httpx2.Response(200, headers={"content-type": "text/event-stream"},
                                text=chunks + "data: [DONE]\n\n")
 
-    with with_model(respond) as client:
+    # Queue observation and answer writes so SQLite lock contention cannot obscure usage parsing.
+    with with_model(respond, single_connection=True) as client:
         rid = client.post("/api/runs", json={"input": "question"}).json()["run_id"]
         run = wait_run(client, rid)
         assert (run["status"], run["answer"]) == ("completed", "answer")

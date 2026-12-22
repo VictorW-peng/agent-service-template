@@ -1,6 +1,7 @@
 """Complete request budgeting after compression and reversible offload."""
 import json
 from dataclasses import replace
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -159,11 +160,14 @@ def test_delivered_answer_after_reading_can_move_without_the_skill_copy(tmp_path
             return invoke("read_context", ref=entry["ref"], start=0, count=8)
         return model_stream({"content": "ok"}, "stop")
 
-    options = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path / "workspace"))
-    with with_model(respond, **options, AGENT_SKILLS_DIR=str(tmp_path / "skills")) as client:
-        sid = ask(client, "inspect")["session_id"]
-    with with_model(respond, **options, MODEL_CONTEXT_WINDOW="1300", MODEL_OUTPUT_RESERVE="500") as client:
-        follow = ask(client, "again", session_id=sid)
-        assert follow["status"] == "completed", follow["error"]
+    # AgentScope's nested skill staging paths can exceed Windows limits under xdist's tmp_path.
+    with TemporaryDirectory() as workspace:
+        options = dict(default_storage=True, AGENT_WORKSPACE_DIR=workspace)
+        with with_model(respond, **options, AGENT_SKILLS_DIR=str(tmp_path / "skills")) as client:
+            first = ask(client, "inspect")
+            assert first["status"] == "completed", first["error"]
+        with with_model(respond, **options, MODEL_CONTEXT_WINDOW="1300", MODEL_OUTPUT_RESERVE="500") as client:
+            follow = ask(client, "again", session_id=first["session_id"])
+            assert follow["status"] == "completed", follow["error"]
     assert "internal-guide" in str(requests[1]) and "internal-guide" not in str(requests[2:])
     assert tool_result(requests[3])["data"] == "analysis"
