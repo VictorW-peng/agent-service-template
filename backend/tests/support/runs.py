@@ -197,7 +197,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
             await done.wait()
             return {"type": "http.disconnect"}
 
-        async with asyncio.timeout(5):
+        # On a remote test database the SSE catch-up can span multiple round trips.
+        async with asyncio.timeout(45 if os.getenv("POSTGRESQL_DATABASE_URL") else 5):
             await client.app(scope, receive, send)
         return events
     return client.portal.call(consume)
