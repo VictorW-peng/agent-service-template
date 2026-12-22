@@ -45,7 +45,7 @@ async def console_logging():
 
 
 def emit(event: str, *, level="INFO", **fields):
-    if not _logger.handlers:
+    if type(event) is not str or not _logger.handlers:
         return  # Avoid logging.lastResort outside an application lifespan.
     try:
         payload = {"time": datetime.now(UTC).isoformat(), "level": level, "event": event}

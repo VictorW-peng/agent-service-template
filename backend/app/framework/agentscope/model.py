@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import os
 import re
 from contextlib import asynccontextmanager
@@ -20,7 +19,6 @@ from .discovery import DiscoverCapabilities
 from .events import active_attempt
 from .prompt import model_messages
 
-logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
 summary_calls = ContextVar("summary_calls", default=None)
 REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
@@ -81,7 +79,7 @@ async def start_request(request):
 
 class ModelBudget:
     def __init__(self, attempt):
-        self.run_id = attempt.run_id
+        self.observation = attempt.observation
         self.timeouts = attempt.timeouts
         self.run_expires = attempt.expires_at
         self.clock = asyncio.get_running_loop().time
@@ -141,7 +139,8 @@ class ModelBudget:
         self.limit = self.remaining = self.timeouts.stream_idle
 
     def log_timeout(self, elapsed):
-        logger.warning("run_id=%s stage=%s elapsed_ms=%.0f", self.run_id, self.stage, elapsed * 1000)
+        if self.observation is not None:
+            self.observation.timeout(self.stage, round(elapsed * 1000))
 
     async def chunks(self, stream):
         iterator = aiter(stream)

@@ -1,9 +1,11 @@
 import asyncio
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -15,10 +17,58 @@ from app.extensions import RunHooks
 from app.main import create_app
 from app.framework.runtime.errors import DatabaseUnavailable
 from support.store_fixture import development_store, instrument_development_runs
+from support.run_tasks import assert_timeout_record
 from support.runs import find_first, model_stream, poll_run, read_marker, replay, wait_run, with_model
 
 
 class RunTests(unittest.TestCase):
+    def test_concurrent_runs_emit_separate_json_records_from_service_identity(self):
+        from app.framework.config.settings import PROJECT, TEMPLATE_VERSION
+
+        both = asyncio.Barrier(2)
+
+        async def respond(request):
+            await asyncio.wait_for(both.wait(), 5)
+            await asyncio.sleep(0.05)
+            return model_stream({"content": "private-answer"}, "stop")
+
+        console = io.StringIO()
+        with with_model(respond, AGENT_ID="test-agent") as client, redirect_stderr(console):
+            ids = [client.post("/api/runs", json={"input": "private-question"}).json() for _ in range(2)]
+            for run in ids:
+                self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
+        records = [json.loads(line) for line in console.getvalue().splitlines() if line.startswith("{")]
+        self.assertNotIn("private-", str(records))
+        self.assertNotIn("test-only", str(records))
+        for run in ids:
+            started, ended = [item for item in records if item.get("run_id") == run["run_id"]
+                              and item["event"] in ("run.started", "run.ended")]
+            for item in (started, ended):
+                self.assertEqual((item["session_id"], item["agent_id"]), (run["session_id"], client.app.state.app_id))
+                self.assertEqual((item["app_name"], item["app_version"], item["template_version"]),
+                                 (PROJECT["name"], PROJECT["version"], TEMPLATE_VERSION))
+            self.assertEqual((started["event"], ended["event"], ended["status"]),
+                             ("run.started", "run.ended", "completed"))
+            self.assertGreaterEqual(ended["elapsed_ms"], 40)
+
+    def test_broken_observation_console_does_not_block_answer_delivery(self):
+        class BrokenConsole(io.StringIO):
+            writes = 0
+
+            def write(self, text):
+                self.writes += 1
+                raise OSError("output closed")
+
+        console = BrokenConsole()
+        with with_model(lambda _: model_stream({"content": "visible"}, "stop")) as client:
+            with redirect_stderr(console):
+                ids = client.post("/api/runs", json={"input": "private"}).json()
+                run = wait_run(client, ids["run_id"])
+            self.assertGreater(console.writes, 0)
+            self.assertEqual((run["status"], run["answer"]), ("completed", "visible"))
+            events = replay(client, ids["session_id"])
+            self.assertEqual([item["status"] for item in events if item["type"] == "run.ended"], ["completed"])
+
     def test_local_tools_must_accept_sdk_keywords_without_being_called(self):
         calls = []
 
@@ -478,7 +528,7 @@ class RunTests(unittest.TestCase):
                 await asyncio.Event().wait()
             return model_stream({"content": "ok"}, "stop")
 
-        with with_model(respond) as client:
+        with with_model(respond) as client, self.assertLogs("app.framework.runtime.observation_log") as logs:
             result = client.post("/api/runs", json={"input": "block"}).json()
             rid, sid = result["run_id"], result["session_id"]
             self.assertTrue(reached.wait(5))
@@ -494,6 +544,11 @@ class RunTests(unittest.TestCase):
             late = client.post(f"/api/runs/{rid}/stop")
             self.assertEqual((late.status_code, late.json()["status"]), (200, "stopped"))
             self.assertEqual(wait_run(client, retried["run_id"])["answer"], "ok")
+        records = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertNotEqual(retried["run_id"], rid)
+        self.assertEqual([(item["run_id"], item["status"], item["stage"]) for item in records
+                          if item["event"] == "run.ended" and item["session_id"] == sid],
+                         [(rid, "stopped", "execute"), (retried["run_id"], "completed", "commit")])
 
     def test_stream_replay_reset_and_last_event_id(self):
         requests = []
@@ -603,12 +658,12 @@ class RunTests(unittest.TestCase):
             yield SimpleNamespace(for_run=stalled)
 
         with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog,
-                        RUN_TIMEOUT_SECONDS="0.3") as client, self.assertLogs("app.framework.runtime.runs") as log:
+                        RUN_TIMEOUT_SECONDS="0.3") as client, self.assertLogs("app.framework.runtime.observation_log") as log:
             ids = client.post("/api/runs", json={"input": "hi"}).json()
             run = wait_run(client, ids["run_id"])
             self.assertEqual(run["status"], "failed")
             self.assertIn("超时", run["error"])
-            self.assertIn(f"run_id={ids['run_id']} stage=run elapsed_ms=", str(log.output))
+            assert_timeout_record(log, ids["run_id"], "run")
 
     def test_direct_page_read_and_unknown_api_do_not_dispatch(self):
         requests = []

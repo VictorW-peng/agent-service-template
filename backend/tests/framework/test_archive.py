@@ -10,6 +10,7 @@ from sqlalchemy import event, text
 
 from app.bootstrap import application
 from app.extensions import RunHooks
+from support.run_tasks import assert_timeout_record
 from support.runs import find_response, model_stream, wait_run, with_model, replay
 
 
@@ -291,10 +292,10 @@ class ArchiveTests(TestCase):
                 connection.create_function("observe_business_entry", 0, lambda: entries.append("sql"))
 
             client.portal.call(engine.dispose)
-            with self.assertLogs("app.framework.runtime.runs", "WARNING") as log:
+            with self.assertLogs("app.framework.runtime.observation_log", "WARNING") as log:
                 ids = client.post("/api/runs", json={"input": "report"}).json()
                 run = wait_run(client, ids["run_id"])
-            self.assertIn("stage=run", str(log.output))
+            assert_timeout_record(log, ids["run_id"], "run")
             self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", "visible"))
             self.assertIsNone(client.get(f"/api/sessions/{ids['session_id']}").json()["context_head_run_id"])
             self.assertEqual(entries, [])

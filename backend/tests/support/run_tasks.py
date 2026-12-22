@@ -1,3 +1,12 @@
+import json
+
+
+def assert_timeout_record(logs, run_id, stage):
+    records = [json.loads(record.getMessage()) for record in logs.records]
+    assert any(item["event"] == "run.timeout" and item["run_id"] == run_id
+               and item["stage"] == stage and item["elapsed_ms"] >= 0 for item in records), records
+
+
 def active_task(runs, rid, *, required=True):
     """Look up a task on the run's event loop. HTTP waiters may arrive after cleanup."""
     if not required and rid not in runs.active:

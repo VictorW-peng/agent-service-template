@@ -155,7 +155,8 @@ class AgentService(SessionStorage):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=self.generation, debug_secrets=self.debug_secrets)
+                          generation=self.generation, debug_secrets=self.debug_secrets,
+                          observation=accepted.observation)
         attempt.access = accepted.access
         if attempt.access is not None:
             attempt.access.check_active()

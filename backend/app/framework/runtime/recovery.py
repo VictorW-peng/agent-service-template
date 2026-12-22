@@ -1,9 +1,7 @@
 import asyncio
-import logging
 
 from .errors import AdmissionUnconfirmed, DatabaseUnavailable, Missing
-
-logger = logging.getLogger(__name__)
+from .observation_log import emit
 
 
 async def commit_with_retry(command, rid, *args, **kwargs):
@@ -15,7 +13,7 @@ async def commit_with_retry(command, rid, *args, **kwargs):
         except DatabaseUnavailable:
             pass
         if delay == 0.1:
-            logger.warning("Connection unavailable while saving run %s, retrying", rid)
+            emit("run.retry", level="WARNING", stage="commit", run_id=rid, reason="database_unavailable")
         await asyncio.sleep(delay)
         delay = min(delay * 2, 5)
 
@@ -46,11 +44,12 @@ class Recovery:
 
     async def interrupt_unconfirmed(self, ids, finish):
         try:
-            await finish(ids["run_id"], "interrupted", error_code="admission_unconfirmed",
-                              error_message="提交确认丢失，运行已中断。")
+            status = await finish(ids["run_id"], "interrupted", error_code="admission_unconfirmed",
+                                  error_message="提交确认丢失，运行已中断。")
         except Missing:
             return  # The transaction rolled back.
-        except Exception as error:
-            logger.error("Could not reconcile run %s (%s)", ids["run_id"], type(error).__name__)
+        except Exception:
+            emit("run.recovery", level="ERROR", stage="admission", status="failed", **ids)
         else:
+            emit("run.recovery", stage="admission", status=status, **ids)
             self.notify(ids["session_id"])

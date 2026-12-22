@@ -1,10 +1,11 @@
 """Exercise the run lifecycle with only runtime contracts and the standard library."""
 import asyncio
+import json
 import unittest
 from unittest.mock import AsyncMock
 
 from app.framework.runtime.contracts import AcceptedRun, ExecutionState, Executor, Fragment, ReplyReader, RetryInput, RunStore
-from support.run_tasks import development_runs
+from support.run_tasks import active_task, assert_timeout_record, development_runs
 
 
 class RecheckTests(unittest.IsolatedAsyncioTestCase):
@@ -72,8 +73,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.finished = asyncio.Event()
 
-        async def finish(*args, **kwargs):
+        async def finish(rid, status, **kwargs):
             self.finished.set()
+            return status
 
         self.store.finish.side_effect = finish
 
@@ -194,11 +196,11 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         for execute in (block, translate):
             with self.subTest(execute=execute.__name__):
                 self.executor.execute.side_effect = execute
-                with self.assertLogs("app.framework.runtime.runs") as log:
+                with self.assertLogs("app.framework.runtime.observation_log") as log:
                     await self.runs.execute("s", "r", asyncio.Event(), None)
                 self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
                 self.assertEqual(self.store.finish.await_args.kwargs["error_code"], "timeout")
-                self.assertIn("run_id=r stage=run elapsed_ms=", str(log.output))
+                assert_timeout_record(log, "r", "run")
 
     async def test_deadline_fails_blocked_execution(self):
         runs = development_runs(self.store, self.executor, AsyncMock(spec=ReplyReader), timeout=0.01)
@@ -212,9 +214,80 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.finish.await_args.args, ("r", "failed"))
         self.assertEqual(self.store.finish.await_args.kwargs["error_code"], "timeout")
 
-    async def test_close_interrupts_even_before_executor_starts(self):
+    async def test_unconfirmed_output_releases_optional_writes_without_finishing(self):
+        from app.framework.runtime.output import UnconfirmedOutput
+
+        writing, released = asyncio.Event(), asyncio.Event()
+
+        async def save(snapshot, step):
+            writing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+        async def execute(*args, **kwargs):
+            await writing.wait()
+            raise UnconfirmedOutput()
+
+        self.store.save_observation.side_effect = save
+        self.executor.execute.side_effect = execute
         await self.runs.accept("hello")
-        await self.runs.manager.close()
+        await asyncio.wait_for(active_task(self.runs, "r"), 1)
+        self.assertTrue(released.is_set())
+        self.store.finish.assert_not_awaited()
+
+    async def test_only_budget_failure_requests_a_private_reason(self):
+        from app.framework.runtime.errors import BudgetExceeded, BusinessFailure
+
+        class ArchiveFailure(BusinessFailure):
+            code = "agent_error"
+            public_message = BudgetExceeded.public_message
+
+        for exception, expected in ((BudgetExceeded, "budget_exceeded"), (ArchiveFailure, None)):
+            with self.subTest(exception=exception):
+                self.executor.execute.side_effect = exception
+                self.finished.clear()
+                await self.runs.accept("hello")
+                await asyncio.wait_for(self.finished.wait(), 1)
+                call = self.store.finish.await_args
+                self.assertEqual(call.args, ("r", "failed"))
+                self.assertEqual(call.kwargs["error_code"], "agent_error")
+                self.assertEqual(call.kwargs["error_message"], "本次任务已达到执行限制，请缩小问题范围后重试。")
+                self.assertEqual(call.kwargs.get("internal_reason"), expected)
+
+    async def test_shutdown_during_final_snapshot_does_not_repeat_terminal_commit(self):
+        writing, released = asyncio.Event(), asyncio.Event()
+
+        async def save(snapshot, step):
+            if snapshot.finished_at:
+                writing.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    released.set()
+
+        self.store.save_observation.side_effect = save
+        self.executor.execute.return_value = ExecutionState({"history": ["answer"]})
+        # A committed stop can win against the pending success transaction.
+        self.store.finish.side_effect = None
+        self.store.finish.return_value = "stopped"
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
+            await self.runs.accept("hello")
+            await asyncio.wait_for(writing.wait(), 1)
+            await self.runs.manager.close()
+        self.assertTrue(released.is_set())
+        self.store.finish.assert_awaited_once()
+        records = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertEqual([item["status"] for item in records if item["event"] == "run.ended"], ["stopped"])
+
+    async def test_close_interrupts_even_before_executor_starts(self):
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
+            await self.runs.accept("hello")
+            await self.runs.manager.close()
+        records = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertEqual([(item["stage"], item["status"]) for item in records if item["event"] == "run.ended"],
+                         [("shutdown", "interrupted")])
         self.executor.execute.assert_not_awaited()
         self.store.finish.assert_awaited_once_with(
             "r", "interrupted", recovery=True, error_code="service_interrupted", error_message="服务关闭，运行已中断。",

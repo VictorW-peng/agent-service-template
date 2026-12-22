@@ -1,21 +1,22 @@
 import asyncio
-import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 
 from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
-from .errors import AccessDenied, AccessUnavailable, AgentStopped, ObjectDenied, failure
+from .errors import (
+    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, failure,
+)
 from .rechecks import Rechecks
 from .run_access import BoundAccess, authorize_object, for_run
 from .events import Events
 from .manifest import decode, encode
+from .observation import RunObservation
+from .observation_log import emit as log_event
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -25,13 +26,20 @@ class Active:
     task: asyncio.Task
     store: RunStore
     access: BoundAccess
+    observation: RunObservation
+    committed_status: str | None = None
     executing: bool = False
     interrupt: asyncio.Task | None = None
 
 
 class Runs:
     def __init__(self, store: ApplicationStore, service: Executor, reader: ReplyReader, *,
-                 dump_context=None, timeout=600):
+                 dump_context=None, timeout=600, app_name=None, app_version=None,
+                 template_version=None, token_limit=None):
+        self.app_name = app_name
+        self.app_version = app_version
+        self.template_version = template_version
+        self.token_limit = token_limit
         self.timeout = timeout
         self.store = store
         self.service = service
@@ -79,12 +87,18 @@ class Runs:
 
         # A task cancelled before its first await may never enter execute().
         for rid, run in active.items():
+            if run.committed_status is not None:
+                continue
+            await run.observation.cancel()
             if run.task.cancelled():
                 try:
-                    await run.store.finish(rid, "interrupted", recovery=True, error_code="service_interrupted",
-                                            error_message="服务关闭，运行已中断。")
-                except Exception as exc:
-                    logger.error("Recovery required for run %s (%s)", rid, type(exc).__name__)
+                    run.committed_status = await run.store.finish(
+                        rid, "interrupted", recovery=True, error_code="service_interrupted",
+                        error_message="服务关闭，运行已中断。")
+                except Exception:
+                    run.observation.log("run.recovery", level="ERROR", stage="shutdown", status="failed")
+                else:
+                    await run.observation.end(run.committed_status, stage="shutdown")
                 self.events.notify(run.sid)
 
 
@@ -139,9 +153,13 @@ class UserRuns:
     def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None):
         sid, rid = ids["session_id"], ids["run_id"]
         access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
+        agent_id = self.access.owner.app_id
+        observation = RunObservation(self.store, agent_id=agent_id, session_id=sid, run_id=rid,
+                                     app_name=self.manager.app_name or agent_id, app_version=self.manager.app_version,
+                                     template_version=self.manager.template_version, token_limit=self.manager.token_limit)
         stopping = asyncio.Event()
         task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck))
-        active = self.active[rid] = Active(sid, stopping, task, self.store, access)
+        active = self.active[rid] = Active(sid, stopping, task, self.store, access, observation)
 
         def invalidated(reason, admission):
             if admission:
@@ -161,15 +179,28 @@ class UserRuns:
             # Keep cancelled runs until close() persists their terminal status.
             if not self.closing and self.active.get(rid) is active:
                 self.active.pop(rid, None)
-            if not task.cancelled() and (error := task.exception()):
-                logger.error("Could not persist run %s (%s)", rid, type(error).__name__)
+            if not task.cancelled() and task.exception() is not None:
+                stage = "observation" if active.committed_status is not None else "commit"
+                active.observation.log("run.error", level="ERROR", stage=stage, reason="storage_error")
 
         task.add_done_callback(finished)
         self.events.notify(sid)
         return ids
 
-    async def finish(self, rid, status, **details):
-        return await commit_with_retry(self.store.finish, rid, status, **details)
+    def log(self, rid, event, **fields):
+        if active := self.active.get(rid):
+            active.observation.log(event, **fields)
+        else:
+            log_event(event, run_id=rid, **fields)
+
+    async def finish(self, rid, status, *, stage="commit", **details):
+        committed = await commit_with_retry(self.store.finish, rid, status, **details)
+        if active := self.active.get(rid):
+            # Publish the decision before the first cancellable observation operation.
+            active.committed_status = committed
+            self.events.notify(active.sid)
+            await active.observation.end(committed, stage=stage if committed == status else "commit")
+        return committed
 
     @asynccontextmanager
     async def execution_deadline(self, rid, stopping):
@@ -186,7 +217,7 @@ class UserRuns:
             # Synchronous work can outlast the deadline before the timer fires.
             now = loop.time()
             if deadline.expired() or now >= expires:
-                logger.warning("run_id=%s stage=run elapsed_ms=%.0f", rid, (now - started) * 1000)
+                self.log(rid, "run.timeout", level="WARNING", stage="run", elapsed_ms=round((now - started) * 1000))
                 raise TimeoutError
 
         try:
@@ -227,6 +258,7 @@ class UserRuns:
                 return
 
         checks = Rechecks(self.access.recheck_seconds, review)
+        stage = "prepare"
         try:
             await access.recheck()
             info = await self.store.execution(rid)
@@ -240,6 +272,7 @@ class UserRuns:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
                                    info["output_type"], access=access, recheck=recheck,
+                                   observation=active.observation if active else None,
                                    base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
                                    read_fragments=partial(self.store.read_fragments, rid),
                                    can_read=partial(self.store.can_read, rid))
@@ -250,19 +283,23 @@ class UserRuns:
                         active.executing = True
                     try:
                         base_state = await self._starting_point(info, access)
+                        stage = "execute"
                         state = await self.service.execute(sid, rid, info["input"], info["input_msg_id"],
                                                            base_state, emit, stopping.is_set,
                                                            accepted=accepted, expires_at=expires)
                     finally:
                         if active:
                             active.executing = False
+            stage = "commit"
             await access.recheck()
             manifest = encode(access.sources) if self.access.decide is not None else None
             await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments,
                               manifest=manifest, check_active=access.check_active)
-        except UnconfirmedOutput as exc:
-            logger.error("Output unconfirmed for run %s (%s)", rid, type(exc.__cause__).__name__)
+        except UnconfirmedOutput:
+            self.log(rid, "run.error", level="ERROR", stage="output", reason="unconfirmed")
         except (asyncio.CancelledError, Exception) as exc:
+            if active and active.committed_status is not None:
+                raise
             if self.closing:
                 raise asyncio.CancelledError
             if access.failure:
@@ -270,26 +307,33 @@ class UserRuns:
                     code, message = "access_revoked", "无权继续访问。"
                 else:
                     code, message = failure(AccessUnavailable())
-                await self.finish(rid, "failed", error_code=code, error_message=message)
+                await self.finish(rid, "failed", stage="authorization", error_code=code, error_message=message)
             elif isinstance(exc, asyncio.CancelledError):
                 if stopping.is_set():
-                    await self.finish(rid, "stopped")
+                    await self.finish(rid, "stopped", stage=stage)
                 else:
-                    await self.finish(rid, "interrupted", error_code="service_interrupted",
+                    await self.finish(rid, "interrupted", stage=stage, error_code="service_interrupted",
                                       error_message="运行已中断。")
                 raise
             elif isinstance(exc, AgentStopped):
-                await self.finish(rid, "stopped")
+                await self.finish(rid, "stopped", stage=stage)
             else:
                 code, message = failure(exc)
-                logger.warning("Run %s failed (%s)", rid, type(exc).__name__)
-                await self.finish(rid, "failed", error_code=code, error_message=message)
+                details = dict(error_code=code, error_message=message)
+                if isinstance(exc, BudgetExceeded):
+                    details["internal_reason"] = "budget_exceeded"
+                reason = "business_error" if isinstance(exc, BusinessFailure) else code
+                self.log(rid, "run.error", level="WARNING", stage=stage, reason=reason)
+                await self.finish(rid, "failed", stage=stage, **details)
         finally:
             access.on_failure = None
             await checks.close()
             if active and active.interrupt:
                 await asyncio.gather(active.interrupt, return_exceptions=True)
-            self.events.notify(sid)
+            if active is None or active.committed_status is None:
+                if active:
+                    await active.observation.cancel()
+                self.events.notify(sid)
 
     async def stop(self, rid):
         status = await self.store.stop(rid)

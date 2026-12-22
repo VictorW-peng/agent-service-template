@@ -13,6 +13,7 @@ from aiohttp import web
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
 from support.store_fixture import instrument_development_runs
+from support.run_tasks import assert_timeout_record
 from support.runs import find_response, find_first, model_stream, read_marker, replay, wait_run, with_model
 
 
@@ -75,7 +76,7 @@ def loopback(chat):
 
 class TimeoutTests(unittest.TestCase):
     def assert_timeout(self, client, stage, answer="", sid=None):
-        with self.assertLogs("app.framework", "WARNING") as log:
+        with self.assertLogs("app.framework.runtime.observation_log", "WARNING") as log:
             body = {"input": "timeout"}
             if sid is not None:
                 body["session_id"] = sid
@@ -84,7 +85,7 @@ class TimeoutTests(unittest.TestCase):
             ids = response.json()
             run = wait_run(client, ids["run_id"])
         self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", answer))
-        self.assertIn(f"run_id={ids['run_id']} stage={stage} elapsed_ms=", str(log.output))
+        assert_timeout_record(log, ids["run_id"], stage)
         self.assertNotIn("error_code", run)
         self.assertEqual(run["run_id"], ids["run_id"])
         return ids
@@ -405,10 +406,10 @@ class TimeoutTests(unittest.TestCase):
 
         with with_model(respond, business=replace(application, local_tools=(lookup,)),
                         RUN_TIMEOUT_SECONDS="1.5", MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.4") as client:
-            with self.assertLogs("app.framework.runtime.runs") as log:
+            with self.assertLogs("app.framework.runtime.observation_log") as log:
                 ids = client.post("/api/runs", json={"input": "hi"}).json()
                 run = wait_run(client, ids["run_id"])
             self.assertEqual((run["status"], run["error"]), ("failed", "本次请求超时。"))
             self.assertRegex(run["answer"], "^xx+$")
-            self.assertIn(f"run_id={ids['run_id']} stage=run elapsed_ms=", str(log.output))
+            assert_timeout_record(log, ids["run_id"], "run")
             self.assertEqual(calls, ["sent"])
