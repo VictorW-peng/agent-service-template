@@ -9,6 +9,7 @@ from jsonschema.protocols import Validator
 from referencing.exceptions import Unresolvable
 from jsonschema import SchemaError
 
+from .diagnostics import catalog_log
 from .mcp_transport import contracts_match
 from .nacos import Binding, Endpoint
 from .schema import checked_validator
@@ -40,25 +41,30 @@ class Target:
 
 def match(state, endpoint, listed):
     binding = state.binding
-    service = binding.name
+    warnings = set()
     targets = {}
     counts = Counter(tool.name for tool in listed)
     for tool in listed:
         schema = endpoint.schemas.get(tool.name)
-        if schema is not None and binding.tools is not None and tool.name not in binding.tools:
+        if schema is None:
+            warnings.add("unregistered_tool")
+            continue
+        if binding.tools is not None and tool.name not in binding.tools:
             continue
         try:
-            if schema is None or counts[tool.name] != 1:
+            if counts[tool.name] != 1:
                 raise ValueError
             validator = checked_validator(schema)
             if not contracts_match(schema, tool.input_schema):
                 raise ValueError
             targets[tool.name] = Target(binding, endpoint, tool, validator, state.watch)
         except (SchemaError, TypeError, ValueError, Unresolvable, AttributeError):
-            logger.warning("MCP contract mismatch service=%s version=%s tool=%s", service, binding.version, tool.name)
+            warnings.add("contract_mismatch")
     expected = set(endpoint.schemas) if binding.tools is None else binding.tools
-    for name in sorted(expected - counts.keys()):
-        logger.warning("MCP tool missing service=%s version=%s tool=%s", service, binding.version, name)
+    if expected - counts.keys():
+        warnings.add("missing_tool")
+    for reason in sorted(warnings):
+        catalog_log(logger, binding.source, reason)
     return targets
 
 
@@ -82,10 +88,8 @@ def model_targets(models, local, unavailable):
         if len(candidates) == 1 and name not in local and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
             remote[name] = candidates[0]
         else:
-            origins = [c.binding.name for c in candidates]
-            if name in local:
-                origins.append("local")
-            logger.warning("MCP model name unavailable tool=%s services=%s", name, origins)
+            for source in {candidate.binding.source for candidate in candidates}:
+                catalog_log(logger, source, "model_name_unavailable")
             unavailable.append(name)
     return remote
 

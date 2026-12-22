@@ -18,6 +18,7 @@ from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT, SERVER_ERROR
 from v2.nacos.transport.auth_client import AuthClient
 
 from ..config.settings import NacosSettings
+from .diagnostics import catalog_log
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,10 @@ class Binding:
     description: str
     credential_origin: str = ""
     headers_from_env: dict[str, str] = field(default_factory=dict, repr=False)
+
+    @property
+    def source(self):
+        return "static" if self.version is None else "nacos"
 
     def same_credentials(self, other: "Binding") -> bool:
         return (self.credential_origin == other.credential_origin
@@ -229,8 +234,8 @@ class Watch:
             self.active = False
             try:
                 await self.resources.aclose()
-            except Exception as exc:
-                logger.warning("Nacos subscription cleanup failed: %s", type(exc).__name__)
+            except Exception:
+                catalog_log(logger, "nacos", "subscription_cleanup_failed")
 
 
 class Bindings(dict):
@@ -375,8 +380,8 @@ class NacosRegistry:
         for name, value in policy.items():
             try:
                 bindings[name] = _binding(name, value)
-            except RegistryError as exc:
-                logger.warning("Ignoring MCP binding service=%r reason=%s", name, exc)
+            except RegistryError:
+                catalog_log(logger, "nacos", "invalid_binding")
         return bindings
 
     async def watch_service(self, key, on_change):
@@ -435,8 +440,8 @@ class NacosRegistry:
                     raise RegistryError("invalid registered endpoint")
                 url = _endpoint_url(entry)
                 candidates.append(Endpoint(url, transport, endpoint_headers(binding, url), schemas))
-            except RegistryError as exc:
-                logger.warning("MCP endpoint excluded service=%s version=%s reason=%s", binding.name, binding.version, exc)
+            except RegistryError:
+                catalog_log(logger, "nacos", "endpoint_excluded")
                 if not candidates and index + 1 == len(endpoints):
                     raise
         return candidates

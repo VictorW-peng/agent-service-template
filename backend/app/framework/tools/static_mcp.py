@@ -56,9 +56,9 @@ def load_static(path: Path | None) -> dict[str, tuple[Binding, Endpoint]]:
     if not isinstance(raw, dict):
         raise ValueError("AGENT_STATIC_MCP_FILE: expected service object")
     result = {}
-    for name, value in raw.items():
+    for position, (name, value) in enumerate(raw.items(), 1):
         try:
             result[name] = _entry(name, value)
         except RegistryError as exc:
-            raise ValueError(f"AGENT_STATIC_MCP_FILE service={name!r}: {exc}") from None
+            raise ValueError(f"AGENT_STATIC_MCP_FILE service entry {position}: {exc}") from None
     return result

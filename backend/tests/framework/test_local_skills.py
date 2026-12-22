@@ -40,7 +40,8 @@ def test_index_only_lists_valid_explicit_packages(tmp_path, caplog):
         for item in ("disabled", "broken", "duplicate", "invalid"):
             package(tmp_path, item)
         (tmp_path / "broken" / "SKILL.md").write_text("wrong declaration", encoding="utf-8")
-        enable(tmp_path, "broken", "absent", "duplicate", "DUPLICATE", {"name": "invalid", "allow_scripts": 1},
+        enable(tmp_path, "broken", "absent", "duplicate", "DUPLICATE", "private-skill\nforged",
+               {"name": "invalid", "allow_scripts": 1},
                {"name": "active", "release": "r2"})
         assert ask(client, "mixed list")["status"] == "completed"
         (tmp_path / "enabled.json").write_text('{"skills":[], "skills":[{"name":"disabled"}]}', encoding="utf-8")
@@ -49,8 +50,12 @@ def test_index_only_lists_valid_explicit_packages(tmp_path, caplog):
     assert "use-active" not in str(requests[2]) and "use-active" in str(requests[3]["messages"])
     for marker in ("body-", "use-disabled", "use-duplicate", "use-invalid", str(tmp_path)):
         assert marker not in str(requests)
-    for marker in ("broken", "absent", "duplicate", "invalid", "enabled.json"):
-        assert marker in caplog.text
+    for marker in ("broken", "absent", "DUPLICATE", "private-skill", "forged", str(tmp_path)):
+        assert marker not in caplog.text
+    records = [json.loads(record.getMessage()) for record in caplog.records
+               if record.name == "app.framework.agentscope.skills.catalog"]
+    assert {row["reason"] for row in records if row["source"] == "skill"} == {
+        "invalid_package", "duplicate_name", "invalid_entry", "invalid_manifest"}
 
 
 def test_run_copy_keeps_original_files_and_is_removed_on_exit(tmp_path):
