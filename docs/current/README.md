@@ -46,6 +46,7 @@
 | 0020 | [按用户意图向模型提供工具和 Skill](../adr/0020-intent-based-capability-discovery.md) | 已实现。部分取代 0012、0018，补充 0017。见[规格](../../.scratch/capability-discovery/spec.md)与[设计](../../.scratch/capability-discovery/design.md) |
 | 0021 | [研发同仓、分轨交付，并通过子树三方合并挂载与升级模板](../adr/0021-split-delivery-and-subtree-mounting.md) | 现行。取代 0001 整仓派生，修订 0004、0007。见[规格](../../.scratch/modular-delivery-structure/spec.md) |
 | 0022 | [Agent 后端采用单服务双轨交付、三环境规范与可配置路由/鉴权协议](../adr/0022-single-service-delivery-and-runtime-contract.md) | 现行。取代 0014 双镜像绑定，补充 0009、0019。见[规格](../../.scratch/modular-delivery-structure/spec.md) |
+| 0023 | [Agent 只检索外部知识库，知识片段默认只供本次运行使用](../adr/0023-knowledge-retrieval-and-citations.md) | 任务 07 待实施。仅在强制依据时调整 0005、0006、0015 的正文展示时机。补充 0016、0017，沿用 0019、0020 |
 | 0024 | [按运行统计模型用量，独立保留工具调用审计](../adr/0024-run-usage-and-tool-audit.md) | 已实现。见[规格](../../.scratch/run-observability/spec.md)、[设计](../../.scratch/run-observability/design.md)与[评审记录](../../.scratch/run-observability/review.md) |
 
 ## 模块文档模板
