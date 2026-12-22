@@ -38,6 +38,8 @@ Blocked by: 01 运行观测与持久化
 - **D01**　必用工具前后更新要求、再仅更新业务数据，版本序号为 0、1、1。压缩期间另行更新要求，已组装请求仍对应原序号。核对应用清单、模板基线、模型名、用途、提示词来源和最终工具范围，资源记录中无提示词正文。当前 OpenAI 兼容接口没有可核实的部署版本，保留配置来源并使版本为空。
 - **A04、I02**　`test_runs.py::RunTests::test_broken_observation_console_does_not_block_answer_delivery` 验证控制台失效。`test_model_observation.py` 在途、用量更新、流关闭分别抛错和持续慢写，另在慢写时停止及撤权，8 项通过。必要交付不等待写库，任务限时回收，后续汇总保留已知值并标记 `details_complete=false`。`test_structured_results.py::IncompleteRunTests::test_final_result_save_failure_skips_the_callback_and_delivery` 和 `test_generation.py::GenerationTests::test_debug_output_matches_discovery_and_tool_steps` 另跑 2 项通过，必要终稿写入失败未交付。
 
+- **与 03 交叉复验**　在 `5141d2b` 已合入集成分支 `46d8fce`。复验 `test_required_tools_and_prompt_updates_follow_the_actual_requests`、`test_summary_then_structured_correction_stays_private_and_uses_own_ids`、`test_reused_sdk_call_id_in_one_reply_keeps_each_result_and_audit`、`test_multiple_calls_to_same_local_function_keep_each_result`、`test_pure_object_reply_completes_without_public_text`、`test_read_one_whole_record_now_and_on_followup_without_public_calls`、`test_browse_does_not_activate_and_guessed_package_is_denied`，7 项通过。两次同名工具复用模型返回的原始编号时，两个步骤分别对应各自父请求和审计号。终稿初稿在 SDK 预检被拒，实际进入内置工具的纠正调用关联到纠正请求。
+
 ## 接口交接
 
 - 03、05 按 `attempt.model_parents[(reply_id, sdk_call_id)]` 关联父模型。05 在 `model_call(attempt, model_name, messages, tools)` 使用最终消息中的阅读页键，与成功读取的页映射核对。跳过摘要及已裁减页，单次请求的资源只随 `sent()` 入账，不使用累计的 `sent_selected`。
