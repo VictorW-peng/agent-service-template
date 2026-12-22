@@ -94,6 +94,43 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.assertEqual({row["reason"] for row in records if row["source"] == "static"},
                          {"unregistered_tool", "contract_mismatch", "missing_tool", "model_name_unavailable"})
 
+    async def test_registered_unicode_names_are_preserved_only_in_restricted_audits(self):
+        service, tool = "设备服务", "读数" * 70
+        binding = replace(self.binding, name=service, version="正式版.1")
+        self.registry.read_bindings.return_value = {service: binding}
+        self.transport.list_tools.return_value.append(Tool(name=tool, input_schema=SCHEMA))
+        fixed = self.fixed("报警系统")
+        static, endpoint = fixed["报警系统"]
+        fixed["报警系统"] = (replace(static, tools=frozenset({tool})), endpoint)
+        records = []
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
+            async with self.catalog(static_bindings=fixed) as catalog:
+                run = await audited_run(catalog, "inspect", records)
+                await run.call(service, "status", {"id": 1})
+                await run.call("报警系统", tool, {"id": 2})
+                with self.assertRaises(ToolCallError):
+                    await run.call(service, "private-未注册", {})
+        self.assertEqual([(r.source, r.service_name, r.service_version, r.tool_name) for r in records],
+                         [("nacos", service, "正式版.1", "status"), ("static", "报警系统", None, tool),
+                          ("unknown", None, None, None)])
+        messages = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertFalse(any("service_name" in row for row in messages))
+        self.assertEqual({row.get("tool_name") for row in messages}, {"status", None})
+        self.assertNotIn("private-", str((records, messages)))
+
+    async def test_unsafe_binding_identifiers_are_omitted_without_truncation(self):
+        names = ["private-\nforged", "private-\x00", "x" * 256]
+        safe = "y" * 255
+        self.registry.read_bindings.return_value = {safe: replace(self.binding, name=safe, version="z" * 256)}
+        fixed = {name: self.fixed(name)[name] for name in names}
+        records = []
+        async with self.catalog(static_bindings=fixed) as catalog:
+            run = await audited_run(catalog, "inspect", records)
+            for service in [*names, safe]:
+                await run.call(service, "status", {"id": 1})
+        self.assertEqual([(r.service_name, r.service_version) for r in records],
+                         [(None, None)] * 3 + [(safe, None)])
+
     async def test_static_contract(self):
         self.registry.configured = False
         listed = self.transport.list_tools.return_value
@@ -766,6 +803,11 @@ class CatalogTests(IsolatedAsyncioTestCase):
         records = [json.loads(record.getMessage()) for record in logs.records]
         self.assertEqual({(row["source"], row["reason"]) for row in records},
                          {("nacos", "registry_error"), ("static", "connection_error")})
+        failure, = [row for row in records if row["source"] == "static"]
+        self.assertEqual(failure["stage"], "tools/list")
+        for key in ("static_ms", "tools/list_ms"):
+            self.assertGreaterEqual(failure[key], 0)
+            self.assertLessEqual(failure[key], failure["elapsed_ms"])
 
     async def test_distinct_transport_failures_keep_independent_recovery_delays(self):
         self.transport.list_tools.side_effect = [

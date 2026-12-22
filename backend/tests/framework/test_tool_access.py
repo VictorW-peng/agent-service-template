@@ -611,6 +611,37 @@ class ToolAccessTests(TestCase):
         self.assertEqual(summaries, [])
         self.assertNotIn("grant-", str((self.requests, result)))
 
+    def test_local_transport_loss_after_dispatch_leaves_outcomes_unknown_without_replay(self):
+        from app.extensions import DirectCallError
+
+        sent = []
+
+        async def stream():
+            """Stream results."""
+            sent.append("stream")
+            yield "first"
+            raise ConnectionResetError("private-stream")
+
+        async def submit():
+            """Submit request."""
+            sent.append("submit")
+            raise ConnectionResetError("private-submit")
+
+        def bind(run):
+            async def saved(answer):
+                with self.assertRaises(DirectCallError):
+                    await run.call_local(submit)
+            return RunHooks(after_saved=saved)
+
+        self.calls = [("stream", {})]
+        result = self.execute(self.access.decide, local_tools=(stream, submit), bind=bind)
+        self.assertEqual(sent, ["stream", "submit"])
+        self.assertNotIn("private-", str((result, self.requests, self.audits)))
+        self.assertEqual([(row["initiator"], row["dispatch"], row["outcome"], row["reason"])
+                          for row in self.audits],
+                         [("model", "dispatched", "unknown", "transport_error"),
+                          ("business", "dispatched", "unknown", "transport_error")])
+
     def test_unfiltered_local_preflight_never_exposes_bad_input_or_exception_details(self):
         def lookup(number: int):
             """Query equipment."""

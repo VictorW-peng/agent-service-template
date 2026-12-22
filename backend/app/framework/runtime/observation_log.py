@@ -1,6 +1,7 @@
 """One JSON line per observation. Callers supply verified names and classifications."""
 import json
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -49,8 +50,14 @@ def emit(event: str, *, level="INFO", **fields):
         return  # Avoid logging.lastResort outside an application lifespan.
     try:
         payload = {"time": datetime.now(UTC).isoformat(), "level": level, "event": event}
-        payload.update((key, value) for key, value in fields.items()
-                       if key in _FIELDS and type(value) in (str, int, float))
+        for key, value in fields.items():
+            if key not in _FIELDS or type(value) not in (str, int, float):
+                continue
+            if key in ("tool_name", "service_name") and not (
+                type(value) is str and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", value)
+            ):
+                continue
+            payload[key] = value
         _logger.log(logging.getLevelName(level), json.dumps(payload, allow_nan=False))
     except Exception:
         # A broken console must not abort delivery or cause a second diagnostic.

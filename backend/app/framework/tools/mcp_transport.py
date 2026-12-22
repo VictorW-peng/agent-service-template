@@ -118,12 +118,15 @@ class DiscoveryTiming:
         elif event.endswith(("connect_tcp.complete", "start_tls.complete")):
             self.enter(self.resume)
 
-    def __str__(self):
+    def fields(self):
         now = time.monotonic()
         durations = self.durations.copy()
         durations[self.stage] = durations.get(self.stage, 0) + now - self.since
-        parts = " ".join(f"{key}_ms={value * 1000:.0f}" for key, value in durations.items())
-        return f"stage={self.stage} elapsed_ms={(now - self.start) * 1000:.0f} {parts}"
+        return {"stage": self.stage, "elapsed_ms": round((now - self.start) * 1000),
+                **{f"{key}_ms": round(value * 1000) for key, value in durations.items()}}
+
+    def __str__(self):
+        return " ".join(f"{key}={value}" for key, value in self.fields().items())
 
 
 def transport_timeout(exc):

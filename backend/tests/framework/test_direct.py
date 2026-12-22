@@ -325,6 +325,14 @@ class DirectTests(TestCase):
                 run = execute(client)
                 self.assertEqual(run["status"], "completed")
                 self.assertEqual(run["tools"][1]["output"], {"id": "5"})
+                rows = [row for row in audit_rows(client) if row["run_no"] == run["run_id"]]
+                self.assertEqual(rows[1]["invocation_id"], run["tools"][1]["invocation_id"])
+                self.assertEqual([(row["dispatch"], row["outcome"]) for row in rows], [
+                    ("not_sent", "not_executed"),  # invalid model arguments
+                    *[("dispatched", "success")] * 3,
+                    *[("not_sent", "not_executed")] * 4,  # origin rejected before transport
+                    ("dispatched", "failed"),  # first hop sent, redirect rejected
+                ])
                 self.assertEqual(len(clients), 2)
                 self.assertTrue(all(not item.is_closed for item in clients))
         self.assertTrue(all(item.is_closed for item in clients))
