@@ -172,6 +172,17 @@ C03、E01 见 [08 原文、重建与重试](issues/08-knowledge-history-and-orig
 
 E02 见 [09 中间件作用域](issues/09-application-memory-middleware.md#验收记录)和 [03 四种开关复验](issues/03-automatic-retrieval.md#验收记录)。
 
+### 集成自审与复验
+
+2026-12-23，按 `main...a4a4e21` 自审。工单受测版本补记于 `382a667`，代码修复与回归见 `844496f`。两个维度均发现了原始参数问题，合并修复一次。
+
+| 维度 | 发现与处理 | 验证 |
+| --- | --- | --- |
+| 仓库规范 | 核对结构化工具原始参数，阻止中间件代填引用。逐库先去重再限量，避免 A、A、B 占去两个名额。补受测版本。统一保留名和逐库成功判定。 | `test_acting_hook_cannot_supply_missing_field_evidence`、`test_trial_limits_unique_chunks_and_checks_conflicts_after_the_limit`、自动检索编号测试、工具保留名与依赖检查通过。 |
+| 规格 | 追问状态剔除 SDK 推理块，避免带入未交付内容。自主辅助模式无可读库时，区分明确拒绝和暂时无法核验。字段引用以模型原始参数为准。 | `test_restart_and_authorization_rebuild_explain_only_delivered_sources`、`test_unreadable_required_scope_has_no_discovery_and_explains_gap` 和上述结构化回归通过。 |
+
+在 Windows 工作树的 `backend/` 用主仓虚拟环境运行 `python -B -m pytest -p no:cacheprovider`。修复期间的结构化输出与兼容测试通过 71 项及 4 个子用例，重启与压缩回读通过 2 项。重构后复验 `test_knowledge_agentic.py`、`test_knowledge_search.py` 和上述受影响的关联用例，39 项通过。各批次有重叠，不合计。仅见 Nacos 依赖已有的 Pydantic 弃用警告。
+
 ### 真实服务联调
 
 [10 联调记录](issues/10-weknora-joint-verification.md)保留待验。本轮按要求不连接真实 WeKnora。后续可在获准实例上单独核对实际部署的检索协议、文档定位、两名用户的授权差异和原文撤权。记录实例版本与实际验证范围，离线模拟结果不作为真实联调证据。
