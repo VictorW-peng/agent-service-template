@@ -28,6 +28,7 @@ class Active:
     access: BoundAccess
     observation: RunObservation
     committed_status: str | None = None
+    recheck_task: asyncio.Task | None = None
     executing: bool = False
     interrupt: asyncio.Task | None = None
 
@@ -46,6 +47,8 @@ class Runs:
         self.dump_context = dump_context
         self.events = Events(store, self.deny_login)
         self.active = {}
+        # Keep cancelled writes alive until their driver releases the connection.
+        self.observation_cleanup = set()
         self.closing = False
         self.reader = reader
         self.recovery = Recovery(store, self.purge, self.events.notify)
@@ -156,7 +159,8 @@ class UserRuns:
         agent_id = self.access.owner.app_id
         observation = RunObservation(self.store, agent_id=agent_id, session_id=sid, run_id=rid,
                                      app_name=self.manager.app_name or agent_id, app_version=self.manager.app_version,
-                                     template_version=self.manager.template_version, token_limit=self.manager.token_limit)
+                                     template_version=self.manager.template_version, token_limit=self.manager.token_limit,
+                                     cleanup_tasks=self.manager.observation_cleanup)
         stopping = asyncio.Event()
         task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck))
         active = self.active[rid] = Active(sid, stopping, task, self.store, access, observation)
@@ -196,8 +200,11 @@ class UserRuns:
     async def finish(self, rid, status, *, stage="commit", **details):
         committed = await commit_with_retry(self.store.finish, rid, status, **details)
         if active := self.active.get(rid):
-            # Publish the decision before the first cancellable observation operation.
+            # A follow-up can already subscribe while this run's observation is draining.
             active.committed_status = committed
+            active.access.on_failure = None
+            if active.recheck_task:
+                active.recheck_task.cancel()
             self.events.notify(active.sid)
             await active.observation.end(committed, stage=stage if committed == status else "commit")
         return committed
@@ -258,6 +265,8 @@ class UserRuns:
                 return
 
         checks = Rechecks(self.access.recheck_seconds, review)
+        if active:
+            active.recheck_task = checks.task
         stage = "prepare"
         try:
             await access.recheck()

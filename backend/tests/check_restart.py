@@ -323,6 +323,9 @@ def worker(directory, window, phase):
         from support.restart_observation import restart_observation
         return restart_observation(directory, window, phase, access_policy, alice, log_call, wait_until, replay_all)
 
+    if window == "committed":
+        from support.restart_observation import check_completed_observation
+
     application = create_app(business=replace(business, access=access_policy))
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
@@ -368,6 +371,8 @@ def worker(directory, window, phase):
             else:
                 assert reached.wait(120 if backend == "postgresql" else 40), "Crash barrier was not reached"
             visible = client.get("/api/runs/" + rid).json()
+            if window == "committed":
+                check_completed_observation(client, rid, directory, phase, wait_until)
             if window == "preview":
                 assert visible["status"] == "running" and visible["answer"] == "prefix", visible
 
@@ -453,6 +458,8 @@ def worker(directory, window, phase):
             assert restored["base_run_id"] == baseline, restored
             assert snapshot["active_run_id"] is None, snapshot
             successful = window in ("committed", "delivered")
+            if window == "committed":
+                check_completed_observation(client, rid, directory, phase, wait_until)
             assert snapshot["context_head_run_id"] == (rid if successful else head), snapshot
             assert restored["status"] == ("completed" if successful else "interrupted"), restored
             expected = {"accepted": "", "partial": "partial", "preview": "prefix",

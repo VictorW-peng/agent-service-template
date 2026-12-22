@@ -148,13 +148,14 @@ def test_cancel_joins_copy_before_cleanup(tmp_path, monkeypatch):
     asyncio.run(exercise())
 
 
-def test_only_successful_reads_count_and_each_request_tracks_its_pages(tmp_path):
+def test_only_successful_reads_count_and_each_request_tracks_its_pages(tmp_path, capsys):
     from .test_context_readback import invoke
 
     active = package(tmp_path, "one", release="deployed")
     (active / "guide.md").write_text("secret-guide")
     package(tmp_path, "two")
-    enable(tmp_path, dict(name="one", release="deployed"), "two")
+    package(tmp_path, "three")
+    enable(tmp_path, dict(name="one", release="deployed"), "two", dict(name="three", allow_scripts=True))
     replies = [find_response(skills=("one", "two")), invoke("Skill", skill="one"),
                invoke("read_skill_file", skill="one", path="guide.md"),
                invoke("read_skill_file", skill="two", path="private-missing"),
@@ -171,6 +172,12 @@ def test_only_successful_reads_count_and_each_request_tracks_its_pages(tmp_path)
         _, steps = run_metrics(client, run["run_id"])
         assert not audit_rows(client)
     assert all(name in str(requests[1]) for name in ("use-one", "use-two"))
+    assert "use-three" not in str(requests)
+    index, = [s for s in steps if s.kind == "skill_index"]
+    assert index.resources == {"skills": {"one": "deployed", "two": None, "three": None}}
+    assert sorted(s.resources["skill_matches"] for s in steps if s.kind == "discovery") == [["one"], ["two"]]
+    logs = capsys.readouterr().err
+    assert all(marker not in logs for marker in ('"one"', '"two"', '"three"', "skill_matches", "skill_candidates"))
     models = [s for s in steps if s.kind == "model"]
     view, = [s for s in steps if s.kind == "skill_view"]
     guide, rejected = [s for s in steps if s.kind == "skill_read"]
@@ -179,11 +186,44 @@ def test_only_successful_reads_count_and_each_request_tracks_its_pages(tmp_path)
     assert view.parent_step_id == models[1].step_id and guide.parent_step_id == models[2].step_id
     assert view.resources == dict(initiator="model", skill_name="one", skill_release="deployed", path="SKILL.md")
     assert guide.resources == dict(view.resources, path="guide.md")
-    assert all(text not in str(steps) for text in ("body-one", "secret-guide", "private-missing", str(tmp_path)))
+    assert all(text not in str(steps) for text in ("body-one", "secret-guide", "private-missing", "allow_scripts",
+                                                   "use-one", "use-two", str(tmp_path)))
     assert len(models) == len(requests)
     for model, request in zip(models, requests):
+        candidates = [name for name in ("one", "two", "three") if f"Skill({name})" in str(request["messages"][0])]
+        assert model.resources.get("skill_candidates", []) == candidates
         pages = [s.step_id for s, marker in ((view, "body-one"), (guide, "secret-guide")) if marker in str(request)]
         assert model.resources.get("skill_pages", []) == pages
+
+
+def test_skill_match_trimmed_before_sending_is_not_offered_or_used(tmp_path, capsys):
+    from .test_context_readback import invoke, tool_result
+    from .test_context_window import SMALL
+
+    package(tmp_path, "one")
+    folder = package(tmp_path, "two")
+    (folder / "SKILL.md").write_text("---\nname: two\ndescription: " + "long-description " * 1200 + "\n---\nbody")
+    enable(tmp_path, "one", "two")
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return invoke("discover_capabilities", mode="find", kind="skill", query="one two private-query")
+        return model_stream({"content": "done"}, "stop")
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path), **SMALL) as client:
+        run = ask(client, "choose")
+        assert run["status"] == "completed"
+        _, steps = run_metrics(client, run["run_id"])
+        assert not audit_rows(client)
+    assert tool_result(requests[1]) == {"status": "partial"}
+    assert "Skill(one)" in str(requests[1]) and "Skill(two)" not in str(requests[1])
+    discovery, = [s for s in steps if s.kind == "discovery"]
+    assert discovery.resources == {"mode": "find", "skill_matches": ["one", "two"]}
+    assert [s.resources.get("skill_candidates", []) for s in steps if s.kind == "model"] == [[], ["one"]]
+    assert not any(s.kind == "skill_view" for s in steps)
+    assert "private-query" not in str(steps) + capsys.readouterr().err
 
 
 def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
@@ -351,6 +391,8 @@ def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
         assert set(views) == {"large", "alpha"}
         model, = [s for s in steps if s.kind == "model" and s.resources.get("skill_pages")]
         assert model.resources["skill_pages"] == [views["large"]]
+        offered, = [s for s in steps if s.kind == "model" and s.resources["model_call_seq"] == 2]
+        assert offered.resources["skill_candidates"] == ["alpha", "large"]
         assert not audit_rows(client)
     assert tool_result(requests[1]) == {"status": "item_too_large"}
     assert names(requests[1]) == {"discover_capabilities", "Skill", "read_skill_file"}

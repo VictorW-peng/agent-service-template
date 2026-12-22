@@ -16,6 +16,10 @@ _FIELDS = frozenset({
 _logger = logging.getLogger(__name__)
 _logger.propagate = False
 _logger.setLevel(logging.INFO)
+# Both the catalog's change notices and its failure diagnostics already contain
+# complete JSON records. Keep the host's formatters from wrapping those lines.
+_catalog = (logging.getLogger("uvicorn.error.mcp_audit"), logging.getLogger("app.framework.tools"))
+_previous = {}
 _lock = Lock()
 _users = 0
 
@@ -35,6 +39,11 @@ async def console_logging():
     with _lock:
         if not _users:
             _logger.addHandler(_console)
+            for logger in _catalog:
+                _previous[logger] = logger.propagate, logger.level
+                logger.propagate = False
+                logger.setLevel(logging.INFO)
+                logger.addHandler(_console)
         _users += 1
     try:
         yield
@@ -43,6 +52,10 @@ async def console_logging():
             _users -= 1
             if not _users:
                 _logger.removeHandler(_console)
+                for logger in _catalog:
+                    logger.removeHandler(_console)
+                    logger.propagate, level = _previous.pop(logger)
+                    logger.setLevel(level)
 
 
 def emit(event: str, *, level="INFO", **fields):

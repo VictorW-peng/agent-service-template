@@ -129,6 +129,40 @@ def test_compression_threshold_includes_formatted_request_and_runtime_hint():
 SMALL = dict(MODEL_CONTEXT_WINDOW="8000", MODEL_OUTPUT_RESERVE="1000", MODEL_COMPRESSION_TRIGGER_RATIO="0.6")
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_summary_tracks_template_and_business_prompt_sources(monkeypatch, custom):
+    from app import bootstrap
+
+    monkeypatch.setitem(bootstrap.PROJECT, "version", "1.9.8")
+    monkeypatch.setattr(bootstrap, "TEMPLATE_VERSION", "0.2.0")
+    agent = application.agent.model_copy(deep=True)
+    config = agent.chat_config.context_config
+    expected = {"compression": "0.2.0"}
+    if custom:
+        config.compression_prompt = "private-summary-rule {current_time}"
+        expected["business_compression"] = "1.9.8"
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if is_summary(body):
+            return summary_response()
+        return model_stream({"content": "x" * 17000 if len(requests) == 1 else "done"}, "stop")
+
+    with with_model(respond, business=replace(application, agent=agent), **SMALL) as client:
+        initial = ask(client, "first")
+        run = ask(client, "next", session_id=initial["session_id"])
+        assert run["status"] == "completed"
+        _, steps = run_metrics(client, run["run_id"])
+    request, = [body for body in requests if is_summary(body)]
+    assert config.compression_prompt.split("{current_time}")[0].splitlines()[0] in str(request["messages"])
+    assert "最新有效" in str(request["messages"])
+    summary, = [s for s in steps if s.kind == "model" and s.resources["purpose"] == "summary"]
+    assert summary.resources["prompt_sources"] == expected
+    assert "private-summary-rule" not in str(steps) and "最新有效" not in str(steps)
+
+
 @pytest.mark.parametrize("outcome", ["invalid", "rejected", "timeout", "stop"])
 def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
     requests = []

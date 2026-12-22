@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime
 
+from agentscope.agent import ContextConfig
 from agentscope.agent._utils import _resolve_timezone
 from agentscope.message import AssistantMsg, Usage, UserMsg
 from agentscope.model import FinishedReason
@@ -90,7 +91,9 @@ async def summarize(agent, attempt, parts, config, instructions, previous, *, pa
             return size.args[0] <= attempt.window.available
         raise RuntimeError("SDK bypassed summary sizing")
 
-    token = summary_calls.set(SummaryBatch(parent_step_id))
+    # SDK storage round-trips defaults as explicit fields, so compare the effective prompt.
+    custom = config.compression_prompt != ContextConfig.model_fields["compression_prompt"].default
+    token = summary_calls.set(SummaryBatch(parent_step_id, custom_prompt=custom))
     try:
         count = await largest(len(parts), lambda n: fits(parts[:n]))
         batch, rest = parts[:count], parts[count:]

@@ -1134,9 +1134,24 @@ class AcceptanceTests(TestCase):
             self.check_timeout(client, audit)
 
     def test_failed_business_call_is_not_replayed_on_recovery(self):
-        connect = self.connect
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
+
         self.endpoints["equipment/1.2"].append(endpoint("backup/1.2", "status", "alarms"))
         self.listed["backup/1.2"] = self.listed["equipment/1.2"]
+        for code, reason, diagnostic in (
+            (None, "transport_error", "connection_error"),
+            (CONNECTION_CLOSED, "transport_error", "connection_error"),
+            (REQUEST_TIMEOUT, "timeout", "timeout"),
+        ):
+            with self.subTest(code=code):
+                error = ConnectionError("private-test-key") if code is None else MCPError(code, "private-test-key")
+                self.calls.clear()
+                self.delegations.clear()
+                self.check_lost_business_reply(error, reason, diagnostic)
+
+    def check_lost_business_reply(self, error, reason, diagnostic):
+        connect = self.connect
 
         @asynccontextmanager
         async def disconnect_after_send(candidate):
@@ -1145,7 +1160,7 @@ class AcceptanceTests(TestCase):
 
                 async def fail(name, arguments, *, meta):
                     await send(name, arguments, meta=meta)
-                    raise ConnectionError("private-test-key")
+                    raise error
 
                 if not self.calls:
                     session.session.call_tool = fail
@@ -1163,17 +1178,41 @@ class AcceptanceTests(TestCase):
             with self.assertLogs(OBSERVATION) as audit, self.assertLogs("app.framework.tools") as logs:
                 self.ask(client, "lost-response", requested_tools=["absent"])
                 client.portal.call(wait_for_tools, client.app.state.catalog, "status", "alarms")
+                row = audit_rows(client)[-1]
+                self.assertEqual((row["initiator"], row["source"], row["dispatch"], row["outcome"]),
+                                 ("business", "nacos", "dispatched", "unknown"))
+                self.assertEqual(row["reason"], reason)
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 913579})])
-            row = audit_rows(client)[-1]
-            self.assertEqual((row["initiator"], row["source"], row["dispatch"], row["outcome"]),
-                             ("business", "nacos", "dispatched", "unknown"))
             self.assertEqual(row["invocation_id"], self.delegations[0]["app/invocation_id"])
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
             self.assertEqual(len(self.calls), 2)
         records = " ".join(audit.output + logs.output)
-        self.assertTrue(any(json.loads(record.getMessage())["reason"] == "connection_error" for record in logs.records))
+        self.assertTrue(any(json.loads(record.getMessage())["reason"] == diagnostic for record in logs.records))
         self.assertNotIn("private-test-key", records)
         self.assertNotIn("913579", records)
+
+    def test_explicit_mcp_protocol_rejection_is_a_known_failure(self):
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        connect = self.connect
+
+        @asynccontextmanager
+        async def rejecting(candidate):
+            async with connect(candidate) as session:
+                async def reject(name, arguments, *, meta):
+                    self.calls.append(name)
+                    raise MCPError(INVALID_PARAMS, "private-error")
+
+                session.session.call_tool = reject
+                yield session
+
+        with patch.object(self, "connect", rejecting), self.agent("general") as client:
+            answer = self.ask(client, "status")
+            self.assertEqual(self.calls, ["status"])
+            row, = audit_rows(client)
+            self.assertEqual((row["dispatch"], row["outcome"], row["reason"]), ("dispatched", "failed", None))
+            self.assertNotIn("private-error", str((answer, row)))
 
     def test_mcp_call_failure_preserves_verified_order_for_json_and_sse(self):
         self.policies["general"]["orders"] = ORDERS

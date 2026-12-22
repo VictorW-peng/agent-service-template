@@ -76,7 +76,8 @@ def test_browse_does_not_activate_and_guessed_package_is_denied(tmp_path):
         assert summary.model_calls == len(models) == len(requests) == 7
         assert [m.resources["model_call_seq"] for m in models] == list(range(1, 8))
         assert [(s.resources, s.status) for s in discoveries] == [
-            ({"mode": "list"}, "listed"), ({"mode": "list"}, "listed"), ({"mode": "find"}, "matched")]
+            ({"mode": "list"}, "listed"), ({"mode": "list"}, "listed"),
+            ({"mode": "find", "skill_matches": ["method-0"]}, "matched")]
         assert [s.parent_step_id for s in discoveries] == [models[i].step_id for i in (0, 1, 3)]
         assert all(s.duration_ms >= 0 for s in discoveries)
         sid = first["session_id"]

@@ -4,6 +4,7 @@ import re
 import time
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Protocol
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ class Invocation:
     settled: bool = False
     request_id: str | None = None
     upstream_state: str | None = None
+    _transition: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     @property
     def interrupted_status(self):
@@ -51,18 +53,24 @@ class Invocation:
             raise RuntimeError("Tool audit is required")
         await self.audit.prepare()
 
-    def dispatch(self):
-        if self.status or self.dispatched or self.audit is None:
-            raise RuntimeError("No execution permit")
+    def dispatch(self, *, check_active=None):
+        # A synchronous SDK worker can race cancellation on the event loop.
+        # Commit the handoff before logging, without holding the lock across I/O.
+        with self._transition:
+            if self.status or self.dispatched or self.audit is None:
+                raise RuntimeError("No execution permit")
+            if check_active is not None:
+                check_active()
+            self.dispatched = True
         self.audit.dispatched()
-        self.dispatched = True
 
     def record(self, status, *, reason=None):
         """Freeze execution facts before any result authorization or projection."""
-        if self.status is not None:
-            return
+        with self._transition:
+            if self.status is not None:
+                return
+            self.status = status = status or self.interrupted_status
         self.duration_ms = max(0, int((time.monotonic() - self.started) * 1000))
-        self.status = status
         self.reason = reason
         if (reason is None and status not in ("not_sent", "success", "unknown")
                 and not (self.source == "mcp" and status == "failed")):
@@ -75,7 +83,7 @@ class Invocation:
     async def finish(self, status=None, *, reason=None, receipt=None):
         if self.settled:
             return
-        self.record(status or self.interrupted_status, reason=reason)
+        self.record(status, reason=reason)
         self.settled = True
         if self.audit is not None:
             await self.audit.finish(receipt)

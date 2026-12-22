@@ -1,7 +1,8 @@
 import asyncio
+import io
 import json
 import logging
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -11,9 +12,11 @@ from mcp.types import CallToolResult, Tool
 from support.mcp import audited_run
 
 from app.framework.agentscope.tools import RunToolkit, public_tools
+from app.framework.runtime.observation_log import console_logging
 from app.framework.tools.catalog import open_catalog
-from app.framework.tools.mcp_transport import ToolCallError
+from app.framework.tools.mcp_transport import DiscoveryTiming, ToolCallError
 from app.framework.tools.nacos import Binding, Endpoint, RegistryError
+from app.serve import AgentServer
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
@@ -443,6 +446,32 @@ class CatalogTests(IsolatedAsyncioTestCase):
             await stale()
             await asyncio.sleep(0)
             self.assertEqual(self.registry.resolve.await_count, 1)
+
+    async def test_catalog_changes_are_json_lines_under_server_logging(self):
+        self.registry.configured = False
+        tools = frozenset({"status"})
+        binding = Binding("equipment", None, tools, tools, "private-description")
+        endpoint = replace(self.endpoint, headers={"Authorization": "private-secret"})
+        self.transport.list_tools.return_value = [Tool(name="status", input_schema=SCHEMA)]
+        stream = io.StringIO()
+        # Uvicorn installs handlers that retain the current stderr on construction.
+        with redirect_stderr(stream), patch.object(logging.getLogger("uvicorn"), "handlers", []):
+            AgentServer(object())
+            async with console_logging(), self.catalog(static_bindings={"equipment": (binding, endpoint)}) as catalog:
+                state = catalog.services["equipment"]
+                stream.seek(0)
+                stream.truncate()
+                async with console_logging():
+                    catalog.contract_changed(state.targets["status"])
+                    await catalog.refresh(state)
+                    catalog.offline(state, ConnectionError("private-source"), DiscoveryTiming("tool_call"))
+                await catalog.refresh(state)
+        self.assertNotIn("private-", stream.getvalue())
+        events = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual([event["status"] for event in events],
+                         ["contract_changed", "ready", "offline", "failed", "ready"])
+        self.assertTrue(all(event["event"] == "catalog" and event["service_name"] == "equipment"
+                            for event in events))
 
     async def test_binding_and_tool_changes_are_audited_without_credentials(self):
         self.registry.settings = SimpleNamespace(config_group="private-group", data_id="private-agent")

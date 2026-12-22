@@ -48,6 +48,9 @@ def test_one_request_retains_explicit_zero_without_recounting_replay():
       {"prompt_tokens": None, "completion_tokens": 9}, {"completion_tokens": 9}], (5, 9, "complete")),
     ([{"prompt_tokens": -1, "completion_tokens": True}], (None, None, "unknown")),
     ([{"prompt_tokens": "10", "completion_tokens": 7.0}], (None, None, "unknown")),
+    ([{"prompt_tokens": "N/A", "completion_tokens": 3}], (None, 3, "partial")),
+    ([{"prompt_tokens": 7.5, "completion_tokens": 3}], (None, 3, "partial")),
+    ([{"prompt_tokens": 4, "completion_tokens": "N/A"}], (4, None, "partial")),
 ])
 def test_independent_usage_frames_report_only_present_fields(tails, expected):
     def respond(request):
@@ -62,7 +65,7 @@ def test_independent_usage_frames_report_only_present_fields(tails, expected):
     with with_model(respond) as client:
         rid = client.post("/api/runs", json={"input": "question"}).json()["run_id"]
         run = wait_run(client, rid)
-        assert run["status"] == "completed"
+        assert (run["status"], run["answer"]) == ("completed", "answer")
         summary, (step,) = run_metrics(client, rid)
     assert summary.details_complete
     assert (summary.input_tokens, summary.output_tokens, summary.usage_state) == expected

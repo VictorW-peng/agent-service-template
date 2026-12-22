@@ -196,8 +196,13 @@ class AgentService(SessionStorage):
         self.bus.bindings[key] = attempt
         attempt.exit_stack = AsyncExitStack()
         try:
+            index = (attempt.observation.start_step("skill_index")
+                     if self.skills_dir is not None and attempt.observation is not None else None)
             attempt.skills = await attempt.exit_stack.enter_async_context(
                 open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
+            if index is not None:
+                releases = {name: package.release for name, package in attempt.skills.packages.items()}
+                await index.close("success", resources={"skills": releases})
             attempt.script_tasks = set()
             attempt.exit_stack.push_async_callback(cancel_processes, attempt.script_tasks)
             existing = await self.session_record(session_id)

@@ -399,10 +399,15 @@ def _collect_sync(stream):
     return tuple(parts)
 
 
-async def _local_raw(function, arguments):
-    result = function(**arguments)
-    if isawaitable(result):
-        result = await result
+async def _sdk_value(value):
+    """Let FunctionTool normalize an already executed call, including streamed values."""
+    return value
+
+
+_SDK_RESULT = FunctionTool(_sdk_value)
+
+
+async def _local_raw(result):
     if isinstance(result, AsyncGenerator):
         return await _collect_async(result)
     if isinstance(result, Generator):
@@ -449,10 +454,17 @@ async def execute_local(attempt, function, invocation, arguments, definition, *,
         scope = await authorize_function(attempt, invocation, function, values)
         with scope():
             invocation.dispatch()
-            result = await _local_raw(function, values) if raw else await definition.call(**values)
+            result = function(**values)
+            if isawaitable(result):
+                result = await result
+            if raw:
+                result = await _local_raw(result)
+            if not isinstance(result, (Generator, AsyncGenerator)):
+                invocation.record("failed" if _terminal_state(result) else "success")
+            if not raw:
+                result = await _SDK_RESULT.call(value=result)
         if isinstance(result, AsyncGenerator):
             return checked_stream(attempt, result, scope, invocation)
-        invocation.record("failed" if _terminal_state(result) else "success")
         await check_result(attempt)
         await invocation.finish(receipt=result if raw else None)
         return result

@@ -190,6 +190,65 @@ class ObservationStoreTests(unittest.IsolatedAsyncioTestCase):
         await self.store.finish(self.rid, "completed", state={})
         self.assertEqual(await self.rows(observations), [])
 
+    async def test_observation_deadline_includes_inflight_query_cancellation(self):
+        await self.check_query_cancellation(final=False)
+
+    async def test_observation_deadline_includes_final_query_cancellation(self):
+        await self.check_query_cancellation(final=True)
+
+    async def check_query_cancellation(self, *, final):
+        import asyncio
+        from threading import Event
+        from unittest.mock import patch
+
+        from app.framework.db import observation
+        from app.framework.runtime.observation import RunObservation
+
+        await self.store.finish(self.rid, "completed", state={})
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), Event()
+        save = observation.save
+        writers = []
+
+        def blocked_query():
+            # A SQLite function runs on aiosqlite's worker beyond the busy timeout.
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(3)
+            return 1
+
+        async def delayed(conn, keys, snapshot, step):
+            if bool(snapshot.finished_at) == final:
+                writers.append(asyncio.current_task())
+                driver = (await conn.get_raw_connection()).driver_connection
+                await driver.create_function("blocked_query", 0, blocked_query)
+                await conn.exec_driver_sql("SELECT blocked_query()")
+            return await save(conn, keys, snapshot, step)
+
+        with patch.object(observation, "save", delayed):
+            obs = RunObservation(self.store, **self.ids, app_name="service", app_version="v2",
+                                 template_version="v1", agent_id="app", write_timeout=0.2)
+            ending = asyncio.create_task(obs.end("completed"))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                done, _ = await asyncio.wait({ending}, timeout=0.45)
+                self.assertIn(ending, done)
+                self.assertFalse(obs.snapshot.details_complete)
+                writer, = writers
+                self.assertFalse(writer.done())
+                self.assertEqual(writer.cancelling(), 1)
+            finally:
+                release.set()
+                await asyncio.wait_for(ending, 2)
+                if writers:
+                    _, pending = await asyncio.wait(writers, timeout=2)
+                    self.assertFalse(pending)
+        self.assertFalse(obs.pending)
+        self.assertEqual(self.app.engine.pool.checkedout(), 0)
+        await obs.end("completed")
+        events = await self.store.events(self.sid, 0)
+        self.assertEqual(sum(e["type"] == "run.ended" for e in events), 1)
+        self.assertFalse(any(row.finished_at for row in await self.rows(observations)))
+
     async def test_reader_blocking_optional_commit_does_not_poison_next_transaction(self):
         async with self.app.engine.connect() as blocker:
             await blocker.exec_driver_sql("BEGIN")

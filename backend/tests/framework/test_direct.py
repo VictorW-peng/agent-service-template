@@ -416,6 +416,65 @@ class DirectTests(TestCase):
         self.assertNotIn("internal-only", str(logs.output))
         self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 2)
 
+    def test_sync_worker_cannot_resume_execution_after_timeout_or_stop(self):
+        from itertools import product
+        from threading import Event
+        from unittest.mock import patch
+        from app.framework.runtime.observation import emit
+        from app.framework.tools.audit import Invocation
+
+        dispatch = Invocation.dispatch
+        for stop, handed_off in product((False, True), repeat=2):
+            entered, release = Event(), Event()
+            calls = []
+
+            def block_worker(invocation, **kwargs):
+                if not handed_off:
+                    entered.set()
+                    release.wait(5)
+                dispatch(invocation, **kwargs)
+
+            def block_log(event, **fields):
+                if handed_off and event == "tool.dispatched":
+                    entered.set()
+                    release.wait(5)
+                emit(event, **fields)
+
+            @direct_tool(timeout=5 if stop else 0.1)
+            def submit():
+                calls.append(1)
+                return "late-result"
+
+            def bind(run):
+                async def saved(answer):
+                    try:
+                        await run.call_direct(submit)
+                    except DirectCallError as exc:
+                        self.assertEqual(exc.kind, "timeout")
+                return RunHooks(after_saved=saved)
+
+            with (
+                self.subTest(stop=stop, handed_off=handed_off),
+                patch.object(Invocation, "dispatch", block_worker),
+                patch("app.framework.runtime.observation.emit", block_log),
+            ):
+                with with_model(finish, business=replace(application, bind=bind)) as client:
+                    rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+                    try:
+                        self.assertTrue(entered.wait(4))
+                        if stop:
+                            client.post(f"/api/runs/{rid}/stop")
+                        result = wait_run(client, rid)
+                        self.assertEqual(result["status"], "stopped" if stop else "completed")
+                        row, = audit_rows(client)
+                    finally:
+                        release.set()
+                # TestClient has joined the worker, even when the run finished first.
+                self.assertEqual(calls, [])
+                self.assertEqual(row["reason"], "cancelled" if stop else "timeout")
+                expected = ("dispatched", "unknown") if handed_off else ("not_sent", "not_executed")
+                self.assertEqual((row["dispatch"], row["outcome"]), expected)
+
     def test_blocking_sdk_stop_and_deadline(self):
         from threading import Event
 
@@ -449,10 +508,13 @@ class DirectTests(TestCase):
                         run = wait_run(client, rid)
                         self.assertEqual(run["status"], "stopped" if stop else "failed")
                         self.assertFalse(returned.is_set())
+                        row, = audit_rows(client)
+                        self.assertEqual((row["dispatch"], row["outcome"]), ("dispatched", "unknown"))
                     finally:
                         release.set()
                     self.assertTrue(returned.wait(2))
                     self.assertNotIn("late-value", str(replay(client, run["session_id"])))
+                    self.assertEqual(audit_rows(client), [row])
                 self.assertEqual(calls, [1])
                 self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 1)
 

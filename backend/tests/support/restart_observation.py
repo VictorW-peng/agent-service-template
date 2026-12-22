@@ -54,6 +54,35 @@ def read_measurements(client, rid):
     return client.portal.call(read)
 
 
+def check_completed_observation(client, rid, directory, phase, wait_until):
+    """The run was committed, but its observer did not get to finalize the summary."""
+    from app.bootstrap import PROJECT, TEMPLATE_VERSION
+
+    def persisted():
+        run, summary, models = read_measurements(client, rid)
+        if summary is not None and models:
+            return run, summary, models
+
+    run, summary, models = wait_until(persisted, timeout=10)
+    assert NAMES[run.status] == "completed" and run.internal_reason is None
+    assert run.finished_at is not None and summary.duration_ms is None
+    model, = models
+    resources = model.resources
+    assert model.step_id and resources["model"] == "restart-check"
+    assert resources["model_version"] is None
+    assert resources["prompt_sources"]["common"] == TEMPLATE_VERSION
+    assert resources["prompt_sources"]["agent"] == PROJECT["version"]
+    identity = [model.step_id, resources["model"], resources["model_version"], resources["prompt_sources"]]
+    checkpoint = directory / "committed-resources.json"
+    if phase == "create":
+        assert summary.finished_at is None
+        checkpoint.write_text(json.dumps(identity), encoding="utf-8")
+    else:
+        assert summary.finished_at == run.finished_at and not summary.details_complete
+        assert model.finished_at is not None
+        assert json.loads(checkpoint.read_text(encoding="utf-8")) == identity
+
+
 def lose_summary(client, run):
     # Simulate a missing optional summary, retaining the observed usage and committed cause.
     async def remove():

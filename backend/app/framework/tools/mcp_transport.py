@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx2
 from mcp import Client
 from mcp.shared.exceptions import MCPError
+from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT, MCP_DEFAULT_SSE_READ_TIMEOUT
@@ -276,8 +277,14 @@ class MCPTransport:
                     try:
                         # High-level Client.call_tool can relist and replay on a header mismatch.
                         result = await client.session.call_tool(name, arguments, meta=meta)
-                    except MCPError:
-                        error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
+                    except MCPError as exc:
+                        # The SDK also reports lost replies through MCPError.
+                        if exc.error.code == CONNECTION_CLOSED:
+                            error = ConnectionError()
+                        elif exc.error.code == REQUEST_TIMEOUT:
+                            error = TimeoutError()
+                        else:
+                            error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
                     else:
                         received(result)
                         return result

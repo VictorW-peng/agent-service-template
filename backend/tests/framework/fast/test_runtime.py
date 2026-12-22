@@ -281,6 +281,39 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         records = [json.loads(record.getMessage()) for record in logs.records]
         self.assertEqual([item["status"] for item in records if item["event"] == "run.ended"], ["stopped"])
 
+    async def test_shutdown_keeps_slow_final_rollback_until_driver_returns(self):
+        writing, release, cleaned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def save(snapshot, step):
+            if snapshot.finished_at:
+                writing.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    await release.wait()
+                    cleaned.set()
+
+        self.store.save_observation.side_effect = save
+        self.executor.execute.return_value = ExecutionState({"history": ["answer"]})
+        await self.runs.accept("hello")
+        run = self.runs.active["r"]
+        run.observation.timeout_seconds = 0.2
+        await asyncio.wait_for(writing.wait(), 1)
+        closing = asyncio.create_task(self.runs.manager.close())
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=0.45)
+            self.assertIn(closing, done)
+            self.assertTrue(run.task.cancelled())
+            self.assertEqual(run.committed_status, "completed")
+            self.store.finish.assert_awaited_once()
+            writer, = self.runs.manager.observation_cleanup
+        finally:
+            release.set()
+            await asyncio.wait_for(closing, 1)
+        await asyncio.wait({writer}, timeout=1)
+        self.assertTrue(cleaned.is_set())
+        self.assertFalse(self.runs.manager.observation_cleanup)
+
     async def test_close_interrupts_even_before_executor_starts(self):
         with self.assertLogs("app.framework.runtime.observation_log") as logs:
             await self.runs.accept("hello")

@@ -124,16 +124,24 @@ async def execute(attempt, fn, arguments, invocation):
                     fn = partial(fn, client)
                 attempt.check_active()
                 async with limit:
-                    limit.reschedule(asyncio.get_running_loop().time() + rule.timeout)
+                    clock = asyncio.get_running_loop().time
+                    deadline = clock() + rule.timeout
+                    limit.reschedule(deadline)
                     with scope():
                         if iscoroutinefunction(fn):
                             if rule.http is None:
                                 invocation.dispatch()
                             result = await fn(**arguments)
                         else:
-                            def invoke():
+                            def check_worker():
                                 current_tool_principal()
-                                invocation.dispatch()
+                                if clock() >= deadline:
+                                    raise TimeoutError
+
+                            def invoke():
+                                invocation.dispatch(check_active=check_worker)
+                                # Dispatch logging may have outlived the active scope.
+                                check_worker()
                                 return fn(**arguments)
 
                             result = await asyncio.to_thread(invoke)

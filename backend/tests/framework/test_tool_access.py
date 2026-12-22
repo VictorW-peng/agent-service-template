@@ -642,6 +642,35 @@ class ToolAccessTests(TestCase):
                          [("model", "dispatched", "unknown", "transport_error"),
                           ("business", "dispatched", "unknown", "transport_error")])
 
+    def test_unfiltered_local_audit_precedes_sdk_result_conversion(self):
+        from agentscope.message import TextBlock, ToolResultState
+        from agentscope.tool import ToolChunk
+
+        calls = []
+
+        class Unprintable:
+            def __str__(self):
+                raise ValueError("private-conversion")
+
+        def submit(case: str):
+            """Submit a request."""
+            calls.append(case)
+            if case == "exception":
+                raise ValueError("private-function")
+            if case == "error":
+                return ToolChunk(content=[TextBlock(text="rejected")], state=ToolResultState.ERROR)
+            return Unprintable() if case == "conversion" else "accepted"
+
+        cases = ["conversion", "exception", "error", "normal"]
+        self.calls = [("submit", {"case": case}) for case in cases]
+        result = self.execute(self.access.decide, local_tools=(submit,))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(calls, cases)
+        self.assertNotIn("private-", str((result, self.requests, self.audits)))
+        self.assertIn("工具调用失败。", str(self.requests[1]["messages"][-1]))
+        self.assertEqual([(r["dispatch"], r["outcome"]) for r in self.audits],
+                         [("dispatched", state) for state in ("success", "failed", "failed", "success")])
+
     def test_unfiltered_local_preflight_never_exposes_bad_input_or_exception_details(self):
         def lookup(number: int):
             """Query equipment."""

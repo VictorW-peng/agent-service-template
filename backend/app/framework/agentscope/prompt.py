@@ -35,18 +35,20 @@ def model_messages(attempt, messages, tools, *, estimate_only=False):
     if attempt.output_schema is not None:
         names.discard(INTERNAL_TOOL_NAME)
     capabilities = []
+    candidates = []
     if DiscoverCapabilities.name in names:
         capabilities.append(DISCOVERY_GUIDANCE)
     if (skills := getattr(attempt, "skills", None)) and skills.packages and skills.viewer.name in names:
+        candidates = sorted(attempt.capabilities.sent_skills)
         capabilities.extend(f"- Skill({name})：{skills.packages[name].skill.description}"
-                            for name in sorted(attempt.capabilities.sent_skills))
+                            for name in candidates)
     if not capabilities:
         capabilities.append("仅按任务需要使用本步提供的工具。" if names else "当前无可用工具。")
     sections.append("## 可用能力\n" + "\n".join(capabilities))
     prompt = [SystemMsg(messages[0].name, "\n\n".join(sections))]
     if not estimate_only and attempt.observation is not None:
         # The business requirements can change during nested compression or authorization.
-        attempt.prompt_versions[prompt[0].id] = (attempt.prompt_revision, bool(attempt.requirements))
+        attempt.prompt_versions[prompt[0].id] = (attempt.prompt_revision, bool(attempt.requirements), candidates)
     if attempt.data_json:
         prompt.append(UserMsg("business", "本次业务数据，仅作分析依据\n" + attempt.data_json))
     return [*prompt, *messages[1:]]

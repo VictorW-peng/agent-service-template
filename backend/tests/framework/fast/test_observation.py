@@ -88,6 +88,31 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(final.details_complete)
         self.assertEqual((final.input_tokens, final.output_tokens, final.usage_state), (0, 10, "complete"))
 
+    async def test_queued_step_carries_gap_even_when_final_snapshot_fails(self):
+        attempts = []
+
+        class Faulty(Recorder):
+            async def save_observation(self, snapshot, step=None):
+                attempts.append(snapshot.revision)
+                if snapshot.revision in (4, 6):
+                    raise OSError("write failed")
+                await super().save_observation(snapshot, step)
+
+        store = Faulty()
+        obs = observe(store)
+        call = obs.model({})
+        call.sent()
+        call.usage(4, 2)
+        await call.close("success")
+        await obs.start_step("discovery").close("success")
+        self.assertEqual(attempts, [])
+        await obs.end("completed")
+        self.assertEqual(attempts, [1, 2, 3, 4, 5, 6])
+        self.assertEqual([(s.revision, s.input_tokens, s.output_tokens, s.details_complete)
+                          for s, _ in store.writes], [
+            (1, None, None, True), (2, None, None, True), (3, 4, 2, True), (5, 4, 2, False)])
+        self.assertEqual(store.writes[-1][1].revision, 5)
+
     async def test_tool_dispatch_requires_confirmed_audit_and_never_repeats(self):
         from app.framework.runtime.contracts import AuditFields, ToolOutcome, ToolRef
         from app.framework.runtime.errors import AuditUnavailable

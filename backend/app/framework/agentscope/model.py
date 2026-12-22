@@ -30,6 +30,7 @@ REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
 @dataclass
 class SummaryBatch:
     parent_step_id: str | None
+    custom_prompt: bool
     call_ids: set[str] = field(default_factory=set)
 
 
@@ -104,11 +105,16 @@ def model_call(attempt, model_name, messages, tools):
     meta = dict(model=model_name, model_version=None, model_source="environment_openai")
     batch = summary_calls.get()
     if batch is not None:
-        meta.update(purpose="summary", prompt_sources={"compression": obs.template_version}, prompt_revision=0)
+        sources = {"compression": obs.template_version}
+        if batch.custom_prompt:
+            sources["business_compression"] = obs.app_version
+        meta.update(purpose="summary", prompt_sources=sources, prompt_revision=0)
         return obs.model(meta, parent_step_id=batch.parent_step_id)
     prompt = attempt.prompt_versions.get(messages[0].id)
     if prompt is not None:
-        revision, has_requirements = prompt
+        revision, has_requirements, candidates = prompt
+        if candidates:
+            meta["skill_candidates"] = candidates
         sources = dict(common=obs.template_version, agent=obs.app_version,
                        environment=obs.template_version, capabilities=obs.template_version)
         if has_requirements:
@@ -240,9 +246,14 @@ async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
     async for chunk in budget.chunks(stream):
-        if budget.call is not None and chunk.usage is not None:
-            budget.call.usage(getattr(chunk.usage, "prompt_tokens", None),
-                              getattr(chunk.usage, "completion_tokens", None))
+        if chunk.usage is not None:
+            counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
+            if budget.call is not None:
+                budget.call.usage(*counts)
+            # AgentScope requires both counts for its aggregate. Keep partial evidence
+            # in the observation without letting the SDK coerce an invalid count to zero.
+            if any(type(value) is not int or value < 0 for value in counts if value is not None):
+                chunk.usage = None
         attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]

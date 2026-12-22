@@ -17,7 +17,7 @@ def elapsed(start):
 
 class RunObservation:
     def __init__(self, store: RunStore, *, app_name, app_version, template_version, agent_id,
-                 session_id, run_id, token_limit=None, write_timeout=1.0, capacity=64):
+                 session_id, run_id, token_limit=None, write_timeout=1.0, capacity=64, cleanup_tasks=None):
         self.store = store
         self.started = monotonic()
         self.run_id = run_id
@@ -30,6 +30,7 @@ class RunObservation:
         self.timeout_seconds = write_timeout
         self.capacity = capacity
         self.pending = set()
+        self.cleanup_tasks = cleanup_tasks if cleanup_tasks is not None else set()
         self.known_fields = 0
         self.sequence = 0
         # Serialize optional transactions per run to avoid competing for the connection pool.
@@ -88,24 +89,46 @@ class RunObservation:
         if step:
             step = replace(step, revision=self.snapshot.revision)
         deadline = asyncio.get_running_loop().time() + self.timeout_seconds
+        self._schedule(step, deadline)
+
+    def _schedule(self, step, deadline):
         task = asyncio.create_task(self._write(self.snapshot, step, deadline))
         self.pending.add(task)
-        task.add_done_callback(self.pending.discard)
+        timer = asyncio.get_running_loop().call_at(deadline, self._cancel_write, task)
+
+        def finished(task):
+            timer.cancel()
+            self.pending.discard(task)
+            self.cleanup_tasks.discard(task)
+
+        task.add_done_callback(finished)
+
+    def _cancel_write(self, task):
+        # Never interrupt driver rollback/close with a second cancellation.
+        if not task.cancelling() and task.cancel():
+            self.cleanup_tasks.add(task)
+            self._gap()
 
     async def _write(self, snapshot, step, deadline):
         try:
-            async with asyncio.timeout_at(deadline), self.writer:
+            async with self.writer:
+                if asyncio.get_running_loop().time() >= deadline:
+                    self._gap()
+                    return
+                # A preceding write can fail after this revision was queued.
+                if snapshot.details_complete and not self.snapshot.details_complete:
+                    snapshot = replace(snapshot, details_complete=False)
                 await self.store.save_observation(snapshot, step)
         except Exception:
             self._gap()
 
-    async def cancel(self):
+    async def cancel(self, deadline=None):
         tasks = tuple(self.pending)
         for task in tasks:
-            if task.cancel():
-                self._gap()
+            self._cancel_write(task)
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            remaining = self.timeout_seconds if deadline is None else deadline - asyncio.get_running_loop().time()
+            await asyncio.wait(tasks, timeout=max(0, remaining))
 
     async def end(self, committed_status, *, stage=None):
         if self.snapshot.finished_at:
@@ -118,13 +141,14 @@ class RunObservation:
         try:
             if self.pending:
                 # Leave room for the final absolute counters even if a detail write stalls.
-                _, unfinished = await asyncio.wait(self.pending, timeout=self.timeout_seconds * 0.8)
-                if unfinished:
-                    self._gap()
+                await asyncio.wait(self.pending, timeout=self.timeout_seconds * 0.8)
+                await self.cancel(deadline)
+            if loop.time() < deadline:
+                self.snapshot = replace(self.snapshot, revision=self.snapshot.revision + 1)
+                self._schedule(None, deadline)
+                await asyncio.wait(self.pending, timeout=deadline - loop.time())
         finally:
-            await self.cancel()
-        self.snapshot = replace(self.snapshot, revision=self.snapshot.revision + 1)
-        await self._write(self.snapshot, None, deadline)
+            await self.cancel(deadline)
 
 
 class _Step:
