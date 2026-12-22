@@ -506,6 +506,8 @@ class BusinessApp[C]:
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
     memory: Callable[[Owner], MiddlewareBase] | None = None
     knowledge: KnowledgePlan | None = None
+    # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
+    open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 
     def __post_init__(self):
         if not isinstance(self.mcp_result_meta_aliases, Mapping):

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from .access import access_timeout
-from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
+from .contracts import AcceptedRun, ApplicationStore, DeliveredTurn, Executor, ReplyReader, RunStore, canonical_json
 from .errors import (
     AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, failure,
 )
@@ -249,7 +249,8 @@ class UserRuns:
         for rid in branch:
             run = await self.history.run(rid)
             access.check_active()
-            turns.append((run["input"], run["answer"], run["structured_output"]))
+            turns.append(DeliveredTurn(run_id=rid, question=run["input"], answer=run["answer"],
+                                       structured_output=run["structured_output"], citations=run["citations"]))
         return self.service.rebuild(info["session_id"], turns)
 
     async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None):

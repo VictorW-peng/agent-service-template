@@ -1,6 +1,9 @@
 """Combine visible snapshots with separately committed titles and replies."""
+from types import MappingProxyType
+
 from .content import project
-from .contracts import TERMINAL
+from .contracts import TERMINAL, KnowledgeSource
+from .errors import Missing
 
 
 def needs_replies(run, events):
@@ -52,6 +55,20 @@ class Sessions:
                 project(run, by_run[run["run_id"]], finals.get(run["run_id"], []))
             view["title"] = title or view["title"]
             return view
+
+    async def original(self, rid, number):
+        view, _ = await self.store.run_snapshot(rid)
+        delivery = view["knowledge_delivery"]
+        if delivery and (origin := delivery["origins"].get(str(number))):
+            for item in delivery["citations"]:
+                if item["number"] == number:
+                    location = item.get("location")
+                    source = KnowledgeSource(
+                        item["library"], item["document_id"], item["chunk_id"], item["title"],
+                        item.get("version"), MappingProxyType(location) if location else None,
+                    )
+                    return source, origin
+        raise Missing
 
     async def run(self, rid):
         view, events = await self.store.run_snapshot(rid)

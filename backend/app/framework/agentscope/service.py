@@ -15,7 +15,7 @@ from ..extensions import Run, RunHooks, RunResult, knowledge_plan
 from ..knowledge.run import RunKnowledge
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
-from ..runtime.contracts import AcceptedRun, ExecutionState
+from ..runtime.contracts import AcceptedRun, ExecutionState, canonical_json
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
     OutputTypeUnavailable,
@@ -86,6 +86,13 @@ def verified_structured(record, session_id, attempt):
         raise IncompleteModelReply("Structured result cannot be saved") from None
 
 
+def history_answer(run_id, answer, citations):
+    if not citations:
+        return answer
+    sources = canonical_json(dict(run_id=run_id, citations=citations))
+    return f"{answer}\n\n历史出处（仅解释当时的回答，编号只在原运行有效）：{sources}"
+
+
 def delivered_state(state, reply_ids, answer):
     """Keep ordinary tool receipts but never restore an unverified SDK draft."""
     state = state.model_copy(deep=True)
@@ -138,11 +145,11 @@ class AgentService(SessionStorage):
 
     def rebuild(self, session_id, turns):
         state = AgentState(session_id=session_id)
-        for question, answer, structured in turns:
-            text = answer
-            if structured is not None:
-                text += delivered_text(structured)
-            state.context.extend([UserMsg("user", question), AssistantMsg(self.business.agent.name, text)])
+        for turn in turns:
+            text = history_answer(turn.run_id, turn.answer, turn.citations)
+            if turn.structured_output is not None:
+                text += delivered_text(turn.structured_output)
+            state.context.extend([UserMsg("user", turn.question), AssistantMsg(self.business.agent.name, text)])
         return RebuiltState(state.model_dump(mode="json"))
 
     async def middlewares(self, user_id, agent_id, session_id):
@@ -343,7 +350,8 @@ class AgentService(SessionStorage):
                     answer += text
                 citations = attempt.knowledge.citations()
                 delivery = attempt.knowledge.delivery(answer, citations)
-                saved_state = delivered_state(saved_state, attempt.reply_ids, answer)
+                history = history_answer(run_id, answer, delivery["citations"])
+                saved_state = delivered_state(saved_state, attempt.reply_ids, history)
             state = attempt.retention.save(saved_state, declaration, structured_value)
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
