@@ -74,7 +74,11 @@ def exercise(directory, window):
     before = (directory / "calls").read_bytes()
     (directory / "at-crash.calls").write_bytes(before)
     for phase in ("first-restart", "second-restart"):
-        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=300 if postgres else 90)
+        timeout = 300 if postgres else 90
+        if postgres and window.startswith("measurement") and phase == "second-restart":
+            # The final phase also makes three follow-ups and a structured retry.
+            timeout = 600
+        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=timeout)
         if phase == "first-restart" or window in OBSERVATION_WINDOWS:
             assert (directory / "calls").read_bytes() == before, "Restart replayed an input or tool"
     print(f"PASS {window}", flush=True)

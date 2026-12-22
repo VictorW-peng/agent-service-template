@@ -37,7 +37,7 @@ def reply(text):
 def ask(client, question, **options):
     response = client.post("/api/runs", json={"input": question, **options})
     assert response.status_code == 202, response.text
-    return wait_run(client, response.json()["run_id"], timeout=90)
+    return wait_run(client, response.json()["run_id"], timeout=240 if os.getenv("POSTGRESQL_DATABASE_URL") else 90)
 
 
 def check_requests(requests):
@@ -265,7 +265,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
         self.steps = [find_response(skills=("measure",)), batch(call("Skill", skill="measure")), batch(structured_call(revised))]
         start = len(self.requests)
         retry = client.post(f"/api/runs/{rid}/retry").json()
-        result = wait_run(client, retry["run_id"], timeout=45)
+        result = wait_run(client, retry["run_id"], timeout=120 if os.getenv("POSTGRESQL_DATABASE_URL") else 45)
         assert self.devices[-2:] == ["B09", "A08"]
         assert result["status"] == "completed" and result["base_run_id"] == report["base_run_id"]
         assert result["retry_of_run_id"] == rid and result["structured_output"] == revised
