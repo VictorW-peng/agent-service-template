@@ -2,6 +2,7 @@
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
@@ -83,6 +84,125 @@ class ExecutionState:
     fragments: tuple[Fragment, ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class ObservationSnapshot:
+    run_id: str
+    session_id: str
+    app_name: str
+    app_version: str | None
+    template_version: str | None
+    agent_id: str
+    started_at: datetime
+    revision: int
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
+    token_limit: int | None = None
+    model_calls: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    usage_state: str = "none"
+    details_complete: bool = True
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObservationStep:
+    step_id: str
+    kind: str
+    seq: int
+    revision: int
+    started_at: datetime
+    status: str
+    parent_step_id: str | None = None
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
+    reason: str | None = None
+    first_response_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    resources: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AuditFields:
+    action: str | None = None
+    object_type: str | None = None
+    object_id: str | None = None
+    policy_id: str | None = None
+    business_no: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolRef:
+    invocation_id: str
+    initiator: str
+    source: str
+    tool_name: str | None = None
+    service_name: str | None = None
+    service_version: str | None = None
+    tool_version: str | None = None
+    skill_name: str | None = None
+    skill_release: str | None = None
+    script: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolOutcome:
+    authorization: str
+    basis: str | None
+    dispatch: str
+    outcome: str
+    reason: str | None = None
+    duration_ms: int | None = None
+    request_id: str | None = None
+    upstream_state: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AuditRecord(AuditFields, ToolRef, ToolOutcome):
+    run_id: str
+    session_id: str
+    app_name: str
+    app_version: str | None
+    agent_id: str
+
+
+class ModelCall(Protocol):
+    model_call_id: str
+
+    def check_budget(self) -> None: ...
+    def sent(self) -> None: ...
+    def progress(self) -> None: ...
+    def usage(self, input_tokens: int | None, output_tokens: int | None) -> None: ...
+    async def close(self, outcome: str, *, reason: str | None = None) -> None: ...
+
+
+class ToolAudit(Protocol):
+    async def prepare(self, basis: str, fields: AuditFields | None = None) -> None: ...
+    def dispatched(self) -> None: ...
+    async def finish(self, outcome: ToolOutcome, fields: AuditFields | None = None) -> None: ...
+
+
+class Step(Protocol):
+    step_id: str
+
+    async def close(self, status: str, *, reason: str | None = None, resources: dict | None = None) -> None: ...
+
+
+class Observation(Protocol):
+    run_id: str
+    app_version: str | None
+    template_version: str | None
+
+    def configure(self, token_limit: int | None) -> None: ...
+    def check_budget(self) -> None: ...
+    def timeout(self, stage: str, elapsed_ms: int) -> None: ...
+    def model(self, meta: dict, *, parent_step_id: str | None = None) -> ModelCall: ...
+    def tool(self, ref: ToolRef, *, parent_step_id: str | None = None, started: float | None = None) -> ToolAudit: ...
+    def start_step(self, kind: str, *, parent_step_id: str | None = None) -> Step: ...
+    async def step(self, record: ObservationStep) -> None: ...
+    async def end(self, committed_status: str, *, stage: str | None = None) -> None: ...
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
     original_run_id: str
@@ -96,6 +216,7 @@ class AcceptedRun:
         default=None, compare=False, repr=False)
     can_read: Callable[[], Awaitable[bool]] | None = field(default=None, compare=False, repr=False)
     access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
+    observation: "Observation | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -134,6 +255,9 @@ class ReplyReader(Protocol):
 
 
 class RunStore(Protocol):
+    async def save_observation(self, snapshot: ObservationSnapshot, step: ObservationStep | None = None): ...
+    async def prepare_audit(self, record: AuditRecord): ...
+    async def finish_audit(self, record: AuditRecord): ...
     async def accept(self, input: str, session_id=None, context=None, *, output_type=None) -> dict: ...
     async def retry_input(self, rid: str) -> RetryInput: ...
     async def retry(self, rid: str, context=None, *, output_type=None) -> dict: ...
@@ -147,7 +271,7 @@ class RunStore(Protocol):
     async def read_fragments(self, current_run_id: str, owner_run_id: str, ref: str,
                              first_part: int, last_part: int) -> tuple[Fragment, ...]: ...
     async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(),
-                     error_code=None, error_message=None,
+                     error_code=None, error_message=None, internal_reason=None,
                      recovery: bool = False, check_active: Callable[[], None] | None = None): ...
     async def stop(self, rid: str) -> str: ...
     async def revision(self, sid: str) -> int: ...
