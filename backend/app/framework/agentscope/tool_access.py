@@ -58,6 +58,7 @@ class InvocationAudit:
         self.attempt = attempt
         self.call = invocation
         self.audit = None
+        self.input_uncertain = False
         source = invocation.source
         service_name = service_version = None
         if function is not None:
@@ -88,6 +89,12 @@ class InvocationAudit:
             self.audit = attempt.observation.tool(self.ref, started=self.call.started, parent_step_id=parent)
         return self.audit
 
+    @property
+    def dispatch(self):
+        if self.input_uncertain:
+            return "uncertain"
+        return "dispatched" if self.call.dispatched else "not_sent"
+
     def fields(self, phase, outcome, receipt=None):
         selector = self.attempt.hooks.audit_fields
         if selector is None:
@@ -96,7 +103,7 @@ class InvocationAudit:
             phase=phase, run_id=self.call.run_id, invocation_id=self.ref.invocation_id,
             initiator=self.ref.initiator, source=self.ref.source, tool_name=self.ref.tool_name,
             service_name=self.ref.service_name, authorization=self.call.authorization, basis=self.call.basis,
-            dispatch="dispatched" if self.call.dispatched else "not_sent",
+            dispatch=self.dispatch,
             outcome=outcome, reason=self.call.reason, receipt=receipt,
         )
         try:
@@ -118,10 +125,12 @@ class InvocationAudit:
         call = self.call
         status = call.status
         outcome = "not_executed"
-        if call.dispatched:
+        if self.input_uncertain:
+            outcome = "unknown"
+        elif call.dispatched:
             outcome = status if status in ("success", "failed", "unknown") else "unknown"
         record = ToolOutcome(authorization=call.authorization, basis=call.basis,
-                             dispatch="dispatched" if call.dispatched else "not_sent",
+                             dispatch=self.dispatch,
                              outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
                              request_id=call.request_id, upstream_state=call.upstream_state)
         # Revocation can cancel the SDK task during this write. Join the write
