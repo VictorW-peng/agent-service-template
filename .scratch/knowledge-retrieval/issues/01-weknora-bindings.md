@@ -37,3 +37,5 @@ Blocked by: None (can start immediately)
 - **A04**　`test_connection_failures_do_not_block_chat_or_change_bindings` 确认启动不探测上游，连接失败后仍可对话。连接失败、超时和上游拒绝凭据返回不同状态。含义不明的 404 和异常响应均保留绑定，恢复后目录仍显示启用。
 
 工单 02 继续复用 `manage(request)`、`Access.knowledge_scope` 与 `request.app.state.knowledge`，核对试查、明确删除信号和其他有效绑定。
+
+**A02 Linux 补验**　2026-12-22 在 395f6ef 的 backend 目录使用 WSL CentOS 10、Python 3.13.11 及锁定版本的配置加载依赖。通过 `python -B -m pytest -p no:cacheprovider -q tests/framework/fast/test_environment.py::test_listener_rejects_invalid_knowledge_before_restart`。另用隔离进程调用 `python -B -m scripts.listener`，关闭和合法启用均输出三行监听参数，缺密钥、数量越界均退出且未泄露测试密钥。该项验证启动预检，没有启动真实外部服务。
