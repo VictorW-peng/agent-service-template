@@ -1,0 +1,57 @@
+"""One JSON line per observation. Callers supply verified names and classifications."""
+import json
+import logging
+import sys
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from threading import Lock
+
+
+_FIELDS = frozenset({
+    "app_name", "app_version", "template_version", "agent_id", "session_id", "run_id",
+    "stage", "status", "reason", "step_id", "model_call_id", "invocation_id",
+    "elapsed_ms", "first_response_ms", "tool_name", "service_name",
+})
+_logger = logging.getLogger(__name__)
+_logger.propagate = False
+_logger.setLevel(logging.INFO)
+_lock = Lock()
+_users = 0
+
+
+class _Console(logging.Handler):
+    def emit(self, record):
+        print(record.getMessage(), file=sys.stderr, flush=True)
+
+
+_console = _Console()
+
+
+@asynccontextmanager
+async def console_logging():
+    """Share a single handler across overlapping application lifespans."""
+    global _users
+    with _lock:
+        if not _users:
+            _logger.addHandler(_console)
+        _users += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _users -= 1
+            if not _users:
+                _logger.removeHandler(_console)
+
+
+def emit(event: str, *, level="INFO", **fields):
+    if not _logger.handlers:
+        return  # Avoid logging.lastResort outside an application lifespan.
+    try:
+        payload = {"time": datetime.now(UTC).isoformat(), "level": level, "event": event}
+        payload.update((key, value) for key, value in fields.items()
+                       if key in _FIELDS and type(value) in (str, int, float))
+        _logger.log(logging.getLevelName(level), json.dumps(payload, allow_nan=False))
+    except Exception:
+        # A broken console must not abort delivery or cause a second diagnostic.
+        pass
