@@ -1,0 +1,89 @@
+import asyncio
+import unittest
+
+from app.framework.runtime.observation import RunObservation
+
+
+class Recorder:
+    def __init__(self):
+        self.writes = []
+
+    async def save_observation(self, snapshot, step=None):
+        self.writes.append((snapshot, step))
+
+
+def observe(store, **options):
+    return RunObservation(store, app_name="factory", app_version="1.1", template_version="1.0",
+                          agent_id="operator", session_id="session", run_id="run", **options)
+
+
+class ObservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_without_requests_is_not_zero_usage(self):
+        store = Recorder()
+        obs = observe(store)
+        await obs.end("interrupted")
+        await obs.end("completed")
+        finished = [item for item, _ in store.writes if item.finished_at]
+        self.assertEqual(len(finished), 1)
+        snapshot = finished[0]
+        self.assertEqual((snapshot.model_calls, snapshot.usage_state, snapshot.input_tokens,
+                          snapshot.output_tokens), (0, "none", None, None))
+        self.assertTrue(snapshot.details_complete)
+        self.assertGreaterEqual(snapshot.duration_ms, 0)
+
+    async def test_concurrent_requests_merge_only_known_values_once(self):
+        from app.framework.runtime.errors import BudgetExceeded
+
+        store = Recorder()
+        obs = observe(store, token_limit=100)
+        obs.configure(99)
+        unsent = obs.model({})
+        await unsent.close("cancelled")
+        first, second = obs.model({"purpose": "inference"}), obs.model({"purpose": "summary"})
+        first.sent()
+        second.sent()
+        second.sent()
+        first.usage(80, None)
+        second.usage(None, 19)
+        second.usage(None, 19)
+        with self.assertRaises(BudgetExceeded):
+            unsent.check_budget()
+        second.usage(None, 18)
+        obs.check_budget()
+        first.usage(None, 0)
+        await second.close("failed")
+        await first.close("success")
+        await first.close("failed")
+        await obs.end("failed")
+        last = store.writes[-1][0]
+        self.assertEqual((last.model_calls, last.input_tokens, last.output_tokens, last.usage_state),
+                         (2, 80, 18, "partial"))
+        steps = [s for _, s in store.writes if s and s.finished_at]
+        self.assertEqual([(s.seq, s.status, s.output_tokens) for s in steps], [(2, "failed", 18), (1, "success", 0)])
+        self.assertNotEqual(first.model_call_id, second.model_call_id)
+        self.assertEqual([s.usage_state for s, _ in store.writes if s.model_calls == 1], ["unknown"])
+
+    async def test_slow_details_are_reclaimed_without_blocking_usage_or_final_snapshot(self):
+        class Slow(Recorder):
+            released = False
+
+            async def save_observation(self, snapshot, step=None):
+                if step:
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        self.released = True
+                await super().save_observation(snapshot, step)
+
+        store = Slow()
+        obs = observe(store, write_timeout=0.2)
+        call = obs.model({})
+        call.sent()
+        call.usage(0, 10)
+        await call.close("success")
+        await obs.end("completed")
+        self.assertTrue(store.released)
+        final = store.writes[-1][0]
+        self.assertTrue(final.finished_at)
+        self.assertFalse(final.details_complete)
+        self.assertEqual((final.input_tokens, final.output_tokens, final.usage_state), (0, 10, "complete"))
