@@ -178,6 +178,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.api.app import build_app
     from .framework.api.errors import unavailable
     from .framework.db.store import Store
+    from .framework.runtime.observation_log import console_logging
     from .framework.runtime.runs import Runs
     from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
@@ -204,7 +205,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
             static_bindings=runtime.static_bindings)
         db = database() if database else runtime_database(sdk_schema(), business.database)
-        async with db as (engine, url), tools as catalog:
+        async with console_logging(), db as (engine, url), tools as catalog:
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
@@ -221,7 +222,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 app.state.timeouts = runtime.timeouts
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
-                                            timeout=runtime.timeouts.run)
+                                            timeout=runtime.timeouts.run, app_name=PROJECT["name"],
+                                            app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
                 await runs.restore()
                 try:
                     yield
