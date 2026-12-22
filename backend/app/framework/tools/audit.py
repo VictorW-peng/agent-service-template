@@ -34,6 +34,8 @@ class Invocation:
     reason: str | None = None
     duration_ms: int | None = None
     settled: bool = False
+    request_id: str | None = None
+    upstream_state: str | None = None
 
     @property
     def interrupted_status(self):
@@ -59,7 +61,8 @@ class Invocation:
         self.duration_ms = max(0, int((time.monotonic() - self.started) * 1000))
         self.status = status
         self.reason = reason
-        if reason is None and status not in ("not_sent", "success", "unknown"):
+        if (reason is None and status not in ("not_sent", "success", "unknown")
+                and not (self.source == "mcp" and status == "failed")):
             self.reason = status
         if status == "denied":
             self.authorization = "denied"

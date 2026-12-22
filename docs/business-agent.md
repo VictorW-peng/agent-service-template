@@ -516,7 +516,7 @@ run.update_prompt(data={"remaining": value})
 
 跨服务访问须由业务方确认接收方能验证应用、用户、发起方、接收目标、范围和有效期，再用 `Permit(scope_ref=ref, delegation=grant)` 签发短期委托。仅识别服务账号的下游只能提供已确认公开的操作。受限直连和 MCP 缺少委托时不会发送。自行取数涉及远程访问时由业务代码检查并传递 `permit.delegation`，缺失时自行拒绝。
 
-普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 使用 `tools/call` 的 `_meta["agent-service/delegation"]`，发现及公共调用均不附带委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
+普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 受保护调用仅在 `tools/call` 的 `params._meta["app/delegation"]` 中发送审计预写后复核的有效委托。升级时须确认服务端能识别这个键并校验委托。公开调用、握手及工具发现均省略委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
 
 业务调用通过 `summarize` 显式发布摘要。首次访问新目标被拒时，模型收到拒绝提示，工具状态为 `denied`。已使用的权限失效或核验异常会结束运行。只有成功返回的空集合才能报告零条。接入后用两个身份交错验证允许、拒绝、依赖不可用及撤权，核对实际调用次数、模型输入、运行详情和日志。
 
@@ -589,6 +589,18 @@ async def require_sample(run):
 **远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
 业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
+
+**核对单次 MCP 调用**　静态与 Nacos 接入均由框架在每个 `tools/call` 的 `params._meta` 写入 `app/run_id` 和 `app/invocation_id`。同一运行内多次调用共用运行号，每次调用号不同。两个标识只用于关联记录，不参与授权和业务去重。
+
+成功时，框架从本次响应的 `structuredContent.result_meta.request_id` 读取工具请求号。若服务契约将元数据字段命名为 `metadata`，在 `BusinessApp(...)` 中按服务名和工具原名声明别名。
+
+```python
+mcp_result_meta_aliases={("equipment", "status"): "metadata"},
+```
+
+该声明只改变审计取值位置。上例仅读取 `structuredContent.metadata.request_id`，缺失或非法时留空，既不回退到默认字段，也不使用 HTTP 请求号。若业务需补充工单号，可在 `RunHooks.audit_fields` 的 `finish` 阶段从通过结果复核的 `view.receipt.structured_content` 选择允许留存的标识，先检查 `view.receipt` 是否为空。
+
+返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按调用号向下游核实，模板不会自动重发。
 
 #### 分别设置模型和公开工具结果
 

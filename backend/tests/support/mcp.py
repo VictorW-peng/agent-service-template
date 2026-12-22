@@ -1,11 +1,35 @@
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from app.bootstrap import application
+from app.extensions import RunHooks
+from app.framework.agentscope.tool_access import bind_remote_access
+from app.framework.runtime.access import Access
+from app.framework.runtime.observation import RunObservation
+from app.framework.runtime.run_access import BoundAccess
 
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.nacos import Endpoint, RegistryError
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+
+
+async def audited_run(catalog, run_id, records=None):
+    """Exercise the framework's real permission and audit adapters with an isolated store."""
+    tools = await catalog.for_run(run_id)
+    access = BoundAccess(Access.development("fixture"), "session", run_id, None)
+    store = AsyncMock()
+    if records is not None:
+        store.finish_audit.side_effect = records.append
+    observation = RunObservation(store, app_name="fixture", app_version="1", template_version="1",
+                                 agent_id="fixture", session_id="session", run_id=run_id)
+    attempt = SimpleNamespace(tools=tools, observation=observation, access=access, hooks=RunHooks(),
+                              check_active=access.check_active, call_ids={})
+    bind_remote_access(attempt, application)
+    return tools
 
 
 class Registry:

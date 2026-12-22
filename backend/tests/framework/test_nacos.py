@@ -330,7 +330,8 @@ class SDKLifecycleTests(unittest.IsolatedAsyncioTestCase):
         transport = AsyncMock()
         transport.list_tools.return_value = [Tool(name="status", input_schema={"type": "object"})]
         async with open_catalog(transport=transport, recovery_interval=0.02) as catalog:
-            run = await catalog.for_run("initial")
+            from support.mcp import audited_run
+            run = await audited_run(catalog, "initial")
             self.assertEqual(run.remote_model_names, {"status"})
             self.enabled = False
             with self.assertRaises(ToolCallError):

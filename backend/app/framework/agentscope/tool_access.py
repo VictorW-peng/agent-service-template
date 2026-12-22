@@ -59,18 +59,22 @@ class InvocationAudit:
         self.call = invocation
         self.audit = None
         source = invocation.source
+        service_name = service_version = None
         if function is not None:
             source = local_source(function)[0]
         elif source == "mcp":
-            source = "static" if invocation.version == "-" else "nacos"
+            target = attempt.tools.targets.get((invocation.service, invocation.name))
+            source = target.binding.source if target else "unknown"
+            if target and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", target.binding.name):
+                service_name = target.binding.name
+                service_version = target.binding.version
         elif invocation.name == attempt.tools.script_name and source == "local":
             source = "skill"
         self.ref = ToolRef(
             invocation_id=invocation.invocation_id, initiator=invocation.initiator, source=source,
             tool_name=invocation.name if source != "unknown" and isinstance(invocation.name, str)
             and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", invocation.name) else None,
-            service_name=None if invocation.service == "-" else invocation.service,
-            service_version=None if invocation.version == "-" else invocation.version,
+            service_name=service_name, service_version=service_version,
             tool_version=versions.get(function) if function is not None else None,
         )
 
@@ -118,7 +122,8 @@ class InvocationAudit:
             outcome = status if status in ("success", "failed", "unknown") else "unknown"
         record = ToolOutcome(authorization=call.authorization, basis=call.basis,
                              dispatch="dispatched" if call.dispatched else "not_sent",
-                             outcome=outcome, reason=call.reason, duration_ms=call.duration_ms)
+                             outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
+                             request_id=call.request_id, upstream_state=call.upstream_state)
         # Revocation can cancel the SDK task during this write. Join the write
         # before propagating cancellation, without retrying an uncertain commit.
         fields = self.fields("finish", outcome, receipt)
@@ -207,8 +212,9 @@ async def check_result(attempt):
     attempt.check_active()
 
 
-def bind_remote_access(attempt, versions):
-    attempt.tools.audit_factory = partial(InvocationAudit, attempt, versions)
+def bind_remote_access(attempt, business):
+    attempt.tools.audit_factory = partial(InvocationAudit, attempt, business.local_tool_versions)
+    attempt.tools.mcp_result_meta_aliases = business.mcp_result_meta_aliases
 
     async def before_send(invocation, source, arguments, available):
         try:
@@ -216,7 +222,7 @@ def bind_remote_access(attempt, versions):
         except DirectCallError:
             raise ToolCallError("无权调用该工具。", kind="denied") from None
         attempt.access.track_tool(source, invocation.initiator, available)
-        return permit.delegation
+        return None if permit.public else permit.delegation
 
     attempt.tools.authorize = before_send
     attempt.tools.check_result = partial(check_result, attempt)

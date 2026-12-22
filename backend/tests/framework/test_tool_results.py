@@ -853,7 +853,7 @@ class McpToolResultTests(TestCase):
                 tools = [Tool(name=name, input_schema=schema) for name, schema in self.listed[key].items()]
                 return SimpleNamespace(tools=tools, next_cursor=None)
 
-            async def call_tool(name, arguments):
+            async def call_tool(name, arguments, *, meta):
                 self.calls.append((key, name, arguments))
                 return CallToolResult(content=[TextContent(type="text", text=self.content_text)],
                                       is_error=False, structured_content=self.structured)
