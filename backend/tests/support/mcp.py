@@ -1,10 +1,10 @@
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app.bootstrap import application
 from app.extensions import RunHooks
+from app.framework.agentscope.events import Attempt
 from app.framework.agentscope.tool_access import bind_remote_access
 from app.framework.runtime.access import Access
 from app.framework.runtime.observation import RunObservation
@@ -26,8 +26,10 @@ async def audited_run(catalog, run_id, records=None):
         store.finish_audit.side_effect = records.append
     observation = RunObservation(store, app_name="fixture", app_version="1", template_version="1",
                                  agent_id="fixture", session_id="session", run_id=run_id)
-    attempt = SimpleNamespace(tools=tools, observation=observation, access=access, hooks=RunHooks(),
-                              check_active=access.check_active, call_ids={})
+    attempt = Attempt(run_id, "input", AsyncMock(), observation=observation)
+    attempt.access = access
+    attempt.tools = tools
+    attempt.hooks = RunHooks()
     bind_remote_access(attempt, application)
     return tools
 
