@@ -56,6 +56,7 @@ class Attempt:
         self.internal_tools = {}
         self.internal_calls = {}
         self.sent_tools = None
+        self.model_parents = {}
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -69,13 +70,32 @@ class Attempt:
         self.rebuilt_messages = 0
 
         self.requirements = ""
+        self.prompt_revision = 0
+        self.prompt_versions = {}
         self.data_json = ""
 
     def update_prompt(self, requirements, data_json):
         if requirements is not None:
             self.requirements = requirements.strip()
+            self.prompt_revision += 1
         if data_json is not None:
             self.data_json = data_json
+
+    async def internal_result(self, kind, key, action, args, *, resources=None):
+        """Record only framework-defined outcomes, never lookup arguments or page contents."""
+        if self.observation is None:
+            return await action(args, key)
+        step = self.observation.start_step(kind, parent_step_id=self.model_parents.get(key))
+        try:
+            result = await action(args, key)
+        except asyncio.CancelledError:
+            await step.close("interrupted", resources=resources)
+            raise
+        except Exception:
+            await step.close("failed", resources=resources)
+            raise
+        await step.close(result["status"], resources=resources)
+        return result
 
     def sdk_call_id(self, reply, call):
         # AgentScope skips execution if a prior step already produced a result for this ID.

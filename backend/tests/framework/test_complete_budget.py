@@ -6,7 +6,7 @@ import pytest
 
 from app.bootstrap import application
 from app.extensions import ToolResultRule
-from support.runs import find_first, model_stream, with_model
+from support.runs import find_first, model_stream, run_metrics, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_window import ask, is_summary, request_size, summary_response
 
@@ -20,7 +20,7 @@ def test_summary_without_net_savings_keeps_the_original_request():
         body = json.loads(request.content)
         requests.append(body)
         if is_summary(body):
-            return summary_response("s" * 130)
+            return summary_response("s" * 130, usage={"prompt_tokens": 31, "completion_tokens": 6})
         return model_stream({"content": original if len(requests) == 1 else "ok"}, "stop")
 
     with with_model(respond, MODEL_CONTEXT_WINDOW="2500", MODEL_OUTPUT_RESERVE="500",
@@ -28,6 +28,11 @@ def test_summary_without_net_savings_keeps_the_original_request():
         sid = ask(client, "first")["session_id"]
         run = ask(client, question, session_id=sid)
         assert run["status"] == "completed", run["error"]
+        summary, steps = run_metrics(client, run["run_id"])
+    compression, = [s for s in steps if s.kind == "compression"]
+    assert compression.status == "discarded"
+    assert summary.model_calls == len(requests) - 1
+    assert (summary.input_tokens, summary.output_tokens) == (31, 6)
     assert any(map(is_summary, requests))
     assert original in str(requests[-1]) and str(requests[-1]).count(question) == 1
     assert "read_context" not in str(requests[-1])

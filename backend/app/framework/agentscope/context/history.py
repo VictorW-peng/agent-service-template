@@ -7,7 +7,7 @@ from agentscope.message import AssistantMsg, Usage, UserMsg
 from agentscope.model import FinishedReason
 from agentscope.tool import ToolChoice
 
-from ..model import RequestSize, summary_calls
+from ..model import RequestSize, SummaryBatch, summary_calls
 
 
 def groups(message):
@@ -62,7 +62,7 @@ def fragment(part, text):
     return part.model_copy(update={"content": [part.content[0].model_copy(update={"text": text})]})
 
 
-async def summarize(agent, attempt, parts, config, instructions, previous):
+async def summarize(agent, attempt, parts, config, instructions, previous, *, parent_step_id):
     """Return the new summary and unconsumed groups. No mutation until a valid reply."""
     injection = agent.injection_config
     now = datetime.now(_resolve_timezone(injection.timezone))
@@ -90,7 +90,7 @@ async def summarize(agent, attempt, parts, config, instructions, previous):
             return size.args[0] <= attempt.window.available
         raise RuntimeError("SDK bypassed summary sizing")
 
-    token = summary_calls.set(set())
+    token = summary_calls.set(SummaryBatch(parent_step_id))
     try:
         count = await largest(len(parts), lambda n: fits(parts[:n]))
         batch, rest = parts[:count], parts[count:]

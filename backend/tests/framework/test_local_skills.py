@@ -1,7 +1,7 @@
 """Exercise the SDK Skill tools through the public HTTP API and a scripted model endpoint."""
 import json
 
-from support.runs import find_first, find_response, model_stream, with_model
+from support.runs import find_first, find_response, model_stream, run_metrics, with_model
 from .test_context_window import ask
 
 
@@ -229,6 +229,9 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
                     MODEL_COMPRESSION_TRIGGER_RATIO="0.6") as client:
         run = ask(client, "choose")
         assert run["status"] == "completed", run
+        summary, steps = run_metrics(client, run["run_id"])
+        assert summary.model_calls == len(requests) + 1  # Includes find_first.
+        assert not any(s.kind == "compression" for s in steps)
     _, selected, guide, reread = requests
     assert "original" in str(selected) and "original" not in str(guide)
     assert tool_result(guide)["data"].startswith("guide-page")
