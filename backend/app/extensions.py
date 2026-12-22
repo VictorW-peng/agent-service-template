@@ -5,7 +5,7 @@ from .framework.extensions import (
     Documents, KnowledgePlan, KnowledgeTarget, WholeLibrary,
     AuditFields, ToolAuditView, ToolCallRef, current_tool_call,
     current_delegation, current_tool_principal,
-    Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
+    Branding, BusinessApp, BusinessFailure, BusinessSchema, Citation, ContextPolicy,
     DirectCallError, direct_tool, Keep, OutputType, ReadTarget, Run, RunHooks, RunResult, Summarizer, TableGrant,
     ScriptReceipt, SkillScripts, ToolKey, ToolResultRule, business_transaction, run_for,
 )
@@ -15,7 +15,7 @@ __all__ = [
     "Documents", "KnowledgePlan", "KnowledgeTarget", "WholeLibrary",
     "AuditFields", "ToolAuditView", "ToolCallRef", "current_tool_call",
     "current_delegation", "current_tool_principal",
-    "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",
+    "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "Citation", "ContextPolicy",
     "DirectCallError", "direct_tool", "Keep", "OutputType", "ReadTarget", "Run", "RunHooks", "RunResult", "Summarizer",
     "ScriptReceipt", "SkillScripts", "TableGrant", "ToolKey", "ToolResultRule", "business_transaction", "run_for",
 ]

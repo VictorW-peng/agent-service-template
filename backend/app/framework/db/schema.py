@@ -73,6 +73,7 @@ runs = sa.Table(
     sa.Column("business_context", json_type, comment="业务上下文"),
     sa.Column("output_type", sa.Text, comment="本次选择的输出类型名"),
     sa.Column("structured_output", json_type, comment="成功交付的结构化终稿"),
+    sa.Column("knowledge_delivery", json_type, comment="已核验的正文、知识引用与私有来源"),
     sa.Column("success_state", json_type, comment="成功确认时的完整 SDK 状态"),
     sa.Column("access_manifest", json_type, comment="成功状态复用所需的授权依据"),
     sa.Column("status", sa.SmallInteger, nullable=False, comment="运行状态编码"),

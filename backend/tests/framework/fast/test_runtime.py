@@ -90,7 +90,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs["accepted"], AcceptedRun("r", None, None))
         self.store.accept.assert_awaited_once_with("hello", None, None, output_type=None)
         self.store.finish.assert_awaited_once_with(
-            "r", "completed", state={"history": ["hello"]}, fragments=parts, manifest=None,
+            "r", "completed", state={"history": ["hello"]}, fragments=parts, knowledge_delivery=None, manifest=None,
             check_active=call.kwargs["accepted"].access.check_active)
         await call.kwargs["accepted"].read_fragments("owner", "ref", 0, 1)
         self.store.read_fragments.assert_awaited_once_with("r", "owner", "ref", 0, 1)

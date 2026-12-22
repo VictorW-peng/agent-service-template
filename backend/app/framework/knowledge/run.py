@@ -1,8 +1,9 @@
 """Per-run knowledge selection. Only the request assembler reads temporary text."""
+import re
 from hashlib import blake2b
 from uuid import uuid4
 
-from ..runtime.contracts import Hit, KnowledgeResult, Outcome
+from ..runtime.contracts import Citation, Hit, KnowledgeResult, Outcome
 from ..runtime.errors import AccessUnavailable, AuditUnavailable
 from .weknora import LibraryResult
 
@@ -23,6 +24,38 @@ def select_all(result):
     return [hit.number for hit in result.items]
 
 
+class CitedText:
+    """Validate numeric markers only against the evidence sent for this block."""
+    marker = re.compile(r"\[([+-]?[0-9]+)\]|\[[+-]?[0-9]*\Z")
+
+    def __init__(self, available):
+        self.available = available
+        self.pending = ""
+        self.invalid = False
+        self.used = {}
+        self.parts = []
+
+    def append(self, delta):
+        text, self.pending = self.pending + delta, ""
+
+        def replace(match):
+            token = match.group(1)
+            if token is None:
+                self.pending = match[0]
+                return ""
+            if token not in self.available:
+                self.invalid = True
+                return ""
+            number, source = self.available[token]
+            self.used[number] = source
+            return match[0]
+
+        visible = self.marker.sub(replace, text)
+        if visible:
+            self.parts.append(visible)
+        return visible
+
+
 class RunKnowledge:
     def __init__(self, service, access, plan, *, invocation, emit, check_budget):
         self.service = service
@@ -38,9 +71,12 @@ class RunKnowledge:
         self.truncated = False
         self.window_limited = False
         self.current = frozenset()
+        self.step = None
+        self.available = {}
         self.sent = {}
         self.outcomes = {}
         self.successful = set()
+        self.blocks = {}
 
     async def prequery(self, question):
         if self.automatic:
@@ -136,12 +172,35 @@ class RunKnowledge:
             self.selected = chosen | {n: hit for n, hit in self.selected.items() if n not in chosen}
         return result
 
+    def verify_text(self, reply, index, delta):
+        key = self.step, reply, index
+        if key not in self.blocks:
+            self.blocks[key] = CitedText(self.available)
+        return self.blocks[key].append(delta)
+
+    def answer(self):
+        return "".join(part for block in self.blocks.values() for part in block.parts)
+
+    def citations(self):
+        used = {}
+        for block in self.blocks.values():
+            for n, source in block.used.items():
+                used.setdefault(n, source)
+        return tuple(Citation(number=n, **vars(source)) for n, source in sorted(used.items()))
+
+    def delivery(self, answer, citations):
+        origins = {str(c.number): dict(instance=self.config.base_url, library_id=self.config.libraries[c.library].id)
+                   for c in citations}
+        return dict(answer=answer, citations=[c.public() for c in citations], origins=origins)
+
     def notice(self):
         messages = dict.fromkeys(MESSAGES[o.status] for o in self.outcomes.values() if o.status in MESSAGES)
         if self.truncated or any(o.truncated for o in self.outcomes.values()):
             messages["部分知识片段已截短或省略。"] = None
         if self.window_limited:
             messages["模型窗口不足，部分知识片段未提供。"] = None
+        if any(block.invalid or block.pending for block in self.blocks.values()):
+            messages["部分知识引用无效，已省略。"] = None
         return "".join(messages)
 
     def candidates(self):
@@ -159,4 +218,7 @@ class RunKnowledge:
         return rows
 
     def delivered(self, step, numbers):
+        self.step = step
         self.current = self.sent[step] = numbers
+        # Pin the source seen by this step even if a later lookup repeats its number.
+        self.available = {str(n): (n, self.selected[n].source) for n in numbers}

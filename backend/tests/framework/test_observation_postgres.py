@@ -69,7 +69,38 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
                     await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
                     await conn.run_sync(self.upgrade_path, name, start)
 
-    def upgrade_path(self, conn, name, start):
+    async def test_knowledge_upgrade_and_guarded_downgrade(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_knowledge_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            await conn.run_sync(self.knowledge_path, name)
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    def knowledge_path(self, conn, name):
+        config = self.isolated_config(conn, name)
+        sql = conn.exec_driver_sql
+        start = "0007_run_observation"
+        command.upgrade(config, start)
+        sql(f"""INSERT INTO {name}.t_run
+                (session_id, run_no, input, input_msg_id, reply_ids, status, created_by, updated_by)
+                VALUES (1, 'old', 'legacy', 'message', '[]', 4, 'test', 'test')""")
+        command.upgrade(config, "head")
+        self.assertEqual(sql(f"SELECT input, knowledge_delivery FROM {name}.t_run").all(), [("legacy", None)])
+        command.downgrade(config, start)
+        self.assertNotIn("knowledge_delivery", {c["name"] for c in sa.inspect(conn).get_columns("t_run", schema=name)})
+        command.upgrade(config, "head")
+        sql(f"""UPDATE {name}.t_run SET knowledge_delivery =
+                '{{"answer":"verified","citations":[],"origins":{{}}}}'""")
+        with self.assertRaisesRegex(sa.exc.DBAPIError, "knowledge delivery"):
+            with conn.begin_nested():
+                command.downgrade(config, start)
+        self.assertEqual(sql(f"SELECT knowledge_delivery->>'answer' FROM {name}.t_run").scalar_one(), "verified")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0008_knowledge_delivery")
+
+    def isolated_config(self, conn, name):
         config = migration_config("agent_app", None)
         config.attributes.update(connection=conn, schema=name)
 
@@ -78,13 +109,17 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             # The published revisions include both DDL and literal qualified SQL.
             return statement.replace("agent_app.", name + "."), parameters
 
+        return config
+
+    def upgrade_path(self, conn, name, start):
+        config = self.isolated_config(conn, name)
         if start:
             command.upgrade(config, start)
             self.assertEqual(conn.exec_driver_sql(f"SELECT version_num FROM {name}.alembic_version").all(),
                              [(start,)])
         command.upgrade(config, "head")
         self.assertEqual(conn.exec_driver_sql(f"SELECT version_num FROM {name}.alembic_version").all(),
-                         [("0007_run_observation",)])
+                         [("0008_knowledge_delivery",)])
         inspector = sa.inspect(conn)
         self.assertEqual(set(inspector.get_table_names(schema=name)), {
             "t_session", "t_run", "log_session_event", "t_context_fragment", "t_run_observation",

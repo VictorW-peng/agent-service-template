@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure, valid_public_text
 from .runtime.contracts import (
-    AccessTarget, AuditFields, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
+    AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
     Documents, KnowledgeScope, KnowledgeTarget, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
@@ -173,10 +173,13 @@ class RunResult:
     output_type: str | None
     answer: str
     script_receipts: tuple[ScriptReceipt, ...]
+    citations: tuple[Citation, ...]
     _snapshot: str | None = field(repr=False)
 
     def __init__(self, *, output_type: str | None = None, answer: str = "",
-                 structured_output: dict | None = None, script_receipts: tuple[ScriptReceipt, ...] = ()):
+                 structured_output: dict | None = None, script_receipts: tuple[ScriptReceipt, ...] = (),
+                 citations: tuple[Citation, ...] = ()):
+        object.__setattr__(self, "citations", tuple(citations))
         object.__setattr__(self, "script_receipts", tuple(script_receipts))
         object.__setattr__(self, "output_type", output_type)
         object.__setattr__(self, "answer", answer)

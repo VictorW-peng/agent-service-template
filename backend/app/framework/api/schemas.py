@@ -43,7 +43,7 @@ class RunRequest(BaseModel):
 
 def public_run(run):
     fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id",
-              "original_run_id", "output_type", "structured_output")
+              "original_run_id", "output_type", "structured_output", "citations")
     result = {field: run[field] for field in fields}
     if run.get("error_code") in ("access_revoked", "access_unavailable"):
         result["error_code"] = run["error_code"]

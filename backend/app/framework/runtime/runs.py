@@ -303,6 +303,7 @@ class UserRuns:
             await access.recheck()
             manifest = encode(access.sources) if self.access.decide is not None else None
             await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments,
+                              knowledge_delivery=state.knowledge_delivery,
                               manifest=manifest, check_active=access.check_active)
         except UnconfirmedOutput:
             self.log(rid, "run.error", level="ERROR", stage="output", reason="unconfirmed")

@@ -198,10 +198,14 @@ class Attempt:
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
         elif kind == "TEXT_BLOCK_DELTA":
+            index = self.text_indices[reply][event["block_id"]]
+            text = event["delta"]
             if self.knowledge:
                 await self.access.recheck()
-            await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
-                                             "text": event["delta"]})
+                text = self.knowledge.verify_text(reply, index, text)
+                if not text:
+                    return
+            await emit("answer.delta", {**payload, "block_index": index, "text": text})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_CALL_START":

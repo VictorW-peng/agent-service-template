@@ -77,6 +77,15 @@ class KnowledgeSource:
         return item
 
 
+@dataclass(frozen=True, kw_only=True)
+class Citation(KnowledgeSource):
+    number: int
+    paths: tuple[str, ...] = ()
+
+    def public(self):
+        return dict(super().public(), number=self.number, paths=list(self.paths))
+
+
 @dataclass(frozen=True)
 class Outcome:
     library: str | None
@@ -142,6 +151,7 @@ class Fragment:
 class ExecutionState:
     snapshot: dict
     fragments: tuple[Fragment, ...] = ()
+    knowledge_delivery: dict | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -330,7 +340,7 @@ class RunStore(Protocol):
     async def can_read(self, rid: str) -> bool: ...
     async def read_fragments(self, current_run_id: str, owner_run_id: str, ref: str,
                              first_part: int, last_part: int) -> tuple[Fragment, ...]: ...
-    async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(),
+    async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(), knowledge_delivery=None,
                      error_code=None, error_message=None, internal_reason=None,
                      recovery: bool = False, check_active: Callable[[], None] | None = None): ...
     async def stop(self, rid: str) -> str: ...

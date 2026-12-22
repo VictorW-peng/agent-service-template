@@ -8,7 +8,7 @@ from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
-from agentscope.message import AssistantMsg, UserMsg
+from agentscope.message import AssistantMsg, TextBlock, UserMsg
 from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult, knowledge_plan
@@ -84,6 +84,24 @@ def verified_structured(record, session_id, attempt):
         return snapshot(value)
     except (TypeError, ValueError):
         raise IncompleteModelReply("Structured result cannot be saved") from None
+
+
+def delivered_state(state, reply_ids, answer):
+    """Keep ordinary tool receipts but never restore an unverified SDK draft."""
+    state = state.model_copy(deep=True)
+    if state.reply_id != reply_ids[-1]:
+        raise IncompleteModelReply("Stored answer belongs to another reply")
+    found = False
+    for message in state.context:
+        if message.role == "assistant" and message.id in reply_ids:
+            message.content = [block for block in message.content if block.type != "text"]
+            if message.id == state.reply_id:
+                found = True
+                if answer:
+                    message.content.append(TextBlock(text=answer))
+    if not found:
+        raise IncompleteModelReply("Stored answer is missing")
+    return state
 
 
 class AgentService(SessionStorage):
@@ -311,15 +329,22 @@ class AgentService(SessionStorage):
                 structured_value = verified_structured(record, session_id, attempt)
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
+            saved_state = record.state
+            citations = ()
+            delivery = None
             if attempt.knowledge:
                 await attempt.access.recheck()
+                answer = attempt.knowledge.answer()
                 if notice := attempt.knowledge.notice():
                     reply = attempt.reply_ids[-1]
                     text = ("\n\n" if answer else "") + notice
                     await emit("answer.delta", dict(reply_id=reply, block_index=len(attempt.text_indices[reply]),
                                                     text=text))
                     answer += text
-            state = attempt.retention.save(record.state, declaration, structured_value)
+                citations = attempt.knowledge.citations()
+                delivery = attempt.knowledge.delivery(answer, citations)
+                saved_state = delivered_state(saved_state, attempt.reply_ids, answer)
+            state = attempt.retention.save(saved_state, declaration, structured_value)
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
@@ -333,11 +358,12 @@ class AgentService(SessionStorage):
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
                     argument = RunResult(output_type=attempt.run.output_type, answer=answer,
-                                         structured_output=structured_value, script_receipts=receipts)
+                                         structured_output=structured_value, script_receipts=receipts,
+                                         citations=citations)
             else:
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
-                    argument = RunResult(answer=answer, script_receipts=receipts)
+                    argument = RunResult(answer=answer, script_receipts=receipts, citations=citations)
                 elif attempt.hooks.after_saved is not None:
                     callback = attempt.hooks.after_saved
                     argument = answer
@@ -370,7 +396,7 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return ExecutionState(state, attempt.offloader.fragments)
+            return ExecutionState(state, attempt.offloader.fragments, delivery)
         finally:
             attempt.closed = True
             attempt.knowledge = None
