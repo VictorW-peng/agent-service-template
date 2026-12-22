@@ -123,6 +123,8 @@ backend/
 │       │   ├── sessions.py           协调快照、标题、回复、删除与清理
 │       │   ├── events.py             订阅、回放、实时分发与调用配对
 │       │   ├── output.py             正文预览、分批保存与收尾确认
+│       │   ├── observation.py        运行计量、步骤、预算判定与工具审计
+│       │   ├── observation_log.py    输出单行 JSON 观测日志
 │       │   └── recovery.py           中断恢复、待清理会话与受理结果核对
 │       ├── agentscope/
 │       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
@@ -163,6 +165,7 @@ backend/
 │       │   ├── runtime.py            RunTools、本轮快照、分发与发送前复核
 │       │   ├── policy.py             版本、范围、重名与参数约束
 │       │   ├── audit.py              调用身份、审计状态与公开摘要
+│       │   ├── diagnostics.py        目录发现与连接故障的脱敏诊断
 │       │   ├── schema.py             校验工具 JSON Schema 和引用
 │       │   ├── static_mcp.py         校验静态 MCP 服务清单
 │       │   ├── nacos.py              注册发现和订阅
@@ -177,6 +180,7 @@ backend/
 │           ├── schema.py             agent_app 表、索引和约束
 │           ├── sqlite.py             单工作区 SQLite 文件存储
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
+│           ├── observation.py        观测快照、恢复和独立审计写入
 │           └── alembic/
 │               ├── env.py            迁移执行环境
 │               └── versions/         agent_app 修订，已发布版本保持不变
@@ -445,6 +449,14 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
 
 请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
+
+### 按运行号排查耗时和用量
+
+业务应用沿用原有入口。用受理返回的 `run_id` 查前台标准错误或后台服务日志中的单行 JSON。先看 `run.ended` 的总耗时，再按 `model_call_id` 或 `invocation_id` 区分各次请求。模型的 `first_response_ms` 是首次有效响应耗时，`elapsed_ms` 包含后续生成。历史压缩的步骤耗时已经包含其中的模型请求，汇总时避免重复相加。启停脚本和第三方库也会输出普通文本。
+
+有数据库访问权限的运维人员可在应用范围内用 `t_run.run_no` 找到运行，再用该行的 `id` 关联 `t_run_observation.run_id` 和 `log_run_step.run_id`。汇总只累计端点报告的输入和输出，零值有效，缺报留空。看 `usage_state` 判断用量是否完整，看 `details_complete` 判断步骤是否有缺口。模型步骤中的资源记录可核对提示词来源、版本、更新序号及实际送入模型的 Skill 页面。技能阅读和脚本执行分开记录。
+
+观测写入异常时，必要交付仍可继续。强退后只恢复已保存的事实，缺失的耗时或用量不能按零计算。删除会话会一并清理汇总、步骤和资源信息。独立保留的 [工具审计](#核对工具调用和业务回执) 仍可按应用、`run_no` 和 `invocation_id` 核对。运行计量与受限审计均不返回给对话页面。
 
 ### 设置单次运行的用量预算
 
