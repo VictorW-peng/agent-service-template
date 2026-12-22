@@ -168,7 +168,7 @@ def test_locations_and_text_are_bounded_in_upstream_order(deployment, weknora):
               metadata={"version": "hidden"}, knowledge_source="https://hidden"),
         chunk(content="second", id="p2", score=0.9, source_locators=[{"type": "section", "section": 2}]),
         chunk(content="third", id="p3"),
-    ), search_response(chunk(content="a"), chunk(content="b"), chunk(content="c")))
+    ), search_response(chunk(content="a"), chunk(id="p2", content="b"), chunk(id="p3", content="c")))
     with trial_client() as client:
         assert client.post(PATH, json={"query": "A08"}).json() == {
             "outcomes": [{"library": "safety", "status": "hit", "truncated": True}],
@@ -182,6 +182,17 @@ def test_locations_and_text_are_bounded_in_upstream_order(deployment, weknora):
         result = client.post(PATH, json={"query": "A08"}).json()
         assert [item["text"] for item in result["items"]] == ["a", "b"]
         assert result["outcomes"][0]["truncated"] is True
+
+
+def test_trial_limits_unique_chunks_and_checks_conflicts_after_the_limit(deployment, weknora):
+    deployment.write_text(json.dumps(configuration(match_count=2)), "utf-8")
+    first, second = chunk(content="a"), chunk(id="p2", content="b")
+    weknora(search_response(first, first, second), search_response(first, second, chunk(content="conflict")))
+    with trial_client() as client:
+        for status in ("hit", "unavailable"):
+            result = client.post(PATH, json={"query": "A08"}).json()
+            assert [item["text"] for item in result["items"]] == ["a", "b"]
+            assert result["outcomes"] == [{"library": "safety", "status": status, "truncated": False}]
 
 
 def test_only_explicit_deletion_of_the_bound_id_stops_future_searches(deployment, monkeypatch):

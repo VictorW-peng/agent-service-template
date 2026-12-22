@@ -84,6 +84,7 @@ class RunKnowledge:
         self.available = {}
         self.sent = {}
         self.outcomes = {name: Outcome(None, "not_queried") for name in plan.required}
+        self.discovery_gaps = {}
         self.successful = set()
         self.step_ready = False
         self.blocks = {}
@@ -93,6 +94,7 @@ class RunKnowledge:
     async def readable(self):
         """Discovery only, without registering grants for ongoing use."""
         names = []
+        gaps = {}
         for name in self.plan.libraries:
             status = self.service.status(name)
             if status == "enabled":
@@ -104,8 +106,10 @@ class RunKnowledge:
                 except AccessUnavailable:
                     self.access.check_active()
                     status = "access_unavailable"
-            if name in self.plan.required or self.plan.evidence == "required":
-                self.outcomes[name] = Outcome(None, status)
+            gaps[name] = Outcome(None, status)
+        # Refresh discovery notices without overwriting actual search results.
+        self.discovery_gaps = {name: gap for name, gap in gaps.items()
+                               if not names or self.strict or name in self.plan.required}
         return tuple(names)
 
     async def prequery(self, question):
@@ -146,7 +150,7 @@ class RunKnowledge:
         truncated = result.truncated
         for chunk in result.chunks:
             source = chunk.source
-            key = self.config.libraries[name].id, source.document_id, source.version, source.chunk_id
+            key = self.config.libraries[name].id, chunk.key
             digest = blake2b(chunk.text.encode()).digest()
             number, original = self._numbers.setdefault(key, (len(self._numbers) + 1, digest))
             if digest != original:
@@ -165,10 +169,11 @@ class RunKnowledge:
                 remaining -= len(text)
             truncated |= len(text) < len(chunk.text)
             items[number] = Hit(number, text, source)
-        if status in ("hit", "empty"):
-            self.successful.add(name)
         visible = name if status not in ("denied", "access_unavailable") else None
         outcome = Outcome(visible, status, truncated)
+        if outcome.successful:
+            self.successful.add(name)
+        self.discovery_gaps.pop(name, None)
         self.outcomes[name] = outcome
         return outcome, remaining
 
@@ -202,7 +207,7 @@ class RunKnowledge:
             elif "timeout" in batch:
                 call.record("unknown", reason="timeout")
             else:
-                call.record("success" if all(s in ("hit", "empty") for s in batch) else "failed")
+                call.record("success" if all(o.successful for o in outcomes) else "failed")
         finally:
             await call.finish()
         if invocation is None:
@@ -303,8 +308,9 @@ class RunKnowledge:
         return dict(answer=answer, citations=[c.public() for c in citations], origins=origins)
 
     def notice(self):
-        messages = dict.fromkeys(MESSAGES[o.status] for o in self.outcomes.values() if o.status in MESSAGES)
-        if not self.required_met and all(o.status != "not_queried" for o in self.outcomes.values()):
+        outcomes = (self.outcomes | self.discovery_gaps).values()
+        messages = dict.fromkeys(MESSAGES[o.status] for o in outcomes if o.status in MESSAGES)
+        if not self.required_met and all(o.status != "not_queried" for o in outcomes):
             messages["必查知识库未查成功，无法给出结论。"] = None
         if self.truncated or any(o.truncated for o in self.outcomes.values()):
             messages["部分知识片段已截短或省略。"] = None

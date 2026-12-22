@@ -86,11 +86,19 @@ class Citation(KnowledgeSource):
         return dict(super().public(), number=self.number, paths=list(self.paths))
 
 
+SearchStatus = Literal["hit", "empty", "denied", "access_unavailable", "timeout",
+                       "unavailable", "disabled", "invalid_binding"]
+
+
 @dataclass(frozen=True)
 class Outcome:
     library: str | None
-    status: str
+    status: SearchStatus | Literal["not_queried"]
     truncated: bool = False
+
+    @property
+    def successful(self) -> bool:
+        return self.status in ("hit", "empty")
 
 
 @dataclass(frozen=True)

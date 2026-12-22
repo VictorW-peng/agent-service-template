@@ -101,7 +101,7 @@ def delivered_state(state, reply_ids, answer):
     found = False
     for message in state.context:
         if message.role == "assistant" and message.id in reply_ids:
-            message.content = [block for block in message.content if block.type != "text"]
+            message.content = [block for block in message.content if block.type in ("tool_call", "tool_result")]
             if message.id == state.reply_id:
                 found = True
                 if answer:

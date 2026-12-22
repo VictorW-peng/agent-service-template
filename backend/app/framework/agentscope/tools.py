@@ -26,13 +26,15 @@ from .results import (
 from .tool_access import local_source
 
 
-SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
+def _reserved_names(skills_enabled):
+    reserved = {ReadContext.name, DiscoverCapabilities.name, SearchKnowledge.name}
+    if skills_enabled:
+        reserved.update(("Skill", ReadSkillFile.name, RunSkillScript.name))
+    return reserved
 
 
 def validate_internal_names(functions, bindings, *, skills_enabled):
-    reserved = {ReadContext.name, DiscoverCapabilities.name, SearchKnowledge.name}
-    if skills_enabled:
-        reserved.update(SKILL_NAMES)
+    reserved = _reserved_names(skills_enabled)
     for index, function in enumerate(functions):
         if function.__name__ in reserved:
             raise ValueError(f"app.business.application.local_tools[{index}] ({function.__name__}): reserved name")
@@ -176,9 +178,7 @@ class RunToolkit(Toolkit):
             self.script = attempt.script_tool = RunSkillScript()
             run.script_name = self.script.name
             self.schemas[run.script_name] = deepcopy(structured.tool_schema(self.script))
-        reserved = {ReadContext.name, DiscoverCapabilities.name, SearchKnowledge.name}
-        if skills_enabled or (skills and skills.enabled):
-            reserved.update(SKILL_NAMES)
+        reserved = _reserved_names(skills_enabled or (skills and skills.enabled))
         if self.structured_enabled:
             reserved.add(structured.INTERNAL_TOOL_NAME)
         remote = [ModelTool(run, target, attempt) for name, target in run.model_targets.items() if name not in reserved]
@@ -403,7 +403,7 @@ class RunToolkit(Toolkit):
         internal_call = run is not None and run.is_internal(reply, call_id)
         internal_name = (self.structured_tool() is not None
                          and tool_call.name == structured.INTERNAL_TOOL_NAME)
-        if internal_call and internal_name and identity == original:
+        if internal_call and internal_name and self.bound_call(state, tool_call):
             attempt = self.attempt
             parent = attempt.model_parents.get(key)
             step = attempt.observation.start_step("structured_output", parent_step_id=parent)

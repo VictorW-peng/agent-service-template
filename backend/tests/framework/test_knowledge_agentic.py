@@ -30,6 +30,7 @@ def test_browsing_only_knowledge_does_not_search_or_activate_it(deployment, wekn
         run = ask(client)
         assert not audit_rows(client)
     assert run["status"] == "completed" and not queries
+    assert run["answer"] == "OK" and "无权" not in str(requests)
     assert [names(r) for r in requests] == [{DISCOVER}, {DISCOVER}, {DISCOVER, SEARCH}]
     assert SEARCH not in str(requests[0])
     tool, = tool_result(requests[1])["items"]
@@ -211,7 +212,8 @@ def test_local_and_mcp_cannot_shadow_knowledge(deployment, tmp_path):
 
 
 @pytest.mark.parametrize("reason", ["无权", "无法核验"])
-def test_unreadable_required_scope_has_no_discovery_and_explains_gap(deployment, weknora, reason):
+@pytest.mark.parametrize("required", [(), ("safety",)])
+def test_unreadable_required_scope_has_no_discovery_and_explains_gap(deployment, weknora, reason, required):
     from app.extensions import KnowledgePlan
 
     async def scope(login, target):
@@ -220,10 +222,12 @@ def test_unreadable_required_scope_has_no_discovery_and_explains_gap(deployment,
 
     queries = weknora()
     requests = []
-    with with_model(scripted(requests), business=assistant(scope, knowledge=KnowledgePlan(required=("safety",)))) as client:
+    with with_model(scripted(requests), business=assistant(scope, knowledge=KnowledgePlan(required=required))) as client:
         run = ask(client)
     assert not queries and not names(requests[0])
     assert reason in str(requests[0]) and reason in run["answer"]
+    if not required:
+        assert run["answer"].startswith("OK") and "必查" not in run["answer"]
     for value in ("safety", "private-diagnostic"):
         assert value not in str((run, requests))
 

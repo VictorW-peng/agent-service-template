@@ -281,7 +281,7 @@ def test_window_prices_complete_rows_and_records_only_sent_numbers(deployment, w
 
 
 def test_numbered_chunks_deduplicate_before_limits_and_reject_conflicting_text(deployment, weknora):
-    configure(deployment, match_count=5, max_chunk_chars=5, max_total_chars=8)
+    configure(deployment, match_count=2, max_chunk_chars=5, max_total_chars=8)
     first = chunk(content="123456", source_locators=[{"type": "pdf", "page": 8}])
     weknora(search_response(first, first, chunk(content="12345X"), chunk(id="another", content="abcde"),
                             chunk(id="extra", content="extra"), chunk(id="excess", content="excess")))

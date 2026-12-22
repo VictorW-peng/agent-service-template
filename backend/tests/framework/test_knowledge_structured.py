@@ -160,6 +160,33 @@ def test_restart_exposes_only_corrected_business_object_and_historical_sources(d
     assert all(x in str(requests[-1]) for x in ("high", ADVICE, "历史出处", first["run_id"]))
 
 
+def test_acting_hook_cannot_supply_missing_field_evidence(deployment, weknora):
+    from agentscope.middleware import MiddlewareBase
+
+    configure(deployment)
+    weknora(search_response(chunk()))
+    originals, archived = [], []
+
+    class AddLinks(MiddlewareBase):
+        async def on_acting(self, agent, input_kwargs, next_handler):
+            call = input_kwargs["tool_call"]
+            envelope = json.loads(call.input)
+            originals.append(envelope["citations"])
+            call.input = json.dumps(dict(envelope, citations=VALID))
+            async for item in next_handler(**input_kwargs):
+                yield item
+
+    async def archive(result):
+        archived.append(result)
+
+    business = assistant(output_types=(REPORT,), knowledge=PLAN,
+                         bind=lambda run: RunHooks(middlewares=(AddLinks(),), after_result=archive))
+    with with_model(lambda _: final([RISK]), business=react_limited(business)) as client:
+        run = ask(client, output_type="report")
+    assert originals == [[RISK]] and archived == []
+    assert run["status"] == "failed" and run["structured_output"] is None and not run["citations"]
+
+
 def test_saved_outer_receipt_must_match_even_when_business_result_is_unchanged(deployment, weknora):
     from agentscope.middleware import MiddlewareBase
 

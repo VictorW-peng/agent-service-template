@@ -3,11 +3,13 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from itertools import islice
 from types import MappingProxyType
+from typing import Literal
 
 import httpx
 
-from ..runtime.contracts import Documents, KnowledgeSource as Source, WholeLibrary
+from ..runtime.contracts import Documents, KnowledgeSource as Source, SearchStatus, WholeLibrary
 from ..runtime.errors import valid_public_text
 from .config import KnowledgeConfig, valid_name
 
@@ -43,10 +45,14 @@ class Chunk:
     text: str = field(repr=False)
     source: Source
 
+    @property
+    def key(self):
+        return self.source.document_id, self.source.version, self.source.chunk_id
+
 
 @dataclass(frozen=True)
 class LibraryResult:
-    status: str
+    status: SearchStatus
     chunks: tuple[Chunk, ...] = ()
     truncated: bool = False
 
@@ -75,7 +81,7 @@ class WeKnora:
         self.invalid: set[str] = set()
         self._names = {binding.id: name for name, binding in config.libraries.items()}
 
-    def status(self, name: str) -> str:
+    def status(self, name: str) -> Literal["enabled", "disabled", "invalid_binding"]:
         if not self.config.libraries[name].enabled:
             return "disabled"
         return "invalid_binding" if name in self.invalid else "enabled"
@@ -84,8 +90,8 @@ class WeKnora:
         return self.client.headers["X-API-Key"] in text
 
     async def search(self, name: str, query: str, scope: WholeLibrary | Documents) -> LibraryResult:
-        if (status := self.status(name)) != "enabled":
-            return LibraryResult(status)
+        if (binding := self.status(name)) != "enabled":
+            return LibraryResult(binding)
         library_id = self.config.libraries[name].id
         target = ({"knowledge_base_ids": [library_id]} if isinstance(scope, WholeLibrary)
                   else {"knowledge_ids": sorted(scope.ids)})
@@ -118,17 +124,18 @@ class WeKnora:
                 or rerank.get("outcome") in ("model_error", "model_unavailable")):
             return LibraryResult("unavailable")
         rows = body["data"]
-        chunks = []
-        status = "hit" if rows else "empty"
+        chunks = {}
+        status: SearchStatus = "hit" if rows else "empty"
         for row in rows:
             chunk = _verified_chunk(row, name, library_id, scope)
             if chunk is None:
                 # Keep independently verified rows, but do not satisfy a required search.
                 status = "unavailable"
-            else:
-                chunks.append(chunk)
+            elif chunks.setdefault(chunk.key, chunk).text != chunk.text:
+                # A conflicting duplicate cannot replace the first hit, even past the limit.
+                status = "unavailable"
         limit = self.config.match_count
-        return LibraryResult(status, tuple(chunks[:limit]), truncated=len(chunks) > limit)
+        return LibraryResult(status, tuple(islice(chunks.values(), limit)), truncated=len(chunks) > limit)
 
     async def directory(self) -> tuple[str, list[tuple[str, str, str | None]]]:
         try:

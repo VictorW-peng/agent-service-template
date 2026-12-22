@@ -134,29 +134,41 @@ def test_original_cannot_follow_a_changed_library_or_instance(deployment, weknor
 
 
 def test_restart_and_authorization_rebuild_explain_only_delivered_sources(deployment, weknora, tmp_path):
+    from agentscope.middleware import MiddlewareBase
+
     configure(deployment)
     queries = weknora(search_response(
         chunk(content="session-private", knowledge_title="published-title"),
         chunk(id="unused", knowledge_title="unused-title"),
         chunk(knowledge_id="other", content="out-of-scope"),
     ))
-    grants, requests = Grants(), []
+    grants, requests, restored = Grants(), [], []
     allowed = {"doc-7"}
 
     async def scope(login, target):
         return Documents(frozenset(allowed))
 
+    class ObserveHistory(MiddlewareBase):
+        async def on_reply(self, agent, input_kwargs, next_handler):
+            restored.append(str([msg.model_dump(mode="json") for msg in agent.state.context]))
+            async for item in next_handler(**input_kwargs):
+                yield item
+
     def bind(run):
-        return RunHooks() if run.context else RunHooks(knowledge=KnowledgePlan(mode="off"))
+        if run.context:
+            return RunHooks()
+        return RunHooks(knowledge=KnowledgePlan(mode="off"), middlewares=(ObserveHistory(),))
 
     @find_first("read_marker")
     def model(request):
         requests.append(str(json.loads(request.content)["messages"]))
         if len(requests) == 1:
-            return model_stream({"tool_calls": [
+            return model_stream({"reasoning_content": "session-private", "tool_calls": [
                 dict(index=0, id="marker", type="function", function=dict(name="read_marker", arguments="{}")),
             ]}, "tool_calls")
-        return model_stream({"content": "已交付答复[1]。" if len(requests) == 2 else "解释。"}, "stop")
+        if len(requests) == 2:
+            return model_stream({"reasoning_content": "unused-title", "content": "已交付答复[1]。"}, "stop")
+        return model_stream({"content": "解释。"}, "stop")
 
     app = replace(application, access=replace(grants.policy, knowledge_scope=scope), local_tools=(read_marker,),
                   context=ContextPolicy(Device, authorize), bind=bind)
@@ -176,7 +188,8 @@ def test_restart_and_authorization_rebuild_explain_only_delivered_sources(deploy
         assert ask(client, "解释", session_id=sid)["status"] == "completed"
         assert "sample-marker" not in requests[-1]
     assert len(queries) == 1
-    for messages in requests[2:]:
+    assert len(restored) == 2 and "sample-marker" in restored[0]
+    for messages in requests[2:] + restored:
         for public in ("已交付答复[1]。", "历史", first["run_id"], "published-title", "doc-7", "part-3"):
             assert public in messages
         for private in ("out-of-scope", "session-private", "unused-title", "knowledge.test", "kb-1"):
