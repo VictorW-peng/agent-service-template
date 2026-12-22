@@ -246,11 +246,15 @@ async def compress_history(budget, original, messages, size, parts, recent_count
         except StructuredOutputError:
             if attempt.failure is not None:
                 raise attempt.failure
+            # Discarding a bad summary cannot refund its usage or mask the
+            # limit with a later capacity error on the original messages.
+            attempt.check_budget()
             # Keep the old groups intact. A reversible move may still make the request fit.
             break
         if result is None:
             start = end
             continue
+        attempt.check_budget()
         summary, remaining, consumed = result
         proposed = [*parts[:start], *remaining, *parts[end:]]
         summaries = [item for item in retention.summaries if object_bound(item["sources"]) != scope]

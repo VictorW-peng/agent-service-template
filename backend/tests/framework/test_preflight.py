@@ -38,6 +38,7 @@ def test_preflight_does_not_listen_or_connect(production, monkeypatch, tmp_path)
     def unexpected(*args):
         pytest.fail("preflight attempted network I/O")
 
+    monkeypatch.setenv("AGENT_RUN_TOKEN_LIMIT", "10000")
     monkeypatch.setattr(socket.socket, "bind", unexpected)
     monkeypatch.setattr(socket.socket, "connect", unexpected)
     command(monkeypatch, "--check", "--expected-name", "fixture", "--expected-version", "1.2.3")
@@ -71,6 +72,19 @@ def test_reject_configuration(production, monkeypatch, capsys, key, value, reaso
     out, err = capsys.readouterr()
     assert reason in err
     assert "test-secret" not in out + err
+
+
+@pytest.mark.parametrize("value", ["0", "private-value", "9223372036854775808"])
+def test_preflight_and_startup_reject_the_same_run_limit(production, monkeypatch, capsys, value):
+    monkeypatch.setenv("AGENT_RUN_TOKEN_LIMIT", value)
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check")
+    err = capsys.readouterr().err
+    assert "AGENT_RUN_TOKEN_LIMIT" in err and value not in err
+    with pytest.raises(ValueError, match="AGENT_RUN_TOKEN_LIMIT") as failure:
+        with TestClient(bootstrap.create_app(business=production)):
+            pytest.fail("unexpected startup")
+    assert value not in str(failure.value)
 
 
 def test_formal_access_policy_required(production, monkeypatch, capsys):

@@ -383,6 +383,7 @@ def run_for(agent: Agent) -> Run:
 
 @dataclass(frozen=True, kw_only=True)
 class RunHooks:
+    token_limit: int | None = None
     audit_fields: Callable[[ToolAuditView], AuditFields | None] | None = None
     middlewares: tuple[MiddlewareBase, ...] = ()
     after_saved: Callable[[str], Awaitable[None]] | None = None

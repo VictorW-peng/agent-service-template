@@ -10,6 +10,8 @@
 
 后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按进程变量 `APP_ENV` 选择一份可选的私有文件，进程变量优先。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
 
+每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
+
 本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
 
 Windows 的 `service.ps1` 和 Linux 的 `service.sh` 都从服务根目录的 `.venv` 运行 `app.serve`。[本机开发](../../README.md#启动开发服务)默认使用 `local`，也可指定 `test`。Linux 还支持 `production`。前台和后台共用监听地址和鉴权配置。

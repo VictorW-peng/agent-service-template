@@ -109,6 +109,7 @@ class _RuntimeSettings:
     generation: dict
     window: settings.Window
     timeouts: TimeoutSettings
+    token_limit: int | None
     static_bindings: dict
     skills_dir: Path | None
 
@@ -118,6 +119,7 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     from .framework.agentscope.tools import validate_internal_names
     from .framework.tools.static_mcp import load_static
 
+    token_limit = settings.run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
     mode = auth_mode(debug_model_requests=debug_model_requests)
     if mode == "required" and business.access is None:
         raise CheckError("app.business.application.access is required for formal authentication")
@@ -137,7 +139,7 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
-                            static_bindings=static, skills_dir=skills_dir)
+                            token_limit=token_limit, static_bindings=static, skills_dir=skills_dir)
 
 
 def check_production(expected_name, expected_version):
@@ -222,7 +224,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 app.state.timeouts = runtime.timeouts
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
-                                            timeout=runtime.timeouts.run, app_name=PROJECT["name"],
+                                            token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
+                                            app_name=PROJECT["name"],
                                             app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
                 await runs.restore()
                 try:

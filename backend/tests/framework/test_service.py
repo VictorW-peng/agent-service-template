@@ -339,12 +339,16 @@ def test_service_restart_preserves_service_until_preflight_succeeds(running_serv
     service = running_service
     status = control(service, "status").stdout
     for key, value in (("AGENT_AUTH_MODE", "unknown"), ("SERVER_PORT", "70000"),
-                       ("AGENT_API_PREFIX", "relative")):
+                       ("AGENT_API_PREFIX", "relative"), ("AGENT_RUN_TOKEN_LIMIT", "0"),
+                       ("AGENT_RUN_TOKEN_LIMIT", "private-value"), ("AGENT_RUN_TOKEN_LIMIT", "9223372036854775808")):
         with monkeypatch.context() as changes:
             changes.setenv(key, value)
             failed = control(service, "restart")
             assert failed.returncode and key.encode() in failed.stdout + failed.stderr
-            assert control(service, "status").stdout == status
+            if key == "AGENT_RUN_TOKEN_LIMIT" and value != "0":
+                assert value.encode() not in failed.stdout + failed.stderr
+            current = control(service, "status")
+            assert current.returncode == 0 and current.stdout == status
     with monkeypatch.context() as changes:
         changes.setenv("AGENT_AUTH_MODE", "required")
         failed = control(service, "restart", "local", "--show-model-requests")
@@ -356,6 +360,7 @@ def test_service_restart_preserves_service_until_preflight_succeeds(running_serv
     assert control(service, "restart").returncode != 0
     assert control(service, "status").stdout == status
     lock.write_bytes(original)
+    monkeypatch.setenv("AGENT_RUN_TOKEN_LIMIT", "10000")
     assert control(service, "restart", "test").returncode == 0
     changed = control(service, "status")
     assert changed.returncode == 0 and b"test" in changed.stdout and changed.stdout != status
@@ -442,7 +447,12 @@ def test_listener_uses_only_the_selected_file_or_process(service):
                               env=env, text=True, capture_output=True, check=True).stdout.splitlines()
 
     assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/health"]
-    (service / ".env.test").write_text("AGENT_API_PREFIX=/api/test\nSERVER_PORT=1234\n")
+    (service / ".env.test").write_text("AGENT_API_PREFIX=/api/test\nSERVER_PORT=1234\nAGENT_RUN_TOKEN_LIMIT=private-value\n")
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        listener()
+    assert "AGENT_RUN_TOKEN_LIMIT" in failure.value.stderr
+    assert "private-value" not in failure.value.stderr
+    env["AGENT_RUN_TOKEN_LIMIT"] = "42"
     assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/test/health"]
 
 

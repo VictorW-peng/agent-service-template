@@ -324,6 +324,7 @@ sequenceDiagram
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
+| 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -444,6 +445,12 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
 
 请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
+
+### 设置单次运行的用量预算
+
+在已有的同步 `bind(run)` 中返回 `RunHooks(token_limit=10000)`，其他中间件和回调仍放在同一个 `RunHooks` 中。仅接受 1 至 9223372036854775807 的整数，布尔值、字符串和越界值都会使本次运行在首次执行前失败。默认值 `None` 表示业务不设限。若同时设置[部署上限](../README.md#单次运行的用量预算)，取两者较小值，绑定后本次运行不再改变。不要从用户请求或模型生成的参数直接取值。
+
+达到上限后，仍会校验和保存已经取得的完整回答或合法终稿。必要的 `after_saved` 或 `after_result` 回调可按既有授权和审计调用工具。回调失败时运行仍会失败。需要下一次模型请求或执行模型新提出的业务操作时，用户会看到执行限制提示，后续追问从最近一次成功运行继续。
 
 ### 扩展原生执行过程
 
@@ -669,6 +676,7 @@ async def authorize(request, context):
 
 ### 保存结果与重试
 
+- **预算与重试**　每次重试重新调用 `bind`，按当前配置从零计量，原运行的用量和记录保持不变。已经发出的业务操作不会撤销，重试写入前仍需核对幂等性。
 - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
  - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。`after_saved` 沿用既有兼容契约：接收正文字符串并返回 awaitable，可以是 `async def`，也可以是返回 Future 等 awaitable 的同步函数。结构化运行要改用下一节的 `after_result`；它必须是接收一个 `RunResult` 的 `async def`。
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。

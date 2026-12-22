@@ -159,6 +159,8 @@ async def recheck(attempt, invocation, source, arguments, *, delegated):
     except AccessUnavailable:
         invocation.record("access_unavailable")
         raise
+    if invocation.initiator == "model":
+        await attempt.check_model_actions((invocation,))
     return permit
 
 
