@@ -87,3 +87,50 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(final.finished_at)
         self.assertFalse(final.details_complete)
         self.assertEqual((final.input_tokens, final.output_tokens, final.usage_state), (0, 10, "complete"))
+
+    async def test_tool_dispatch_requires_confirmed_audit_and_never_repeats(self):
+        from app.framework.runtime.contracts import AuditFields, ToolOutcome, ToolRef
+        from app.framework.runtime.errors import AuditUnavailable
+
+        class Audits(Recorder):
+            commits = []
+            fail = True
+
+            async def prepare_audit(self, record):
+                self.commits.append(record)
+                if self.fail:
+                    raise ConnectionResetError
+
+            async def finish_audit(self, record):
+                self.commits.append(record)
+
+        store = Audits()
+        obs = observe(store)
+        ref = ToolRef(invocation_id="first", initiator="business", source="local", tool_name="count")
+        call = obs.tool(ref)
+        with self.assertRaises(AuditUnavailable):
+            await call.prepare("public")
+        with self.assertRaises(AuditUnavailable):
+            call.dispatched()
+        store.fail = False
+        call = obs.tool(ToolRef(invocation_id="second", initiator="model", source="direct"))
+        await call.prepare("restricted", AuditFields(object_id="abc"))
+        call.dispatched()
+        with self.assertRaises(AuditUnavailable):
+            call.dispatched()
+        success = ToolOutcome(authorization="allowed", basis="restricted", dispatch="dispatched", outcome="success")
+        await call.finish(success, AuditFields(business_no="42"))
+        await call.finish(success)
+        await obs.end("completed")
+        self.assertEqual([(r.outcome, r.dispatch) for r in store.commits],
+                         [("pending", "uncertain"), ("pending", "uncertain"), ("success", "dispatched")])
+        self.assertEqual((store.commits[-1].object_id, store.commits[-1].business_no), ("abc", "42"))
+        self.assertEqual([s.step_id for _, s in store.writes if s and s.finished_at], ["second"])
+
+    async def test_cancel_reclaims_pending_steps_and_marks_the_final_snapshot(self):
+        obs = observe(store := Recorder())
+        step = obs.start_step("discovery")
+        await step.close("success")
+        await obs.cancel()
+        await obs.end("interrupted")
+        self.assertFalse(store.writes[-1][0].details_complete)

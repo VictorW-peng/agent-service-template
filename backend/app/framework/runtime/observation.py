@@ -1,12 +1,13 @@
 """One event-loop-owned observation per accepted run."""
 import asyncio
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 from time import monotonic
+from unicodedata import category
 from uuid import uuid4
 
-from .contracts import ObservationSnapshot, ObservationStep, RunStore
-from .errors import BudgetExceeded
+from .contracts import AuditFields, AuditRecord, ObservationSnapshot, ObservationStep, RunStore, ToolOutcome
+from .errors import AuditUnavailable, BudgetExceeded
 from .observation_log import emit
 
 
@@ -57,6 +58,9 @@ class RunObservation:
     def model(self, meta, *, parent_step_id=None):
         return _ModelCall(self, meta, parent_step_id)
 
+    def tool(self, ref, *, parent_step_id=None, started=None):
+        return _ToolAudit(self, ref, parent_step_id, started)
+
     def _next(self):
         self.sequence += 1
         return self.sequence
@@ -98,7 +102,8 @@ class RunObservation:
     async def cancel(self):
         tasks = tuple(self.pending)
         for task in tasks:
-            task.cancel()
+            if task.cancel():
+                self._gap()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -198,3 +203,76 @@ class _ModelCall:
                          reason=reason, elapsed_ms=self.record.duration_ms,
                          first_response_ms=self.record.first_response_ms)
             self.obs._submit(self.record)
+
+
+class _ToolAudit:
+    def __init__(self, obs, ref, parent, started):
+        self.obs = obs
+        self.ref = ref
+        self.parent = parent
+        self.started = started if started is not None else monotonic()
+        self.started_at = datetime.now(UTC) - timedelta(milliseconds=elapsed(self.started))
+        self.seq = obs._next()
+        self.state = "new"
+        self.fields = {}
+        self._log("tool.started")
+
+    def _log(self, event, **fields):
+        self.obs.log(event, invocation_id=self.ref.invocation_id, stage="tool",
+                     tool_name=self.ref.tool_name, service_name=self.ref.service_name, **fields)
+
+    def _extend(self, fields):
+        if fields is None:
+            return
+        if type(fields) is AuditFields:
+            extra = {k: v for k, v in vars(fields).items() if v is not None}
+            if all(type(v) is str and v.strip() and len(v) <= 255 and self.fields.get(k, v) == v
+                   and all(category(c) not in ("Cc", "Cs") for c in v) for k, v in extra.items()):
+                self.fields.update(extra)
+                return
+        self._log("audit.fields_rejected", level="WARNING")
+
+    def _record(self, outcome):
+        identity = self.obs.identity.copy()
+        del identity["template_version"]
+        return AuditRecord(**identity, **asdict(self.ref), **asdict(outcome), **self.fields)
+
+    async def prepare(self, basis, fields=None):
+        if self.state != "new":
+            raise AuditUnavailable()
+        self.state = "preparing"
+        self._extend(fields)
+        pending = ToolOutcome(authorization="allowed", basis=basis, dispatch="uncertain", outcome="pending")
+        try:
+            await self.obs.store.prepare_audit(self._record(pending))
+        except Exception:
+            self._log("audit.unavailable", level="ERROR")
+            raise AuditUnavailable() from None
+        self.state = "ready"
+
+    def dispatched(self):
+        if self.state != "ready":
+            raise AuditUnavailable()
+        self.state = "dispatched"
+        self._log("tool.dispatched")
+
+    async def finish(self, outcome, fields=None):
+        if self.state == "finished":
+            return
+        self.state = "finished"
+        self._extend(fields)
+        if outcome.duration_ms is None:
+            outcome = replace(outcome, duration_ms=elapsed(self.started))
+        self._log("tool.ended", status=outcome.outcome, reason=outcome.reason, elapsed_ms=outcome.duration_ms)
+        resources = {k: v for k, v in vars(self.ref).items() if v is not None and k != "invocation_id"}
+        self.obs._submit(ObservationStep(
+            step_id=self.ref.invocation_id, kind="tool", parent_step_id=self.parent, seq=self.seq,
+            revision=0, started_at=self.started_at, finished_at=datetime.now(UTC),
+            duration_ms=outcome.duration_ms, status=outcome.outcome, reason=outcome.reason,
+            resources={**resources, "dispatch": outcome.dispatch, "authorization": outcome.authorization},
+        ))
+        try:
+            await self.obs.store.finish_audit(self._record(outcome))
+        except Exception:
+            # Never report a retryable execution error after handing off a business operation.
+            self._log("audit.unconfirmed", level="ERROR")
