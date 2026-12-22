@@ -1,4 +1,6 @@
 """Per-attempt discovery. Lookup never mutates the grant for the current response."""
+from functools import partial
+
 from .discovery import DiscoverCapabilities, Item, MAX_CANDIDATES, normalize, search
 
 
@@ -16,9 +18,18 @@ class Capabilities:
         self.sent_skills = frozenset()
 
     async def discover(self, args, key, state):
+        mode = args.get("mode")
+        resources = {"mode": mode} if mode in ("list", "find") else {}
+        action = partial(self._search, resources=resources)
+        return await self.attempt.internal_result("discovery", key, action, args, resources=resources)
+
+    async def _search(self, args, key, *, resources):
         items = [item for item in self.catalog if item.kind == "skill"
                  or self.attempt.tools.model_available(item.name)]
         result, matches = search(items, args)
+        skills = [item.name for item in matches if item.kind == "skill"]
+        if skills:
+            resources["skill_matches"] = skills
         if result["status"] == "unavailable":
             return result
         if args["mode"] == "find":

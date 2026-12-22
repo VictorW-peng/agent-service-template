@@ -2,6 +2,7 @@
 
 from .framework.extensions import (
     AccessPolicy, AccessTarget, Login, Permit, Principal, principal_for,
+    AuditFields, ToolAuditView, ToolCallRef, current_tool_call,
     current_delegation, current_tool_principal,
     Branding, BusinessApp, BusinessFailure, BusinessSchema, ContextPolicy,
     DirectCallError, direct_tool, Keep, OutputType, ReadTarget, Run, RunHooks, RunResult, Summarizer, TableGrant,
@@ -10,6 +11,7 @@ from .framework.extensions import (
 
 __all__ = [
     "AccessPolicy", "AccessTarget", "Login", "Permit", "Principal", "principal_for",
+    "AuditFields", "ToolAuditView", "ToolCallRef", "current_tool_call",
     "current_delegation", "current_tool_principal",
     "Branding", "BusinessApp", "BusinessFailure", "BusinessSchema", "ContextPolicy",
     "DirectCallError", "direct_tool", "Keep", "OutputType", "ReadTarget", "Run", "RunHooks", "RunResult", "Summarizer",

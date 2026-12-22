@@ -47,7 +47,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             "dedicated": "1.0", "flow": {"version": "2", "tools": "*", "modelTools": []},
             "chat": {"version": "3", "tools": ["a", "b"], "modelTools": ["b"]},
             "invalid": {"version": "4", "tools": [], "modelTools": ["b"]},
-            "misspelled": {"version": "1", "tools": "*", "modeltools": []},
+            "private-service\nforged": {"version": "1", "tools": "*", "modeltools": []},
             "null": {"version": "1", "tools": "*", "modelTools": None},
         })
         async with NacosRegistry() as registry:
@@ -59,8 +59,10 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((settings.username, settings.password), ("reader", "secret"))
             self.assertTrue(settings.disable_use_config_cache)
             self.assertTrue(Path(settings.cache_dir).is_dir())
-            with self.assertLogs("app.framework.tools.nacos", level="WARNING"):
+            with self.assertLogs("app.framework.tools.nacos", level="WARNING") as logs:
                 bindings = await registry.read_bindings()
+        self.assertNotIn("private-service", str(logs.output))
+        self.assertTrue(all(json.loads(record.getMessage())["reason"] == "invalid_binding" for record in logs.records))
         self.assertIn("invalid", bindings.declared)
         self.assertEqual(set(bindings), {"dedicated", "flow", "chat"})
         self.assertIsNone(bindings["dedicated"].tools)
@@ -328,7 +330,8 @@ class SDKLifecycleTests(unittest.IsolatedAsyncioTestCase):
         transport = AsyncMock()
         transport.list_tools.return_value = [Tool(name="status", input_schema={"type": "object"})]
         async with open_catalog(transport=transport, recovery_interval=0.02) as catalog:
-            run = await catalog.for_run("initial")
+            from support.mcp import audited_run
+            run = await audited_run(catalog, "initial")
             self.assertEqual(run.remote_model_names, {"status"})
             self.enabled = False
             with self.assertRaises(ToolCallError):

@@ -240,6 +240,9 @@ class RunOffloader:
         return rows
 
     async def read(self, arguments, key):
+        return await self.attempt.internal_result("readback", key, self._read, arguments)
+
+    async def _read(self, arguments, key):
         if arguments.keys() != {"ref", "start", "count"}:
             return UNAVAILABLE
         ref, start, count = (arguments[k] for k in ("ref", "start", "count"))

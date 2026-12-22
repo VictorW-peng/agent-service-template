@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
-from ..runtime.errors import AgentStopped
+from ..runtime.errors import AgentStopped, BudgetExceeded
 from .structured import INTERNAL_TOOL_NAME
 
 active_attempt = ContextVar("agent_service_attempt")
@@ -25,7 +25,8 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_secrets=None):
+                 debug_secrets=None, observation=None):
+        self.observation = observation
         self.debug_secrets = debug_secrets
         self.request_sequence = 0
         self.generation = generation or {}
@@ -55,6 +56,7 @@ class Attempt:
         self.internal_tools = {}
         self.internal_calls = {}
         self.sent_tools = None
+        self.model_parents = {}
         self.filtered_invocations = set()
         self.count_tokens = None
         self.tool_result_limit = None
@@ -68,13 +70,32 @@ class Attempt:
         self.rebuilt_messages = 0
 
         self.requirements = ""
+        self.prompt_revision = 0
+        self.prompt_versions = {}
         self.data_json = ""
 
     def update_prompt(self, requirements, data_json):
         if requirements is not None:
             self.requirements = requirements.strip()
+            self.prompt_revision += 1
         if data_json is not None:
             self.data_json = data_json
+
+    async def internal_result(self, kind, key, action, args, *, resources=None):
+        """Record only framework-defined outcomes, never lookup arguments or page contents."""
+        if self.observation is None:
+            return await action(args, key)
+        step = self.observation.start_step(kind, parent_step_id=self.model_parents.get(key))
+        try:
+            result = await action(args, key)
+        except asyncio.CancelledError:
+            await step.close("interrupted", resources=resources)
+            raise
+        except Exception:
+            await step.close("failed", resources=resources)
+            raise
+        await step.close(result["status"], resources=resources)
+        return result
 
     def sdk_call_id(self, reply, call):
         # AgentScope skips execution if a prior step already produced a result for this ID.
@@ -82,6 +103,25 @@ class Attempt:
             call = uuid4().hex
         self._sdk_ids[reply].add(call)
         return call
+
+    def check_budget(self):
+        self.check_active()
+        if self.observation is not None:
+            try:
+                self.observation.check_budget()
+            except BudgetExceeded as exc:
+                self.failure = exc
+                raise
+
+    async def check_model_actions(self, pending):
+        if not pending:
+            return
+        try:
+            self.check_budget()
+        except BudgetExceeded:
+            for call in pending:
+                await call.finish("not_sent", reason="budget_exceeded")
+            raise
 
     def check_active(self):
         # Synchronous business code can reach another entry point before
@@ -174,7 +214,7 @@ class Attempt:
             elif self.structured is not None and self.structured.is_internal(reply, call):
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
-            invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            invocation = await self.tools.model_event(reply, call, event.get("tool_call_name"), state)
             if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
                 self.script_calls.add((reply, call))
                 self.filtered_invocations.add(invocation.invocation_id)

@@ -9,7 +9,7 @@ from app.framework.api.events import encode_event
 from app.framework.db.store import Store
 from app.framework.runtime.events import Events
 from support.run_tasks import active_task
-from support.store_fixture import development_store, make_store_engine
+from support.store_fixture import development_store, make_shutdown_engine, make_store_engine
 
 
 class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
@@ -327,15 +327,16 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_admission_committed_during_shutdown_never_starts_a_model_call(self):
         from support.run_tasks import development_runs
 
+        store = development_store(Store(await make_shutdown_engine(self), "test"))
         executor = AsyncMock()
-        runs = development_runs(self.store, executor, AsyncMock())
-        ids = await self.store.accept("in flight")
+        runs = development_runs(store, executor, AsyncMock())
+        ids = await store.accept("in flight")
         runs.manager.begin_shutdown()
         runs.dispatch(ids, None, recheck=None)
         await asyncio.sleep(0)
         await runs.manager.close()
         executor.execute.assert_not_awaited()
-        rows = await self.store.events(ids["session_id"], 1)
+        rows = await store.events(ids["session_id"], 1)
         self.assertEqual([r["status"] for r in rows], ["interrupted"])
 
     async def test_close_cancels_outage_retry_and_stops_production(self):

@@ -1,12 +1,13 @@
 """Complete request budgeting after compression and reversible offload."""
 import json
 from dataclasses import replace
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from app.bootstrap import application
 from app.extensions import ToolResultRule
-from support.runs import find_first, model_stream, with_model
+from support.runs import find_first, model_stream, run_metrics, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_window import ask, is_summary, request_size, summary_response
 
@@ -20,7 +21,7 @@ def test_summary_without_net_savings_keeps_the_original_request():
         body = json.loads(request.content)
         requests.append(body)
         if is_summary(body):
-            return summary_response("s" * 130)
+            return summary_response("s" * 130, usage={"prompt_tokens": 31, "completion_tokens": 6})
         return model_stream({"content": original if len(requests) == 1 else "ok"}, "stop")
 
     with with_model(respond, MODEL_CONTEXT_WINDOW="2500", MODEL_OUTPUT_RESERVE="500",
@@ -28,6 +29,11 @@ def test_summary_without_net_savings_keeps_the_original_request():
         sid = ask(client, "first")["session_id"]
         run = ask(client, question, session_id=sid)
         assert run["status"] == "completed", run["error"]
+        summary, steps = run_metrics(client, run["run_id"])
+    compression, = [s for s in steps if s.kind == "compression"]
+    assert compression.status == "discarded"
+    assert summary.model_calls == len(requests) - 1
+    assert (summary.input_tokens, summary.output_tokens) == (31, 6)
     assert any(map(is_summary, requests))
     assert original in str(requests[-1]) and str(requests[-1]).count(question) == 1
     assert "read_context" not in str(requests[-1])
@@ -154,11 +160,14 @@ def test_delivered_answer_after_reading_can_move_without_the_skill_copy(tmp_path
             return invoke("read_context", ref=entry["ref"], start=0, count=8)
         return model_stream({"content": "ok"}, "stop")
 
-    options = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path / "workspace"))
-    with with_model(respond, **options, AGENT_SKILLS_DIR=str(tmp_path / "skills")) as client:
-        sid = ask(client, "inspect")["session_id"]
-    with with_model(respond, **options, MODEL_CONTEXT_WINDOW="1300", MODEL_OUTPUT_RESERVE="500") as client:
-        follow = ask(client, "again", session_id=sid)
-        assert follow["status"] == "completed", follow["error"]
+    # AgentScope's nested skill staging paths can exceed Windows limits under xdist's tmp_path.
+    with TemporaryDirectory() as workspace:
+        options = dict(default_storage=True, AGENT_WORKSPACE_DIR=workspace)
+        with with_model(respond, **options, AGENT_SKILLS_DIR=str(tmp_path / "skills")) as client:
+            first = ask(client, "inspect")
+            assert first["status"] == "completed", first["error"]
+        with with_model(respond, **options, MODEL_CONTEXT_WINDOW="1300", MODEL_OUTPUT_RESERVE="500") as client:
+            follow = ask(client, "again", session_id=first["session_id"])
+            assert follow["status"] == "completed", follow["error"]
     assert "internal-guide" in str(requests[1]) and "internal-guide" not in str(requests[2:])
     assert tool_result(requests[3])["data"] == "analysis"

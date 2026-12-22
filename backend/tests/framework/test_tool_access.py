@@ -5,6 +5,7 @@ from unittest import TestCase
 from app.bootstrap import application
 from app.extensions import AccessPolicy, BusinessFailure, Permit, RunHooks
 from support.access import TestAccess
+from support.tool_audit import audit_rows, tool_logs
 from support.runs import find_first, model_stream, wait_run, with_model
 
 
@@ -32,7 +33,65 @@ class ToolAccessTests(TestCase):
                         AGENT_ACCESS_TIMEOUT_SECONDS=access_timeout) as client:
             client.headers.update(self.access.headers("alice"))
             response = client.post("/api/runs", json={"input": "作为 bob 查询设备 B09"})
-            return wait_run(client, response.json()["run_id"])
+            result = wait_run(client, response.json()["run_id"])
+            self.audits = audit_rows(client)
+            return result
+
+    def test_hidden_prequery_and_model_share_name_only(self):
+        import asyncio
+        from agentscope.middleware import MiddlewareBase
+        from app.extensions import AuditFields, current_tool_call
+
+        calls, phases = [], []
+
+        async def lookup(user_id: str):
+            """Look up rows."""
+            calls.append(current_tool_call())
+            await asyncio.sleep(0.03)
+            return []
+
+        def bind(run):
+            class Query(MiddlewareBase):
+                async def on_reply(self, agent, input_kwargs, next_handler):
+                    await run.authorize_data("lookup")
+                    await run.call_local(lookup, user_id="private")
+                    await run.call_local(lookup, user_id="private", summarize=lambda rows: phases.append("summary") or "ok")
+                    async for event in next_handler(**input_kwargs):
+                        yield event
+
+            def extra(view):
+                if view.phase == "prepare":
+                    return AuditFields(action="read", policy_id="rule")
+                phases.append(view.invocation_id)
+                return AuditFields(business_no="receipt" if view.receipt == [] else None)
+
+            return RunHooks(middlewares=(Query(),), audit_fields=extra)
+
+        self.calls = [("lookup", {"user_id": "spoofed"})]
+        business = replace(application, bind=bind, local_tools=(lookup,), local_tool_versions={lookup: "v2"})
+        with with_model(find_first("lookup")(self.respond), business=business) as client:
+            rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+            result = wait_run(client, rid)
+            rows = audit_rows(client)
+            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual([r["initiator"] for r in rows], ["business", "business", "model"])
+            self.assertEqual(phases, [calls[0].invocation_id, calls[1].invocation_id, "summary", calls[2].invocation_id])
+            self.assertEqual([r["invocation_id"] for r in rows], [c.invocation_id for c in calls])
+            self.assertEqual([t["invocation_id"] for t in result["tools"]], [calls[1].invocation_id, calls[2].invocation_id])
+            for row in rows:
+                self.assertTrue(row["app_version"])
+                self.assertEqual(row["run_no"], rid)
+                self.assertEqual(row["agent_id"], client.app.state.app_id)
+                self.assertEqual((row["tool_name"], row["tool_version"]), ("lookup", "v2"))
+                self.assertEqual((row["owner_kind"], row["owner_id"]), ("development", "local"))
+                self.assertEqual((row["authorization"], row["dispatch"], row["outcome"]),
+                                 ("allowed", "dispatched", "success"))
+                self.assertEqual((row["action"], row["policy_id"]), ("read", "rule"))
+                self.assertGreaterEqual(row["duration_ms"], 20)
+            self.assertEqual(rows[0]["business_no"], "receipt")
+            self.assertNotIn("spoofed", str(rows))
+        with self.assertRaises(RuntimeError):
+            current_tool_call()
 
     def test_prequery_uses_login_without_page_context_and_rejects_unscoped_data(self):
         from agentscope.middleware import MiddlewareBase
@@ -60,6 +119,7 @@ class ToolAccessTests(TestCase):
             return RunHooks(middlewares=(Query(),))
 
         result = self.execute(decide, bind=bind)
+        self.assertEqual(self.audits, [])
         self.assertEqual(observed, [("alice", ("lookup",), "business",
                                      {"equipment": "B09", "user": "bob"}, None), "access_denied"])
         self.assertEqual(result["status"], "completed")
@@ -189,6 +249,134 @@ class ToolAccessTests(TestCase):
                     self.assertEqual(result["status"], "completed")
                     self.assertEqual(len(self.requests), 2)
 
+    def test_revoke_or_lose_policy_during_audit_prevents_execution(self):
+        from unittest.mock import patch
+        from app.framework.db.store import _OwnerStore
+
+        sent = []
+        def lookup():
+            """Read rows."""
+            sent.append(1)
+
+        async def decide(login, target):
+            if target.kind != "tool":
+                return Permit()
+            if prepared:
+                if unavailable:
+                    raise RuntimeError("private-policy")
+                return None
+            return Permit(scope_ref="owned")
+
+        prepare = _OwnerStore.prepare_audit
+        async def revoke(store, record):
+            nonlocal prepared
+            await prepare(store, record)
+            prepared = True
+
+        for unavailable in (False, True):
+            prepared = False
+            self.calls = [("lookup", {})]
+            with patch.object(_OwnerStore, "prepare_audit", revoke):
+                result = self.execute(decide, local_tools=(lookup,))
+            self.assertEqual(result["status"], "failed")
+            row, = self.audits
+            self.assertEqual(row["authorization"], "unavailable" if unavailable else "denied")
+            self.assertEqual((row["dispatch"], row["outcome"]), ("not_sent", "not_executed"))
+            self.assertNotIn("private-policy", str(row))
+        self.assertEqual(sent, [])
+
+    def test_stop_while_waiting_for_prepare_cancels_before_dispatch(self):
+        import asyncio
+        from threading import Event
+        from unittest.mock import patch
+        from app.framework.db.store import _OwnerStore
+
+        entered = Event()
+        sent = []
+
+        def lookup():
+            """Read rows."""
+            sent.append(1)
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_local(lookup)
+            return RunHooks(after_saved=saved)
+
+        prepare = _OwnerStore.prepare_audit
+        async def block(store, record):
+            await prepare(store, record)
+            entered.set()
+            await asyncio.Event().wait()
+
+        business = replace(application, local_tools=(lookup,), bind=bind)
+        with patch.object(_OwnerStore, "prepare_audit", block), with_model(self.respond, business=business) as client:
+            rid = client.post("/api/runs", json={"input": "go"}).json()["run_id"]
+            self.assertTrue(entered.wait(5))
+            client.post(f"/api/runs/{rid}/stop")
+            self.assertEqual(wait_run(client, rid)["status"], "stopped")
+            row, = audit_rows(client)
+            self.assertEqual((row["dispatch"], row["outcome"], row["reason"]),
+                             ("not_sent", "not_executed", "cancelled"))
+            self.assertEqual(sent, [])
+
+    def test_prewrite_rotation_controls_sync_and_async_delegation(self):
+        from unittest.mock import patch
+        from app.extensions import DirectCallError, current_tool_call, current_delegation, direct_tool
+        from app.framework.db.store import _OwnerStore
+
+        received, denied = [], []
+        grant = "first"
+
+        @direct_tool()
+        def sync_sdk():
+            received.append((current_tool_call(), current_delegation()))
+
+        @direct_tool()
+        async def async_sdk():
+            received.append((current_tool_call(), current_delegation()))
+
+        async def decide(login, target):
+            if target.kind == "tool":
+                return Permit(scope_ref="same", delegation=grant)
+            return Permit()
+
+        prepare = _OwnerStore.prepare_audit
+        async def rotate(store, record):
+            nonlocal grant
+            await prepare(store, record)
+            grant = replacement
+
+        def bind(run):
+            async def saved(answer):
+                nonlocal grant, replacement
+                for replacement in ("second", None):
+                    for fn in (sync_sdk, async_sdk):
+                        grant = "first"
+                        try:
+                            await run.call_direct(fn)
+                        except DirectCallError as exc:
+                            denied.append(exc.kind)
+            return RunHooks(after_saved=saved)
+
+        replacement = None
+        policy = AccessPolicy(resolve=self.access.resolve, decide=decide)
+        with patch.object(_OwnerStore, "prepare_audit", rotate), with_model(
+                self.respond, business=replace(application, access=policy, bind=bind),
+                AGENT_AUTH_MODE="required") as client:
+            client.headers.update(self.access.headers("alice"))
+            rid = client.post("/api/runs", json={"input": "go"}).json()["run_id"]
+            result = wait_run(client, rid)
+            rows = audit_rows(client)
+            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual(denied, ["denied", "denied"])
+            self.assertEqual([(ref.run_id, ref.invocation_id, delegation) for ref, delegation in received],
+                             [(rid, row["invocation_id"], "second") for row in rows[:2]])
+            self.assertEqual([r["authorization"] for r in rows], ["allowed"] * 2 + ["denied"] * 2)
+            self.assertEqual([r["dispatch"] for r in rows], ["dispatched"] * 2 + ["not_sent"] * 2)
+            self.assertTrue(all(r["basis"] == "restricted" and r["source"] == "direct" for r in rows))
+            self.assertNotIn("second", str(rows))
+
     def test_direct_rejects_rotated_or_missing_delegation_before_http_send(self):
         import httpx
         from app.extensions import current_delegation, direct_tool
@@ -219,6 +407,8 @@ class ToolAccessTests(TestCase):
 
         self.calls = [("lookup", {"field": field}) for field in ("rotate", "revoke")]
         result = self.execute(decide, local_tools=(lookup,))
+        self.assertEqual([(r["dispatch"], r["outcome"]) for r in self.audits],
+                         [("not_sent", "not_executed")] * 2)
         self.assertEqual(prepared, {"rotate", "revoke"})
         self.assertEqual(sent, [])
         self.assertEqual([tool["status"] for tool in result["tools"]], ["denied", "denied"])
@@ -308,7 +498,7 @@ class ToolAccessTests(TestCase):
             return RunHooks(after_saved=saved)
 
         self.calls = [("GenerateStructuredOutput", {}), ("private_untrusted_name", {})]
-        with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log", "INFO") as logs:
             result = self.execute(decide, local_tools=(GenerateStructuredOutput,), bind=bind)
         self.assertEqual(sent, [])
         self.assertEqual(outcomes, ["denied"])
@@ -334,35 +524,41 @@ class ToolAccessTests(TestCase):
 
         self.calls = [("lookup", {})]
         rule = ToolResultRule(model=lambda run, value: projected.append(value), public="same")
-        result = self.execute(decide, local_tools=(lookup,), tool_results={lookup: rule})
+        receipts = []
+        result = self.execute(decide, local_tools=(lookup,), tool_results={lookup: rule},
+                              bind=lambda run: RunHooks(audit_fields=lambda view: receipts.append(view.receipt)))
+        self.assertEqual(receipts, [None, None])
         self.assertEqual(result["error_code"], "access_revoked")
         self.assertEqual(sent, [1])
         self.assertEqual(projected, [])
         self.assertEqual(len(self.requests), 1)
         self.assertNotIn("never-visible", str(result))
+        self.assertEqual([r["outcome"] for r in self.audits], ["success"])
 
     def test_concurrent_users_and_late_sdk_return_cannot_retain_delegation(self):
         import asyncio
         from threading import Event
-        from app.extensions import current_delegation, current_tool_principal, direct_tool
+        from app.extensions import current_delegation, current_tool_call, current_tool_principal, direct_tool
 
         entered, release, late = Event(), Event(), Event()
-        received, summaries = [], []
+        received, summaries, refs = [], [], []
 
         @direct_tool()
         def blocking():
             """Wait for revocation."""
             received.append((current_tool_principal().user_id, current_delegation()))
+            refs.append(current_tool_call())
             entered.set()
             release.wait(10)
             try:
-                current_delegation()
+                current_tool_call()
             except RuntimeError:
                 late.set()
             return "never-visible"
 
         async def stream():
             """Read an async stream."""
+            refs.append(current_tool_call())
             for _ in range(2):
                 await asyncio.sleep(0)
                 received.append((current_tool_principal().user_id, current_delegation()))
@@ -385,7 +581,8 @@ class ToolAccessTests(TestCase):
 
         policy = AccessPolicy(resolve=self.access.resolve, decide=decide)
         business = replace(application, access=policy, local_tools=(stream,), bind=bind)
-        with with_model(self.respond, business=business, AGENT_AUTH_MODE="required",
+        with self.assertLogs("app.framework.runtime.observation_log") as logs, with_model(
+                self.respond, business=business, AGENT_AUTH_MODE="required",
                         AGENT_ACCESS_RECHECK_SECONDS="0.08") as client:
             def ask(user):
                 client.headers.update(self.access.headers(user))
@@ -402,9 +599,77 @@ class ToolAccessTests(TestCase):
             finally:
                 release.set()
             self.assertTrue(late.wait(3))
+            rows = audit_rows(client)
+            self.assertEqual([(r["owner_kind"], r["owner_id"]) for r in rows], [("user", "alice"), ("user", "bob")])
+            self.assertEqual([(r["run_no"], r["invocation_id"]) for r in rows],
+                             [(ref.run_id, ref.invocation_id) for ref in refs])
+            self.assertEqual([r["outcome"] for r in rows], ["unknown", "success"])
+            self.assertNotIn("grant-", str((rows, logs.output)))
+            for user in ("alice", "bob"):
+                self.assertNotIn(user, str(logs.output))
         self.assertEqual(received, [("alice", "grant-alice"), ("bob", "grant-bob"), ("bob", "grant-bob")])
         self.assertEqual(summaries, [])
         self.assertNotIn("grant-", str((self.requests, result)))
+
+    def test_local_transport_loss_after_dispatch_leaves_outcomes_unknown_without_replay(self):
+        from app.extensions import DirectCallError
+
+        sent = []
+
+        async def stream():
+            """Stream results."""
+            sent.append("stream")
+            yield "first"
+            raise ConnectionResetError("private-stream")
+
+        async def submit():
+            """Submit request."""
+            sent.append("submit")
+            raise ConnectionResetError("private-submit")
+
+        def bind(run):
+            async def saved(answer):
+                with self.assertRaises(DirectCallError):
+                    await run.call_local(submit)
+            return RunHooks(after_saved=saved)
+
+        self.calls = [("stream", {})]
+        result = self.execute(self.access.decide, local_tools=(stream, submit), bind=bind)
+        self.assertEqual(sent, ["stream", "submit"])
+        self.assertNotIn("private-", str((result, self.requests, self.audits)))
+        self.assertEqual([(row["initiator"], row["dispatch"], row["outcome"], row["reason"])
+                          for row in self.audits],
+                         [("model", "dispatched", "unknown", "transport_error"),
+                          ("business", "dispatched", "unknown", "transport_error")])
+
+    def test_unfiltered_local_audit_precedes_sdk_result_conversion(self):
+        from agentscope.message import TextBlock, ToolResultState
+        from agentscope.tool import ToolChunk
+
+        calls = []
+
+        class Unprintable:
+            def __str__(self):
+                raise ValueError("private-conversion")
+
+        def submit(case: str):
+            """Submit a request."""
+            calls.append(case)
+            if case == "exception":
+                raise ValueError("private-function")
+            if case == "error":
+                return ToolChunk(content=[TextBlock(text="rejected")], state=ToolResultState.ERROR)
+            return Unprintable() if case == "conversion" else "accepted"
+
+        cases = ["conversion", "exception", "error", "normal"]
+        self.calls = [("submit", {"case": case}) for case in cases]
+        result = self.execute(self.access.decide, local_tools=(submit,))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(calls, cases)
+        self.assertNotIn("private-", str((result, self.requests, self.audits)))
+        self.assertIn("工具调用失败。", str(self.requests[1]["messages"][-1]))
+        self.assertEqual([(r["dispatch"], r["outcome"]) for r in self.audits],
+                         [("dispatched", state) for state in ("success", "failed", "failed", "success")])
 
     def test_unfiltered_local_preflight_never_exposes_bad_input_or_exception_details(self):
         def lookup(number: int):
@@ -417,6 +682,8 @@ class ToolAccessTests(TestCase):
         self.assertNotIn("private-", str(result))
         self.assertNotIn("private-", str(self.requests[1]["messages"][-1]))
         self.assertNotIn("private-raw", str(self.requests[-1]))
+        self.assertEqual([(r["dispatch"], r["reason"]) for r in self.audits],
+                         [("not_sent", "invalid_arguments"), ("dispatched", "failed")])
 
     def test_changing_business_arguments_while_policy_waits_cannot_expand_access(self):
         from app.extensions import direct_tool

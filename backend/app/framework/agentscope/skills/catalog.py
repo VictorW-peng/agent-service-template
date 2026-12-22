@@ -9,6 +9,7 @@ from pathlib import Path
 from agentscope.skill import LocalSkillLoader, Skill
 from agentscope.tool._builtin import SkillViewer
 
+from ...tools.diagnostics import catalog_log
 from .files import attempt_directory, check_directory, checked_file, copy_package, inspect_path, recover_directories
 from .package import parse_object, skill_metadata, valid_segment
 
@@ -20,6 +21,7 @@ class Package:
     root: Path
     skill: Skill
     allow_scripts: bool
+    release: str | None
 
 
 class SkillSnapshot:
@@ -28,6 +30,8 @@ class SkillSnapshot:
         self.packages: dict[str, Package] = {}
         self.viewer = SkillViewer(self.available)
         self.pending = {}
+        self.pending_pages = {}
+        self.sent_pages = {}
         self.sent_selected = frozenset()
 
     @property
@@ -38,69 +42,68 @@ class SkillSnapshot:
         return {name: item.skill for name, item in self.packages.items()}
 
 
-def entries(root, data, app_id):
+def entries(root, data, warn):
     if data.keys() != {"skills"} or not isinstance(data["skills"], list):
         raise ValueError
     names = Counter(item["name"].casefold() for item in data["skills"]
                     if isinstance(item, dict) and valid_segment(item.get("name")))
-    for i, item in enumerate(data["skills"], 1):
+    for item in data["skills"]:
         name = item.get("name") if isinstance(item, dict) else None
         if (not valid_segment(name) or item.keys() - {"name", "release", "allow_scripts"}
                 or ("release" in item and not valid_segment(item["release"]))
                 or type(item.get("allow_scripts", False)) is not bool):
-            logger.warning("app=%s enabled.json[%d] skill=%r invalid_entry", app_id, i, name)
+            warn("invalid_entry")
         elif names[name.casefold()] > 1:
-            logger.warning("app=%s enabled.json[%d] skill=%r duplicate_name", app_id, i, name)
+            warn("duplicate_name")
         else:
-            yield name, root / name / item.get("release", ""), item.get("allow_scripts", False)
+            yield name, root / name / item.get("release", ""), item.get("allow_scripts", False), item.get("release")
 
 
-def copy_enabled(root, directory, app_id):
+def copy_enabled(root, directory, warn):
     check_directory(root)
     path = root / "enabled.json"
     _, expected = inspect_path(path)
     with checked_file(path, expected) as stream:
         data = parse_object(stream.read().decode("utf-8-sig"))
     copied = []
-    for name, source, allowed in entries(root, data, app_id):
+    for name, source, allowed, release in entries(root, data, warn):
         folder = directory / name
         try:
             copy_package(source, folder)
             if skill_metadata((folder / "SKILL.md").read_text(encoding="utf-8-sig"))[0] != name:
                 raise ValueError("name_mismatch")
-        except (OSError, ValueError, RecursionError) as exc:
-            reason = str(exc) if type(exc) is ValueError else type(exc).__name__
-            logger.warning("app=%s skill=%r invalid_package reason=%s", app_id, name, reason)
+        except (OSError, ValueError, RecursionError):
+            warn("invalid_package")
             continue
-        copied.append((name, folder, allowed))
+        copied.append((name, folder, allowed, release))
     check_directory(root)
     if inspect_path(path) != (False, expected):
         raise ValueError("manifest_changed")
     return copied
 
 
-async def load(snapshot, root, directory, app_id, run_id):
+async def load(snapshot, root, directory, warn):
     try:
-        items = await asyncio.to_thread(copy_enabled, root, directory, app_id)
+        items = await asyncio.to_thread(copy_enabled, root, directory, warn)
     except (OSError, ValueError, RecursionError):
-        logger.warning("app=%s run=%s enabled.json invalid_manifest", app_id, run_id)
+        warn("invalid_manifest")
         items = []
-    for name, folder, allowed in items:
+    for name, folder, allowed, release in items:
         try:
             skill, = await LocalSkillLoader(directory=str(folder), scan_subdir=False).list_skills()
             if skill.name != name or Path(skill.dir) != folder:
                 raise ValueError
         except (OSError, ValueError, RecursionError):
-            logger.warning("app=%s skill=%r invalid_package", app_id, name)
+            warn("invalid_package")
             continue
-        snapshot.packages[name] = Package(folder, skill, allowed)
+        snapshot.packages[name] = Package(folder, skill, allowed, release)
 
 
 async def recover_skills(private, app_id):
     try:
         await asyncio.to_thread(recover_directories, private, app_id)
     except (OSError, ValueError):
-        logger.warning("app=%s skill_workspace_unavailable", app_id)
+        catalog_log(logger, "skill", "skill_workspace_unavailable", agent_id=app_id)
 
 
 @asynccontextmanager
@@ -109,13 +112,17 @@ async def open_skills(root, run_id, *, app_id, private=None):
     if root is None:
         yield snapshot
         return
+
+    def warn(reason):
+        catalog_log(logger, "skill", reason, agent_id=app_id, run_id=run_id)
+
     with ExitStack() as stack:
         try:
             directory = stack.enter_context(attempt_directory(private, app_id))
         except (OSError, ValueError):
-            logger.warning("app=%s run=%s skill_workspace_unavailable", app_id, run_id)
+            warn("skill_workspace_unavailable")
         else:
-            await joined(load(snapshot, root, directory, app_id, run_id))
+            await joined(load(snapshot, root, directory, warn))
         yield snapshot
 
 

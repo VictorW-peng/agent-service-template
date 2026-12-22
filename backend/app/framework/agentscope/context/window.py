@@ -1,4 +1,6 @@
 """Budget the actual request after business middleware has narrowed its tools."""
+import asyncio
+
 from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
@@ -150,7 +152,7 @@ async def compress(agent, attempt, budget):
     current = [m for m in messages if m.id == attempt.input_id]
     if len(current) != 1 or current[0].role != "user" or current[0].get_text_content() != attempt.run.input:
         raise ValueError("Expected the original user input exactly once")
-    config, instructions = attempt.compression
+    compression = attempt.compression
     attempt.compression = (None, None)
     window = attempt.window
     if attempt.failure is not None:
@@ -175,7 +177,6 @@ async def compress(agent, attempt, budget):
 
     state = agent.state
     parts = list(history_groups(state, messages, attempt.input_id))
-    removed = {part.id for part in parts}
     if not parts:
         return messages
 
@@ -184,6 +185,32 @@ async def compress(agent, attempt, budget):
         return tokens <= window.recent_tokens
 
     recent_count = await largest(len(parts), fits_recent)
+    # Keeping the entire history after dropping candidates/pages needs no summary selection.
+    if recent_count == len(parts) and size <= window.available:
+        return messages
+
+    obs = attempt.observation
+    step = obs.start_step("compression") if obs is not None else None
+    status = "failed"
+    try:
+        result = await compress_history(budget, original, messages, size, parts, recent_count,
+                                        compression, step.step_id if step else None)
+        status = "discarded" if result is messages else "success"
+        return result
+    except asyncio.CancelledError:
+        status = "interrupted"
+        raise
+    finally:
+        if step is not None:
+            await step.close(status)
+
+
+async def compress_history(budget, original, messages, size, parts, recent_count, compression, parent_step_id):
+    agent, attempt = budget.agent, budget.attempt
+    config, instructions = compression
+    state = agent.state
+    window = attempt.window
+    removed = {part.id for part in parts}
     # SDK prepends its summary before the first context message, after our temporary data.
     insert_at = 2 if attempt.data_json else 1
     first = messages[insert_at]
@@ -214,15 +241,20 @@ async def compress(agent, attempt, budget):
         retention.pending_summary_sources = [s for item in previous for s in item["sources"]]
         try:
             result = await summarize(agent, attempt, parts[start:end], config or agent.context_config,
-                                     instructions, "\n".join(item["text"] for item in previous))
+                                     instructions, "\n".join(item["text"] for item in previous),
+                                     parent_step_id=parent_step_id)
         except StructuredOutputError:
             if attempt.failure is not None:
                 raise attempt.failure
+            # Discarding a bad summary cannot refund its usage or mask the
+            # limit with a later capacity error on the original messages.
+            attempt.check_budget()
             # Keep the old groups intact. A reversible move may still make the request fit.
             break
         if result is None:
             start = end
             continue
+        attempt.check_budget()
         summary, remaining, consumed = result
         proposed = [*parts[:start], *remaining, *parts[end:]]
         summaries = [item for item in retention.summaries if object_bound(item["sources"]) != scope]

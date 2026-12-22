@@ -7,7 +7,8 @@ from threading import Event
 
 from app.bootstrap import application
 from app.extensions import ToolResultRule
-from support.runs import find_first, find_response, model_stream, replay, with_model
+from support.runs import find_first, find_response, model_stream, replay, run_metrics, with_model
+from support.tool_audit import audit_rows
 from .test_context_window import SMALL, ask, is_summary, request_size, summary_response
 
 
@@ -69,6 +70,15 @@ def test_read_one_whole_record_now_and_on_followup_without_public_calls():
             assert follow["status"] == "completed"
             events = live.result(), replay(client, sid, after=cursor)
         public = (events, client.get(path).json(), client.get("/api/app").json())
+        for run in (first, follow):
+            summary, steps = run_metrics(client, run["run_id"])
+            read, = [s for s in steps if s.kind == "readback"]
+            models = [s for s in steps if s.kind == "model"]
+            assert summary.model_calls == len(models)
+            assert read.parent_step_id == models[-2].step_id
+            assert read.status == "ok" and read.duration_ms >= 0
+            assert not read.resources
+        assert [row["tool_name"] for row in audit_rows(client)] == ["measure"]
         assert "public-only" in str(public)
         assert all(s not in str(public) for s in ("read_context", "requested", "other-row", "raw-only"))
     assert len(pages) == 2 and pages[0] == pages[1] and calls == [1]

@@ -20,13 +20,30 @@ from .run_tasks import active_task
 DEFAULT_WAIT_SECONDS = 15
 
 
-def model_stream(delta, finish):
+def model_stream(delta, finish, *, usage=None):
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
     chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1,
              "model": "test-model", "choices": [choice]}
+    if usage is not None:
+        chunk["usage"] = usage
     terminal = "data: [DONE]\n\n" if finish else ""
     return httpx.Response(200, headers={"content-type": "text/event-stream"},
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
+
+
+def run_metrics(client, rid):
+    """Read private evidence by public run number, outside the user API."""
+    from sqlalchemy import select
+    from app.framework.db.schema import observations, runs, steps
+
+    async def read():
+        run = select(runs.c.id).where(runs.c.run_no == rid).scalar_subquery()
+        async with client.app.state.runs.store.engine.connect() as conn:
+            summary = await conn.execute(select(observations).where(observations.c.run_id == run))
+            details = await conn.execute(select(steps).where(steps.c.run_id == run).order_by(steps.c.seq))
+            return summary.one(), details.all()
+
+    return client.portal.call(read)
 
 
 def find_response(*tools, skills=()):
@@ -75,7 +92,8 @@ def model_client(respond, *, connect=None, **kwargs):
 
 
 @contextmanager
-def model_environment(respond, *, connect=None, loopback=False, data_id="", default_storage=False, **environment):
+def model_environment(respond, *, connect=None, loopback=False, data_id="", default_storage=False,
+                      single_connection=False, **environment):
     def test_client(**kwargs):
         return model_client(respond, connect=connect, **kwargs)
 
@@ -91,7 +109,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
                 yield None
             else:
-                yield sqlite_database(Path(directory) / "test.db")
+                yield sqlite_database(Path(directory) / "test.db", single_connection=single_connection)
 
 
 @contextmanager
@@ -109,7 +127,7 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
             yield client
 
 
-def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
+def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS, prefix="/api"):
     deadline = time.monotonic() + timeout
 
     async def wait_active():
@@ -120,7 +138,7 @@ def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
 
     client.portal.call(wait_active)
     # A lost admission acknowledgement can leave reconciliation running without a task in active.
-    return poll_run(client, rid, deadline=deadline)
+    return poll_run(client, rid, deadline=deadline, prefix=prefix)
 
 
 def poll_run(client, rid, *, deadline=None, prefix="/api"):
@@ -180,7 +198,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
             await done.wait()
             return {"type": "http.disconnect"}
 
-        async with asyncio.timeout(5):
+        # On a remote test database the SSE catch-up can span multiple round trips.
+        async with asyncio.timeout(45 if os.getenv("POSTGRESQL_DATABASE_URL") else 5):
             await client.app(scope, receive, send)
         return events
     return client.portal.call(consume)

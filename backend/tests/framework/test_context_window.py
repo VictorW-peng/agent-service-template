@@ -13,7 +13,8 @@ from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
 from app.extensions import RunHooks, ToolResultRule
-from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
+from support.runs import find_first, model_stream, replay, run_metrics, structured_call, wait_run, with_model
+from support.tool_audit import audit_rows
 from .test_structured_results import DEVICE
 
 
@@ -65,6 +66,10 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
         failed = ask(client, '"' * 3000)
         assert failed["status"] == "failed"
         assert "模型窗口" in failed["error"]
+        summary, steps = run_metrics(client, failed["run_id"])
+        assert (summary.model_calls, summary.usage_state, summary.input_tokens, summary.output_tokens) == (
+            0, "none", None, None)
+        assert not steps
     assert windows == [1_000_000, 2000, 2000]
     assert len(requests) == 2
     assert not {"max_tokens", "max_completion_tokens"} & requests[-1].keys()
@@ -79,12 +84,12 @@ def is_summary(body):
     return any(item["function"]["name"] == "generate_structured_output" for item in body.get("tools", []))
 
 
-def summary_response(text="只分析 M1，待核温度"):
+def summary_response(text="只分析 M1，待核温度", *, usage=None):
     value = dict.fromkeys(("task_overview", "current_state", "important_discoveries",
                            "next_steps", "context_to_preserve"), text)
     call = {"index": 0, "id": "same-id", "type": "function",
             "function": {"name": "generate_structured_output", "arguments": json.dumps(value)}}
-    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls", usage=usage)
 
 
 def test_compression_threshold_includes_formatted_request_and_runtime_hint():
@@ -124,6 +129,40 @@ def test_compression_threshold_includes_formatted_request_and_runtime_hint():
 SMALL = dict(MODEL_CONTEXT_WINDOW="8000", MODEL_OUTPUT_RESERVE="1000", MODEL_COMPRESSION_TRIGGER_RATIO="0.6")
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_summary_tracks_template_and_business_prompt_sources(monkeypatch, custom):
+    from app import bootstrap
+
+    monkeypatch.setitem(bootstrap.PROJECT, "version", "1.9.8")
+    monkeypatch.setattr(bootstrap, "TEMPLATE_VERSION", "0.2.0")
+    agent = application.agent.model_copy(deep=True)
+    config = agent.chat_config.context_config
+    expected = {"compression": "0.2.0"}
+    if custom:
+        config.compression_prompt = "private-summary-rule {current_time}"
+        expected["business_compression"] = "1.9.8"
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if is_summary(body):
+            return summary_response()
+        return model_stream({"content": "x" * 17000 if len(requests) == 1 else "done"}, "stop")
+
+    with with_model(respond, business=replace(application, agent=agent), **SMALL) as client:
+        initial = ask(client, "first")
+        run = ask(client, "next", session_id=initial["session_id"])
+        assert run["status"] == "completed"
+        _, steps = run_metrics(client, run["run_id"])
+    request, = [body for body in requests if is_summary(body)]
+    assert config.compression_prompt.split("{current_time}")[0].splitlines()[0] in str(request["messages"])
+    assert "最新有效" in str(request["messages"])
+    summary, = [s for s in steps if s.kind == "model" and s.resources["purpose"] == "summary"]
+    assert summary.resources["prompt_sources"] == expected
+    assert "private-summary-rule" not in str(steps) and "最新有效" not in str(steps)
+
+
 @pytest.mark.parametrize("outcome", ["invalid", "rejected", "timeout", "stop"])
 def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
     requests = []
@@ -154,6 +193,13 @@ def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
             assert waiting.wait(5)
             assert client.post(f"/api/runs/{rid}/stop").status_code == 202
         run = wait_run(client, rid)
+        summary, steps = run_metrics(client, rid)
+        assert summary.model_calls == len(requests) - 1
+        compression, = [s for s in steps if s.kind == "compression"]
+        assert compression.status == {"stop": "interrupted", "invalid": "discarded"}.get(outcome, "failed")
+        private, = [s for s in steps if s.parent_step_id == compression.step_id]
+        assert private.resources["purpose"] == "summary"
+        assert private.finished_at
         if outcome == "invalid":
             assert run["status"] == "completed"
             assert len(requests) == 3
@@ -168,24 +214,113 @@ def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
         assert "evidence" in str(requests[2]) and "lost-attempt" not in str(requests[2])
 
 
+def test_one_run_links_hidden_prequery_compression_and_repeated_calls(capsys):
+    requests, calls = [], []
+
+    async def lookup() -> str:
+        """Read the selected record."""
+        calls.append("lookup")
+        await asyncio.sleep(0.04)
+        return "record"
+
+    def bind(run):
+        class Query(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                if requests:
+                    await run.call_local(lookup)
+                async for event in next_handler(**input_kwargs):
+                    yield event
+
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                choice = ToolChoice(mode="required", tools=["lookup"]) if len(calls) in (1, 2) else ToolChoice(mode="none")
+                return await next_handler(tool_choice=choice)
+
+        return RunHooks(middlewares=(Query(),))
+
+    class Answer(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": keepalive\n\n"
+            await asyncio.sleep(0.04)
+            yield model_stream({"content": "answer"}, None).content
+            await asyncio.sleep(0.04)
+            yield model_stream({"content": "!"}, "stop").content
+
+    async def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return model_stream({"content": "甲" * 6500}, "stop")
+        if is_summary(body):
+            await asyncio.sleep(0.04)
+            return summary_response()
+        if len(calls) < 3:
+            tool = dict(index=0, id="same", type="function", function=dict(name="lookup", arguments="{}"))
+            return model_stream({"tool_calls": [tool]}, "tool_calls")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Answer())
+
+    business = replace(application, bind=bind, local_tools=(lookup,))
+    with with_model(respond, business=business, **SMALL) as client:
+        sid = ask(client, "previous")["session_id"]
+        result = ask(client, "current", session_id=sid)
+        assert result["status"] == "completed" and result["answer"] == "answer!"
+        rid = result["run_id"]
+        summary, steps = run_metrics(client, rid)
+        audits = audit_rows(client)
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    current = [r for r in records if r.get("run_id") == rid]
+    assert current and all(r["session_id"] == sid and r["agent_id"] == summary.agent_id for r in current)
+    assert len(calls) == len(audits) == 3 and len(result["tools"]) == 2
+    tools = [s for s in steps if s.kind == "tool"]
+    assert [s.step_id for s in tools] == [a["invocation_id"] for a in audits]
+    assert [s.step_id for s in tools[1:]] == [t["invocation_id"] for t in result["tools"]]
+    assert all(s.duration_ms >= 30 for s in tools)
+    models = [s for s in steps if s.kind == "model"]
+    compression, = [s for s in steps if s.kind == "compression"]
+    assert compression.duration_ms >= 30 and models[0].parent_step_id == compression.step_id
+    assert len(models) == len(requests) - 1 == summary.model_calls
+    assert models[-1].first_response_ms >= 30
+    assert models[-1].duration_ms - models[-1].first_response_ms >= 30
+    assert summary.duration_ms >= sum(s.duration_ms for s in [*tools, *models])
+    for event, key, expected in (("model.ended", "model_call_id", models), ("tool.ended", "invocation_id", tools)):
+        assert [(r[key], r["elapsed_ms"]) for r in current if r["event"] == event] == [
+            (s.step_id, s.duration_ms) for s in expected]
+    assert [r["elapsed_ms"] for r in current if r["event"] == "run.ended"] == [summary.duration_ms]
+
+
 def test_oversized_history_is_summarized_in_order_within_budget():
     requests = []
     history = "HEAD-" + "甲" * 9000 + "-MIDDLE-" + "乙" * 9000 + "-TAIL"
 
-    def respond(request):
+    async def respond(request):
         body = json.loads(request.content)
         requests.append(body)
         if is_summary(body):
-            return summary_response(f"summary-{len(requests)}")
+            await asyncio.sleep(0.04)
+            return summary_response(f"summary-{len(requests)}", usage={"prompt_tokens": 51, "completion_tokens": 8})
         return model_stream({"content": history if len(requests) == 1 else "ok"}, "stop")
 
     with with_model(respond, **SMALL) as client:
         first = ask(client, "earlier")
         follow = ask(client, "follow-up", session_id=first["session_id"])
         assert follow["status"] == "completed"
+        summary, steps = run_metrics(client, follow["run_id"])
         assert client.get(f"/api/runs/{first['run_id']}").json()["answer"] == history
     summaries = requests[1:-1]
     assert len(summaries) >= 2 and all(is_summary(body) for body in summaries)
+    compression, = [s for s in steps if s.kind == "compression"]
+    models = [s for s in steps if s.kind == "model"]
+    assert summary.model_calls == len(models) == len(requests) - 1
+    assert (summary.input_tokens, summary.output_tokens, summary.usage_state) == (
+        51 * len(summaries), 8 * len(summaries), "partial")
+    assert compression.status == "success" and compression.duration_ms >= 30 * len(summaries)
+    assert compression.input_tokens is compression.output_tokens is None
+    assert models[-1].parent_step_id is None
+    for model in models[:-1]:
+        assert model.resources["purpose"] == "summary"
+        assert model.resources["prompt_sources"] == {"compression": summary.template_version}
+        assert model.parent_step_id == compression.step_id
+        assert 30 <= model.first_response_ms <= model.duration_ms <= compression.duration_ms
+        assert (model.input_tokens, model.output_tokens) == (51, 8)
     assert all(request_size(body) <= 28000 for body in requests)
     assert all("follow-up" not in str(body) and "**MUST**" in str(body["messages"][-1]) for body in summaries)
     assert "summary-2" in str(summaries[1])
@@ -197,16 +332,20 @@ def test_oversized_history_is_summarized_in_order_within_budget():
 @pytest.mark.parametrize("keep_recent", [True, False])
 def test_recent_target_preserves_newer_correction_and_only_current_business_data(keep_recent):
     requests = []
+    updating = []
 
     def bind(run):
         if run.input.startswith("confirm"):
             run.update_prompt(requirements="only-this-prompt", data={"scope": "only-this-datum"})
+            updating.append(run)
         return RunHooks()
 
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
         if is_summary(body):
+            # The main prompt was assembled before this nested call. Changes apply on the next assembly.
+            updating[0].update_prompt(requirements="late-requirement")
             return summary_response("早期范围 M1 M2，待核温度" if keep_recent else "改为只看 M1，待核温度")
         answer = {1: "待核温度" + "a" * 13000, 2: "recent-marker" + "b" * 2100}.get(len(requests), "ok")
         return model_stream({"content": answer}, "stop")
@@ -217,7 +356,10 @@ def test_recent_target_preserves_newer_correction_and_only_current_business_data
         sid = ask(client, "分析 M1 M2，温度待查")["session_id"]
         assert ask(client, "改为只看 M1", session_id=sid)["status"] == "completed"
         question = "confirm" + "z" * 3000
-        assert ask(client, question, session_id=sid)["status"] == "completed"
+        run = ask(client, question, session_id=sid)
+        assert run["status"] == "completed"
+        _, steps = run_metrics(client, run["run_id"])
+        assert [s.resources["prompt_revision"] for s in steps if s.kind == "model"] == [0, 1]
         assert ask(client, "然后呢", session_id=sid)["status"] == "completed"
     _, _, summary, current, following = requests
     assert is_summary(summary) and "最新有效" in str(summary)
@@ -245,10 +387,11 @@ def test_summary_then_structured_correction_stays_private_and_uses_own_ids():
         if len(requests) == 1:
             return model_stream({"content": "prior" + "x" * 17500}, "stop")
         if is_summary(body):
-            return summary_response()
+            return summary_response(usage={"prompt_tokens": 2, "completion_tokens": 3})
         value = {"device_id": "D-final"} if len(requests) == 4 else {"wrong": "bad-draft"}
         call = structured_call(value, "fixed" if len(requests) == 4 else "same-id")
-        return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls",
+                            usage={"prompt_tokens": len(requests), "completion_tokens": 5})
 
     business = replace(application, output_types=(DEVICE,), generation_defaults={"temperature": 0.5})
     with with_model(respond, business=business, **SMALL) as client:
@@ -271,6 +414,15 @@ def test_summary_then_structured_correction_stays_private_and_uses_own_ids():
             assert private not in str((frames, again))
         assert run["structured_output"] == {"device_id": "D-final", "alarm_count": 0}
         assert client.get(path).json()["runs"][-1] == run
+        usage, steps = run_metrics(client, run["run_id"])
+        models = [s for s in steps if s.kind == "model"]
+        assert usage.model_calls == len(models) == len(requests) - 1 == 3
+        assert (usage.input_tokens, usage.output_tokens, usage.usage_state) == (9, 13, "complete")
+        assert [(s.resources["purpose"], s.input_tokens, s.output_tokens) for s in models] == [
+            ("summary", 2, 3), ("structured", 3, 5), ("structured_correction", 4, 5)]
+        # SDK preflight rejects the first draft. Only the correction reaches the native tool.
+        output, = [s for s in steps if s.kind == "structured_output"]
+        assert output.status == "success" and output.parent_step_id == models[2].step_id
     first, summary, draft, corrected = requests
     assert len(endpoints) == 1
     assert is_summary(summary) and "GenerateStructuredOutput" not in str(summary)

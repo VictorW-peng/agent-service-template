@@ -24,16 +24,26 @@ class RunToolBinding(MiddlewareBase):
         # Defer until the SDK has injected its hints and business middleware has selected tools.
         self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
 
+    async def on_reasoning(self, agent, input_kwargs, next_handler):
+        async for event in next_handler():
+            yield event
+        # TOOL_CALL_START binds IDs before the usage tail. Check the entire
+        # pending batch after reasoning, before SDK validation or dispatch.
+        await self.attempt.check_model_actions(self.attempt.tools.pending_model_calls)
+
     async def on_model_call(self, agent, input_kwargs, next_handler):
+        self.attempt.check_budget()
         tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice)
         skills = self.attempt.skills
-        if skills.pending:
+        if skills.pending or skills.pending_pages:
             # Budget against all candidates, then grant only the main pages actually delivered.
             candidates = skills.selected
             delivered = {(msg.id, block.id) for msg in messages for block in msg.content
                          if block.type == "tool_result" and (msg.id, block.id) in self.attempt.offloader.pages}
+            skills.sent_pages.update((key, step) for key, step in skills.pending_pages.items() if key in delivered)
+            skills.pending_pages.clear()
             skills.sent_selected = skills.sent_selected.union(
                 name for key, name in skills.pending.items() if key in delivered)
             skills.pending.clear()
@@ -137,7 +147,7 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     state = ToolResultState.DENIED
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation is not None:
-                    invocation.audit(status)
+                    await invocation.finish(status)
                     if filtered:
                         record_outcome(attempt, invocation, status)
                 message = "工具不可用。" if status == "denied" else "参数无效。"

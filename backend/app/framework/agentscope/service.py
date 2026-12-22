@@ -12,7 +12,7 @@ from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
-from ..config.settings import TimeoutSettings, resolve_window, service_identity
+from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
 from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
@@ -39,11 +39,13 @@ def validate_run_hooks(hooks, output_type):
     """Reject an incompatible, conflicting or malformed post-save binding before a model call."""
     if not isinstance(hooks, RunHooks):
         raise TypeError("app.business.application.bind must return RunHooks")
+    if hooks.token_limit is not None and not valid_token_limit(hooks.token_limit):
+        raise HookConfigurationError()
     if hooks.after_saved is not None and hooks.after_result is not None:
         raise HookConflict()
     if output_type is not None and hooks.after_saved is not None:
         raise HookIncompatible()
-    for callback in (hooks.after_saved, hooks.after_result):
+    for callback in (hooks.after_saved, hooks.after_result, hooks.audit_fields):
         if callback is None:
             continue
         if not callable(callback):
@@ -52,6 +54,9 @@ def validate_run_hooks(hooks, output_type):
             signature(callback).bind(object())
         except (TypeError, ValueError):
             raise HookConfigurationError() from None
+    if hooks.audit_fields is not None and (
+            iscoroutinefunction(hooks.audit_fields) or iscoroutinefunction(hooks.audit_fields.__call__)):
+        raise HookConfigurationError()
     if hooks.after_result is not None and not iscoroutinefunction(hooks.after_result):
         raise HookConfigurationError()
 
@@ -131,6 +136,10 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if attempt.hooks.token_limit is not None:
+                    if attempt.observation is None:
+                        raise HookConfigurationError()
+                    attempt.observation.configure(attempt.hooks.token_limit)
             except Exception as exc:
                 # The SDK's chat_input_failed notice must not hide this binding error.
                 if attempt.failure is None:
@@ -155,7 +164,8 @@ class AgentService(SessionStorage):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=self.generation, debug_secrets=self.debug_secrets)
+                          generation=self.generation, debug_secrets=self.debug_secrets,
+                          observation=accepted.observation)
         attempt.access = accepted.access
         if attempt.access is not None:
             attempt.access.check_active()
@@ -176,7 +186,7 @@ class AgentService(SessionStorage):
                           _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
                           _update_prompt=attempt.update_prompt,
-                          _read_asset=lambda name, path: read_asset(attempt.skills, name, path),
+                          _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
                           _call_mcp=lambda service, name, args, summary: attempt.tools.call(
@@ -186,8 +196,13 @@ class AgentService(SessionStorage):
         self.bus.bindings[key] = attempt
         attempt.exit_stack = AsyncExitStack()
         try:
+            index = (attempt.observation.start_step("skill_index")
+                     if self.skills_dir is not None and attempt.observation is not None else None)
             attempt.skills = await attempt.exit_stack.enter_async_context(
                 open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
+            if index is not None:
+                releases = {name: package.release for name, package in attempt.skills.packages.items()}
+                await index.close("success", resources={"skills": releases})
             attempt.script_tasks = set()
             attempt.exit_stack.push_async_callback(cancel_processes, attempt.script_tasks)
             existing = await self.session_record(session_id)
@@ -197,7 +212,7 @@ class AgentService(SessionStorage):
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
-            bind_remote_access(attempt)
+            bind_remote_access(attempt, self.business)
             attempt.retention = Retention(attempt, accepted, self.output_types)
             attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
             state = await attempt.retention.restore(base_state, accepted)
@@ -260,6 +275,9 @@ class AgentService(SessionStorage):
                     raise RuntimeError("SDK reply is missing")
                 if msg.finished_reason == "interrupted":
                     raise AgentStopped()
+                if msg.finished_reason == "exceed_max_iters" and attempt.output_schema is not None:
+                    # SDK may exit with no final object instead of requesting a correction.
+                    attempt.check_budget()
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
                 final_start = len(texts)
@@ -331,15 +349,17 @@ class AgentService(SessionStorage):
             return ExecutionState(state, attempt.offloader.fragments)
         finally:
             attempt.closed = True
-            if attempt.tools is not None:
-                attempt.tools.finish_model_calls()
-            self.active.pop(run_id)
-            self.bus.bindings.pop(key)
             try:
                 await attempt.exit_stack.aclose()
             finally:
-                for client in attempt.clients:
-                    await client.close()
+                try:
+                    if attempt.tools is not None:
+                        await attempt.tools.finish_model_calls()
+                finally:
+                    self.active.pop(run_id)
+                    self.bus.bindings.pop(key)
+                    for client in attempt.clients:
+                        await client.close()
 
     async def _interrupt_attempt(self, sid, attempt):
         if attempt.task:

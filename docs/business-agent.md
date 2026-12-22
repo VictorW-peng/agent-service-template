@@ -123,6 +123,8 @@ backend/
 │       │   ├── sessions.py           协调快照、标题、回复、删除与清理
 │       │   ├── events.py             订阅、回放、实时分发与调用配对
 │       │   ├── output.py             正文预览、分批保存与收尾确认
+│       │   ├── observation.py        运行计量、步骤、预算判定与工具审计
+│       │   ├── observation_log.py    输出单行 JSON 观测日志
 │       │   └── recovery.py           中断恢复、待清理会话与受理结果核对
 │       ├── agentscope/
 │       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
@@ -163,6 +165,7 @@ backend/
 │       │   ├── runtime.py            RunTools、本轮快照、分发与发送前复核
 │       │   ├── policy.py             版本、范围、重名与参数约束
 │       │   ├── audit.py              调用身份、审计状态与公开摘要
+│       │   ├── diagnostics.py        目录发现与连接故障的脱敏诊断
 │       │   ├── schema.py             校验工具 JSON Schema 和引用
 │       │   ├── static_mcp.py         校验静态 MCP 服务清单
 │       │   ├── nacos.py              注册发现和订阅
@@ -177,6 +180,7 @@ backend/
 │           ├── schema.py             agent_app 表、索引和约束
 │           ├── sqlite.py             单工作区 SQLite 文件存储
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
+│           ├── observation.py        观测快照、恢复和独立审计写入
 │           └── alembic/
 │               ├── env.py            迁移执行环境
 │               └── versions/         agent_app 修订，已发布版本保持不变
@@ -186,7 +190,8 @@ backend/
 │                   ├── 0004_run_results.py
 │                   ├── 0005_context_fragments.py
 │                   ├── 0005_session_access.py
-│                   └── 0006_context_fragments.py
+│                   ├── 0006_context_fragments.py
+│                   └── 0007_run_observation.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -310,7 +315,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent
@@ -323,6 +328,7 @@ sequenceDiagram
 | 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
+| 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
@@ -444,6 +450,24 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
 
+### 按运行号排查耗时和用量
+
+业务应用沿用原有入口。用受理返回的 `run_id` 查前台标准错误或后台服务日志中的单行 JSON。先看 `run.ended` 的总耗时，再按 `model_call_id` 或 `invocation_id` 区分各次请求。模型的 `first_response_ms` 是首次有效响应耗时，`elapsed_ms` 包含后续生成。历史压缩的步骤耗时已经包含其中的模型请求，汇总时避免重复相加。启停脚本和第三方库也会输出普通文本。
+
+有数据库访问权限的运维人员可在应用范围内用 `t_run.run_no` 找到运行，再用该行的 `id` 关联 `t_run_observation.run_id` 和 `log_run_step.run_id`。汇总只累计端点报告的输入和输出，零值有效，缺报留空。
+
+- `usage_state` 区分未发出模型请求（`none`）、已发出但用量全缺（`unknown`）、部分缺报（`partial`）和全部已知（`complete`）。另查 `details_complete` 判断步骤记录是否有缺口。用量完整时，步骤仍可能缺失。
+- 对照发现步骤的 `skill_matches`、模型请求的 `skill_candidates` 与 `skill_pages`，分别核对检索命中、列给模型的候选和实际送入该次请求的页面。成功读取主说明才算使用 Skill。脚本执行另查工具审计。
+- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
+
+观测写入异常时，必要交付仍可继续。强退后只恢复已保存的事实，缺失的耗时或用量不能按零计算。删除会话会一并清理汇总、步骤和资源信息。独立保留的 [工具审计](#核对工具调用和业务回执) 仍可按应用、`run_no` 和 `invocation_id` 核对。运行计量与受限审计均不返回给对话页面。
+
+### 设置单次运行的用量预算
+
+在已有的同步 `bind(run)` 中返回 `RunHooks(token_limit=10000)`，其他中间件和回调仍放在同一个 `RunHooks` 中。仅接受 1 至 9223372036854775807 的整数，布尔值、字符串和越界值都会使本次运行在首次执行前失败。默认值 `None` 表示业务不设限。若同时设置[部署上限](../README.md#单次运行的用量预算)，取两者较小值，绑定后本次运行不再改变。不要从用户请求或模型生成的参数直接取值。
+
+达到上限后，仍会校验和保存已经取得的完整回答或合法终稿。必要的 `after_saved` 或 `after_result` 回调可按既有授权和审计调用工具。回调失败时运行仍会失败。需要下一次模型请求或执行模型新提出的业务操作时，用户会看到执行限制提示，后续追问从最近一次成功运行继续。
+
 ### 扩展原生执行过程
 
 **原生中间件适合处理推理前后的规则。** 例如，只在重试时提醒模型重新核实结论。把下面的定义放在 `agent.py` 的 `application` 之前，在已有的 `BusinessApp(...)` 中加入 `bind=bind`。
@@ -515,9 +539,42 @@ run.update_prompt(data={"remaining": value})
 
 跨服务访问须由业务方确认接收方能验证应用、用户、发起方、接收目标、范围和有效期，再用 `Permit(scope_ref=ref, delegation=grant)` 签发短期委托。仅识别服务账号的下游只能提供已确认公开的操作。受限直连和 MCP 缺少委托时不会发送。自行取数涉及远程访问时由业务代码检查并传递 `permit.delegation`，缺失时自行拒绝。
 
-普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 使用 `tools/call` 的 `_meta["agent-service/delegation"]`，发现及公共调用均不附带委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
+普通函数和直连函数从 `app.extensions` 导入 `current_tool_principal()`、`current_delegation()`，仅在执行期间读取。HTTP 或 SDK 适配器按双方协议把委托放在本次请求中，保留应用凭据。MCP 受保护调用仅在 `tools/call` 的 `params._meta["app/delegation"]` 中发送审计预写后复核的有效委托。升级时须确认服务端能识别这个键并校验委托。公开调用、握手及工具发现均省略委托。不要在 URL、共享请求头、Cookie、模型参数、提示词、摘要、日志或工具返回值中保存委托。
 
 业务调用通过 `summarize` 显式发布摘要。首次访问新目标被拒时，模型收到拒绝提示，工具状态为 `denied`。已使用的权限失效或核验异常会结束运行。只有成功返回的空集合才能报告零条。接入后用两个身份交错验证允许、拒绝、依赖不可用及撤权，核对实际调用次数、模型输入、运行详情和日志。
+
+#### 核对工具调用和业务回执
+
+通过 `run.call_local`、`run.call_direct`、`run.call_mcp` 发起的预查和模型调用自动留下独立审计。未公开的预查、参数无效和拒绝也按调用号区分。`run.authorize_data` 只核验数据访问许可，业务自行执行的读写仍由业务方审计。隐藏、截断或转换公开结果不改变执行结论。
+
+本地和直连函数在执行期间可以从 `app.extensions` 导入 `current_tool_call`，取得只读的 `run_id` 和 `invocation_id`。按下游协议自选传递方式。两个标识只用于核对，不能替代委托或业务幂等键。函数返回或取消后，复制到其他线程或任务的作用域也会失效。
+
+可在 `BusinessApp(local_tool_versions={query_sample: "2.1"})` 按函数对象声明版本。键须为已注册的本地函数或带 `@direct_tool` 的直连函数，版本是至多 255 个字符的非空可打印文本。该只读映射不会向模型开放工具或授予权限。未声明版本时仍记录可信来源和应用版本。
+
+有额外审计要求时，在本轮的 `RunHooks` 上设置同步回调。下面的例子假设业务工具 `create_ticket` 返回字典，且业务方已确认允许保留其中的工单号。
+
+```python
+from app.extensions import AuditFields, RunHooks, ToolAuditView
+
+
+def audit_fields(view: ToolAuditView) -> AuditFields | None:
+    if view.source != "direct" or view.tool_name != "create_ticket":
+        return None
+    if view.phase == "prepare":
+        return AuditFields(action="create", object_type="ticket", policy_id="ticket-create")
+    if view.outcome == "success" and isinstance(view.receipt, dict):
+        return AuditFields(business_no=view.receipt.get("ticket_no"))
+    return None
+
+
+def bind(run):
+    return RunHooks(audit_fields=audit_fields)
+```
+
+- 回调只做同步字段选择，不请求外部服务。用 `view.invocation_id` 关联同名并发调用，勿用返回顺序。预检拒绝只进入 `finish`。`view.receipt` 只在结果复核通过且业务原本可读该回执时临时提供。不要保存整个视图、参数、原始回执、个人信息或凭据。
+- `AuditFields` 只接收 `action`、`object_type`、`object_id`、`policy_id`、`business_no`。每项均可省略，提供时须为不含控制字符的非空短标识，最多 255 个字符。结束时只能补空项，冲突、无效或回调异常会丢弃当次补充。
+- 必要审计预写未确认时不会派发。预写后复核权限及委托，构造 HTTP 请求后委托再轮换时拒绝发送。超时可同时表示结果未知。结果更新失败时保留待核实记录，先按运行号和调用号向源端核对，避免重复操作。
+- 审计与会话独立保留，删除会话后仍可由有权限的运维人员核对。接入时用两个身份交错调用同一工具，检查下游收到的调用号、授权、受限记录和公开摘要，确认普通日志没有原始用户编号或敏感字段。
 
 #### 声明本地和远程工具
 
@@ -555,6 +612,18 @@ async def require_sample(run):
 **远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
 业务代码在异步钩子内用 `await run.call_mcp(service, name, arguments)`，由代码选定服务和工具，调用前核对目标和权限。需要在对话中展示结果时，传入 `summarize=...` 返回可公开的非空文本或字典。原生中间件的 `list_tools` 无法追加授权。
+
+**核对单次 MCP 调用**　静态与 Nacos 接入均由框架在每个 `tools/call` 的 `params._meta` 写入 `app/run_id` 和 `app/invocation_id`。同一运行内多次调用共用运行号，每次调用号不同。两个标识只用于关联记录，不参与授权和业务去重。
+
+成功时，框架从本次响应的 `structuredContent.result_meta.request_id` 读取工具请求号。若服务契约将元数据字段命名为 `metadata`，在 `BusinessApp(...)` 中按服务名和工具原名声明别名。
+
+```python
+mcp_result_meta_aliases={("equipment", "status"): "metadata"},
+```
+
+该声明只改变审计取值位置。上例仅读取 `structuredContent.metadata.request_id`，缺失或非法时留空，既不回退到默认字段，也不使用 HTTP 请求号。若业务需补充工单号，可在 `RunHooks.audit_fields` 的 `finish` 阶段从通过结果复核的 `view.receipt.structured_content` 选择允许留存的标识，先检查 `view.receipt` 是否为空。
+
+返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按调用号向下游核实，模板不会自动重发。
 
 #### 分别设置模型和公开工具结果
 
@@ -623,6 +692,7 @@ async def authorize(request, context):
 
 ### 保存结果与重试
 
+- **预算与重试**　每次重试重新调用 `bind`，按当前配置从零计量，原运行的用量和记录保持不变。已经发出的业务操作不会撤销，重试写入前仍需核对幂等性。
 - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
  - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。`after_saved` 沿用既有兼容契约：接收正文字符串并返回 awaitable，可以是 `async def`，也可以是返回 Future 等 awaitable 的同步函数。结构化运行要改用下一节的 `after_result`；它必须是接收一个 `RunResult` 的 `async def`。
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。

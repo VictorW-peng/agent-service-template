@@ -1,15 +1,12 @@
 import asyncio
 import json
-import logging
 import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 
 from .audit import Invocation, publish_summary
-from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
+from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, record_receipt, transport_timeout
 from .policy import authorized, model_targets, valid_arguments
-
-logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -38,7 +35,9 @@ class RunTools:
         self.run_id = run_id
         self.script_name = None
         self.authorize = None
+        self.audit_factory = None
         self.check_result = None
+        self.mcp_result_meta_aliases = {}
         self._in_use = Counter()
         self._active_calls = {}
         self.tracks_model_events = False
@@ -111,42 +110,53 @@ class RunTools:
     def active_model_call(self, reply, call):
         return self._active_calls.get((reply, call))
 
-    def finish_model_calls(self):
-        # The SDK can stop streaming arguments or skip the rest of a tool batch.
-        # Invocation.audit preserves outcomes already recorded by the executor.
-        for invocation in self._active_calls.values():
-            invocation.audit(invocation.interrupted_status)
+    def invocation(self, name, initiator, source, service="-", version="-", *, function=None):
+        call = Invocation(self.run_id, name, initiator, source, service, version)
+        if self.audit_factory is not None:
+            call.audit = self.audit_factory(call, function)
+        return call
+
+    def business_invocation(self, fn, *, direct=False):
+        name = getattr(fn, "__name__", None)
+        known = (hasattr(fn, "__direct_tool__") if direct else
+                 name and self.local_tools.get(name) is fn and not hasattr(fn, "__direct_tool__"))
+        return self.invocation(name, "business", "local" if known else "unknown", function=fn if known else None)
+
+    @property
+    def pending_model_calls(self):
+        return tuple(self._active_calls.values())
+
+    async def finish_model_calls(self):
+        for invocation in self.pending_model_calls:
+            await invocation.finish(reason="cancelled")
         self._active_calls.clear()
 
-    def model_event(self, reply, call, name, state):
-        # The SDK can reuse the pair across reasoning steps in one reply.
+    async def model_event(self, reply, call, name, state):
         self.tracks_model_events = True
         key = reply, call
         invocation = self._active_calls.get(key)
         if invocation is None:
             invocation = self.model_invocation(name)
             self._active_calls[key] = invocation
-            invocation.audit()
         if state is not None:
             del self._active_calls[key]
             if invocation.source != "local" and invocation.name not in self.remote_model_names:
-                invocation.audit("denied")
+                await invocation.finish("denied")
             else:
-                invocation.audit({"success": "success", "denied": "denied", "error": "failed"}
-                                 .get(state, invocation.interrupted_status))
+                await invocation.finish("denied" if state == "denied" else None)
         return invocation
 
     def model_invocation(self, name):
         if name in self.local_tools or (self.script_name and name == self.script_name):
-            return Invocation(self.run_id, name, "model", "local")
+            return self.invocation(name, "model", "local", function=self.local_tools.get(name))
         candidates = self.origins.get(name, ())
         model_tool = self.model_targets.get(name)
         if model_tool:
             binding = model_tool.binding
         else:
             binding = candidates[0] if len(candidates) == 1 else None
-        return Invocation(self.run_id, name, "model", "mcp" if candidates else "unknown",
-                          binding.name if binding else "-", binding.version if binding and binding.version else "-")
+        return self.invocation(name, "model", "mcp" if candidates else "unknown",
+                               binding.name if binding else "-", binding.version if binding and binding.version else "-")
 
     async def call(self, service, name, arguments, *, summarize=None, emit=None):
         result, invocation = await self._call(service, name, arguments, "business")
@@ -165,9 +175,8 @@ class RunTools:
         version = binding.version if binding and binding.version else "-"
         if invocation is None:
             known = binding is not None and binding in self.origins.get(name, ())
-            invocation = Invocation(self.run_id, name, initiator, "mcp" if known else "unknown",
-                                    binding.name if binding else "-", version)
-            invocation.audit()
+            invocation = self.invocation(name, initiator, "mcp" if known else "unknown",
+                                         binding.name if binding else "-", version)
         status = "denied"
         key = service, name, initiator
         tracked = False
@@ -187,27 +196,35 @@ class RunTools:
                 status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
 
+        def received(result):
+            alias = self.mcp_result_meta_aliases.get((target.binding.name, target.definition.name), "result_meta")
+            record_receipt(invocation, result, alias)
+
         async def before_send():
             nonlocal status, tracked
             check_access()
-            delegation = None
-            if self.authorize is not None:
-                # The permission service has its own deadline. Its failure says
-                # nothing about the health of this MCP endpoint.
-                with pause_transport_timeout(limit):
-                    status = "access_unavailable"
-                    try:
-                        delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
-                    except ToolCallError:
-                        status = "denied"
-                        raise
-                check_access()
-                self._in_use[key] += 1
-                tracked = True
+            if self.authorize is None or invocation.audit is None or self.check_result is None:
+                status = "access_unavailable"
+                raise ToolCallError("无法核验工具调用。", kind="denied")
+            # The permission service has its own deadline. Its failure says
+            # nothing about the health of this MCP endpoint.
+            with pause_transport_timeout(limit):
+                status = "access_unavailable"
+                try:
+                    delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
+                except ToolCallError:
+                    status = "denied"
+                    raise
+            check_access()
+            self._in_use[key] += 1
+            tracked = True
             # No confirmed reply after dispatch means that the operation may have run.
-            invocation.dispatched = True
+            invocation.dispatch()
             status = "unknown"
-            return delegation
+            meta = {"app/run_id": invocation.run_id, "app/invocation_id": invocation.invocation_id}
+            if delegation is not None:
+                meta["app/delegation"] = delegation
+            return meta
 
         try:
             check_access()
@@ -220,15 +237,16 @@ class RunTools:
                 await self.catalog.verify_policy()
                 check_access()
                 if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                    logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+                    state.log("retained", "registration_timeout")
                 check_access()
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
                 async with asyncio.timeout(self.catalog.call_timeout) as limit:
                     result = await self.catalog.transport.call(target.endpoint, name, arguments,
-                                                               before_send=before_send)
+                                                               before_send=before_send, received=received)
             except ContractChanged:
+                invocation.record("not_sent", reason="contract_changed")
                 self.catalog.contract_changed(target)
                 raise
             except ToolCallError:
@@ -240,12 +258,13 @@ class RunTools:
                     raise
                 if self.catalog.services.get(service) is state and state.epoch == epoch:
                     self.catalog.offline(state, exc, timing)
-                reason = "工具调用超时" if transport_timeout(exc) else "工具调用失败"
+                timeout = transport_timeout(exc)
+                invocation.record(invocation.interrupted_status, reason="timeout" if timeout else "transport_error")
+                reason = "工具调用超时" if timeout else "工具调用失败"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
-                                    kind="timeout" if transport_timeout(exc) else "error") from None
-            if self.check_result is not None:
-                await self.check_result()
-                check_access()
+                                    kind="timeout" if timeout else "error") from None
+            await self.check_result()
+            check_access()
             if result.is_error:
                 status = "failed"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。", kind="error")
@@ -253,10 +272,11 @@ class RunTools:
             return result, invocation
         except asyncio.CancelledError:
             status = invocation.interrupted_status
+            invocation.record(status, reason="cancelled")
             raise
         finally:
             # A transport failure may take the endpoint offline. Keep the binding
             # only for other in-flight calls and results still used by this run.
             if tracked and status != "success":
                 self._in_use[key] -= 1
-            invocation.audit(status)
+            await invocation.finish(status, receipt=result if status == "success" else None)

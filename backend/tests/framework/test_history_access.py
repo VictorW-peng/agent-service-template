@@ -425,6 +425,74 @@ def test_removed_tool_disallows_reuse_even_if_user_policy_would_allow_it():
             assert "sample-marker" not in requests[-1] and "still allowed" in requests[-1]
 
 
+def test_completed_access_checks_cannot_close_follow_up_during_final_observation(monkeypatch):
+    import asyncio
+    from threading import Event
+
+    import httpx2
+
+    from app.framework.db.store import _OwnerStore
+    from support.runs import poll_run
+
+    grants = Grants()
+    writing, release, answer = Event(), asyncio.Event(), asyncio.Event()
+    save = _OwnerStore.save_observation
+
+    async def delayed(store, snapshot, step=None):
+        if snapshot.finished_at and not writing.is_set():
+            writing.set()
+            await release.wait()
+        await save(store, snapshot, step)
+
+    async def model(request):
+        if not writing.is_set():
+            return httpx2.Response(400, json={"error": {"message": "failed"}})
+        await answer.wait()
+        return model_stream({"content": "unrelated"}, "stop")
+
+    monkeypatch.setattr(_OwnerStore, "save_observation", delayed)
+    app = replace(application, access=grants.policy, context=ContextPolicy(Device, authorize))
+    headers = grants.headers("alice")
+    with with_model(model, business=app, AGENT_AUTH_MODE="required", AGENT_ACCESS_RECHECK_SECONDS="0.05") as client:
+        client.headers.update(headers)
+        first = client.post("/api/runs", json={"input": "inspect", "context": {"name": "A08"}}).json()
+        sid = first["session_id"]
+        assert writing.wait(5)
+        assert poll_run(client, first["run_id"])["status"] == "failed"
+        rid = client.post("/api/runs", json={"input": "other", "session_id": sid}).json()["run_id"]
+
+        async def stream():
+            done = asyncio.Event()
+            frames = []
+
+            async def receive():
+                await done.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if body := message.get("body"):
+                    frame = json.loads(body.decode().split("data: ")[1])
+                    frames.append(frame)
+                    if frame.get("type") == "stream.ready":
+                        assert frame["active_run_id"] == rid
+                        grants.revoked.add("A08")
+                        asyncio.get_running_loop().call_later(0.15, answer.set)
+                    if frame.get("type") == "run.ended" and frame["run_id"] == rid:
+                        done.set()
+
+            async with asyncio.timeout(5):
+                await client.app({"type": "http", "method": "GET", "path": f"/api/sessions/{sid}/events",
+                                  "headers": [(b"authorization", headers["Authorization"].encode())],
+                                  "query_string": b"live=1"}, receive, send)
+            assert first["run_id"] in client.app.state.runs.active
+            release.set()
+            return frames
+
+        frames = client.portal.call(stream)
+        assert wait_run(client, rid)["status"] == "completed"
+        assert frames[-1].get("type") == "run.ended" and frames[-1]["run_id"] == rid, frames[-1]
+
+
 def test_revoked_inflight_http_cannot_fill_either_stream_or_saved_history(caplog):
     import asyncio
     from threading import Event

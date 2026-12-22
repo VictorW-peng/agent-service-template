@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
+from types import MappingProxyType
 from typing import Generic, Literal, TypeVar
 
 from agentscope.agent import Agent
@@ -17,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure, valid_public_text
-from .runtime.contracts import AccessTarget, Login, Permit, Principal, ReadTarget, Recheck, canonical_json
+from .runtime.contracts import AccessTarget, AuditFields, Login, Permit, Principal, ReadTarget, Recheck, canonical_json
 from .db.declarations import BusinessSchema, TableGrant
 
 
@@ -200,13 +201,34 @@ def direct_tool(*, http=None, timeout=20, public_result=None):
     return decorate
 
 
+@dataclass(frozen=True, kw_only=True)
+class ToolCallRef:
+    run_id: str
+    invocation_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolAuditView(ToolCallRef):
+    phase: Literal["prepare", "finish"]
+    initiator: str
+    source: str
+    tool_name: str | None
+    service_name: str | None
+    authorization: str
+    basis: str | None
+    dispatch: str
+    outcome: str
+    reason: str | None
+    receipt: object | None = field(repr=False)
+
+
 _tool_identity = ContextVar("current_tool_identity", default=None)
 
 
 @contextmanager
-def tool_identity(principal, delegation, check_active):
+def tool_identity(principal, delegation, check_active, call):
     # Copied contexts in background tasks and threads share this revocable binding.
-    binding = _ToolBinding(principal, delegation, check_active)
+    binding = _ToolBinding(principal, delegation, check_active, call)
     token = _tool_identity.set(binding)
     try:
         yield
@@ -221,6 +243,7 @@ class _ToolBinding:
     principal: Principal
     delegation: str | None
     check_active: Callable[[], None]
+    call: ToolCallRef
     active: bool = True
 
 
@@ -234,6 +257,10 @@ def _identity() -> _ToolBinding:
 
 def current_tool_principal() -> Principal:
     return _identity().principal
+
+
+def current_tool_call() -> ToolCallRef:
+    return _identity().call
 
 
 def current_delegation() -> str | None:
@@ -356,6 +383,8 @@ def run_for(agent: Agent) -> Run:
 
 @dataclass(frozen=True, kw_only=True)
 class RunHooks:
+    token_limit: int | None = None
+    audit_fields: Callable[[ToolAuditView], AuditFields | None] | None = None
     middlewares: tuple[MiddlewareBase, ...] = ()
     after_saved: Callable[[str], Awaitable[None]] | None = None
     after_result: Callable[[RunResult], Awaitable[None]] | None = None
@@ -401,3 +430,25 @@ class BusinessApp[C]:
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
     access: AccessPolicy | None = None
+    local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)
+    mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.mcp_result_meta_aliases, Mapping):
+            raise ValueError("mcp_result_meta_aliases must be a mapping")
+        aliases = dict(self.mcp_result_meta_aliases)
+        for key, alias in aliases.items():
+            if (not isinstance(key, tuple) or len(key) != 2
+                    or not all(type(part) is str and part.strip() for part in key)
+                    or type(alias) is not str or not alias.strip() or not alias.isprintable()):
+                raise ValueError("Invalid mcp_result_meta_aliases declaration")
+        object.__setattr__(self, "mcp_result_meta_aliases", MappingProxyType(aliases))
+        if not isinstance(self.local_tool_versions, Mapping):
+            raise ValueError("local_tool_versions must be a mapping")
+        versions = dict(self.local_tool_versions)
+        for fn, version in versions.items():
+            registered = any(fn is tool for tool in self.local_tools)
+            if (not callable(fn) or not (registered or isinstance(getattr(fn, "__direct_tool__", None), DirectTool))
+                    or type(version) is not str or not version.strip() or not version.isprintable() or len(version) > 255):
+                raise ValueError("Invalid local_tool_versions declaration")
+        object.__setattr__(self, "local_tool_versions", MappingProxyType(versions))

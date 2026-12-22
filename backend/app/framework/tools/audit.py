@@ -2,10 +2,21 @@ import json
 import logging
 import re
 import time
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from threading import Lock
+from typing import Protocol
 from uuid import uuid4
 
 audit_logger = logging.getLogger("uvicorn.error.mcp_audit")
+
+
+class AuditSink(Protocol):
+    def bind_script(self, skill: str, script: str, release: str | None) -> None: ...
+    def script_input(self) -> AbstractContextManager[None]: ...
+    async def prepare(self) -> None: ...
+    def dispatched(self) -> None: ...
+    async def finish(self, receipt) -> None: ...
 
 
 @dataclass
@@ -21,20 +32,65 @@ class Invocation:
     dispatched: bool = False
     started: float = field(default_factory=time.monotonic, repr=False)
 
+    audit: AuditSink | None = field(default=None, repr=False)
+    authorization: str = "not_checked"
+    basis: str | None = None
+    reason: str | None = None
+    duration_ms: int | None = None
+    settled: bool = False
+    request_id: str | None = None
+    upstream_state: str | None = None
+    _transition: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+
     @property
     def interrupted_status(self):
         return "unknown" if self.dispatched else "not_sent"
 
-    def audit(self, status=None):
-        if self.status is not None:
+    async def prepare(self, basis):
+        self.authorization = "allowed"
+        self.basis = basis
+        if self.audit is None:
+            raise RuntimeError("Tool audit is required")
+        await self.audit.prepare()
+
+    def dispatch(self, *, check_active=None, notify=None):
+        # A synchronous SDK worker can race cancellation on the event loop.
+        with self._transition:
+            if self.status or self.dispatched or self.audit is None:
+                raise RuntimeError("No execution permit")
+            if check_active is not None:
+                check_active()
+            self.dispatched = True
+            if notify is not None:
+                # Queue the notice before settlement can run. The worker goes
+                # straight to the business function without waiting for log I/O.
+                notify(self.audit.dispatched)
+                return
+        self.audit.dispatched()
+
+    def record(self, status, *, reason=None):
+        """Freeze execution facts before any result authorization or projection."""
+        with self._transition:
+            if self.status is not None:
+                return
+            self.status = status = status or self.interrupted_status
+        self.duration_ms = max(0, int((time.monotonic() - self.started) * 1000))
+        self.reason = reason
+        if (reason is None and status not in ("not_sent", "success", "unknown")
+                and not (self.source == "mcp" and status == "failed")):
+            self.reason = status
+        if status == "denied":
+            self.authorization = "denied"
+        elif status == "access_unavailable":
+            self.authorization = "unavailable"
+
+    async def finish(self, status=None, *, reason=None, receipt=None):
+        if self.settled:
             return
-        self.status = status
-        name = self.name if self.source != "unknown" and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.name) else "-"
-        audit_logger.info("Tool call run=%s initiator=%s source=%s service=%s version=%s tool=%s status=%s "
-                          "invocation_id=%s phase=%s elapsed_ms=%.0f",
-                          self.run_id, self.initiator, self.source, self.service, self.version, name,
-                          status or "unknown", self.invocation_id, "finished" if status else "started",
-                          (time.monotonic() - self.started) * 1000)
+        self.record(status, reason=reason)
+        self.settled = True
+        if self.audit is not None:
+            await self.audit.finish(receipt)
 
 
 def public_copy(output):
@@ -50,13 +106,12 @@ def public_copy(output):
 async def publish_summary(invocation, result, summarize, emit):
     name = invocation.name
     if summarize is None:
-        audit_logger.debug("Tool summary disabled run=%s invocation_id=%s", invocation.run_id, invocation.invocation_id)
         return
     try:
         output = summarize(result)
         output = public_copy(output)
     except Exception:
-        audit_logger.warning("Tool summary omitted run=%s invocation_id=%s", invocation.run_id, invocation.invocation_id)
+        # A malformed optional summary is omitted without changing the execution outcome.
         return
     payload = dict(invocation_id=invocation.invocation_id, tool_call_id=uuid4().hex, name=name,
                    reply_id=None, initiator="business", source=invocation.source)

@@ -13,7 +13,8 @@ from aiohttp import web
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
 from support.store_fixture import instrument_development_runs
-from support.runs import find_response, find_first, model_stream, read_marker, replay, wait_run, with_model
+from support.run_tasks import assert_timeout_record
+from support.runs import find_response, find_first, model_stream, read_marker, replay, run_metrics, wait_run, with_model
 
 
 class TimeoutSettingsTests(unittest.TestCase):
@@ -75,7 +76,7 @@ def loopback(chat):
 
 class TimeoutTests(unittest.TestCase):
     def assert_timeout(self, client, stage, answer="", sid=None):
-        with self.assertLogs("app.framework", "WARNING") as log:
+        with self.assertLogs("app.framework.runtime.observation_log", "WARNING") as log:
             body = {"input": "timeout"}
             if sid is not None:
                 body["session_id"] = sid
@@ -84,7 +85,7 @@ class TimeoutTests(unittest.TestCase):
             ids = response.json()
             run = wait_run(client, ids["run_id"])
         self.assertEqual((run["status"], run["error"], run["answer"]), ("failed", "本次请求超时。", answer))
-        self.assertIn(f"run_id={ids['run_id']} stage={stage} elapsed_ms=", str(log.output))
+        assert_timeout_record(log, ids["run_id"], stage)
         self.assertNotIn("error_code", run)
         self.assertEqual(run["run_id"], ids["run_id"])
         return ids
@@ -210,7 +211,28 @@ class TimeoutTests(unittest.TestCase):
             )
 
         with with_model(no_progress, MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.25") as client:
-            self.assert_timeout(client, "model_first_response")
+            ids = self.assert_timeout(client, "model_first_response")
+            _, (model,) = run_metrics(client, ids["run_id"])
+            self.assertIsNone(model.first_response_ms)
+            self.assertEqual(model.reason, "model_first_response")
+
+    def test_first_answer_time_ignores_empty_and_usage_frames(self):
+        def respond(request):
+            return stream(
+                (0, b": heartbeat\n\n"),
+                (0, model_stream({"role": "assistant", "content": ""}, None).content),
+                (0, b'data: {"choices":[],"usage":{"prompt_tokens":4}}\n\n'),
+                (0.08, model_stream({"content": "start"}, None).content),
+                (0.08, model_stream({"content": "end"}, "stop").content),
+            )
+
+        with with_model(respond) as client:
+            rid = client.post("/api/runs", json={"input": "answer"}).json()["run_id"]
+            self.assertEqual(wait_run(client, rid)["answer"], "startend")
+            summary, (model,) = run_metrics(client, rid)
+            self.assertEqual((summary.input_tokens, summary.output_tokens), (4, None))
+            self.assertGreaterEqual(model.first_response_ms, 65)
+            self.assertGreaterEqual(model.duration_ms - model.first_response_ms, 65)
 
     def test_idle_timeout_preserves_answer_and_previous_success_for_follow_up(self):
         messages = []
@@ -239,7 +261,7 @@ class TimeoutTests(unittest.TestCase):
 
         class Partial(httpx2.AsyncByteStream):
             async def __aiter__(self):
-                yield model_stream({"content": "pending-"}, None).content
+                yield model_stream({"content": "pending-"}, None, usage={"completion_tokens": 5}).content
                 yield model_stream({"content": "tail"}, None).content
                 try:
                     while outcome == "run":
@@ -289,6 +311,10 @@ class TimeoutTests(unittest.TestCase):
                     finally:
                         client.portal.call(release.set)
                     result = wait_run(client, rid)
+                    summary, (model,) = run_metrics(client, rid)
+                    self.assertEqual((summary.output_tokens, model.output_tokens), (5, 5))
+                    self.assertIsNotNone(model.finished_at)
+                    self.assertNotEqual(model.status, "success")
                     self.assertEqual((result["status"], result["error"], result["answer"]),
                                      (status, error, "pending-tail"))
                     view = client.get(f"/api/sessions/{sid}").json()
@@ -316,6 +342,9 @@ class TimeoutTests(unittest.TestCase):
             run = wait_run(client, ids["run_id"])
             self.assertEqual((run["status"], run["answer"]), ("completed", "visible"))
             self.assertNotIn("private-marker", str((run, replay(client, ids["session_id"]), log.output)))
+            _, (model,) = run_metrics(client, ids["run_id"])
+            self.assertGreaterEqual(model.first_response_ms, 5)
+            self.assertGreaterEqual(model.duration_ms - model.first_response_ms, 250)
 
     def test_tool_deltas_reset_idle_and_execution_does_not_use_next_models_budget(self):
         calls = []
@@ -347,6 +376,10 @@ class TimeoutTests(unittest.TestCase):
             run = wait_run(client, rid)
             self.assertEqual((run["status"], run["answer"]), ("completed", "done"))
             self.assertEqual(calls, ["lookup"])
+            _, steps = run_metrics(client, rid)
+            _, tool, _ = [s for s in steps if s.kind == "model"]
+            self.assertGreaterEqual(tool.first_response_ms, 150)
+            self.assertGreaterEqual(tool.duration_ms - tool.first_response_ms, 300)
 
     def test_loopback_reuses_connection_and_times_out_waiting_for_headers_after_tool(self):
         connections = []
@@ -405,10 +438,10 @@ class TimeoutTests(unittest.TestCase):
 
         with with_model(respond, business=replace(application, local_tools=(lookup,)),
                         RUN_TIMEOUT_SECONDS="1.5", MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.4") as client:
-            with self.assertLogs("app.framework.runtime.runs") as log:
+            with self.assertLogs("app.framework.runtime.observation_log") as log:
                 ids = client.post("/api/runs", json={"input": "hi"}).json()
                 run = wait_run(client, ids["run_id"])
             self.assertEqual((run["status"], run["error"]), ("failed", "本次请求超时。"))
             self.assertRegex(run["answer"], "^xx+$")
-            self.assertIn(f"run_id={ids['run_id']} stage=run elapsed_ms=", str(log.output))
+            assert_timeout_record(log, ids["run_id"], "run")
             self.assertEqual(calls, ["sent"])

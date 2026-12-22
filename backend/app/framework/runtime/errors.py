@@ -59,6 +59,16 @@ class AgentStopped(Exception):
     pass
 
 
+class BudgetExceeded(BusinessFailure):
+    code = "agent_error"
+    public_message = "本次任务已达到执行限制，请缩小问题范围后重试。"
+
+
+class AuditUnavailable(BusinessFailure):
+    code = "agent_error"
+    public_message = "暂时无法执行该操作。"
+
+
 class IncompleteModelReply(RuntimeError):
     pass
 

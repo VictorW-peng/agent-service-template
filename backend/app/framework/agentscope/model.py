@@ -1,10 +1,10 @@
 import asyncio
 import json
-import logging
 import os
 import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Literal
 
 import httpx2
@@ -15,15 +15,23 @@ from openai import (
     PermissionDeniedError, UnprocessableEntityError,
 )
 
-from ..runtime.errors import ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected
+from ..runtime.errors import (
+    BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
+)
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
 from .prompt import model_messages
 
-logger = logging.getLogger(__name__)
 active_request = ContextVar("model_request")
 summary_calls = ContextVar("summary_calls", default=None)
 REQUEST_REJECTION_ERRORS = (BadRequestError, UnprocessableEntityError)
+
+
+@dataclass
+class SummaryBatch:
+    parent_step_id: str | None
+    custom_prompt: bool
+    call_ids: set[str] = field(default_factory=set)
 
 
 class RequestSize(Exception):
@@ -72,20 +80,75 @@ def show_request(request, attempt):
 
 async def start_request(request):
     attempt = active_attempt.get()
+    budget = active_request.get()
+    attempt.check_active()
+    if budget.call is not None:
+        try:
+            budget.call.check_budget()
+        except BudgetExceeded as exc:
+            # OpenAI wraps request hook exceptions as a connection error.
+            attempt.failure = exc
+            raise
     if attempt.debug_secrets is not None:
         show_request(request, attempt)
-    budget = active_request.get()
     request.extensions["trace"] = budget.trace
     budget.start("model_connect", budget.timeouts.connect)
+    if budget.call is not None:
+        budget.call.sent()
+
+
+def model_call(attempt, model_name, messages, tools):
+    obs = attempt.observation
+    if obs is None:
+        return None
+    # Neither a model alias nor an OpenAI backend fingerprint verifies a deployed version.
+    meta = dict(model=model_name, model_version=None, model_source="environment_openai")
+    batch = summary_calls.get()
+    if batch is not None:
+        sources = {"compression": obs.template_version}
+        if batch.custom_prompt:
+            sources["business_compression"] = obs.app_version
+        meta.update(purpose="summary", prompt_sources=sources, prompt_revision=0)
+        return obs.model(meta, parent_step_id=batch.parent_step_id)
+    prompt = attempt.prompt_versions.get(messages[0].id)
+    if prompt is not None:
+        revision, has_requirements, candidates = prompt
+        if candidates:
+            meta["skill_candidates"] = candidates
+        sources = dict(common=obs.template_version, agent=obs.app_version,
+                       environment=obs.template_version, capabilities=obs.template_version)
+        if has_requirements:
+            sources["requirements"] = obs.app_version
+        meta.update(prompt_sources=sources, prompt_revision=revision)
+    supplied = [tool["function"]["name"] for tool in tools or ()
+                if tool["function"]["name"] in (attempt.sent_tools or ())]
+    purpose = "inference"
+    if attempt.structured is not None:
+        correcting = any(reply == attempt.reply_ids[-1] for reply, _ in attempt.structured.calls)
+        purpose = "structured_correction" if correcting else "structured"
+    meta.update(purpose=purpose, tools=supplied)
+    # A page may be retained, trimmed or replaced by size feedback on this request.
+    pages = attempt.skills.sent_pages
+    if pages:
+        meta["skill_pages"] = [pages[msg.id, block.id] for msg in messages for block in msg.content
+                               if block.type == "tool_result" and (msg.id, block.id) in pages]
+    return obs.model(meta)
 
 
 class ModelBudget:
-    def __init__(self, attempt):
-        self.run_id = attempt.run_id
+    def __init__(self, attempt, call):
+        self.observation = attempt.observation
+        self.call = call
+        self.batch = summary_calls.get()
         self.timeouts = attempt.timeouts
         self.run_expires = attempt.expires_at
+        self.stage = None
         self.clock = asyncio.get_running_loop().time
         self.deadline = asyncio.timeout(None)
+
+    async def settle(self, status):
+        if self.call is not None:
+            await self.call.close(status, reason=None if status == "success" else self.stage)
 
     def start(self, stage, seconds):
         now = self.clock()
@@ -137,11 +200,14 @@ class ModelBudget:
                 self.start("model_first_response", self.timeouts.first_response)
 
     def progress(self):
+        if self.call is not None:
+            self.call.progress()
         self.stage = "model_stream_idle"
         self.limit = self.remaining = self.timeouts.stream_idle
 
     def log_timeout(self, elapsed):
-        logger.warning("run_id=%s stage=%s elapsed_ms=%.0f", self.run_id, self.stage, elapsed * 1000)
+        if self.observation is not None:
+            self.observation.timeout(self.stage, round(elapsed * 1000))
 
     async def chunks(self, stream):
         iterator = aiter(stream)
@@ -180,6 +246,14 @@ async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
     async for chunk in budget.chunks(stream):
+        if chunk.usage is not None:
+            counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
+            if budget.call is not None:
+                budget.call.usage(*counts)
+            # AgentScope requires both counts for its aggregate. Keep partial evidence
+            # in the observation without letting the SDK coerce an invalid count to zero.
+            if any(type(value) is not int or value < 0 for value in counts if value is not None):
+                chunk.usage = None
         attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]
@@ -197,13 +271,16 @@ async def completed_chunks(stream, attempt, budget):
                 if index not in calls:
                     if not call.id or not name:
                         raise IncompleteModelReply("Missing tool call identity")
-                    private_ids = summary_calls.get()
-                    if private_ids is None:
-                        sdk_id = attempt.sdk_call_id(attempt.reply_ids[-1], call.id)
+                    batch = budget.batch
+                    if batch is None:
+                        reply = attempt.reply_ids[-1]
+                        sdk_id = attempt.sdk_call_id(reply, call.id)
+                        if budget.call is not None:
+                            attempt.model_parents[reply, sdk_id] = budget.call.model_call_id
                     else:
-                        if call.id in private_ids:
+                        if call.id in batch.call_ids:
                             raise IncompleteModelReply("Duplicate summary call ID")
-                        private_ids.add(call.id)
+                        batch.call_ids.add(call.id)
                         sdk_id = call.id
                     calls[index] = call.id, name, sdk_id
                 original, tool_name, sdk_id = calls[index]
@@ -230,6 +307,16 @@ class EnvironmentModel(OpenAIChatModel):
         )
         self.attempt = attempt
         self.attempt.clients.append(self.client)
+        self.open_responses = {}
+        attempt.exit_stack.push_async_callback(self.close_responses)
+
+    async def close_responses(self):
+        # Middleware may abandon the SDK iterator, even before its first read.
+        for budget, response in tuple(self.open_responses.items()):
+            try:
+                await response.close()
+            finally:
+                await budget.settle("interrupted")
 
     async def count_tokens(self, messages, tools):
         """SDK runtime hints use raw messages. Tool result limits use bare assistant blocks."""
@@ -240,7 +327,7 @@ class EnvironmentModel(OpenAIChatModel):
             if names is None:
                 names = {DiscoverCapabilities.name}
             tools = [t for t in tools or () if t["function"]["name"] in names]
-            messages = model_messages(self.attempt, messages, tools)
+            messages = model_messages(self.attempt, messages, tools, estimate_only=True)
         return await super().count_tokens(messages, tools)
 
     async def request_tokens(self, messages, tools, tool_choice):
@@ -272,12 +359,18 @@ class EnvironmentModel(OpenAIChatModel):
         if self.attempt.access is not None:
             await self.attempt.access.recheck()
         self.attempt.check_active()
-        budget = ModelBudget(self.attempt)
+        budget = ModelBudget(self.attempt, model_call(self.attempt, model_name, messages, tools))
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):
                 return await super()._call_api(model_name, messages, tools, tool_choice, **kwargs)
+        except asyncio.CancelledError:
+            await budget.settle("interrupted")
+            raise
         except Exception as exc:
+            await budget.settle("failed")
+            if isinstance(self.attempt.failure, BudgetExceeded):
+                raise self.attempt.failure from None
             self.attempt.failure = exc
             if isinstance(exc, REQUEST_REJECTION_ERRORS):
                 # Keep raw response details out of SDK tracebacks.
@@ -289,15 +382,24 @@ class EnvironmentModel(OpenAIChatModel):
     def _parse_stream_response(self, start_datetime, response):
         # AgentScope constructs the parser in _call_api but iterates it later.
         budget = active_request.get()
+        self.open_responses[budget] = response
 
         @asynccontextmanager
         async def checked_response():
             try:
                 async with response as stream:
                     yield completed_chunks(stream, self.attempt, budget)
+            except (asyncio.CancelledError, GeneratorExit):
+                await budget.settle("interrupted")
+                raise
             except Exception as exc:
+                await budget.settle("failed")
                 self.attempt.failure = exc
                 raise
+            else:
+                await budget.settle("success")
+            finally:
+                self.open_responses.pop(budget, None)
 
         return super()._parse_stream_response(start_datetime, checked_response())
 

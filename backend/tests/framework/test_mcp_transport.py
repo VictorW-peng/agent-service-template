@@ -11,6 +11,7 @@ import httpx2
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
+from app.framework.runtime.errors import AuditUnavailable
 from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
 
 
@@ -66,6 +67,118 @@ def test_malformed_tool_response_stays_out_of_logs_and_public_history(caplog):
         events = replay(client, ids["session_id"])
     assert "private-parse-value" not in str((requests, result, history, events)) + caplog.text
     assert "stage=mcp_transport" in caplog.text and "invalid_response" in caplog.text
+
+
+def test_mcp_metadata_is_per_invocation_even_on_shared_http_clients():
+    from dataclasses import replace
+
+    from agentscope.middleware import MiddlewareBase
+    from app.bootstrap import application
+    from app.extensions import AccessPolicy, AuditFields, Permit, RunHooks
+    from app.framework.tools.nacos import Binding
+    from support.access import TestAccess
+    from support.mcp import Registry, catalog_factory, endpoint
+    from support.runs import model_stream, wait_run, with_model
+    from support.tool_audit import audit_rows
+
+    remote = endpoint("alarm/1", "status")
+    binding = Binding("alarm", "1", None, None, "Alarm")
+    registry = Registry("general", {"general": {"alarm": binding}}, {"alarm/1": [remote]})
+    first, second = asyncio.Event(), asyncio.Event()
+    frames, connections, finished = [], [], []
+    original = httpx2.AsyncClient.__init__
+
+    def http_client(client, *args, **kwargs):
+        if "event_hooks" not in kwargs or kwargs.get("headers") != remote.headers:
+            return original(client, *args, **kwargs)
+
+        async def downstream(request):
+            body = json.loads(request.content)
+            frames.append((client, dict(request.headers), body))
+            match body["method"]:
+                case "server/discover":
+                    return httpx2.Response(404)
+                case "initialize":
+                    result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                              "serverInfo": {"name": "fixture", "version": "1"}}
+                case "notifications/initialized":
+                    return httpx2.Response(202)
+                case "tools/list":
+                    result = {"tools": [{"name": "status", "inputSchema": remote.schemas["status"]}]}
+                case "tools/call":
+                    n = body["params"]["arguments"]["id"]
+                    if n == 1:
+                        first.set()
+                        await asyncio.wait_for(second.wait(), 3)
+                    result = {"content": [], "structuredContent": {"ticket": f"T{n}",
+                              "result_meta": {"request_id": f"tool-{n}"}}}
+                    finished.append(n)
+                case _:
+                    raise AssertionError(body)
+            return httpx2.Response(200, headers={"X-Request-ID": "shared"},
+                                   json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+        original(client, *args, **kwargs, transport=httpx2.MockTransport(downstream))
+        connections.append(client)
+
+    async def decide(login, target):
+        if target.kind != "tool":
+            return Permit()
+        n = target.arguments["id"]
+        return Permit(public=True) if n == 3 else Permit(scope_ref=f"row-{n}", delegation=f"grant-{n}")
+
+    def bind(run):
+        class Probe(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                async def query(n):
+                    return await run.call_mcp("alarm", "status", {"id": n})
+
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(query(1))
+                    await asyncio.wait_for(first.wait(), 3)
+                    await query(2)
+                    second.set()
+                await query(3)
+                async for event in next_handler(**input_kwargs):
+                    yield event
+
+        def fields(view):
+            if view.receipt:
+                return AuditFields(business_no=view.receipt.structured_content["ticket"])
+
+        return RunHooks(middlewares=(Probe(),), audit_fields=fields)
+
+    business = replace(application, bind=bind, access=AccessPolicy(resolve=TestAccess().resolve, decide=decide))
+    with patch.object(httpx2.AsyncClient, "__init__", http_client), with_model(
+            lambda request: model_stream({"content": "ok"}, "stop"), business=business,
+            catalog_factory=catalog_factory(registry)) as client:
+        rid = client.post("/api/runs", json={"input": "read"}).json()["run_id"]
+        result = wait_run(client, rid)
+        rows = {row["invocation_id"]: row for row in audit_rows(client)}
+        assert result["status"] == "completed" and not result["tools"]
+    assert finished == [2, 1, 3]
+    assert len(rows) == 3
+    leases = {}
+    for connection, headers, body in frames:
+        assert "grant-" not in str(headers) and rid not in str(headers)
+        if body["method"] != "tools/call":
+            assert "app/" not in str(body)
+            continue
+        params = body["params"]
+        n = params["arguments"]["id"]
+        assert params["arguments"] == {"id": n}
+        leases[n] = connection
+        meta = params["_meta"]
+        invocation_id = meta["app/invocation_id"]
+        assert invocation_id not in str(headers)
+        expected = {"app/run_id": rid, "app/invocation_id": invocation_id}
+        if n != 3:
+            expected["app/delegation"] = f"grant-{n}"
+        assert {key: value for key, value in meta.items() if key.startswith("app/")} == expected
+        row = rows[invocation_id]
+        assert (row["request_id"], row["business_no"]) == (f"tool-{n}", f"T{n}")
+    assert leases[1] is not leases[2] and leases[3] is leases[2]
+    assert all(client.is_closed for client in connections)
 
 
 class TransportTests(IsolatedAsyncioTestCase):
@@ -124,7 +237,7 @@ class TransportTests(IsolatedAsyncioTestCase):
 
                 @mcp.tool()
                 def lookup(device: int, ctx: Context) -> dict:
-                    received.append((device, (ctx.request_context.meta or {}).get("agent-service/delegation")))
+                    received.append((device, {k: v for k, v in ctx.request_context.meta.items() if k.startswith("app/")}))
                     return {"device": device}
 
                 app = mcp.streamable_http_app() if protocol == "streamable_http" else mcp.sse_app()
@@ -148,23 +261,31 @@ class TransportTests(IsolatedAsyncioTestCase):
                             self.assertEqual([tool.name for tool in tools], ["lookup"])
                             endpoint.schemas = {"lookup": tools[0].input_schema}
                             async def deny():
-                                raise ToolCallError("revoked")
+                                raise denied
+
+                            protected = {"app/delegation": "request-only", "app/run_id": "run",
+                                         "app/invocation_id": "first"}
+                            unprotected = {"app/run_id": "run", "app/invocation_id": "next"}
+                            replies = []
 
                             async def allow():
-                                return "request-only"
+                                return protected
 
-                            with self.assertRaisesRegex(ToolCallError, "revoked"):
-                                await transport.call(endpoint, "lookup", {"device": 7}, before_send=deny)
-                            result = await transport.call(endpoint, "lookup", {"device": 8}, before_send=allow)
-                            self.assertEqual(received, [(8, "request-only")])
+                            for denied in (ToolCallError("revoked"), AuditUnavailable()):
+                                with self.assertRaises(type(denied)):
+                                    await transport.call(endpoint, "lookup", {"device": 7},
+                                                         before_send=deny, received=replies.append)
+                            result = await transport.call(endpoint, "lookup", {"device": 8}, before_send=allow, received=replies.append)
+                            self.assertEqual(received, [(8, protected)])
                             self.assertFalse(result.is_error)
                             self.assertIn("8", result.content[0].text)
 
                             async def public():
-                                return None
+                                return unprotected
 
-                            await transport.call(endpoint, "lookup", {"device": 9}, before_send=public)
-                            self.assertEqual(received, [(8, "request-only"), (9, None)])
+                            await transport.call(endpoint, "lookup", {"device": 9}, before_send=public, received=replies.append)
+                            self.assertEqual(received, [(8, protected), (9, unprotected)])
+                            self.assertEqual(len(replies), 2)
                             await transport.aclose()
                     finally:
                         server.should_exit = True

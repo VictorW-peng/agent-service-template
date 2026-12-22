@@ -327,7 +327,7 @@ class RunToolkit(Toolkit):
         except ToolNotFoundError:
             # AgentScope rejects unknown model names before it enters call_tool.
             if not self.run.tracks_model_events:
-                self.run.model_invocation(tool_name).audit("denied")
+                await self.run.model_invocation(tool_name).finish("denied")
             raise
 
     async def add_tool(self, tool, group_name="basic"):
@@ -382,8 +382,17 @@ class RunToolkit(Toolkit):
         internal_name = (self.structured_tool() is not None
                          and tool_call.name == structured.INTERNAL_TOOL_NAME)
         if internal_call and internal_name and identity == original:
-            async for item in self._call_structured(tool_call, state):
-                yield item
+            attempt = self.attempt
+            parent = attempt.model_parents.get(key)
+            step = attempt.observation.start_step("structured_output", parent_step_id=parent)
+            status = "failed"
+            try:
+                async for item in self._call_structured(tool_call, state):
+                    if isinstance(item, ToolChunk) and item.state == ToolResultState.SUCCESS:
+                        status = "success"
+                    yield item
+            finally:
+                await step.close(status)
             return
         if internal_call:
             # An altered internal call must never reach business dispatch.
@@ -398,7 +407,7 @@ class RunToolkit(Toolkit):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
                 raise RuntimeError("Tool call identity changed")
-            invocation.audit("denied")
+            await invocation.finish("denied")
             if self.attempt is not None:
                 record_outcome(self.attempt, invocation, "denied")
             chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.DENIED)
@@ -413,7 +422,7 @@ class RunToolkit(Toolkit):
             return
         tool = self.approved_tool(tool_call.name)
         if tool is None:
-            (invocation or self.run.model_invocation(tool_call.name)).audit("denied")
+            await (invocation or self.run.model_invocation(tool_call.name)).finish("denied")
             chunk = ToolChunk(content=[TextBlock(text="工具不可用。")], state=ToolResultState.ERROR)
             yield chunk
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)

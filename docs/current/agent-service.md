@@ -10,6 +10,8 @@
 
 后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按进程变量 `APP_ENV` 选择一份可选的私有文件，进程变量优先。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
 
+每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
+
 本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
 
 Windows 的 `service.ps1` 和 Linux 的 `service.sh` 都从服务根目录的 `.venv` 运行 `app.serve`。[本机开发](../../README.md#启动开发服务)默认使用 `local`，也可指定 `test`。Linux 还支持 `production`。前台和后台共用监听地址和鉴权配置。
@@ -72,6 +74,19 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 [本地请求调试](../business-agent.md#生成参数与本地调试)默认关闭。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`。前台在当前终端按运行 ID 和序号核对请求，后台用 `logs` 查看。输出会遮盖已知凭据，仍可能包含敏感业务数据。仅在可信环境中使用测试会话，调试后去掉开关并重启。
 
+### 运行观测与用量预算
+
+用受理时返回的 `run_id` 关联控制台 JSON 日志和持久化记录。同一运行内按 `model_call_id` 区分模型请求，按 `invocation_id` 区分工具调用。每次模型请求分别记录首次有效响应耗时和请求总耗时。历史压缩的耗时已包含其中的模型请求，业务预查按实际执行计时。参见[按运行号排查耗时和用量](../business-agent.md#按运行号排查耗时和用量)。
+
+每次实际发出的模型请求只计一次，包括历史压缩和结构化终稿纠错。流式输出的多个片段、回复汇总和历史补读都不会重复计量。只累计模型服务明确报告的非负整数，输入和输出分开统计，零值有效。缺报时保留已知部分，不用窗口估算值补齐，也不因缺报阻止运行。
+
+默认只统计。部署配置 `AGENT_RUN_TOKEN_LIMIT` 和[业务设置](../business-agent.md#设置单次运行的用量预算) `RunHooks.token_limit` 同时生效时取较小值。已知输入与输出之和达到上限时，允许在途请求结束，因此实际用量可能超限。
+
+- 已有完整回答或合法终稿时，继续校验、保存和必要的交付回调。全部成功后才能完成运行。
+- 仍需模型推理、格式纠错或执行模型新提出的业务工具或脚本时，停止新调用，运行失败。仅当预算导致运行失败时才将 `budget_exceeded` 写入 `t_run.internal_reason`。重试创建新运行，重新计量。
+
+普通日志或可选观测写入失败时，运行仍可交付。观测写入失败会在后续可保存的快照中标记明细缺失，已知用量仍参与预算判断。重启后只读取已保存的事实。删除会话会清理运行汇总、步骤与资源记录，保留独立的[工具调用审计](#工具调用审计)。
+
 ### 模型窗口与历史回读
 
 按[模型窗口配置](../../README.md#模型窗口)从总窗口扣除输出预留，默认总窗口为 1,000,000 token。模板在业务中间件选定本步工具后[估算输入并调度压缩](../../backend/app/framework/agentscope/context/window.py)。接近上限时先减少可选能力，再整理较早的历史，按需卸载长结果。[摘要生成](../../backend/app/framework/agentscope/context/history.py)复用 AgentScope 的结构化生成和摘要配置。摘要请求也要预留输出空间。必要内容仍放不下时，本次运行失败，保留上次成功的追问起点。
@@ -99,6 +114,14 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 受限直连及 MCP 调用须取得本次短期委托，公共调用也要显式放行。首次访问新目标被拒时，只影响本次调用，工具状态为 `denied`。只有成功返回的空集合才表示没有记录。业务应用与数据源负责限制实际行列范围，见[接入工具](../business-agent.md#接入工具)。
 
 业务代码可用 `run.call_local`、`run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+
+### 工具调用审计
+
+模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用以及 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
+
+必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按调用号向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
+
+MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocation_id`，受保护的调用另带 `app/delegation`。只从本次回执的约定字段取得 MCP 工具请求号 `request_id`，不能用 HTTP 请求号代替。本地和直连函数可在执行期间用 `current_tool_call()` 读取运行号和调用号。关联标识不能用于授权或业务去重。
 
 ### 结构化终稿与工具结果状态
 
@@ -128,7 +151,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 **正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。同一账号负责迁移、[权限校验](../../backend/app/framework/db/permissions.py)及应用读写。原先分设账号的部署升级前须核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
 
-从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。SQLite 使用格式 5，旧文件处理与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。SQLite 使用格式 6，旧文件处理与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 

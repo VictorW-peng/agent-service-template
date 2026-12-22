@@ -178,16 +178,20 @@ class ExtensionTests(TestCase):
                 raise RuntimeError("private reason")
 
         app = replace(application, bind=lambda run: RunHooks(middlewares=(Reject(),)))
-        with (self.assertLogs("as", level="ERROR") as sdk, self.assertLogs(level="WARNING") as root,
+        with (self.assertLogs("as", level="ERROR") as sdk,
+              self.assertLogs("app.framework.runtime.observation_log") as logs,
               with_model(lambda _: model_stream({"content": "visible"}, "stop"), business=app) as client):
             ids = client.post("/api/runs", json={"input": "test"}).json()
             result = wait_run(client, ids["run_id"])
             self.assertEqual((result["status"], result["answer"]), ("failed", "visible"))
             history = client.get(f"/api/sessions/{ids['session_id']}").json()
             events = replay(client, ids["session_id"])
-        self.assertNotIn("private reason", str((result, history, events, sdk.output, root.output)))
+        self.assertNotIn("private reason", str((result, history, events, sdk.output, logs.output)))
         self.assertIn("stage=reply", str(sdk.output))
-        self.assertIn("RuntimeError", str(root.output))
+        records = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertTrue(any(item.get("reason") == "agent_error" and item.get("stage") == "execute"
+                            and item["run_id"] == ids["run_id"] for item in records))
+        self.assertNotIn("RuntimeError", str(logs.output))
 
     def test_subclass_cannot_drop_service_bindings(self):
         class Broken(Agent):

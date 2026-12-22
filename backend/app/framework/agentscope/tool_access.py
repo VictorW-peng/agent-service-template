@@ -1,15 +1,23 @@
 """Authorize one bound invocation before dispatch and before consuming results."""
+import asyncio
 import json
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial
-from inspect import signature
+from inspect import iscoroutine, signature
 
-from ..extensions import DirectCallError, tool_identity
-from ..runtime.contracts import canonical_json
-from ..runtime.errors import AccessDenied
+import httpx
+
+from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
+from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
+from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable
 from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
+
+
+TRANSPORT_ERRORS = (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)
 
 
 def local_source(fn):
@@ -49,20 +57,158 @@ def bind_arguments(business, schema, arguments):
         raise DirectCallError("invalid_arguments") from None
 
 
+def _audit_identifier(value):
+    # Match the storage columns without truncating two distinct bindings to the same name.
+    if isinstance(value, str) and len(value) <= 255 and value.strip() and value.isprintable():
+        return value
+    return None
+
+
+class InvocationAudit:
+    """Adapt one trusted binding to the runtime. Keep raw values out of observation."""
+
+    def __init__(self, attempt, versions, invocation, function):
+        self.attempt = attempt
+        self.call = invocation
+        self.audit = None
+        self.input_uncertain = False
+        source = invocation.source
+        service_name = service_version = None
+        if function is not None:
+            source = local_source(function)[0]
+        elif source == "mcp":
+            target = attempt.tools.targets.get((invocation.service, invocation.name))
+            source = target.binding.source if target else "unknown"
+            if target:
+                service_name = _audit_identifier(target.binding.name)
+                service_version = _audit_identifier(target.binding.version)
+        elif invocation.name == attempt.tools.script_name and source == "local":
+            source = "skill"
+        self.ref = ToolRef(
+            invocation_id=invocation.invocation_id, initiator=invocation.initiator, source=source,
+            tool_name=_audit_identifier(invocation.name) if source != "unknown" else None,
+            service_name=service_name, service_version=service_version,
+            tool_version=versions.get(function) if function is not None else None,
+        )
+
+    def bind_script(self, skill, script, release):
+        self.ref = replace(self.ref, skill_name=skill, script=script, skill_release=release)
+
+    @contextmanager
+    def script_input(self):
+        # A failed pipe may already have delivered bytes to the bootstrap.
+        self.input_uncertain = True
+        yield
+        self.input_uncertain = False
+
+    def observation(self):
+        if self.audit is None:
+            attempt = self.attempt
+            if attempt.observation is None:
+                raise AuditUnavailable()
+            sdk_key = attempt.call_ids.get(self.call.invocation_id)
+            parent = attempt.model_parents.get(sdk_key)
+            self.audit = attempt.observation.tool(self.ref, started=self.call.started, parent_step_id=parent)
+        return self.audit
+
+    @property
+    def dispatch(self):
+        if self.input_uncertain:
+            return "uncertain"
+        return "dispatched" if self.call.dispatched else "not_sent"
+
+    def fields(self, phase, outcome, receipt=None):
+        selector = self.attempt.hooks.audit_fields
+        if selector is None:
+            return None
+        view = ToolAuditView(
+            phase=phase, run_id=self.call.run_id, invocation_id=self.ref.invocation_id,
+            initiator=self.ref.initiator, source=self.ref.source, tool_name=self.ref.tool_name,
+            service_name=self.ref.service_name, authorization=self.call.authorization, basis=self.call.basis,
+            dispatch=self.dispatch,
+            outcome=outcome, reason=self.call.reason, receipt=receipt,
+        )
+        try:
+            value = selector(view)
+            if iscoroutine(value):
+                value.close()
+            return value
+        except Exception:
+            # Use the runtime's single field-rejection path without exposing the exception.
+            return False
+
+    async def prepare(self):
+        await self.observation().prepare(self.call.basis, self.fields("prepare", "pending"))
+
+    def dispatched(self):
+        self.observation().dispatched()
+
+    async def finish(self, receipt):
+        call = self.call
+        status = call.status
+        outcome = "not_executed"
+        if self.input_uncertain:
+            outcome = "unknown"
+        elif call.dispatched:
+            outcome = status if status in ("success", "failed", "unknown") else "unknown"
+        record = ToolOutcome(authorization=call.authorization, basis=call.basis,
+                             dispatch=self.dispatch,
+                             outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
+                             request_id=call.request_id, upstream_state=call.upstream_state)
+        # Revocation can cancel the SDK task during this write. Join the write
+        # before propagating cancellation, without retrying an uncertain commit.
+        fields = self.fields("finish", outcome, receipt)
+        pending = asyncio.create_task(self.observation().finish(record, fields))
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            await asyncio.gather(pending, return_exceptions=True)
+            raise
+
+
+@contextmanager
+def _record_access_failure(attempt, invocation):
+    try:
+        yield
+    except AccessDenied:
+        invocation.record("denied")
+        attempt.check_active()
+        raise DirectCallError("denied") from None
+    except AccessUnavailable:
+        invocation.record("access_unavailable")
+        raise
+
+
+async def recheck(attempt, invocation, source, arguments, *, delegated):
+    attempt.check_active()
+    sending = source, invocation.initiator, canonical_json(arguments)
+    with _record_access_failure(attempt, invocation):
+        permit = await attempt.access.recheck(sending=sending)
+        attempt.check_active()
+        if permit is None or (delegated and not permit.public and not permit.delegation):
+            raise AccessDenied()
+    if invocation.initiator == "model":
+        await attempt.check_model_actions((invocation,))
+    return permit
+
+
 async def authorize(attempt, invocation, source, arguments, *, delegated):
     attempt.check_active()
-    if invocation is None or invocation.dispatched or attempt.access is None:
+    if (invocation is None or invocation.dispatched or invocation.status is not None
+            or attempt.access is None):
         raise DirectCallError("denied")
-    try:
+    with _record_access_failure(attempt, invocation):
         permit = await attempt.access.require(
             "tool", source, initiator=invocation.initiator,
             arguments=json.loads(canonical_json(arguments)), delegated=delegated,
         )
-    except AccessDenied:
-        attempt.check_active()  # A revoked run must not become a recoverable tool denial.
-        raise DirectCallError("denied") from None
     attempt.check_active()
-    return permit
+    try:
+        await invocation.prepare("public" if permit.public else "restricted")
+    except AuditUnavailable:
+        invocation.record("not_sent", reason="audit_unavailable")
+        raise
+    return await recheck(attempt, invocation, source, arguments, delegated=delegated)
 
 
 async def authorize_function(attempt, invocation, fn, arguments, *, delegated=False):
@@ -72,7 +218,26 @@ async def authorize_function(attempt, invocation, fn, arguments, *, delegated=Fa
             or (not delegated or invocation.initiator == "model")
             and attempt.tools.local_tools.get(invocation.name) is not fn):
         raise DirectCallError("denied")
-    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active)
+    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id)
+    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active, call)
+
+
+async def finish_error(invocation, exc):
+    if isinstance(exc, DirectCallError):
+        status = exc.kind
+    elif isinstance(exc, AccessDenied):
+        status = "denied"
+    elif isinstance(exc, AccessUnavailable):
+        status = "access_unavailable"
+    elif isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+        return await invocation.finish(reason="cancelled")
+    elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        status = "timeout"
+    elif invocation.dispatched and isinstance(exc, TRANSPORT_ERRORS):
+        return await invocation.finish("unknown", reason="transport_error")
+    else:
+        status = "failed"
+    await invocation.finish(status)
 
 
 async def check_result(attempt):
@@ -81,14 +246,17 @@ async def check_result(attempt):
     attempt.check_active()
 
 
-def bind_remote_access(attempt):
+def bind_remote_access(attempt, business):
+    attempt.tools.audit_factory = partial(InvocationAudit, attempt, business.local_tool_versions)
+    attempt.tools.mcp_result_meta_aliases = business.mcp_result_meta_aliases
+
     async def before_send(invocation, source, arguments, available):
         try:
             permit = await authorize(attempt, invocation, source, arguments, delegated=True)
         except DirectCallError:
             raise ToolCallError("无权调用该工具。", kind="denied") from None
         attempt.access.track_tool(source, invocation.initiator, available)
-        return permit.delegation
+        return None if permit.public else permit.delegation
 
     attempt.tools.authorize = before_send
     attempt.tools.check_result = partial(check_result, attempt)

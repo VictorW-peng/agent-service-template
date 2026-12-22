@@ -1,13 +1,13 @@
 import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
 from ..config.settings import timeout_seconds
 from .audit import audit_logger
-from .mcp_transport import DiscoveryTiming, MCPTransport, transient_transport_error
+from .diagnostics import catalog_log
+from .mcp_transport import DiscoveryTiming, MCPTransport, transient_transport_error, transport_timeout
 from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
 from .policy import Target, authorized, match
 from .runtime import RunTools
@@ -16,8 +16,13 @@ logger = logging.getLogger(__name__)
 
 
 def _reason(exc):
-    # Registry failures carry only their category. Transport exceptions may contain credentials.
-    return str(exc) if isinstance(exc, RegistryError) else type(exc).__name__
+    if isinstance(exc, RegistryError):
+        return "registry_error"
+    if transport_timeout(exc):
+        return "timeout"
+    if transient_transport_error(exc):
+        return "connection_error"
+    return "transport_error"
 
 
 def _transient(exc):
@@ -40,9 +45,13 @@ class Service:
     notified: bool = False
     verified: bool = False
     list_failed: bool = False
-    failure: tuple[str, str] | None = None
+    failure: tuple[str, str] | None = field(default=None, repr=False)
     failures: int = 0
     skip_retries: int = 0
+
+    def log(self, status, reason=None, *, timing=None, level=logging.WARNING):
+        catalog_log(logger, self.binding.source, reason, binding=self.binding,
+                    status=status, timing=timing, level=level)
 
 
 class Catalog:
@@ -93,13 +102,10 @@ class Catalog:
     async def policy_changed(self, event="changed"):
         if self.closed:
             return
-        settings = getattr(self.registry, "settings", None)
-        audit_logger.info("MCP bindings instance=%s namespace=%s group=%s data_id=%s event=%s revision=%s",
-                          os.getpid(), self.registry.namespace, getattr(settings, "config_group", "-"),
-                          getattr(settings, "data_id", "-"), event, self.revision + 1)
+        catalog_log(audit_logger, "nacos", status=event, level=logging.INFO)
         if event == "disconnected":
             self.resync = True
-            logger.warning("MCP configuration disconnected, retaining verified bindings")
+            catalog_log(logger, "nacos", "configuration_disconnected", status="retained")
             return
         if event == "reconnected":
             self.resync = True
@@ -123,7 +129,7 @@ class Catalog:
         # Listener failures can be silent. Share one authoritative read across callers.
         if not await self.wait_for_check(self.ensure_policy_read()):
             self.resync = True
-            logger.warning("MCP policy check timed out, retaining verified bindings")
+            catalog_log(logger, "nacos", "policy_timeout", status="retained")
 
     async def read_policy(self):
         timing = DiscoveryTiming("nacos_config")
@@ -147,13 +153,13 @@ class Catalog:
             self.policy_failed = not self.registry_bindings()
             self.resync = True
             self.retry_policy = getattr(exc, "retryable", True)
-            logger.warning("MCP binding discovery failed reason=%s %s", _reason(exc), timing)
+            catalog_log(logger, "nacos", _reason(exc), status="failed", timing=timing)
             return
         self.policy_failed = self.retry_policy = False
         for name in self.static_names.intersection(getattr(bindings, "declared", bindings)):
             if name in self.services:
                 self.remove_service(name)
-                logger.warning("MCP service disabled due to conflicting sources service=%r", name)
+                catalog_log(logger, "nacos", "conflicting_sources", status="disabled")
         bindings = {name: binding for name, binding in bindings.items() if name not in self.static_names}
         if self.applied_revision == self.revision and not self.resync:
             # Routine checks must not retry unrelated offline or denied services.
@@ -163,14 +169,10 @@ class Catalog:
         self.applied_revision = self.revision
         self.apply_bindings(bindings)
         self.resync = False
-        audit_logger.info("MCP bindings applied instance=%s revision=%s services=%s",
-                          os.getpid(), self.revision, len(bindings))
+        catalog_log(audit_logger, "nacos", status="applied", level=logging.INFO)
 
     def audit_service(self, state, event):
-        model = sorted(name for name, target in state.targets.items() if target.model_allowed)
-        audit_logger.info("MCP catalog instance=%s revision=%s event=%s service=%s version=%s "
-                          "epoch=%s business=%s model=%s", os.getpid(), self.revision, event,
-                          state.binding.name, state.binding.version or "-", state.epoch, sorted(state.targets), model)
+        catalog_log(audit_logger, state.binding.source, status=event, binding=state.binding, level=logging.INFO)
 
     def registry_bindings(self):
         return {name: state.binding for name, state in self.services.items() if state.static_endpoint is None}
@@ -237,8 +239,8 @@ class Catalog:
         if watch is not None:
             try:
                 await watch.aclose()
-            except Exception as exc:
-                logger.warning("MCP unsubscribe failed reason=%s", _reason(exc))
+            except Exception:
+                catalog_log(logger, "nacos", "unsubscribe_failed")
 
     def contract_changed(self, target):
         state = self.services.get(target.binding.name)
@@ -256,7 +258,8 @@ class Catalog:
         state.targets.clear()
         state.list_failed = False
         state.retry = getattr(exc, "retryable", True)
-        failure = (timing.stage, _reason(exc))
+        # Keep the existing recovery key private. Distinct failures can share a log category.
+        failure = (timing.stage, str(exc) if isinstance(exc, RegistryError) else type(exc).__name__)
         if state.failure != failure:
             self.audit_service(state, "offline")
             state.failure = failure
@@ -265,9 +268,7 @@ class Catalog:
         # One, two, then four recovery ticks. Registration notifications bypass the delay.
         state.skip_retries = 2 ** min(state.failures - 1, 2) - 1
         if state.failures == 1 or state.failures % 5 == 0:
-            logger.warning("MCP %s failed service=%s version=%s reason=%s attempts=%s %s",
-                           "call" if timing.stage == "tool_call" else "discovery",
-                           state.binding.name, state.binding.version, failure[1], state.failures, timing)
+            state.log("failed", _reason(exc), timing=timing)
 
     def recheck(self, state, *, notified=False):
         if notified:
@@ -291,15 +292,13 @@ class Catalog:
                 if _transient(exc) and state.endpoint is not None:
                     state.retry = True
                     state.verified = False
-                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s %s",
-                                   state.binding.name, state.binding.version, _reason(exc), timing)
+                    state.log("retained", _reason(exc), timing=timing)
                 else:
                     self.offline(state, exc, timing)
                 return
             if state.epoch != epoch:
                 continue
-            logger.debug("MCP registration verified service=%s version=%s %s",
-                         state.binding.name, state.binding.version, timing)
+            state.log("verified", timing=timing, level=logging.DEBUG)
             state.retry = state.list_failed
             state.verified = True
             changed = state.endpoint not in candidates
@@ -341,8 +340,7 @@ class Catalog:
             self.audit_service(state, event)
             if event == "disconnected":
                 state.verified = False
-                logger.warning("MCP subscription disconnected service=%s version=%s",
-                               binding.name, binding.version)
+                state.log("disconnected", "subscription_disconnected")
             else:
                 self.recheck(state, notified=True)
 
@@ -392,8 +390,7 @@ class Catalog:
                     break
                 timing.enter("contract")
                 if state.static_endpoint is not None:
-                    listed = [tool for tool in listed if tool.name in binding.tools]
-                    schemas = {tool.name: tool.input_schema for tool in listed}
+                    schemas = {tool.name: tool.input_schema for tool in listed if tool.name in binding.tools}
                     endpoint = replace(endpoint, schemas=schemas | endpoint.schemas)
                 targets = match(state, endpoint, listed)
         except Exception as exc:
@@ -401,13 +398,12 @@ class Catalog:
                 if (state.endpoint is not None and state.targets and not state.list_failed
                         and transient_transport_error(exc)):
                     state.list_failed = state.retry = True
-                    logger.warning("MCP retaining verified tools service=%s version=%s reason=%s %s",
-                                   binding.name, binding.version, _reason(exc), timing)
+                    state.log("retained", _reason(exc), timing=timing)
                 else:
                     self.offline(state, exc, timing)
             return
         if state.epoch == epoch and self.services.get(binding.name) is state:
-            logger.debug("MCP discovery succeeded service=%s version=%s %s", binding.name, binding.version, timing)
+            state.log("discovered", timing=timing, level=logging.DEBUG)
             previous = state.targets
             changed = state.endpoint != endpoint or state.list_failed
             state.list_failed = False

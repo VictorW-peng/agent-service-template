@@ -7,7 +7,7 @@ from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
 from app.extensions import RunHooks
-from support.runs import find_response, model_stream, replay, with_model
+from support.runs import find_response, model_stream, replay, run_metrics, with_model
 from .test_context_readback import invoke, tool_result
 from .test_context_window import SMALL, ask
 from .test_local_skills import enable, names, package
@@ -70,6 +70,16 @@ def test_browse_does_not_activate_and_guessed_package_is_denied(tmp_path):
     with with_model(model, AGENT_SKILLS_DIR=str(tmp_path)) as client:
         first = ask(client, "浏览方法，再按任务查找")
         assert first["status"] == "completed"
+        summary, steps = run_metrics(client, first["run_id"])
+        models = [s for s in steps if s.kind == "model"]
+        discoveries = [s for s in steps if s.kind == "discovery"]
+        assert summary.model_calls == len(models) == len(requests) == 7
+        assert [m.resources["model_call_seq"] for m in models] == list(range(1, 8))
+        assert [(s.resources, s.status) for s in discoveries] == [
+            ({"mode": "list"}, "listed"), ({"mode": "list"}, "listed"),
+            ({"mode": "find", "skill_matches": ["method-0"]}, "matched")]
+        assert [s.parent_step_id for s in discoveries] == [models[i].step_id for i in (0, 1, 3)]
+        assert all(s.duration_ms >= 0 for s in discoveries)
         sid = first["session_id"]
         assert ask(client, "你好", session_id=sid)["status"] == "completed"
         public = str((replay(client, sid), client.get(f"/api/sessions/{sid}").json(), client.get("/api/app").json()))
@@ -158,7 +168,11 @@ def test_optional_definition_drops_before_history_is_compressed():
     business = replace(application, local_tools=(lookup, large))
     with with_model(model, business=business, **SMALL) as client:
         first = ask(client, "tes")
-        assert ask(client, "check", session_id=first["session_id"])["status"] == "completed"
+        run = ask(client, "check", session_id=first["session_id"])
+        assert run["status"] == "completed"
+        summary, steps = run_metrics(client, run["run_id"])
+        assert summary.model_calls == len(requests) - 1 == 3
+        assert not any(s.kind == "compression" for s in steps)
     assert len(requests) == 4
     assert names(requests[2]) == {DISCOVER, "lookup"}
     assert tool_result(requests[2])["status"] == "deferred"

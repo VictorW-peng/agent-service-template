@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import sys
 import time
 from collections import OrderedDict
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx2
 from mcp import Client
 from mcp.shared.exceptions import MCPError
+from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT, MCP_DEFAULT_SSE_READ_TIMEOUT
@@ -117,12 +119,15 @@ class DiscoveryTiming:
         elif event.endswith(("connect_tcp.complete", "start_tls.complete")):
             self.enter(self.resume)
 
-    def __str__(self):
+    def fields(self):
         now = time.monotonic()
         durations = self.durations.copy()
         durations[self.stage] = durations.get(self.stage, 0) + now - self.since
-        parts = " ".join(f"{key}_ms={value * 1000:.0f}" for key, value in durations.items())
-        return f"stage={self.stage} elapsed_ms={(now - self.start) * 1000:.0f} {parts}"
+        return {"stage": self.stage, "elapsed_ms": round((now - self.start) * 1000),
+                **{f"{key}_ms": round(value * 1000) for key, value in durations.items()}}
+
+    def __str__(self):
+        return " ".join(f"{key}={value}" for key, value in self.fields().items())
 
 
 def transport_timeout(exc):
@@ -151,6 +156,34 @@ async def list_all(client):
         if cursor in seen:
             raise ValueError("Repeated MCP listing cursor")
         seen.add(cursor)
+
+
+_ERROR_CODES = {
+    "UNAUTHENTICATED", "ACCESS_DENIED", "INVALID_ARGUMENT", "CONFIRMATION_REQUIRED",
+    "CONFIRMATION_INVALID", "OPERATION_CONFLICT", "LIMIT_EXCEEDED", "CONCURRENCY_EXCEEDED",
+    "DEPENDENCY_TIMEOUT", "DEPENDENCY_UNAVAILABLE", "DEPENDENCY_REJECTED",
+    "DEPENDENCY_INVALID_RESPONSE", "OUTPUT_TOO_LARGE", "BUSINESS_ERROR", "INTERNAL_ERROR",
+}
+
+
+def record_receipt(invocation, result, alias):
+    """Keep only the fields designated by this call's MCP contract."""
+    data, key = (result.meta, "app/tool_error") if result.is_error else (result.structured_content, alias)
+    metadata = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(metadata, dict):
+        metadata = {}
+    if result.is_error:
+        code = metadata.get("code")
+        reason = "mcp_" + code.lower() if isinstance(code, str) and code in _ERROR_CODES else None
+        invocation.record("failed", reason=reason)
+        state = metadata.get("execution_state")
+        if state in ("not_sent", "rejected", "completed", "unknown"):
+            invocation.upstream_state = state
+    else:
+        invocation.record("success")
+    request_id = metadata.get("request_id")
+    if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id):
+        invocation.request_id = request_id
 
 
 class MCPTransport:
@@ -228,7 +261,7 @@ class MCPTransport:
                 timing.enter("tools/list")
             return await list_all(client)
 
-    async def call(self, endpoint, name, arguments, *, before_send):
+    async def call(self, endpoint, name, arguments, *, before_send, received):
         async with self.connect(endpoint) as client:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
@@ -236,15 +269,24 @@ class MCPTransport:
                 error = ContractChanged(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:
-                    # High-level Client.call_tool can relist and replay on a header mismatch.
-                    delegation = await before_send()
-                    if delegation is not None:
-                        return await client.session.call_tool(name, arguments,
-                                                              meta={"agent-service/delegation": delegation})
-                    return await client.session.call_tool(name, arguments)
-                except ToolCallError as exc:
+                    meta = await before_send()
+                except Exception as exc:
+                    # Keep local audit and authorization errors out of the SDK task group.
                     error = exc
-                except MCPError:
-                    error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
+                else:
+                    try:
+                        # High-level Client.call_tool can relist and replay on a header mismatch.
+                        result = await client.session.call_tool(name, arguments, meta=meta)
+                    except MCPError as exc:
+                        # The SDK also reports lost replies through MCPError.
+                        if exc.error.code == CONNECTION_CLOSED:
+                            error = ConnectionError()
+                        elif exc.error.code == REQUEST_TIMEOUT:
+                            error = TimeoutError()
+                        else:
+                            error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
+                    else:
+                        received(result)
+                        return result
         # Raise outside the SDK task group so this tool failure keeps its own exception type.
         raise error

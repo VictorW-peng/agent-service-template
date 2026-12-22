@@ -5,6 +5,7 @@ from dataclasses import replace
 import httpx2 as httpx
 
 from app.bootstrap import application
+from support.tool_audit import tool_logs
 from support.runs import find_first, model_stream, replay, wait_run, with_model
 
 
@@ -39,7 +40,7 @@ class StreamCallTests(unittest.TestCase):
             ]}, "tool_calls")
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=first.text + last.text)
 
-        with with_model(respond, business=self.business) as client, self.assertLogs("uvicorn.error.mcp_audit") as audit:
+        with with_model(respond, business=self.business) as client, self.assertLogs("app.framework.runtime.observation_log") as audit:
             ids = client.post("/api/runs", json={"input": "test"}).json()
             run = wait_run(client, ids["run_id"])
             self.assertEqual(run["status"], "completed")
@@ -53,7 +54,7 @@ class StreamCallTests(unittest.TestCase):
             self.assertEqual(len(set(finished)), 2)
             self.assertCountEqual(finished, [t["invocation_id"] for t in run["tools"]])
             for invocation in finished:
-                self.assertEqual(sum(invocation in line and "status=success" in line for line in audit.output), 1)
+                self.assertEqual(sum(r["invocation_id"] == invocation and r["status"] == "success" for r in tool_logs(audit)), 1)
 
     def test_conflicting_ids_for_one_index_fail_before_execution(self):
         @find_first("lookup")
