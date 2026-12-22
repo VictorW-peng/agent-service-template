@@ -21,6 +21,7 @@ class Package:
     root: Path
     skill: Skill
     allow_scripts: bool
+    release: str | None
 
 
 class SkillSnapshot:
@@ -29,6 +30,8 @@ class SkillSnapshot:
         self.packages: dict[str, Package] = {}
         self.viewer = SkillViewer(self.available)
         self.pending = {}
+        self.pending_pages = {}
+        self.sent_pages = {}
         self.sent_selected = frozenset()
 
     @property
@@ -53,7 +56,7 @@ def entries(root, data, warn):
         elif names[name.casefold()] > 1:
             warn("duplicate_name")
         else:
-            yield name, root / name / item.get("release", ""), item.get("allow_scripts", False)
+            yield name, root / name / item.get("release", ""), item.get("allow_scripts", False), item.get("release")
 
 
 def copy_enabled(root, directory, warn):
@@ -63,7 +66,7 @@ def copy_enabled(root, directory, warn):
     with checked_file(path, expected) as stream:
         data = parse_object(stream.read().decode("utf-8-sig"))
     copied = []
-    for name, source, allowed in entries(root, data, warn):
+    for name, source, allowed, release in entries(root, data, warn):
         folder = directory / name
         try:
             copy_package(source, folder)
@@ -72,7 +75,7 @@ def copy_enabled(root, directory, warn):
         except (OSError, ValueError, RecursionError):
             warn("invalid_package")
             continue
-        copied.append((name, folder, allowed))
+        copied.append((name, folder, allowed, release))
     check_directory(root)
     if inspect_path(path) != (False, expected):
         raise ValueError("manifest_changed")
@@ -85,7 +88,7 @@ async def load(snapshot, root, directory, warn):
     except (OSError, ValueError, RecursionError):
         warn("invalid_manifest")
         items = []
-    for name, folder, allowed in items:
+    for name, folder, allowed, release in items:
         try:
             skill, = await LocalSkillLoader(directory=str(folder), scan_subdir=False).list_skills()
             if skill.name != name or Path(skill.dir) != folder:
@@ -93,7 +96,7 @@ async def load(snapshot, root, directory, warn):
         except (OSError, ValueError, RecursionError):
             warn("invalid_package")
             continue
-        snapshot.packages[name] = Package(folder, skill, allowed)
+        snapshot.packages[name] = Package(folder, skill, allowed, release)
 
 
 async def recover_skills(private, app_id):

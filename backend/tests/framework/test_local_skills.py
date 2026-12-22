@@ -2,6 +2,7 @@
 import json
 
 from support.runs import find_first, find_response, model_stream, run_metrics, with_model
+from support.tool_audit import audit_rows
 from .test_context_window import ask
 
 
@@ -147,6 +148,44 @@ def test_cancel_joins_copy_before_cleanup(tmp_path, monkeypatch):
     asyncio.run(exercise())
 
 
+def test_only_successful_reads_count_and_each_request_tracks_its_pages(tmp_path):
+    from .test_context_readback import invoke
+
+    active = package(tmp_path, "one", release="deployed")
+    (active / "guide.md").write_text("secret-guide")
+    package(tmp_path, "two")
+    enable(tmp_path, dict(name="one", release="deployed"), "two")
+    replies = [find_response(skills=("one", "two")), invoke("Skill", skill="one"),
+               invoke("read_skill_file", skill="one", path="guide.md"),
+               invoke("read_skill_file", skill="two", path="private-missing"),
+               model_stream({"content": "done"}, "stop")]
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return replies.pop(0)
+
+    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "choose")
+        assert run["status"] == "completed"
+        _, steps = run_metrics(client, run["run_id"])
+        assert not audit_rows(client)
+    assert all(name in str(requests[1]) for name in ("use-one", "use-two"))
+    models = [s for s in steps if s.kind == "model"]
+    view, = [s for s in steps if s.kind == "skill_view"]
+    guide, rejected = [s for s in steps if s.kind == "skill_read"]
+    assert view.status == guide.status == "ok"
+    assert rejected.status != "ok" and "skill_name" not in rejected.resources
+    assert view.parent_step_id == models[1].step_id and guide.parent_step_id == models[2].step_id
+    assert view.resources == dict(initiator="model", skill_name="one", skill_release="deployed", path="SKILL.md")
+    assert guide.resources == dict(view.resources, path="guide.md")
+    assert all(text not in str(steps) for text in ("body-one", "secret-guide", "private-missing", str(tmp_path)))
+    assert len(models) == len(requests)
+    for model, request in zip(models, requests):
+        pages = [s.step_id for s, marker in ((view, "body-one"), (guide, "secret-guide")) if marker in str(request)]
+        assert model.resources.get("skill_pages", []) == pages
+
+
 def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
     from dataclasses import replace
     from app.bootstrap import application
@@ -232,6 +271,9 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
         summary, steps = run_metrics(client, run["run_id"])
         assert summary.model_calls == len(requests) + 1  # Includes find_first.
         assert not any(s.kind == "compression" for s in steps)
+        model_pages = [s.resources.get("skill_pages", []) for s in steps if s.kind == "model"]
+        view, guide, reread = [s for s in steps if s.kind in ("skill_view", "skill_read")]
+        assert model_pages == [[], [], [view.step_id], [guide.step_id], [reread.step_id]]
     _, selected, guide, reread = requests
     assert "original" in str(selected) and "original" not in str(guide)
     assert tool_result(guide)["data"].startswith("guide-page")
@@ -304,6 +346,12 @@ def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
                     MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000") as client:
         run = ask(client, "choose")
         assert run["status"] == "completed", run["error"]
+        _, steps = run_metrics(client, run["run_id"])
+        views = {s.resources["skill_name"]: s.step_id for s in steps if s.kind == "skill_view" and s.status == "ok"}
+        assert set(views) == {"large", "alpha"}
+        model, = [s for s in steps if s.kind == "model" and s.resources.get("skill_pages")]
+        assert model.resources["skill_pages"] == [views["large"]]
+        assert not audit_rows(client)
     assert tool_result(requests[1]) == {"status": "item_too_large"}
     assert names(requests[1]) == {"discover_capabilities", "Skill", "read_skill_file"}
     assert "run_skill_script" not in str(requests[1]["messages"][0])
@@ -360,6 +408,12 @@ def test_only_business_tools_receive_selected_assets_and_results_stay_public(tmp
         assert first["status"] == "completed", first
         sid = first["session_id"]
         assert first["structured_output"] == {"device_id": "D-2", "alarm_count": 3}
+        _, steps = run_metrics(client, first["run_id"])
+        reads = [s.resources for s in steps if s.kind == "skill_read" and s.status == "ok"]
+        assert reads == [dict(initiator="business", skill_name=name, skill_release=None, path="assets/report.xlsx")
+                         for name in ("one", "two")]
+        assert not any(marker in str(steps) for marker in ("workbook-", "../one", tmp_path.name))
+        assert [row["tool_name"] for row in audit_rows(client)] == ["export"]
         with pytest.raises(RuntimeError, match="no longer active"):
             asyncio.run(runs[0].read_skill_asset(skill="one", path="assets/report.xlsx"))
         assert ask(client, "again", session_id=sid)["status"] == "completed"

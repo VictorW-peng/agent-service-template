@@ -7,6 +7,7 @@ import pytest
 from app.bootstrap import application
 from app.extensions import RunHooks, ToolResultRule
 from support.runs import find_first, find_response, model_stream, replay, with_model
+from support.tool_audit import audit_rows
 from .test_context_readback import invoke
 from .test_context_window import ask
 from .test_local_skills import batch, enable, names, package
@@ -117,6 +118,70 @@ def test_reject_unapproved_calls_before_launch(tmp_path):
     assert TOOL not in names(requests[0]) and TOOL in names(requests[1]) and TOOL not in names(requests[2])
     assert all(t["status"] != "success" for t in run["tools"])
     assert str(first) not in str(requests) and "echo hello" not in str(requests)
+
+
+def test_blocked_read_step_does_not_delay_delivery_or_bypass_script_audit(tmp_path):
+    import asyncio
+    from threading import Event
+    from support.runs import poll_run, run_metrics, wait_run
+    from support.store_fixture import instrument_development_runs
+
+    (scripts(tmp_path) / "run.py").write_text("print('{}')")
+    enable(tmp_path, executable("one"))
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args()),
+             model_stream({"content": "done"}, "stop", usage={"prompt_tokens": 7, "completion_tokens": 1})]
+    entered, released = Event(), Event()
+    with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        store = instrument_development_runs(client.app.state.runs).store
+        save = store.save_observation
+
+        async def slow(snapshot, step=None):
+            if step and step.kind == "skill_view":
+                entered.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    released.set()
+            await save(snapshot, step)
+
+        store.save_observation = slow
+        rid = client.post("/api/runs", json={"input": "execute"}).json()["run_id"]
+        assert entered.wait(5)
+        run = poll_run(client, rid)
+        assert run["answer"] == "done" and run["status"] == "completed"
+        wait_run(client, rid)
+        assert released.is_set()
+        summary, _ = run_metrics(client, rid)
+        assert not summary.details_complete
+        assert (summary.input_tokens, summary.output_tokens) == (7, 1)
+        row, = audit_rows(client)
+        assert (row["authorization"], row["dispatch"], row["outcome"]) == ("allowed", "dispatched", "success")
+
+
+def test_verified_script_audit_survives_session_deletion(tmp_path, caplog):
+    root = package(tmp_path, "one", release="v2")
+    package(tmp_path, "two")
+    enable(tmp_path, dict(executable("one"), release="v2"), "two")
+    folder = root / "scripts"
+    folder.mkdir()
+    (folder / "run.schema.json").write_text(json.dumps(dict(
+        type="object", additionalProperties=False, properties=dict(x=dict(type="string")))))
+    (folder / "run.py").write_text("print('{\"model\":\"private-output\"}')")
+    steps = [find_response(skills=("one", "two")), invoke("Skill", skill="one"),
+             invoke(TOOL, **args(x="private-arg")), model_stream({"content": "done"}, "stop")]
+    with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        run = ask(client, "execute")
+        assert run["status"] == "completed"
+        row, = audit_rows(client)
+        assert (row["skill_name"], row["skill_release"], row["script"]) == ("one", "v2", "run.py")
+        assert (row["source"], row["initiator"], row["authorization"]) == ("skill", "model", "allowed")
+        assert row["basis"] and row["duration_ms"] > 0
+        assert (row["dispatch"], row["outcome"]) == ("dispatched", "success")
+        assert row["invocation_id"] == run["tools"][0]["invocation_id"]
+        assert client.delete("/api/sessions/" + run["session_id"]).is_success
+        assert audit_rows(client) == [row]
+    assert not any(value in str((row, caplog.text)) for value in
+                   (str(tmp_path), "private-arg", "private-output", "body-one"))
 
 
 def test_whole_package_permission_and_default_projection(tmp_path):
@@ -427,9 +492,68 @@ print(json.dumps({{"model": idna.__version__}}))
     assert marker.read_text().splitlines() == ["two private", "two private", "one private", "two private"]
 
 
-def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cause, expected", [
+    ("invalid", "invalid_arguments"), ("denied", "denied"), ("timeout", "audit_unavailable"),
+    ("lost", "audit_unavailable"), ("revoke", "denied"), ("damaged", "invalid_package"),
+])
+def test_no_interpreter_without_confirmed_binding_and_permit(tmp_path, monkeypatch, cause, expected, caplog):
+    import asyncio
+    from app.framework.db.store import _OwnerStore
+    from support.access import TestAccess
+
+    work, root = tmp_path / "work", tmp_path / "skills"
+    (scripts(root) / "run.py").write_text("print('{}')")
+    enable(root, executable("one"))
+    access = TestAccess()
+    if cause == "denied":
+        access.denied.add(("alice", "tool"))
+    prepare = _OwnerStore.prepare_audit
+    prepared, launches = [], []
+
+    async def fault(store, record):
+        prepared.append(record)
+        if cause == "timeout":
+            raise TimeoutError()
+        await prepare(store, record)
+        if cause == "lost":
+            raise OSError()
+        if cause == "revoke":
+            access.denied.add(("alice", "tool"))
+        if cause == "damaged":
+            main, = (work / ".skill-runs").rglob("SKILL.md")
+            main.with_name("requirements.txt").write_text("incomplete==1.0")
+
+    create = asyncio.create_subprocess_exec
+
+    async def count(*args, **kwargs):
+        if any(str(arg).endswith("bootstrap_script.py") for arg in args):
+            launches.append(1)
+        return await create(*args, **kwargs)
+
+    call = args(secret="private-input") if cause == "invalid" else args()
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **call),
+             model_stream({"content": "done"}, "stop")]
+    monkeypatch.setattr(_OwnerStore, "prepare_audit", fault)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", count)
+    with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(root), AGENT_WORKSPACE_DIR=str(work),
+                    business=replace(application, access=access.policy), AGENT_AUTH_MODE="required") as client:
+        client.headers.update(access.headers("alice"))
+        ask(client, "execute")
+        row, = audit_rows(client)
+    assert not launches
+    assert len(prepared) == (0 if cause in ("denied", "invalid") else 1)
+    assert (row["dispatch"], row["outcome"], row["reason"]) == ("not_sent", "not_executed", expected)
+    assert "private-input" not in str((row, caplog.text))
+    events = [json.loads(r.getMessage()) for r in caplog.records if row["invocation_id"] in r.getMessage()]
+    end, = [event for event in events if event["event"] == "tool.ended"]
+    assert (end["invocation_id"], end["reason"]) == (row["invocation_id"], expected)
+
+
+@pytest.mark.parametrize("cause", ["stop", "revoke"])
+def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatch, cause):
     import asyncio
     from threading import Event
+    from support.access import TestAccess
     from support.runs import wait_run
 
     marker = tmp_path / "started"
@@ -450,15 +574,25 @@ def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatc
         return process
 
     steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())]
-    with with_model(lambda request: steps.pop(0), AGENT_SKILLS_DIR=str(tmp_path)) as client:
+    access = TestAccess()
+    with with_model(lambda request: steps.pop(0), business=replace(application, access=access.policy),
+                    AGENT_AUTH_MODE="required", AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        client.headers.update(access.headers("alice"))
         monkeypatch.setattr(asyncio, "create_subprocess_exec", hold)
         rid = client.post("/api/runs", json={"input": "stop"}).json()["run_id"]
         try:
             assert started.wait(6)
-            assert client.post(f"/api/runs/{rid}/stop").status_code == 202
+            if cause == "stop":
+                assert client.post(f"/api/runs/{rid}/stop").status_code == 202
+            else:
+                access.denied.add(("alice", "tool"))
         finally:
             release.set()
-        assert wait_run(client, rid)["status"] == "stopped"
+        assert wait_run(client, rid)["status"] == ("stopped" if cause == "stop" else "failed")
+        row, = audit_rows(client)
+        assert (row["dispatch"], row["outcome"]) == ("not_sent", "not_executed")
+        assert row["authorization"] == ("allowed" if cause == "stop" else "denied")
+        assert row["skill_release"] is None
     assert len(processes) == 1 and processes[0].returncode is not None and not marker.exists()
 
 
@@ -566,8 +700,14 @@ def test_script_required_evidence_is_checked_after_one_model_selection(tmp_path)
     assert values == [{"rows": []}, {"rows": [{"value": 3}]}, {"rows": [{}]}]
 
 
-def test_script_deadline_reports_safe_failure_without_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cause", ["lost_input", "finish_error", "timeout"])
+def test_script_deadline_reports_safe_failure_without_retry(tmp_path, monkeypatch, cause):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from app.bootstrap import create_app
     from app.framework.agentscope.skills import runner
+    from app.framework.db.store import _OwnerStore
+    from support.runs import model_environment
 
     folder = scripts(tmp_path)
     enable(tmp_path, executable("one"))
@@ -575,7 +715,7 @@ def test_script_deadline_reports_safe_failure_without_retry(tmp_path, monkeypatc
     (folder / "run.py").write_text(f"""import time
 with open({str(marker)!r}, 'a') as f:
     f.write("x")
-time.sleep(5)
+time.sleep({5 if cause == 'timeout' else 0})
 print('{{"model":"late"}}')
 """)
     requests = []
@@ -587,10 +727,45 @@ print('{{"model":"late"}}')
 
     assert runner.SCRIPT_TIMEOUT == 30
     monkeypatch.setattr(runner, "SCRIPT_TIMEOUT", 2)
-    with with_model(respond, AGENT_SKILLS_DIR=str(tmp_path)) as client:
-        run = ask(client, "probe")
-        assert run["status"] == "completed" and run["tools"][0]["status"] == "error"
-    assert "脚本执行超时" in str(requests[-1]) and marker.read_text() == "x"
+    async def lost(*args):
+        raise BrokenPipeError("unconfirmed")
+
+    create = asyncio.create_subprocess_exec
+    processes = []
+
+    async def intercept(*args, **kwargs):
+        process = await create(*args, **kwargs)
+        if any(str(arg).endswith("bootstrap_script.py") for arg in args):
+            processes.append(process)
+            if cause == "lost_input":
+                process.stdin.drain = lost
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", intercept)
+    if cause == "finish_error":
+        monkeypatch.setattr(_OwnerStore, "finish_audit", lost)
+    with model_environment(respond, AGENT_SKILLS_DIR=str(tmp_path)) as database:
+        with TestClient(create_app(database=database)) as client:
+            run = ask(client, "probe")
+            assert run["status"] == "completed"
+            assert run["tools"][0]["status"] == ("success" if cause == "finish_error" else "error")
+            row, = audit_rows(client)
+            assert (row["skill_name"], row["script"]) == ("one", "run.py")
+            if cause == "timeout":
+                assert "脚本执行超时" in str(requests[-1])
+                assert (row["dispatch"], row["outcome"], row["reason"]) == ("dispatched", "unknown", "timeout")
+            else:
+                assert (row["dispatch"], row["outcome"]) == (
+                    "uncertain", "pending" if cause == "finish_error" else "unknown")
+            sid = run["session_id"]
+            events = replay(client, sid)
+        with TestClient(create_app(database=database)) as client:
+            assert client.get("/api/sessions/" + sid).json()["runs"] == [run]
+            assert replay(client, sid) == events
+            assert audit_rows(client) == [row]
+    assert len(processes) == 1 and processes[0].returncode is not None
+    if cause != "lost_input":
+        assert marker.read_text() == "x"
 
 
 def test_unreadable_scripts_directory_only_disables_its_package(tmp_path, monkeypatch):

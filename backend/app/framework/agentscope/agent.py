@@ -29,11 +29,13 @@ class RunToolBinding(MiddlewareBase):
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice)
         skills = self.attempt.skills
-        if skills.pending:
+        if skills.pending or skills.pending_pages:
             # Budget against all candidates, then grant only the main pages actually delivered.
             candidates = skills.selected
             delivered = {(msg.id, block.id) for msg in messages for block in msg.content
                          if block.type == "tool_result" and (msg.id, block.id) in self.attempt.offloader.pages}
+            skills.sent_pages.update((key, step) for key, step in skills.pending_pages.items() if key in delivered)
+            skills.pending_pages.clear()
             skills.sent_selected = skills.sent_selected.union(
                 name for key, name in skills.pending.items() if key in delivered)
             skills.pending.clear()

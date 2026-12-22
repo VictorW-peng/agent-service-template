@@ -121,6 +121,11 @@ def model_call(attempt, model_name, messages, tools):
         correcting = any(reply == attempt.reply_ids[-1] for reply, _ in attempt.structured.calls)
         purpose = "structured_correction" if correcting else "structured"
     meta.update(purpose=purpose, tools=supplied)
+    # A page may be retained, trimmed or replaced by size feedback on this request.
+    pages = attempt.skills.sent_pages
+    if pages:
+        meta["skill_pages"] = [pages[msg.id, block.id] for msg in messages for block in msg.content
+                               if block.type == "tool_result" and (msg.id, block.id) in pages]
     return obs.model(meta)
 
 

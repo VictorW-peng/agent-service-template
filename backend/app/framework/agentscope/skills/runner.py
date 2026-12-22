@@ -1,6 +1,6 @@
 """Validated model dispatch for reviewed Python scripts in a run-local snapshot."""
 import asyncio
-import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 
 from agentscope.message import TextBlock, ToolResultState
@@ -10,13 +10,12 @@ from agentscope.tool import ToolBase, ToolChunk
 from ...extensions import DirectCallError, ScriptReceipt
 from ...runtime.contracts import canonical_json
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
-from ..tool_access import authorize, check_result
+from ..tool_access import authorize, check_result, finish_error, recheck
 from .catalog import joined
 from .package import IncompatibleTarget, parse_object, script_validator, verify_package
 from .process import OutputLimitExceeded, run_process
 from .resources import resolve
 
-logger = logging.getLogger(__name__)
 SCRIPT_TIMEOUT = 30
 
 
@@ -51,58 +50,90 @@ class RunSkillScript(ToolBase):
             record_outcome(attempt, invocation, "invalid_arguments")
             return ToolChunk(content=[TextBlock(text="脚本或参数无效。")], state=ToolResultState.ERROR)
         skill, script = call["skill"], call["script"]
+        if invocation.audit is not None:
+            invocation.audit.ref = replace(invocation.audit.ref, skill_name=skill, script=script,
+                                           skill_release=attempt.skills.packages[skill].release)
         receipt = ScriptReceipt(invocation_id=invocation.invocation_id, skill=skill, script=script,
                                 status="error", model_complete=False, output_status=None)
-        started = attempt.loop.time()
         try:
             raw = await execute(attempt, invocation, skill, script, path, call["arguments"])
+        except asyncio.CancelledError as exc:
+            await finish_error(invocation, exc)
+            raise
         except DirectCallError:
             await invocation.finish("denied")
             record_outcome(attempt, invocation, "denied")
             return ToolChunk(content=[TextBlock(text="无权调用该工具。")], state=ToolResultState.DENIED)
         except Exception as exc:
-            attempt.check_active()
-            reason, message = "execution_failed", "脚本执行失败。"
+            message = "脚本执行失败。"
             if isinstance(exc, OutputLimitExceeded):
-                reason, message = "output_limit", "脚本输出超限。"
+                message = "脚本输出超限。"
+                invocation.record("unknown", reason="output_limit")
             elif isinstance(exc, TimeoutError):
-                reason, message = "timeout", "脚本执行超时。"
+                message = "脚本执行超时。"
             elif isinstance(exc, IncompatibleTarget):
-                reason, message = "incompatible_target", "脚本环境不兼容，请核对镜像或重新制包。"
+                message = "脚本环境不兼容，请核对镜像或重新制包。"
+                invocation.record("not_sent", reason="incompatible_target")
             elif isinstance(exc, InvalidPackage):
-                reason, message = "invalid_package", "脚本依赖或清单不完整，请重新制包。"
-            await invocation.finish("failed")
+                message = "脚本依赖或清单不完整，请重新制包。"
+                invocation.record("not_sent", reason="invalid_package")
+            await finish_error(invocation, exc)
+            attempt.check_active()
             record_outcome(attempt, invocation, receipt.status)
             attempt.script_receipts[invocation.invocation_id] = receipt
-            logger.warning("run=%s invocation=%s skill=%s reason=%s seconds=%.3f",
-                           attempt.run_id, invocation.invocation_id, skill, reason, attempt.loop.time() - started)
             return ToolChunk(content=[TextBlock(text=message)], state=ToolResultState.ERROR)
-        await check_result(attempt)
-        await invocation.finish("success")
+        invocation.record("success")
+        try:
+            await check_result(attempt)
+        finally:
+            await invocation.finish()
         rule = attempt.tool_rules.scripts.get(skill, DEFAULT_SCRIPT_RULE)
         receipt = replace(receipt, status="success")
         return await filtered_chunk(rule, attempt, raw, invocation, receipt=receipt)
 
 
 async def execute(attempt, invocation, skill, script, path, arguments):
-    root = attempt.skills.packages[skill].root
+    package = attempt.skills.packages[skill]
+    tool = attempt.script_tool
+    root = package.root
+    source = ("skill", skill, script)
+    await authorize(attempt, invocation, source, arguments, delegated=False)
     try:
         await joined(asyncio.to_thread(verify_package, root, skill))
     except IncompatibleTarget:
         raise
     except ValueError:
         raise InvalidPackage from None
-    await authorize(attempt, invocation, ("skill", skill, script), arguments, delegated=False)
-    if resolve(attempt.skills, skill, script, "script") != path:
-        raise DirectCallError("denied")
+
+    async def check_binding():
+        await recheck(attempt, invocation, source, arguments, delegated=False)
+        if (attempt.script_tool is not tool or invocation.name != tool.name
+                or attempt.skills.packages.get(skill) is not package
+                or resolve(attempt.skills, skill, script, "script") != path):
+            raise DirectCallError("denied")
+        try:
+            script_validator(path).validate(arguments)
+        except Exception:
+            raise InvalidPackage from None
+        attempt.check_active()
+
+    @asynccontextmanager
+    async def release_input():
+        await check_binding()
+        invocation.dispatch()
+        # A failed pipe may already have delivered bytes to the bootstrap.
+        invocation.audit.input_uncertain = True
+        yield
+        invocation.audit.input_uncertain = False
+
+    await check_binding()
     work = root.parent.parent / attempt.run_id / invocation.invocation_id
     work.mkdir(parents=True)
     deadline = attempt.loop.time() + SCRIPT_TIMEOUT
     if attempt.expires_at is not None:
         deadline = min(deadline, attempt.expires_at)
-    invocation.dispatch()
     async with asyncio.timeout_at(deadline):
-        task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode()))
+        task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode(), release_input))
         attempt.script_tasks.add(task)
         task.add_done_callback(attempt.script_tasks.discard)
         return parse_object(await task)
