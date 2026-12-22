@@ -383,7 +383,7 @@ class RunToolkit(Toolkit):
                          and tool_call.name == structured.INTERNAL_TOOL_NAME)
         if internal_call and internal_name and identity == original:
             attempt = self.attempt
-            parent = getattr(attempt, "model_parents", {}).get(key)
+            parent = attempt.model_parents.get(key)
             step = attempt.observation.start_step("structured_output", parent_step_id=parent)
             status = "failed"
             try:

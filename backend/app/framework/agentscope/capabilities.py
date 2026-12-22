@@ -16,6 +16,11 @@ class Capabilities:
         self.sent_skills = frozenset()
 
     async def discover(self, args, key, state):
+        mode = args.get("mode")
+        resources = {"mode": mode} if mode in ("list", "find") else {}
+        return await self.attempt.internal_result("discovery", key, self._search, args, resources=resources)
+
+    async def _search(self, args, key):
         items = [item for item in self.catalog if item.kind == "skill"
                  or self.attempt.tools.model_available(item.name)]
         result, matches = search(items, args)
