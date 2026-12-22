@@ -312,6 +312,9 @@ def test_summary_then_structured_correction_stays_private_and_uses_own_ids():
         assert (usage.input_tokens, usage.output_tokens, usage.usage_state) == (9, 13, "complete")
         assert [(s.resources["purpose"], s.input_tokens, s.output_tokens) for s in models] == [
             ("summary", 2, 3), ("structured", 3, 5), ("structured_correction", 4, 5)]
+        # SDK preflight rejects the first draft. Only the correction reaches the native tool.
+        output, = [s for s in steps if s.kind == "structured_output"]
+        assert output.status == "success" and output.parent_step_id == models[2].step_id
     first, summary, draft, corrected = requests
     assert len(endpoints) == 1
     assert is_summary(summary) and "GenerateStructuredOutput" not in str(summary)

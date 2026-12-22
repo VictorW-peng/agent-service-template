@@ -14,6 +14,7 @@ from app.extensions import ContextPolicy, RunHooks
 from app.framework.config.settings import PROJECT, TEMPLATE_VERSION
 from support.runs import model_stream, poll_run, read_marker, replay, run_metrics, wait_run, with_model
 from support.store_fixture import instrument_development_runs
+from support.tool_audit import audit_rows
 from .test_history_access import Device, Grants, authorize
 
 
@@ -142,11 +143,18 @@ def test_required_tools_and_prompt_updates_follow_the_actual_requests():
         rid = client.post("/api/runs", json={"input": "question"}).json()["run_id"]
         assert wait_run(client, rid)["status"] == "completed"
         summary, steps = run_metrics(client, rid)
+        audits = audit_rows(client)
     assert len(requests) == summary.model_calls == 3
     assert (summary.input_tokens, summary.output_tokens, summary.usage_state) == (10, 4, "partial")
     assert (summary.app_name, summary.app_version, summary.template_version) == (
         PROJECT["name"], PROJECT["version"], TEMPLATE_VERSION)
-    resources = [step.resources for step in steps if step.kind == "model"]
+    models = [step for step in steps if step.kind == "model"]
+    tools = [step for step in steps if step.kind == "tool"]
+    assert len(tools) == len(audits) == 2
+    assert [step.parent_step_id for step in tools] == [model.step_id for model in models[:2]]
+    assert [step.step_id for step in tools] == [row["invocation_id"] for row in audits]
+    assert tools[0].step_id != tools[1].step_id
+    resources = [step.resources for step in models]
     assert [r["prompt_revision"] for r in resources] == [0, 1, 1]
     assert [r["model_call_seq"] for r in resources] == [1, 2, 3]
     for index, (body, row) in enumerate(zip(requests, resources, strict=True)):
