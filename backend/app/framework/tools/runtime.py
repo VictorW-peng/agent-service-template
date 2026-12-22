@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -8,8 +7,6 @@ from contextlib import contextmanager
 from .audit import Invocation, publish_summary
 from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, transport_timeout
 from .policy import authorized, model_targets, valid_arguments
-
-logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -220,7 +217,7 @@ class RunTools:
                 await self.catalog.verify_policy()
                 check_access()
                 if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                    logger.warning("MCP registration check timed out service=%s version=%s", service, version)
+                    state.log("retained", "registration_timeout")
                 check_access()
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")

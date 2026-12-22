@@ -485,7 +485,7 @@ class AcceptanceTests(TestCase):
             ]:
                 with self.subTest(field=field, change=change):
                     if change is not None:
-                        raw = change if isinstance(change, str) else json.dumps({"ok": entry, "bad": entry | change})
+                        raw = change if isinstance(change, str) else json.dumps({"ok": entry, "private-marker\nforged": entry | change})
                         path.write_text(raw, encoding="utf8")
                     with self.assertRaisesRegex(ValueError, field) as raised:
                         with with_model(self.discover_before_calls(self.model_response), AGENT_STATIC_MCP_FILE=str(path), MCP_TEST_TOKEN=""):
@@ -755,8 +755,10 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
             self.assertIn("equipment/1.2/events 7", answer)
+            records = [json.loads(record.getMessage()) for record in logs.records]
+            self.assertEqual({row["reason"] for row in records}, {"unregistered_tool", "contract_mismatch"})
             for name in ("extra", "alarms"):
-                self.assertTrue(any("mismatch" in line and f"tool={name}" in line for line in logs.output))
+                self.assertNotIn(name, str(logs.output))
 
     def test_model_subset_does_not_limit_business_calls(self):
         binding = replace(EQUIPMENT, tools=frozenset({"status", "alarms"}), model_tools=frozenset({"alarms"}))
@@ -860,7 +862,9 @@ class AcceptanceTests(TestCase):
                 self.offline.clear()
                 self.assertTrue(recovered.wait(2))
                 self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
-        self.assertTrue(any("service=equipment version=1.2 reason=ConnectionError" in line for line in logs.output))
+        records = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertTrue(any(row.get("service_name") == "equipment" and row["version"] == "1.2"
+                            and row["reason"] == "connection_error" for row in records))
 
     def test_same_version_discovery_skips_stalled_instance(self):
         self.endpoints["equipment/1.2"].insert(0, endpoint("stalled", "status"))
@@ -1005,7 +1009,7 @@ class AcceptanceTests(TestCase):
         self.assertIn("run=lost-response initiator=business source=mcp service=equipment version=1.2 tool=status status=unknown",
                       " ".join(audit.output))
         records = " ".join(audit.output + logs.output)
-        self.assertIn("ConnectionError", records)
+        self.assertTrue(any(json.loads(record.getMessage())["reason"] == "connection_error" for record in logs.records))
         self.assertNotIn("private-test-key", records)
         self.assertNotIn("913579", records)
 
