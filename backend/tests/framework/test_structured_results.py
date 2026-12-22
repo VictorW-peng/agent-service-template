@@ -69,13 +69,17 @@ class StructuredResultTests(TestCase):
                 structured_call({"device_id": "D-1"})]}, "tool_calls")
 
         business = replace(application, output_types=(DEVICE,))
-        with with_model(respond, business=business) as client:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs, with_model(respond, business=business) as client:
             ids = client.post("/api/runs", json={"input": "status?", "output_type": "device_status"}).json()
             run = wait_run(client, ids["run_id"])
             self.assertEqual(run["status"], "completed")
             self.assertEqual(run["answer"], "")
             self.assertEqual(run["structured_output"], {"device_id": "D-1", "alarm_count": 0})
             self.assertEqual(run["tools"], [])
+            from support.tool_audit import audit_rows, tool_logs
+            self.assertEqual(audit_rows(client), [])
+            self.assertEqual([r["status"] for r in tool_logs(logs, "step.ended")
+                              if r["stage"] == "structured_output"], ["success"])
             session = client.get(f"/api/sessions/{ids['session_id']}").json()
             self.assertEqual(session["runs"], [run])
             self.assertEqual(session["context_head_run_id"], ids["run_id"])

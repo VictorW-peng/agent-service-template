@@ -9,6 +9,7 @@ from agentscope.tool import FunctionTool, ToolChoice
 
 from app.bootstrap import application
 from app.extensions import RunHooks
+from support.tool_audit import tool_logs
 from support.runs import read_marker, model_stream, wait_run, with_model
 
 
@@ -115,13 +116,13 @@ class ToolBoundaryTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
             return model_stream({"content": "done"}, "stop")
 
-        with self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log", level="INFO") as logs:
             with with_model(respond, business=replace(application, agent_cls=Unsafe)) as client:
                 rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
                 self.assertEqual(wait_run(client, rid)["status"], "completed")
         self.assertEqual(calls, [])
         self.assertEqual([r.get("tools", []) for r in requests], [[], [], []])
-        self.assertEqual(sum("tool=- status=denied" in line for line in logs.output), 2)
+        self.assertEqual(sum("tool_name" not in r and r.get("reason") == "denied" for r in tool_logs(logs)), 2)
         self.assertNotIn("unregistered", str(logs.output))
         results = [msg for msg in requests[-1]["messages"] if msg["role"] == "tool"]
         self.assertEqual(len(results), 2)

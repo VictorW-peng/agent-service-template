@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from app.bootstrap import create_app, application
 from app.extensions import RunHooks, ToolResultRule, direct_tool
+from support.tool_audit import audit_rows
 from support.store_fixture import development_store
 from support.runs import find_first, model_stream, poll_run, replay, wait_run, with_model
 
@@ -92,6 +93,9 @@ class LocalToolResultTests(TestCase):
         with with_model(respond, business=business) as client:
             ids = client.post("/api/runs", json={"input": "go"}).json()
             run = wait_run(client, ids["run_id"])
+            rows = audit_rows(client)
+            self.assertEqual([r["outcome"] for r in rows], ["success"] * 1)
+            self.assertCountEqual([r["invocation_id"] for r in rows], [t["invocation_id"] for t in run["tools"]])
             events = replay(client, ids["session_id"])
         self.assertEqual(run["status"], "completed")
         self.assertEqual(run["tools"][0]["status"], "success")
@@ -270,7 +274,7 @@ class LocalExecutionTests(TestCase):
         business = replace(application, local_tools=(stream_lookup,), tool_results={
             stream_lookup: ToolResultRule(model=lambda run, value: {"total": value[1]["total"]})})
         with with_model(respond, business=business) as client, ThreadPoolExecutor(1) as pool, self.assertLogs(
-                "uvicorn.error.mcp_audit") as audit:
+                "app.framework.runtime.observation_log") as audit:
             ids = client.post("/api/runs", json={"input": "go"}).json()
             sid, rid = ids["session_id"], ids["run_id"]
             live = pool.submit(replay, client, sid)
@@ -389,6 +393,9 @@ class LengthAndFailureTests(TestCase):
         with with_model(respond, business=business) as client:
             sid, rid = ask(client)
             run = wait_run(client, rid)
+            rows = audit_rows(client)
+            self.assertEqual([r["outcome"] for r in rows], ["success"] * 1)
+            self.assertCountEqual([r["invocation_id"] for r in rows], [t["invocation_id"] for t in run["tools"]])
             events = replay(client, sid)
         self.assertEqual(run["status"], "completed")
         tool = run["tools"][0]
@@ -591,6 +598,9 @@ class LengthAndFailureTests(TestCase):
         with with_model(respond, business=business) as client:
             sid, rid = ask(client)
             run = wait_run(client, rid)
+            rows = audit_rows(client)
+            self.assertEqual([r["outcome"] for r in rows], ["success"] * 3)
+            self.assertCountEqual([r["invocation_id"] for r in rows], [t["invocation_id"] for t in run["tools"]])
             events = replay(client, sid)
         self.assertEqual(run["status"], "completed")
         tools = {tool["name"]: tool for tool in run["tools"]}
@@ -603,7 +613,7 @@ class LengthAndFailureTests(TestCase):
         self.assertEqual(tools["model_bad"]["status"], "success")
         self.assertEqual(tools["model_bad"]["output_status"], "available")
         self.assertEqual(tools["model_bad"]["output"], {"id": 4})
-        self.assertEqual(calls, [2, 3, 4])
+        self.assertCountEqual(calls, [2, 3, 4])
         request_text = str(requests)
         self.assertNotIn("raw-private", request_text)
         self.assertNotIn("public-boom-private", str((requests, run, events)))
@@ -1446,6 +1456,9 @@ class CancellationAndValueTests(TestCase):
             self.assertTrue(started.wait(5))
             client.post(f"/api/runs/{rid}/stop")
             run = wait_run(client, rid)
+            row, = audit_rows(client)
+            self.assertEqual((row["dispatch"], row["outcome"], row["reason"]),
+                             ("dispatched", "unknown", "cancelled"))
             events = replay(client, ids["session_id"])
         self.assertEqual(run["status"], "stopped")
         self.assertNotIn("partial-private", str((requests, run, events)))

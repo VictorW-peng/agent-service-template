@@ -336,7 +336,12 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
         async with self.service(respond, [lookup]) as service:
             emit = AsyncMock()
             access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
-            await service.execute(SID, "r", "test", "i", None, emit, accepted=AcceptedRun("r", None, None, access=access))
+            from app.framework.runtime.observation import RunObservation
+            obs = RunObservation(AsyncMock(), app_name="test", app_version=None, template_version=None,
+                                 agent_id="test", session_id=SID, run_id="r")
+            accepted = AcceptedRun("r", None, None, access=access, observation=obs)
+            await service.execute(SID, "r", "test", "i", None, emit, accepted=accepted)
+            await obs.end("completed")
             self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup", "discover_capabilities"])
             replies = [c.args[1]["reply_id"] for c in emit.await_args_list if c.args[0] == "reply.bound"]
             blocks = await service.read_replies(SID, replies)
