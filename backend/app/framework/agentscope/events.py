@@ -175,7 +175,7 @@ class Attempt:
             elif self.structured is not None and self.structured.is_internal(reply, call):
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
-            invocation = self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            invocation = await self.tools.model_event(reply, call, event.get("tool_call_name"), state)
             if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
                 self.script_calls.add((reply, call))
                 self.filtered_invocations.add(invocation.invocation_id)

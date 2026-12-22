@@ -47,7 +47,7 @@ class RunSkillScript(ToolBase):
             path = resolve(attempt.skills, call["skill"], call["script"], "script")
             script_validator(path).validate(call["arguments"])
         except Exception:
-            invocation.audit("invalid_arguments")
+            await invocation.finish("invalid_arguments")
             record_outcome(attempt, invocation, "invalid_arguments")
             return ToolChunk(content=[TextBlock(text="脚本或参数无效。")], state=ToolResultState.ERROR)
         skill, script = call["skill"], call["script"]
@@ -57,7 +57,7 @@ class RunSkillScript(ToolBase):
         try:
             raw = await execute(attempt, invocation, skill, script, path, call["arguments"])
         except DirectCallError:
-            invocation.audit("denied")
+            await invocation.finish("denied")
             record_outcome(attempt, invocation, "denied")
             return ToolChunk(content=[TextBlock(text="无权调用该工具。")], state=ToolResultState.DENIED)
         except Exception as exc:
@@ -71,14 +71,14 @@ class RunSkillScript(ToolBase):
                 reason, message = "incompatible_target", "脚本环境不兼容，请核对镜像或重新制包。"
             elif isinstance(exc, InvalidPackage):
                 reason, message = "invalid_package", "脚本依赖或清单不完整，请重新制包。"
-            invocation.audit("failed")
+            await invocation.finish("failed")
             record_outcome(attempt, invocation, receipt.status)
             attempt.script_receipts[invocation.invocation_id] = receipt
             logger.warning("run=%s invocation=%s skill=%s reason=%s seconds=%.3f",
                            attempt.run_id, invocation.invocation_id, skill, reason, attempt.loop.time() - started)
             return ToolChunk(content=[TextBlock(text=message)], state=ToolResultState.ERROR)
         await check_result(attempt)
-        invocation.audit("success")
+        await invocation.finish("success")
         rule = attempt.tool_rules.scripts.get(skill, DEFAULT_SCRIPT_RULE)
         receipt = replace(receipt, status="success")
         return await filtered_chunk(rule, attempt, raw, invocation, receipt=receipt)
@@ -100,7 +100,7 @@ async def execute(attempt, invocation, skill, script, path, arguments):
     deadline = attempt.loop.time() + SCRIPT_TIMEOUT
     if attempt.expires_at is not None:
         deadline = min(deadline, attempt.expires_at)
-    invocation.dispatched = True
+    invocation.dispatch()
     async with asyncio.timeout_at(deadline):
         task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode()))
         attempt.script_tasks.add(task)

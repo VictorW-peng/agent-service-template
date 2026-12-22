@@ -7,6 +7,7 @@ import httpx
 
 from app.bootstrap import application
 from app.extensions import DirectCallError, RunHooks, direct_tool
+from support.tool_audit import audit_rows, tool_logs
 from support.runs import find_first, model_stream, replay, wait_run, with_model
 
 
@@ -20,6 +21,106 @@ def execute(client):
 
 
 class DirectTests(TestCase):
+    def test_concurrent_callbacks_match_receipts_and_never_overwrite_prepared_fields(self):
+        from app.extensions import AuditFields, current_tool_call
+
+        refs, finished = {}, []
+
+        @direct_tool()
+        async def write_record(number: int):
+            refs[number] = current_tool_call()
+            if number == 1:
+                await ready.wait()
+            return {"receipt": number, "secret": "private-result"}
+
+        ready = asyncio.Event()
+
+        def bind(run):
+            async def saved(answer):
+                await asyncio.gather(*(run.call_direct(write_record, number=n) for n in (1, 2, 3, 4)))
+
+            def fields(view):
+                if view.phase == "prepare":
+                    return AuditFields(action="create", object_type="ticket", object_id="approved")
+                number = view.receipt["receipt"]
+                finished.append((number, view.invocation_id))
+                if number == 2:
+                    ready.set()
+                if number == 3:
+                    return AuditFields(object_id="conflict", business_no="ignored")
+                if number == 4:
+                    raise ValueError("private-exception")
+                return AuditFields(business_no=f"no-{number}")
+
+            return RunHooks(after_saved=saved, audit_fields=fields)
+
+        business = replace(application, bind=bind, local_tool_versions={write_record: "3.0"})
+        with self.assertLogs("app.framework.runtime.observation_log") as logs, with_model(
+                finish, business=business) as client:
+            run = execute(client)
+            rows = {r["invocation_id"]: r for r in audit_rows(client)}
+            self.assertEqual(run["status"], "completed", run)
+            self.assertEqual(len(rows), 4)
+            self.assertNotIn("write_record", str(client.get("/api/app").json()))
+            self.assertLess(finished.index((2, refs[2].invocation_id)), finished.index((1, refs[1].invocation_id)))
+            for number, ref in refs.items():
+                row = rows[ref.invocation_id]
+                self.assertEqual((row["action"], row["object_type"], row["object_id"], row["tool_version"]),
+                                 ("create", "ticket", "approved", "3.0"))
+                self.assertEqual(row["business_no"], f"no-{number}" if number < 3 else None)
+            self.assertEqual(len(tool_logs(logs, "audit.fields_rejected")), 2)
+            self.assertNotIn("private-", str((logs.output, rows, run)))
+
+    def test_missing_audit_confirmation_never_dispatches_or_replays(self):
+        from unittest.mock import patch
+        from app.extensions import BusinessFailure
+        from app.framework.db.store import _OwnerStore
+
+        sent, results = [], []
+
+        @direct_tool()
+        async def write_record():
+            sent.append(phase)
+            return "ok"
+
+        prepare = _OwnerStore.prepare_audit
+        settle = _OwnerStore.finish_audit
+
+        async def prewrite(store, record):
+            if phase != "unavailable":
+                await prepare(store, record)
+            if phase != "finish_error":
+                raise RuntimeError("secret-prepare")
+
+        async def finish_audit(store, record):
+            if phase == "finish_error":
+                raise RuntimeError("secret-finish")
+            await settle(store, record)
+
+        def bind(run):
+            async def saved(answer):
+                nonlocal phase
+                for phase in ("unavailable", "lost", "finish_error"):
+                    try:
+                        results.append(await run.call_direct(write_record))
+                    except BusinessFailure:
+                        results.append("blocked")
+            return RunHooks(after_saved=saved)
+
+        phase = None
+        with (patch.object(_OwnerStore, "prepare_audit", prewrite),
+              patch.object(_OwnerStore, "finish_audit", finish_audit),
+              self.assertLogs("app.framework.runtime.observation_log") as logs,
+              with_model(finish, business=replace(application, bind=bind)) as client):
+            run = execute(client)
+            rows = audit_rows(client)
+            self.assertEqual(run["status"], "completed")
+            self.assertEqual(sent, ["finish_error"])
+            self.assertEqual(results, ["blocked", "blocked", "ok"])
+            self.assertEqual([(row["dispatch"], row["outcome"]) for row in rows],
+                             [("not_sent", "not_executed")] * 2 + [("uncertain", "pending")])
+            self.assertNotIn("secret-", str((rows, logs.output, run)))
+
     def test_business_only_after_saved(self):
         received, requests, calls = [], [], []
 
@@ -76,7 +177,7 @@ class DirectTests(TestCase):
                     outcomes.append((await run.call_direct(lookup, number=3, summarize=summary))["secret"])
             return RunHooks(after_saved=saved)
 
-        with self.assertLogs("uvicorn.error.mcp_audit") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
             with with_model(finish, business=replace(application, bind=bind)) as client:
                 run = execute(client)
                 events = replay(client, run["session_id"])
@@ -87,8 +188,8 @@ class DirectTests(TestCase):
         self.assertIn("'safe': 3", str(events))
         self.assertEqual(str(events).count("tool.finished"), 1)
         self.assertIn("'source': 'local'", str(events))
-        self.assertEqual(sum("phase=finished" in line for line in logs.output), 8)
-        self.assertTrue(any("status=unknown" in line and "phase=finished" in line for line in logs.output))
+        self.assertEqual(len(tool_logs(logs)), 8)
+        self.assertTrue(any(r["status"] == "unknown" for r in tool_logs(logs)))
 
     def test_model_requires_projection_and_finite_timeout(self):
         for value in (0, -1, True, float("inf"), float("nan")):
@@ -136,7 +237,7 @@ class DirectTests(TestCase):
                     "function": {"name": "lookup", "arguments": inputs[i]}}
             return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
 
-        with self.assertLogs("uvicorn.error.mcp_audit") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
             with with_model(respond, business=replace(application, local_tools=(lookup,))) as client:
                 ids = client.post("/api/runs", json={"input": "test"}).json()
                 sid = ids["session_id"]
@@ -144,6 +245,9 @@ class DirectTests(TestCase):
                 run = wait_run(client, ids["run_id"])
                 history = client.get(f"/api/sessions/{sid}").json()
                 events = replay(client, sid)
+                rows = audit_rows(client)
+        self.assertEqual([r["outcome"] for r in rows],
+                         ["success"] + ["not_executed"] * 4 + ["success", "success", "failed"])
         self.assertEqual(calls, [1, 2, 3, 4])
         self.assertEqual(len(projections), 3)
         self.assertEqual(run["status"], "completed")
@@ -153,11 +257,12 @@ class DirectTests(TestCase):
             self.assertNotIn("ValidationError", str(data))
         self.assertEqual(run["tools"][0]["output"], {"safe": 1})
         self.assertNotIn("internal-only", str(logs.output))
-        self.assertEqual(sum("status=invalid_arguments" in line for line in logs.output), 4)
+        self.assertEqual(sum(r.get("reason") == "invalid_arguments" for r in tool_logs(logs)), 4)
         for tool in run["tools"]:
-            lines = [line for line in logs.output if tool["invocation_id"] in line]
-            self.assertEqual(len(lines), 2)
-            self.assertTrue(all(f"run={run['run_id']} initiator=model source=local" in line for line in lines))
+            for event in ("tool.started", "tool.ended"):
+                rows = [r for r in tool_logs(logs, event) if r["invocation_id"] == tool["invocation_id"]]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["run_id"], run["run_id"])
 
     def test_http_origin_lifetime_and_model_schema(self):
         clients, sent, requests = [], [], []
@@ -234,6 +339,39 @@ class DirectTests(TestCase):
                                      ("https://second.test/lookup?id=7", "second"),
                                      ("https://first.test/redirect?id=8", "first")] * 2)
 
+    def test_timeout_is_unknown_even_after_restart_and_replay(self):
+        from fastapi.testclient import TestClient
+        from app.bootstrap import create_app
+        from support.runs import model_environment
+
+        sent = []
+
+        @direct_tool()
+        async def write_record():
+            sent.append(1)
+            raise TimeoutError("receipt lost")
+
+        def bind(run):
+            async def saved(answer):
+                with self.assertRaises(DirectCallError):
+                    await run.call_direct(write_record)
+            return RunHooks(after_saved=saved)
+
+        business = replace(application, bind=bind)
+        with model_environment(finish) as database:
+            with TestClient(create_app(database=database, business=business)) as client:
+                run = execute(client)
+                row, = audit_rows(client)
+                self.assertEqual((row["dispatch"], row["outcome"], row["reason"]),
+                                 ("dispatched", "unknown", "timeout"))
+                sid = run["session_id"]
+                events = replay(client, sid)
+            with TestClient(create_app(database=database, business=business)) as client:
+                self.assertEqual(client.get(f"/api/sessions/{sid}").json()["runs"], [run])
+                self.assertEqual(replay(client, sid), events)
+                self.assertEqual(audit_rows(client), [row])
+        self.assertEqual(sent, [1])
+
     def test_http_failure_categories_and_no_replay(self):
         calls, errors = [], []
 
@@ -261,14 +399,14 @@ class DirectTests(TestCase):
                         errors.append(error.kind)
             return RunHooks(after_saved=saved)
 
-        with self.assertLogs("uvicorn.error.mcp_audit") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
             with with_model(finish, business=replace(application, bind=bind)) as client:
                 run = execute(client)
                 replay(client, run["session_id"])
         self.assertEqual(calls, ["/timeout", "/disconnect", "/error"])
         self.assertEqual(errors, ["invalid_arguments", "timeout", "failed", "failed"])
         self.assertNotIn("internal-only", str(logs.output))
-        self.assertEqual(sum("status=unknown" in line and "phase=finished" in line for line in logs.output), 2)
+        self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 2)
 
     def test_blocking_sdk_stop_and_deadline(self):
         from threading import Event
@@ -291,7 +429,7 @@ class DirectTests(TestCase):
                     await run.call_direct(blocking, summarize=str)
                 return RunHooks(after_saved=saved)
 
-            with self.subTest(stop=stop), self.assertLogs("uvicorn.error.mcp_audit") as logs:
+            with self.subTest(stop=stop), self.assertLogs("app.framework.runtime.observation_log") as logs:
                 with with_model(finish, business=replace(application, bind=bind), RUN_TIMEOUT_SECONDS="2") as client:
                     rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
                     try:
@@ -308,7 +446,7 @@ class DirectTests(TestCase):
                     self.assertTrue(returned.wait(2))
                     self.assertNotIn("late-value", str(replay(client, run["session_id"])))
                 self.assertEqual(calls, [1])
-                self.assertEqual(sum("phase=finished" in line and "status=unknown" in line for line in logs.output), 1)
+                self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 1)
 
     def test_nonfinite_numbers_rejected_before_dispatch(self):
         seen, errors = [], []
@@ -365,7 +503,7 @@ class DirectTests(TestCase):
             return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
 
         business = replace(application, bind=bind, local_tools=(lookup,))
-        with self.assertLogs("uvicorn.error.mcp_audit") as logs, with_model(respond, business=business) as client:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs, with_model(respond, business=business) as client:
             run = execute(client)
             events = replay(client, run["session_id"])
         self.assertEqual(calls, [1, 2, 0])
@@ -373,8 +511,9 @@ class DirectTests(TestCase):
         for data in (requests[-1]["messages"], run, events):
             self.assertIn("工具调用超时，结果未知", str(data))
         self.assertNotIn("private-", str((requests, run, events, logs.output)))
-        ends = [line for line in logs.output if "phase=finished" in line]
-        self.assertEqual([line.split("status=")[1].split()[0] for line in ends], ["unknown", "unknown", "failed"])
+        ends = tool_logs(logs)
+        self.assertEqual([row["status"] for row in ends], ["unknown", "unknown", "failed"])
+        self.assertEqual([row["reason"] for row in ends], ["timeout", "timeout", "failed"])
 
     def test_cleanup_error_on_external_stop_remains_stopped(self):
         from threading import Event
@@ -399,14 +538,14 @@ class DirectTests(TestCase):
                     outcomes.append(exc.kind)
             return RunHooks(after_saved=saved)
 
-        with self.assertLogs("uvicorn.error.mcp_audit") as logs:
+        with self.assertLogs("app.framework.runtime.observation_log") as logs:
             with with_model(finish, business=replace(application, bind=bind)) as client:
                 rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
                 self.assertTrue(started.wait(5))
                 client.post(f"/api/runs/{rid}/stop")
                 self.assertEqual(wait_run(client, rid)["status"], "stopped")
         self.assertFalse(outcomes)
-        self.assertEqual(sum("phase=finished" in line and "status=unknown" in line for line in logs.output), 1)
+        self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 1)
 
     def test_late_async_sdk_result_after_timeout_is_ignored(self):
         outcomes = []

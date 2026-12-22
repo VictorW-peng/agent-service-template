@@ -14,9 +14,10 @@ from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
 from ..extensions import DirectCallError, SkillScripts, ToolResultRule
-from ..tools.audit import Invocation, publish_summary
+from ..runtime.errors import AuditUnavailable
+from ..tools.audit import publish_summary
 from .skills.package import valid_segment
-from .tool_access import authorize_function, bind_arguments, check_result
+from .tool_access import authorize_function, bind_arguments, check_result, finish_error
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
@@ -426,39 +427,41 @@ def _state_message(state) -> str:
 
 
 async def call_local(attempt, function, arguments, summarize):
-    name = getattr(function, "__name__", None)
-    if (not name or attempt.tools.local_tools.get(name) is not function
-            or hasattr(function, "__direct_tool__")):
+    invocation = attempt.tools.business_invocation(function)
+    if invocation.source == "unknown":
+        await invocation.finish("denied")
         raise DirectCallError("denied")
-    invocation = Invocation(attempt.run_id, name, "business", "local")
-    invocation.audit()
     try:
         raw = await execute_local(attempt, function, invocation, arguments, FunctionTool(function))
-    except DirectCallError as error:
-        invocation.audit(error.kind)
+    except (DirectCallError, AuditUnavailable):
         raise
     except Exception:
-        invocation.audit("failed")
+        await invocation.finish("failed")
         attempt.check_active()
         raise DirectCallError("failed") from None
-    invocation.audit("success")
     await publish_summary(invocation, raw, summarize, attempt.sink)
     return raw
 
 
 async def execute_local(attempt, function, invocation, arguments, definition, *, raw=True):
-    values = bind_arguments(function, definition.input_schema, arguments)
-    scope = await authorize_function(attempt, invocation, function, values)
-    with scope():
-        invocation.dispatched = True
-        result = await _local_raw(function, values) if raw else await definition.call(**values)
-    await check_result(attempt)
-    if isinstance(result, AsyncGenerator):
-        return checked_stream(attempt, result, scope)
-    return result
+    try:
+        values = bind_arguments(function, definition.input_schema, arguments)
+        scope = await authorize_function(attempt, invocation, function, values)
+        with scope():
+            invocation.dispatch()
+            result = await _local_raw(function, values) if raw else await definition.call(**values)
+        if isinstance(result, AsyncGenerator):
+            return checked_stream(attempt, result, scope, invocation)
+        invocation.record("failed" if _terminal_state(result) else "success")
+        await check_result(attempt)
+        await invocation.finish(receipt=result if raw else None)
+        return result
+    except BaseException as exc:
+        await finish_error(invocation, exc)
+        raise
 
 
-async def checked_stream(attempt, stream, scope):
+async def checked_stream(attempt, stream, scope, invocation):
     try:
         while True:
             attempt.check_active()
@@ -466,15 +469,22 @@ async def checked_stream(attempt, stream, scope):
                 with scope():
                     item = await anext(stream)
             except StopAsyncIteration:
+                await invocation.finish("success")
                 break
-            except Exception:
+            except Exception as exc:
+                await finish_error(invocation, exc)
                 attempt.check_active()
                 yield ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
                 return
+            if _terminal_state(item):
+                invocation.record("failed")
             await check_result(attempt)
             yield item
     finally:
-        await stream.aclose()
+        try:
+            await stream.aclose()
+        finally:
+            await invocation.finish(reason="cancelled")
 
 
 def authorized_local_tool(function, attempt, permission):
@@ -499,14 +509,12 @@ async def run_local(attempt, function, invocation, arguments, definition):
         attempt.check_active()
         raw = await execute_local(attempt, function, invocation, arguments, definition, raw=rule is not None)
     except DirectCallError as exc:
-        invocation.audit(exc.kind)
         record_outcome(attempt, invocation, exc.kind)
         denied = exc.kind == "denied"
         return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(exc))],
                          state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
     except _TerminalChunk as exc:
         status = _state_status(exc.state)
-        invocation.audit("failed" if status == "error" else status)
         record_outcome(attempt, invocation, status)
         return ToolChunk(content=[TextBlock(text=_state_message(exc.state))], state=exc.state)
     except asyncio.CancelledError:
@@ -516,12 +524,10 @@ async def run_local(attempt, function, invocation, arguments, definition):
         if attempt.stopping:
             raise asyncio.CancelledError from None
         attempt.check_active()
-        invocation.audit("failed")
         record_outcome(attempt, invocation, "error")
         return ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
     if rule is None:
         return raw
-    invocation.audit("success")
     return await filtered_chunk(rule, attempt, raw, invocation)
 
 
