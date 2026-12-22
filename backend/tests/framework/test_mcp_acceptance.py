@@ -907,6 +907,8 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
             self.assertIn("equipment/1.2/events 7", answer)
+            self.assertCountEqual([r["tool_name"] for r in audit_rows(client)[-4:]],
+                                  ["events", "status", None, None])
             records = [json.loads(record.getMessage()) for record in logs.records]
             self.assertEqual({row["reason"] for row in records}, {"unregistered_tool", "contract_mismatch"})
             for name in ("extra", "alarms"):
@@ -1133,6 +1135,8 @@ class AcceptanceTests(TestCase):
 
     def test_failed_business_call_is_not_replayed_on_recovery(self):
         connect = self.connect
+        self.endpoints["equipment/1.2"].append(endpoint("backup/1.2", "status", "alarms"))
+        self.listed["backup/1.2"] = self.listed["equipment/1.2"]
 
         @asynccontextmanager
         async def disconnect_after_send(candidate):
