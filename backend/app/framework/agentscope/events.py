@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
-from ..runtime.errors import AgentStopped
+from ..runtime.errors import AgentStopped, BudgetExceeded
 from .structured import INTERNAL_TOOL_NAME
 
 active_attempt = ContextVar("agent_service_attempt")
@@ -103,6 +103,25 @@ class Attempt:
             call = uuid4().hex
         self._sdk_ids[reply].add(call)
         return call
+
+    def check_budget(self):
+        self.check_active()
+        if self.observation is not None:
+            try:
+                self.observation.check_budget()
+            except BudgetExceeded as exc:
+                self.failure = exc
+                raise
+
+    async def check_model_actions(self, pending):
+        if not pending:
+            return
+        try:
+            self.check_budget()
+        except BudgetExceeded:
+            for call in pending:
+                await call.finish("not_sent", reason="budget_exceeded")
+            raise
 
     def check_active(self):
         # Synchronous business code can reach another entry point before

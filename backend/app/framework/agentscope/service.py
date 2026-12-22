@@ -12,7 +12,7 @@ from agentscope.state import AgentState
 
 from ..extensions import Run, RunHooks, RunResult
 from ..config.paths import workspace_directory
-from ..config.settings import TimeoutSettings, resolve_window, service_identity
+from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
 from ..runtime.contracts import AcceptedRun, ExecutionState
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
@@ -39,6 +39,8 @@ def validate_run_hooks(hooks, output_type):
     """Reject an incompatible, conflicting or malformed post-save binding before a model call."""
     if not isinstance(hooks, RunHooks):
         raise TypeError("app.business.application.bind must return RunHooks")
+    if hooks.token_limit is not None and not valid_token_limit(hooks.token_limit):
+        raise HookConfigurationError()
     if hooks.after_saved is not None and hooks.after_result is not None:
         raise HookConflict()
     if output_type is not None and hooks.after_saved is not None:
@@ -134,6 +136,10 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if attempt.hooks.token_limit is not None:
+                    if attempt.observation is None:
+                        raise HookConfigurationError()
+                    attempt.observation.configure(attempt.hooks.token_limit)
             except Exception as exc:
                 # The SDK's chat_input_failed notice must not hide this binding error.
                 if attempt.failure is None:
@@ -264,6 +270,9 @@ class AgentService(SessionStorage):
                     raise RuntimeError("SDK reply is missing")
                 if msg.finished_reason == "interrupted":
                     raise AgentStopped()
+                if msg.finished_reason == "exceed_max_iters" and attempt.output_schema is not None:
+                    # SDK may exit with no final object instead of requesting a correction.
+                    attempt.check_budget()
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
                 final_start = len(texts)

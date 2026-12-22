@@ -121,8 +121,12 @@ class RunTools:
                  name and self.local_tools.get(name) is fn and not hasattr(fn, "__direct_tool__"))
         return self.invocation(name, "business", "local" if known else "unknown", function=fn if known else None)
 
+    @property
+    def pending_model_calls(self):
+        return tuple(self._active_calls.values())
+
     async def finish_model_calls(self):
-        for invocation in tuple(self._active_calls.values()):
+        for invocation in self.pending_model_calls:
             await invocation.finish(reason="cancelled")
         self._active_calls.clear()
 

@@ -24,7 +24,15 @@ class RunToolBinding(MiddlewareBase):
         # Defer until the SDK has injected its hints and business middleware has selected tools.
         self.attempt.compression = (input_kwargs["context_config"], input_kwargs["instructions"])
 
+    async def on_reasoning(self, agent, input_kwargs, next_handler):
+        async for event in next_handler():
+            yield event
+        # TOOL_CALL_START binds IDs before the usage tail. Check the entire
+        # pending batch after reasoning, before SDK validation or dispatch.
+        await self.attempt.check_model_actions(self.attempt.tools.pending_model_calls)
+
     async def on_model_call(self, agent, input_kwargs, next_handler):
+        self.attempt.check_budget()
         tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice)

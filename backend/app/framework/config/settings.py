@@ -31,13 +31,17 @@ def server_listener(host: str | None = None, port: str | None = None) -> tuple[s
     return resolve_server_listener(ChainMap(overrides, os.environ))
 
 
+def valid_token_limit(value: int) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
 def run_token_limit(value: str | None) -> int | None:
     raw = (value or "").strip()
     if not raw:
         return None
     digits = raw.lstrip("0")
-    if digits.isascii() and digits.isdecimal() and len(digits) <= 19 and int(digits) < 2**63:
-        return int(digits)
+    if digits.isascii() and digits.isdecimal() and len(digits) <= 19 and valid_token_limit(limit := int(digits)):
+        return limit
     raise ValueError("AGENT_RUN_TOKEN_LIMIT must be a positive decimal integer in signed int64 range")
 
 
