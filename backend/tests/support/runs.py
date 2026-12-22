@@ -126,7 +126,7 @@ def with_model(respond, *, connect=None, loopback=False, data_id="", catalog_fac
             yield client
 
 
-def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
+def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS, prefix="/api"):
     deadline = time.monotonic() + timeout
 
     async def wait_active():
@@ -137,7 +137,7 @@ def wait_run(client, rid, *, timeout=DEFAULT_WAIT_SECONDS):
 
     client.portal.call(wait_active)
     # A lost admission acknowledgement can leave reconciliation running without a task in active.
-    return poll_run(client, rid, deadline=deadline)
+    return poll_run(client, rid, deadline=deadline, prefix=prefix)
 
 
 def poll_run(client, rid, *, deadline=None, prefix="/api"):
