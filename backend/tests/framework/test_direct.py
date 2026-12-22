@@ -417,28 +417,19 @@ class DirectTests(TestCase):
         self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 2)
 
     def test_sync_worker_cannot_resume_execution_after_timeout_or_stop(self):
-        from itertools import product
         from threading import Event
         from unittest.mock import patch
-        from app.framework.runtime.observation import emit
         from app.framework.tools.audit import Invocation
 
         dispatch = Invocation.dispatch
-        for stop, handed_off in product((False, True), repeat=2):
+        for stop in (False, True):
             entered, release = Event(), Event()
             calls = []
 
             def block_worker(invocation, **kwargs):
-                if not handed_off:
-                    entered.set()
-                    release.wait(5)
+                entered.set()
+                release.wait(5)
                 dispatch(invocation, **kwargs)
-
-            def block_log(event, **fields):
-                if handed_off and event == "tool.dispatched":
-                    entered.set()
-                    release.wait(5)
-                emit(event, **fields)
 
             @direct_tool(timeout=5 if stop else 0.1)
             def submit():
@@ -454,9 +445,9 @@ class DirectTests(TestCase):
                 return RunHooks(after_saved=saved)
 
             with (
-                self.subTest(stop=stop, handed_off=handed_off),
+                self.subTest(stop=stop),
                 patch.object(Invocation, "dispatch", block_worker),
-                patch("app.framework.runtime.observation.emit", block_log),
+                self.assertLogs("app.framework.runtime.observation_log") as logs,
             ):
                 with with_model(finish, business=replace(application, bind=bind)) as client:
                     rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
@@ -471,9 +462,42 @@ class DirectTests(TestCase):
                         release.set()
                 # TestClient has joined the worker, even when the run finished first.
                 self.assertEqual(calls, [])
+                self.assertEqual(tool_logs(logs, "tool.dispatched"), [])
                 self.assertEqual(row["reason"], "cancelled" if stop else "timeout")
-                expected = ("dispatched", "unknown") if handed_off else ("not_sent", "not_executed")
-                self.assertEqual((row["dispatch"], row["outcome"]), expected)
+                self.assertEqual((row["dispatch"], row["outcome"]), ("not_sent", "not_executed"))
+
+    def test_sync_dispatch_log_cannot_delay_function_entry(self):
+        from threading import Event
+        from unittest.mock import patch
+        from app.framework.runtime.observation import emit
+
+        entered = Event()
+        calls, notices = [], []
+
+        def block_log(event, **fields):
+            if event == "tool.dispatched":
+                # A synchronous write on the worker would prevent entry until timeout.
+                notices.append((fields["invocation_id"], entered.wait(2)))
+            emit(event, **fields)
+
+        @direct_tool(timeout=1)
+        def submit():
+            calls.append(1)
+            entered.set()
+            return "ok"
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_direct(submit)
+            return RunHooks(after_saved=saved)
+
+        with patch("app.framework.runtime.observation.emit", block_log), with_model(
+                finish, business=replace(application, bind=bind)) as client:
+            self.assertEqual(execute(client)["status"], "completed")
+            row, = audit_rows(client)
+        self.assertEqual(calls, [1])
+        self.assertEqual(notices, [(row["invocation_id"], True)])
+        self.assertEqual((row["dispatch"], row["outcome"]), ("dispatched", "success"))
 
     def test_blocking_sdk_stop_and_deadline(self):
         from threading import Event
@@ -516,6 +540,8 @@ class DirectTests(TestCase):
                     self.assertNotIn("late-value", str(replay(client, run["session_id"])))
                     self.assertEqual(audit_rows(client), [row])
                 self.assertEqual(calls, [1])
+                self.assertEqual([r["invocation_id"] for r in tool_logs(logs, "tool.dispatched")],
+                                 [row["invocation_id"]])
                 self.assertEqual(sum(r["status"] == "unknown" for r in tool_logs(logs)), 1)
 
     def test_nonfinite_numbers_rejected_before_dispatch(self):

@@ -53,15 +53,19 @@ class Invocation:
             raise RuntimeError("Tool audit is required")
         await self.audit.prepare()
 
-    def dispatch(self, *, check_active=None):
+    def dispatch(self, *, check_active=None, notify=None):
         # A synchronous SDK worker can race cancellation on the event loop.
-        # Commit the handoff before logging, without holding the lock across I/O.
         with self._transition:
             if self.status or self.dispatched or self.audit is None:
                 raise RuntimeError("No execution permit")
             if check_active is not None:
                 check_active()
             self.dispatched = True
+            if notify is not None:
+                # Queue the notice before settlement can run. The worker goes
+                # straight to the business function without waiting for log I/O.
+                notify(self.audit.dispatched)
+                return
         self.audit.dispatched()
 
     def record(self, status, *, reason=None):
