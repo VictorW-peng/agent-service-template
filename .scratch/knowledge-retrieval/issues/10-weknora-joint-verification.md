@@ -26,4 +26,34 @@ Blocked by: 04 Agent 自主检索与业务主动检索、08 历史隔离与原�
 
 ## 验收记录
 
-尚未执行真实联调。按项记录实际版本、验证条件、结果和证据，缺少条件的项保持未勾选。
+**待联调。** 用户要求暂不连接 WeKnora，以下五项均未执行。仅核对了 [04 组合检索](04-agent-and-business-retrieval.md#验收记录)和 [08 原文访问](08-knowledge-history-and-originals.md#验收记录)的代码入口。未取得真实请求或响应，部署版本、删除信号、文件限定和原文撤权效果均待验证。
+
+恢复联调后，使用获准实例、测试身份和已有文档。下列应用路径相对部署的 API 前缀，WeKnora 路径相对配置的服务地址。预期见上方验收项，按以下步骤补录实测和证据。
+
+### A03、A04 接入与诊断
+
+- 分别用有、无 `knowledge_manage` 权限的测试身份调用 `POST /knowledge/check`、`GET /knowledge/libraries`、`POST /knowledge/test`。试查传 `query` 和选定的逻辑库名列表 `libraries`。管理授权不扩大本人可查范围。
+- 留存应用响应状态、获准目录与绑定状态、逐库试查结果及上游 `GET /knowledge-bases` 的认证结果。核对部署能否在搜索时返回 HTTP 410、`success=false`、`error.code=KNOWLEDGE_BASE_DELETED` 且 `error.knowledge_base_id` 匹配。无可靠信号时记录“删除未确认”，保留绑定。
+- **未执行**，暂停连接期间无法核对认证、目录、试查和删除信号。
+
+### B02、B03 多库检索
+
+- 在启用 `combined`、绑定规范和手册且已接入业务选材的应用中，用 `POST /runs` 提交已知报警问题。核对首次推理前按选库逐库预查、业务按报警代码调用 `run.search_knowledge(..., for_model=...)` 选材、Agent 通过 `discover_capabilities` 发现并调用 `search_knowledge` 补查手册。发现本身不发起检索。
+- 按发起方和步骤留存 WeKnora 实收 `POST /knowledge-search` 的范围、`match_count`、`vector_threshold`、命中数和协议差异。对照选材编号、后续模型请求实际收到的编号和运行 `citations`，核对重复片段沿用原编号，业务未选且其他入口未提供的片段不入模。
+- **未执行**，暂停连接期间无真实多库请求和引用可比对。
+
+### C01、D04 文件与位置
+
+- 以整库可读的甲和仅指定文件可读的乙分别向 `POST /runs` 提交同一问题。核对同一库的上游请求，甲使用 `knowledge_base_ids`，乙仅使用获准的 `knowledge_ids`。不支持文件限定或无法核实来源时拒绝相应范围，禁止改查整库。
+- 留存两组请求的字段名与范围代称，将实收 `knowledge_base_id`、`knowledge_id`、`id` 和 `source_locators` 与已有文档、`GET /runs/{rid}` 和 `GET /sessions/{sid}` 中的引用逐项对照。记录文档、片段代称及实际可核对的位置，缺失位置不补造。
+- **未执行**，暂停连接期间无双用户实收范围和来源位置可核对。
+
+### C03、E01 原文撤权
+
+- 业务已接入 `open_original` 且测试方安排了文档撤权时，保持会话本人的应用和 Agent 准入。在撤权前后各请求同一条 `GET /runs/{rid}/citations/{number}/original`，核对原先可读，撤权后返回 403。无原文入口时仅显示出处，不能用 404 证明撤权成功。
+- 留存撤权前后权限范围代称、响应码、原文可读性及 `GET /runs/{rid}` 回看结果。用原 `session_id` 向 `POST /runs` 追问当前条款，记录新检索范围及引用，确认旧答复与公开出处仍可见，新检索无法获取已撤权内容。
+- **未执行**，暂停连接期间未进行原文访问、撤权对照或追问。
+
+### 联调证据
+
+**未执行**，暂无实测证据。联调时记录验证日期、环境代称、实际部署的模板和 WeKnora 版本、授权条件及问题代号。按场景补录实测、结论（通过、失败或未执行）、差异或未验原因和脱敏证据编号。身份、运行、库、文件及片段使用前后一致的代称，仅保留核对所需的字段、状态和编号，不附原始报文、凭据、用户标识、受限内容或可访问链接。
