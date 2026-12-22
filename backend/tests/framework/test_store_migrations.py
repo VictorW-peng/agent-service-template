@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0006_context_fragments"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0007_run_observation"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -49,11 +49,19 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         for table, privilege in [
             ("agent_app.t_run", "INSERT"), ("agentscope.messages", "INSERT"),
             ("agentscope.agents", "UPDATE"), ("agentscope.credentials", "SELECT"),
-            ("agentscope.sessions", "DELETE"), ("agent_app.t_context_fragment", "DELETE")
+            ("agentscope.sessions", "DELETE"), ("agent_app.t_context_fragment", "DELETE"),
+            ("agent_app.t_run_observation", "DELETE"), ("agent_app.log_run_step", "DELETE"),
+            ("agent_app.log_tool_audit", "UPDATE"),
         ]:
             with self.subTest(table=table, privilege=privilege), self.assertRaisesRegex(
                 RuntimeError, rf"runtime verification.*{table}.*{privilege}"
             ):
+                await verify(engine, sdk_schema())
+
+        for table in ("agent_app.t_run_observation", "agent_app.log_run_step", "agent_app.log_tool_audit"):
+            privilege = "DELETE" if table.endswith("audit") else None
+            conn.scalar.side_effect = lambda sql, params: params.get("table") != table
+            with self.subTest(sequence=table), self.assertRaisesRegex(RuntimeError, rf"{table}.id sequence"):
                 await verify(engine, sdk_schema())
 
     async def test_lock_denied_aborts_before_either_schema_can_change(self):
@@ -114,7 +122,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0006_context_fragments")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0007_run_observation")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -142,8 +150,10 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0006_context_fragments"
+            history_for("agent_app").get_current_head(), "0007_run_observation"
         )
+        revision = history_for("agent_app").get_revision("0007_run_observation")
+        self.assertEqual(revision.down_revision, "0006_context_fragments")
         self.assertCountEqual(history_for("agent_app").get_revision("0006_context_fragments").down_revision,
                               ("0005_session_access", "0005_context_fragments"))
         self.assertEqual(
@@ -158,7 +168,15 @@ class MigrationTests(unittest.TestCase):
         engine = create_mock_engine("postgresql://", collect)
         metadata.create_all(engine)
         sql = "\n".join(ddl)
-        self.assertEqual(sql.count("CREATE TABLE agent_app."), 4)
+        self.assertEqual(sql.count("CREATE TABLE agent_app."), 7)
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        for fragment in ("internal_reason VARCHAR(64)", "CONSTRAINT ck_t_run_internal_reason CHECK",
+                         "resources JSONB", "UNIQUE (run_id)", "UNIQUE (run_id, step_id)",
+                         "UNIQUE (created_by, invocation_id)", "agent_app.log_run_step (run_id, seq)",
+                         "agent_app.log_tool_audit (created_by, run_no, id)"):
+            self.assertIn(fragment, sql)
+            self.assertIn(fragment, output.getvalue())
         self.assertIn("WHERE status IN (1, 2, 3)", sql)
         self.assertIn("UNIQUE (session_id, seq)", sql)
         self.assertIn("UNIQUE (session_id, boot_id, source_entry_id)", sql)
@@ -176,7 +194,7 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("UPDATE ", output.getvalue())
         self.assertIn("output_type TEXT", sql)
         self.assertIn("structured_output JSONB", sql)
-        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 8)
+        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 14)
         self.assertIn("UNIQUE (session_id, run_id, ref, part_no)", sql)
 
     def test_run_results_revision_adds_only_nullable_columns(self):
