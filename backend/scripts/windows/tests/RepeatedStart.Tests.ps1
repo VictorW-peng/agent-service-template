@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 # Simulate an owned worker without launching a service or reading local configuration.
 function Assert-PythonReady {}
 function Invoke-Tool($File, $Arguments, [switch]$Capture) {
-    if ($Arguments -contains 'project-name') { return 'chat-agent' }
+    if ($Arguments -contains 'scripts/service_identity.py') { return 'chat-agent' }
     if ($Arguments -contains 'scripts.listener') { return "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health" }
 }
 function Get-OwnedProcess($State) { return $true }

@@ -1,4 +1,4 @@
-# Local environment and workspace operations for dev.sh.
+# Dependency installation and workspace operations for service.sh.
 prepare_workspace() {
   lock_runtime
   require_stopped
@@ -16,21 +16,23 @@ install_dependencies() {
   if [ "${1:-}" = --refresh-lock ]; then
     uv lock --config-file "${UV_CONFIG}" --no-python-downloads
   fi
-  test -f uv.lock || { echo "Missing uv.lock; use bash dev.sh install --refresh-lock after dependency changes." >&2; exit 1; }
-  uv lock --check --offline
+  test -f uv.lock || { echo "Missing uv.lock; run service.sh install --refresh-lock in the development checkout." >&2; exit 1; }
+  local groups=--all-groups
+  if [ "${1:-}" = production ]; then groups=--no-default-groups; fi
   local REQUIREMENTS_FILE="${RUNTIME_DIR}/requirements.lock.txt"
-  uv export --config-file "${UV_CONFIG}" --offline --frozen --all-groups --no-emit-project \
+  uv export --config-file "${UV_CONFIG}" --offline --locked --no-python-downloads "$groups" --no-emit-project \
     --no-header --no-annotate --format requirements.txt --output-file "${REQUIREMENTS_FILE}" --quiet
   if grep -Eq '://| @ |^-e |^[./~]|^--' "${REQUIREMENTS_FILE}"; then
     echo "Only registry dependencies support this index-based installation." >&2; exit 1
   fi
   if [ ! -d .venv ]; then
-    uv venv --config-file "${UV_CONFIG}" --no-python-downloads .venv
+    uv venv --config-file "${UV_CONFIG}" --python 3.13 --no-python-downloads .venv
   fi
   require_python
   local -a SYNC_ARGS=(--require-hashes "${REQUIREMENTS_FILE}")
-  if [ -d "${SERVICE_ROOT}/wheels" ]; then
-    SYNC_ARGS=(--no-index --find-links "${SERVICE_ROOT}/wheels" "${SYNC_ARGS[@]}")
+  local wheels="${3:-$SERVICE_ROOT/wheels}"
+  if [ "$#" -eq 3 ] || [ -d "$wheels" ]; then
+    SYNC_ARGS=(--offline --no-index --find-links "$wheels" "${SYNC_ARGS[@]}")
   fi
   uv pip sync --config-file "${UV_CONFIG}" --python "${VENV_PYTHON}" --no-python-downloads \
     "${SYNC_ARGS[@]}"
@@ -39,7 +41,7 @@ install_dependencies() {
 
 clean_outputs() {
   local name target
-  for name in dist .pytest_cache .ruff_cache .mypy_cache; do
+  for name in .pytest_cache .ruff_cache .mypy_cache; do
     target="${SERVICE_ROOT}/${name}"
     [ ! -L "${target}" ] || { echo "Refusing symlink: ${target}" >&2; exit 1; }
     if [ -d "${target}" ]; then
@@ -47,5 +49,5 @@ clean_outputs() {
       rm -rf -- "${target}"
     fi
   done
-  echo "Agent build and verification caches cleaned; runtime/configuration retained."
+  echo "Verification caches cleaned; releases, runtime and configuration retained."
 }

@@ -12,13 +12,15 @@
 
 本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
 
-Windows 和 Linux 的[开发入口](../../README.md#启动开发服务)都从服务根目录的 `.venv` 运行 `app.serve`。默认使用 `local`，也可指定 `test`。两种运行方式共用监听地址和鉴权配置。
+Windows 的 `service.ps1` 和 Linux 的 `service.sh` 都从服务根目录的 `.venv` 运行 `app.serve`。[本机开发](../../README.md#启动开发服务)默认使用 `local`，也可指定 `test`。Linux 还支持 `production`。前台和后台共用监听地址和鉴权配置。
 
 - `run` 在当前终端持续输出日志，按 Ctrl+C 停服。前台进程由当前终端管理，`status` 只查询后台记录。
 - `start` 显示本次启动日志，健康检查通过后显示实际监听进程的 PID、环境和健康地址，交还终端。`status` 按启动记录核对进程归属和健康状态。同一环境和监听配置下重复 `start` 会复用健康进程。
 - `logs` 先显示后台服务最近 100 行日志，再持续输出新内容。按 Ctrl+C 只退出查看，后台服务仍在运行。日志位置见[验证与启停](../../backend/AGENTS.md#验证与启停)。
 
-切换运行方式前先结束原实例。修改配置后，前台按 Ctrl+C 再执行 `run`，后台用 `restart`。变更绑定地址、端口或 API 前缀后，重复 `start` 会提示重启。生产托管见[发布指南](../releases/README.md)。
+切换运行方式前先结束原实例。修改配置后，前台按 Ctrl+C 再执行 `run`，后台用 `restart`，带上目标环境。变更绑定地址、端口或 API 前缀后，重复 `start` 会提示重启。
+
+Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓和正式源码包中使用相同命令。`install production` 只安装运行依赖。`check production` 可单独预检，`run production`、`start production` 和 `restart production` 启动前自动预检。systemd 或已有平台可直接托管 `run production`。
 
 ## 业务规则
 

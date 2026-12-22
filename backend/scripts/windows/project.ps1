@@ -10,7 +10,7 @@ function Get-PythonEnvironment {
 }
 
 function Assert-PythonReady {
-    if (-not (Test-Path -LiteralPath $script:Python)) { throw 'Run dev.ps1 install first.' }
+    if (-not (Test-Path -LiteralPath $script:Python)) { throw 'Run .\service.ps1 install first.' }
     Invoke-Tool $script:Python @('-c', 'import sys; assert sys.platform == "win32" and sys.version_info[:2] == (3,13)')
 }
 
@@ -37,13 +37,12 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
     if ($Action -ne 'clean') {
         Get-PythonEnvironment
         if ($RefreshLock) { Invoke-Tool $script:Uv @('lock') }
-        if ($Action -ne 'build') { Invoke-Tool $script:Uv @('lock', '--check', '--offline') }
+        Invoke-Tool $script:Uv @('lock', '--check', '--offline')
         if ($Action -ne 'install') { Assert-PythonReady }
     }
     switch ($Action) {
         'install' { Install-Python }
         'verify' { Invoke-Tool $script:Python @('-m', 'pytest', '-q') }
-        'build' { Invoke-Tool $script:Python @('scripts/build_artifact.py', $Environment) }
         { $_ -in @('run', 'start', 'restart') } {
             $env:APP_ENV = $Environment
             $debugArgs = @()
@@ -56,13 +55,13 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
                 & $script:Python @argsList
                 exit $LASTEXITCODE
             }
-            $projectName = Invoke-Tool $script:Python @('-I', 'scripts/template.py', 'project-name') -Capture
+            $projectName = Invoke-Tool $script:Python @('-I', 'scripts/service_identity.py') -Capture
             if ($Action -eq 'restart') { Stop-OwnedService }
             Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName
         }
         'clean' {
-            Remove-Outputs @('dist', '.pytest_cache', '.ruff_cache', '.mypy_cache')
-            Write-Output 'Build/check outputs removed. Configuration, virtual environment and runtime retained.'
+            Remove-Outputs @('.pytest_cache', '.ruff_cache', '.mypy_cache')
+            Write-Output 'Test and analysis caches removed.'
         }
         default { throw 'Unsupported action.' }
     }

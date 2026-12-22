@@ -71,6 +71,7 @@ def untagged_repos(monkeypatch):
             repo.mkdir()
             git(repo, "init", "-b", "adopt")
         put(source / "backend/scripts/template.py", SCRIPT.read_text(encoding="utf-8"))
+        put(source / "backend/scripts/service_identity.py", SCRIPT.with_name("service_identity.py").read_text(encoding="utf-8"))
         put(source / "backend/app/framework/api.py", "original\n")
         put(source / "frontend-module/components/Chat.tsx", "chat\n")
         for other in ("test-host", "examples", ".scratch", "skills/sample"):
@@ -143,7 +144,7 @@ def test_init_mounts_only_requested_subtrees(repos):
     assert (root / FRONT / "components/Chat.tsx").read_bytes() == b"chat\n"
     assert not list(root.rglob("excluded"))
     assert not git(root, "diff", "HEAD")
-    assert cli(root, "agent/scripts/template.py", "project-name").strip() == "delivery-agent"
+    assert cli(root, "agent/scripts/service_identity.py").strip() == "delivery-agent"
 
 
 def test_init_checks_both_directories_before_checkout(repos):

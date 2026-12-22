@@ -99,9 +99,9 @@ python agent/scripts/template.py add-frontend --frontend-dir frontend/src/module
 python scripts/release.py agent/v1.0.0 --artifact source --output ../../delivery
 ```
 
-交付 `quality-agent-1.0.0-source.tar.gz`。包内有应用源码和资源、应用与模板清单、Python 版本、锁定依赖声明与包源配置、`.env.example`、`deploy.sh` 和 `agent.service.in`。`release.json` 记录应用名、版本、业务提交和模板基线。包内不带解释器、wheels 或开发脚本。
+交付 `quality-agent-1.0.0-source.tar.gz`。包内含应用源码和资源、应用与模板清单、Python 版本、依赖锁及包源配置、`.env.example`、`service.sh` 及其 Linux 运行脚本、可选的 `deploy/source/agent.service.in` 单元模板。`release.json` 记录应用名、版本、业务提交和模板基线。包内不带解释器、wheels、Windows 脚本、测试或发布工具。
 
-如只需归档本地工作区，停服后在服务根目录执行 `bash dev.sh build` 或 `.\dev.ps1 build`。可追加 `local`、`test` 或 `production`，默认 `production`。生成的 `dist/<应用名>-<版本>-<环境>.tar.gz` 不含 `deploy.sh`，不能按下文流程上线。
+应用源码包和镜像统一通过 `scripts/release.py` 从业务标签生成。直接运行已有业务源码时，可以跳过制包，使用同一套[Linux 运行命令](#部署正式源码包)。
 
 ### 单服务镜像
 
@@ -121,19 +121,35 @@ python scripts/release.py agent/v1.0.0 --artifact image --registry registry.exam
 
 ## 现场上线
 
-两条路径都无需克隆仓库。按[首次部署准备](../first-deployment.md)落实业务鉴权、模型和 PostgreSQL。每版用独立目录，单实例、单 worker 运行。以下命令逐步执行，失败就停。`prepare` 和 `check` 保留现役进程。`activate` 重新预检，通过后才切换并等待就绪。切换有停机窗口，先暂停入口，等待活动运行结束。上线后完成[服务核对](../first-deployment.md#启动与核对)再开放流量。
+收到源码包或镜像后，现场无需克隆仓库。按[首次部署准备](../first-deployment.md)落实业务鉴权、模型、PostgreSQL 和持久工作区。每版用独立目录，单实例、单 worker 运行。先在新目录安装或导入，再预检，失败时保留现役进程。切换有停机窗口，先暂停入口，等待活动运行结束。上线后完成[服务核对](../first-deployment.md#启动与核对)再开放流量。
 
 ## 部署正式源码包
 
-准备 Bash、可用的 `python3`、Python 3.13 和 uv。解压到非特权服务账号可访问的**新目录**，绝对路径仅用英文字母、数字和 `/_.-`。确认 `release.json` 与发布记录相符。
+Linux 直接运行和托管部署都用 `service.sh`。准备 Bash、Python 3.13、uv 和 flock，后台运行还需 setsid 和 curl。使用非特权账号，确保其能进入服务目录、读取代码与资源、执行 `.venv/bin/python` 并能写入 `.runtime/`。安装时还需有创建虚拟环境的权限。
+
+已有业务源码时，进入已验证版本的服务目录。收到正式源码包时，解压到新目录并核对 `release.json`。在服务根目录运行后续命令。
 
 ```sh
 tar -xzf quality-agent-1.0.0-source.tar.gz
 cd quality-agent-1.0.0
-bash deploy.sh prepare
+bash service.sh install production
 ```
 
-在线安装使用包内的锁和包源。断网时用 `bash deploy.sh prepare --wheels /srv/wheels` **替换**最后一条。已有 `.venv` 时脚本拒绝重建，安装失败后请在新目录重试。
+`install production` 仅安装锁定的运行依赖。断网时用 `bash service.sh install production --wheels /srv/wheels` 替换最后一条。使用正式环境前，先创建版本目录外的持久工作区，在生产配置中设置 `AGENT_WORKSPACE_DIR` 为该目录的绝对路径并授权运行账号读写。
+
+### 直接启动
+
+在服务根目录按[生产配置示例](../first-deployment.md#一个数据库一个应用账号)准备 `.env.production`，或通过进程环境注入同名配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
+
+```sh
+bash service.sh start production
+bash service.sh status
+bash service.sh logs
+```
+
+`logs` 持续跟随后台日志，按 Ctrl+C 只退出查看。修改配置后执行 `bash service.sh restart production`，停服用 `bash service.sh stop`。若要直接在前台运行，改用 `bash service.sh run production`，按 Ctrl+C 停服。直接启动的实例由操作员管理，开机自启和故障恢复可选用下文的 systemd。
+
+### 离线安装准备
 
 离线目录需同时包含锁定的运行依赖和构建所需的工具。当前锁中有 4 个阿里云依赖只提供源码分发包，需保留原始压缩包及其锁定校验信息。请在与目标系统、架构和 Python 3.13 匹配的联网环境中解开同版源码包，在包根执行以下命令，再将整个 `wheels/` 目录安全传到现场。准备机需有 uv 和 pip。
 
@@ -147,26 +163,38 @@ python3.13 -m pip download --no-deps --only-binary :all: setuptools==80.9.0 -d w
 
 ### systemd 托管
 
-选用已有的非 root 账号（默认 `agent`），确保它能进入版本目录、读取应用源码和资源、执行虚拟环境中的解释器，并能读写持久目录 `/var/lib/quality-agent/workspace`。管理员在 `/etc/quality-agent/production.env` 保存正式配置，按 systemd 的 `EnvironmentFile` 格式填写，限制读取权限。单元固定生产环境和工作区，忽略包内 dotenv 文件。执行者需要 root 或相应 sudo 权限，能够运行 `systemd-run`、安装单元并用 `systemctl` 管理服务。
+需要开机自启和故障恢复时，为服务安装[单元模板](../../backend/deploy/source/agent.service.in)。先在目标版本目录完成 `install production`。模板示例用 `agent` 账号和 `/opt/quality-agent/current` 工作目录，按实际路径和账号修改。确保 systemd 环境的 `PATH` 能找到 uv 和 Python 3.13。管理员在 `/etc/quality-agent/production.env` 按 `EnvironmentFile` 格式填写正式配置和 `AGENT_WORKSPACE_DIR`，限制读取权限。模板禁用应用自行加载的 `.env.production`。
+
+首次安装前检查同名服务，避免覆盖已有单元。以目标账号、实际版本目录和同一份配置预检，确认通过后停止原实例。将 `current` 指向目标版本，或直接将单元的 `WorkingDirectory` 设为目标版本目录。
 
 ```sh
-bash deploy.sh check --user agent
-bash deploy.sh activate --user agent
+sudo systemd-run --wait --pipe --collect --uid=agent \
+  --working-directory="$(pwd -P)" --property=EnvironmentFile=/etc/quality-agent/production.env \
+  /usr/bin/env PYTHON_DOTENV_DISABLED=1 /bin/bash service.sh check production
 ```
 
-检查使用同一账号与配置。上线安装或更新 `agent-quality-agent.service`，启用开机启动，异常退出后自动重启。遇到同名非托管单元或覆盖配置时先核对原托管方式。日常用 `systemctl status agent-quality-agent.service` 和 `journalctl -u agent-quality-agent.service -n 100` 查看状态和日志。按需用 `sudo systemctl stop agent-quality-agent.service`、`start` 或 `restart` 操作。
+确认预检通过并完成目录切换后，首次安装单元并启用服务。
+
+```sh
+sudo install -m 0644 deploy/source/agent.service.in /etc/systemd/system/agent-quality-agent.service
+sudoedit /etc/systemd/system/agent-quality-agent.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-quality-agent.service
+```
+
+单元托管 `bash service.sh run production`。systemd 在启动时等待健康接口返回正确的应用名、版本、就绪状态和模型配置状态。启动超过 90 秒仍未就绪，单元按失败处理并重试。用 `systemctl status agent-quality-agent.service` 和 `journalctl -u agent-quality-agent.service -f` 查看状态和日志。启停及重启用 `sudo systemctl start`、`stop`、`restart` 加单元名。
 
 ### 已有平台托管
 
-完成 `prepare` 后可跳过 systemd。平台以服务账号在包根注入 `APP_ENV=production`、正式配置及指向独立持久目录的 `AGENT_WORKSPACE_DIR`。用相同身份和环境分别配置以下命令。
+完成 `install production` 后，平台在服务根目录以服务账号注入正式配置，设置 `AGENT_WORKSPACE_DIR` 指向独立持久目录。采用相同身份和环境分别执行以下命令。
 
 | 阶段 | 命令 |
 | --- | --- |
-| 切换前预检 | `.venv/bin/python -m app.serve --check --expected-name quality-agent --expected-version 1.0.0` |
-| 托管前台进程 | `.venv/bin/python -m app.serve` |
-| 上线后探活 | `.venv/bin/python -m app.serve --check-health --expected-name quality-agent --expected-version 1.0.0` |
+| 切换前预检 | `bash service.sh check production` |
+| 托管前台进程 | `bash service.sh run production` |
+| 上线后探活 | `APP_ENV=production .venv/bin/python -m app.serve --check-health --expected-name quality-agent --expected-version 1.0.0` |
 
-由平台管理优雅停机、重启与日志。端口或监听地址由平台参数覆盖时，三条命令使用相同的 `--host` 和 `--port`。
+由平台管理优雅停机、重启与日志。通过 `SERVER_HOST` 和 `SERVER_PORT` 设置实际监听地址，探活时沿用相同配置。
 
 ## 部署正式镜像
 
@@ -188,7 +216,7 @@ docker compose -p quality-agent --env-file release.env -f compose.yaml start app
 ## 升级与回退
 
 1. 升级前确认宿主接口和数据库兼容性，备份数据库、工作区和配置。保留上一版目录及镜像，记录当前服务目录、项目名和卷名。保持应用名、`AGENT_PRINCIPAL_ID`、`AGENT_ID` 与员工编号稳定。旧共享历史须先[隔离入口](../first-deployment.md#登录与历史升级)。
-2. 在新目录按原部署方式准备、检查和上线。只修改配置时，在当前版本重新执行 `check` 和 `activate`，让 systemd 重启服务或让 Compose 重建容器。预检失败时修正配置再试，避免旧进程意外重启时读到错误配置。
+2. 新版本在独立目录预检通过后再切换。直接后台运行时，先在旧目录执行 `bash service.sh stop`，再到新目录执行 `bash service.sh start production`。systemd 托管时先停止原单元，切换工作目录后启动，修改过单元还要先执行 `sudo systemctl daemon-reload`。生产 Compose 在新版编排目录执行 `bash deploy.sh activate`。只修改配置时，预检通过后按托管方式执行 `bash service.sh restart production`、`sudo systemctl restart agent-quality-agent.service` 或 `bash deploy.sh activate`。
 3. 切换后失败，保持入口关闭，记录失败阶段、目标版本及脱敏日志。停掉失败版本，避免新旧进程同时写库。兼容时恢复匹配的旧配置，进入保留的旧目录重新检查并上线，缺少旧镜像时先重新拉取或导入。不兼容时停写并成套恢复数据库、工作区、配置和匹配版本。脚本不会自动降级数据库。再次核对身份、历史和用户隔离后恢复流量。
 
 业务发布说明须提醒调用方携带可验证的登录或用户委托。仍使用旧 `messages` 请求的客户端需改传本轮 `input` 和可选 `session_id`，收到 202 后查询运行或订阅会话。默认本地工具集合为空，业务应用须显式注册工具并按用户授权。见[调用示例](../../README.md#http-api)。

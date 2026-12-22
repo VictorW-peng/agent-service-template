@@ -3,6 +3,7 @@ import argparse
 import filecmp
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -131,7 +132,7 @@ def tagged_files(tree, required, *, include_app=False):
     if include_app:
         required = (*required, "app/serve.py")
     for name in required:
-        if name not in files or (name.startswith("deploy/") and not files[name].strip()):
+        if not files.get(name, b"").strip():
             raise ValueError(f"Missing required release file: {name}")
     return files
 
@@ -163,13 +164,29 @@ def export_compose(destination, files):
         staged.rename(destination)
 
 
+def write_archive(staged, release_name, files):
+    # Stable ordering and metadata let a repeated export reuse an identical archive.
+    with (
+        staged.open("wb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as bundle,
+    ):
+        for path, data in sorted(files.items()):
+            member = tarfile.TarInfo(f"{release_name}/{path}")
+            member.size = len(data)
+            member.mode = 0o755 if path.endswith(".sh") else 0o644
+            bundle.addfile(member, io.BytesIO(data))
+
+
 def export_source(tree, release, output):
-    from build_artifact import check_lock, read_example, write_archive
+    sys.path.insert(0, str(ROOT))
+    from app.framework.config.environment import read_example
 
     required = ("application.json", "template.json", ".python-version", "pyproject.toml",
-                "uv.lock", "uv.toml", ".env.example", "deploy/source/deploy.sh",
+                "uv.lock", "uv.toml", ".env.example", "service.sh", "scripts/linux/service.sh",
+                "scripts/linux/project.sh", "scripts/listener.py", "scripts/service_identity.py",
                 "deploy/source/agent.service.in")
-    files = {k.removeprefix("deploy/source/"): v for k, v in tagged_files(tree, required, include_app=True).items()}
+    files = tagged_files(tree, required, include_app=True)
     files["release.json"] = (json.dumps(release, indent=2) + "\n").encode()
     release_name = f"{release['name']}-{release['version']}"
     output.mkdir(parents=True, exist_ok=True)
@@ -180,7 +197,8 @@ def export_source(tree, release, output):
             (root / path).write_bytes(files[path])
         read_example(root)
         try:
-            check_lock(root)
+            run("uv", "lock", "--check", "--offline", "--no-python-downloads", cwd=root,
+                env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(root / ".venv")})
         except subprocess.CalledProcessError:
             raise ValueError("Check uv.lock and pyproject.toml for the tagged release") from None
         staged = root / destination.name

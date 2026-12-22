@@ -2,16 +2,15 @@
 $ErrorActionPreference = 'Stop'
 if (!$args.Count) {
     @'
-Usage: .\dev.ps1 <action> [arguments]
-  install [--refresh-lock]         Install locked dependencies in .venv
+Usage: .\service.ps1 <action> [arguments]
+  install [--refresh-lock]        Install locked dependencies in .venv
   run [local|test]                Run in foreground (Ctrl+C stops the service)
   start | restart [local|test]    Start or restart in background
     Append --show-model-requests to run, start or restart for local debugging only
   stop | status                   Manage the background service
   logs                            Follow .runtime/windows/service.log (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
-  build [local|test|production]    Archive the workspace in dist/ (default: production)
-  verify | clean                  Run all tests or clean outputs while stopped
+  verify | clean                  Run all tests or clear test and analysis caches while stopped
 Configuration: .env.local (default) or .env.test. Copy .env.example to get started.
 '@
     exit 0
@@ -22,7 +21,7 @@ $arguments = @($args | Select-Object -Skip 1)
 . (Join-Path $PSScriptRoot 'scripts/windows/project.ps1')
 
 function Stop-InvalidArguments {
-    [Console]::Error.WriteLine('Invalid arguments. Run .\dev.ps1 for help.')
+    [Console]::Error.WriteLine('Invalid arguments. Run .\service.ps1 for help.')
     exit 2
 }
 
@@ -30,7 +29,7 @@ switch -CaseSensitive ($action) {
     'test' {
         if (!$arguments.Count) { Stop-InvalidArguments }
         $python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
-        if (-not (Test-Path -LiteralPath $python)) { throw 'Run .\dev.ps1 install first.' }
+        if (-not (Test-Path -LiteralPath $python)) { throw 'Run .\service.ps1 install first.' }
         exit (Invoke-Tool $python (@('-E', '-X', 'utf8', '-m', 'pytest') + $arguments) -ExitCode)
     }
     'install' {
@@ -38,11 +37,6 @@ switch -CaseSensitive ($action) {
             Stop-InvalidArguments
         }
         Invoke-WindowsAction install -RefreshLock:($arguments.Count -eq 1)
-    }
-    'build' {
-        $target = if ($arguments.Count) { $arguments[0] } else { 'production' }
-        if ($arguments.Count -gt 1 -or $target -cnotin @('local', 'test', 'production')) { Stop-InvalidArguments }
-        Invoke-WindowsAction build -Environment $target
     }
     { $_ -cin @('run', 'start', 'restart') } {
         $target = 'local'
