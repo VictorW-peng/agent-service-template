@@ -1,3 +1,7 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -11,6 +15,16 @@ async def make_store_engine(url="sqlite+aiosqlite://"):
     engine = create_async_engine(url, execution_options={"schema_translate_map": {"agent_app": None}}, **pool)
     async with engine.begin() as conn:
         await conn.run_sync(metadata.create_all)
+    return engine
+
+
+async def make_shutdown_engine(case):
+    # Cancelling an in-flight write can invalidate the connection. Recovery
+    # must see the same database when the pool opens its replacement.
+    directory = case.enterContext(TemporaryDirectory())
+    url = URL.create("sqlite+aiosqlite", database=str(Path(directory) / "shutdown.db"))
+    engine = await make_store_engine(url)
+    case.addAsyncCleanup(engine.dispose)
     return engine
 
 

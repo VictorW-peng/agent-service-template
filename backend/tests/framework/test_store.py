@@ -9,7 +9,7 @@ from app.framework.runtime.contracts import Executor, ReplyReader
 from support.run_tasks import development_runs
 from app.framework.runtime.sessions import Sessions
 from support.run_tasks import active_task
-from support.store_fixture import development_store, make_store_engine
+from support.store_fixture import development_store, make_shutdown_engine, make_store_engine
 
 
 class StoreTests(unittest.IsolatedAsyncioTestCase):
@@ -224,17 +224,20 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.history.session(sid))["active_run_id"])
 
     async def test_close_and_restart_interrupt_pending_stops(self):
-        runs = development_runs(self.store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
+        app_store = Store(await make_shutdown_engine(self), "test")
+        store = development_store(app_store)
+        history = Sessions(store)
+        runs = development_runs(store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
         for shutdown in (True, False):
-            ids = await self.store.accept("stop")
+            ids = await store.accept("stop")
             rid = ids["run_id"]
-            await self.store.stop(rid)
+            await store.stop(rid)
             if shutdown:
                 runs.dispatch(ids, None)
                 await runs.manager.close()
             else:
-                await self.app_store.recover()
-            self.assertEqual((await self.history.run(rid))["status"], "interrupted")
+                await app_store.recover()
+            self.assertEqual((await history.run(rid))["status"], "interrupted")
 
     async def test_unsuccessful_attempts_only_project_confirmed_events(self):
         read = AsyncMock(return_value=[dict(reply_id="A", block_index=0, type="text", text="late")])
