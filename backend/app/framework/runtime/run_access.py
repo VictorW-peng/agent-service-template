@@ -40,6 +40,10 @@ class BoundAccess:
         self.on_failure = None
 
     @property
+    def owner(self):
+        return self.access.owner
+
+    @property
     def principal(self):
         return self.access.principal
 

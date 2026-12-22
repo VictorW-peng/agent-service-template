@@ -1,6 +1,7 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from inspect import isawaitable, iscoroutinefunction, signature
 
 from agentscope.app import create_app
@@ -136,6 +137,9 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if self.business.memory is not None:
+                    memory = self.business.memory(attempt.access.owner)
+                    attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
                 if attempt.hooks.token_limit is not None:
                     if attempt.observation is None:
                         raise HookConfigurationError()

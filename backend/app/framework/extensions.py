@@ -18,7 +18,9 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure, valid_public_text
-from .runtime.contracts import AccessTarget, AuditFields, Login, Permit, Principal, ReadTarget, Recheck, canonical_json
+from .runtime.contracts import (
+    AccessTarget, AuditFields, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
+)
 from .db.declarations import BusinessSchema, TableGrant
 
 
@@ -432,6 +434,7 @@ class BusinessApp[C]:
     access: AccessPolicy | None = None
     local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    memory: Callable[[Owner], MiddlewareBase] | None = None
 
     def __post_init__(self):
         if not isinstance(self.mcp_result_meta_aliases, Mapping):

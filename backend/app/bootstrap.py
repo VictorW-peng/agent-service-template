@@ -97,6 +97,14 @@ def validate_business(business: BusinessApp) -> None:
             signature(business.bind).bind(None)
         except (TypeError, ValueError) as exc:
             raise ValueError("app.business.application.bind must accept a run") from exc
+    if (factory := business.memory) is not None:
+        if iscoroutinefunction(factory) or (not isinstance(factory, type)
+                                            and iscoroutinefunction(getattr(factory, "__call__", None))):
+            raise ValueError("app.business.application.memory must be synchronous")
+        try:
+            signature(factory).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.memory must accept an owner") from exc
     if business.router is not None and not isinstance(business.router, APIRouter):
         raise ValueError("app.business.application.router must be an APIRouter")
     if business.database is not None and not isinstance(business.database, BusinessSchema):
