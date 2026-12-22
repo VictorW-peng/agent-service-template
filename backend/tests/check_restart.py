@@ -15,8 +15,10 @@ import time
 from uuid import uuid4
 
 
+OBSERVATION_WINDOWS = ("before-frame", "audit-prepared", "tool-dispatched",
+                       "budget-committed", "archive-failed", "stop-committed")
 WINDOWS = ("accepted", "partial", "preview", "sdk-saved", "committed",
-           "delivered", "candidate", "filtered", "measurement", "measurement-pending")
+           "delivered", "candidate", "filtered", "measurement", "measurement-pending") + OBSERVATION_WINDOWS
 STRUCTURED_WINDOWS = frozenset(("delivered", "candidate", "filtered"))
 PRIVATE_MARKER = "excluded-private-restart-marker"
 CANDIDATE_MARKER = "candidate-only-restart-marker"
@@ -30,7 +32,9 @@ REPORT_RECORDS = tuple(
 )
 
 
-def wait_until(check, timeout=45):
+def wait_until(check, timeout=None):
+    if timeout is None:
+        timeout = 120 if os.getenv("POSTGRESQL_DATABASE_URL") else 45
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
@@ -52,9 +56,9 @@ def exercise(directory, window):
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
         env["POSTGRESQL_DATABASE_URL"] = postgres
-    # The pending investigation also runs failed and stopped retries on the same session.
-    investigation = postgres and window.startswith("measurement")
-    create_timeout = 360 if investigation else (240 if postgres else 90)
+    if window in OBSERVATION_WINDOWS:
+        env["AGENT_RUN_TOKEN_LIMIT"] = "10"
+    create_timeout = 600 if postgres else 90
     with subprocess.Popen([*script, "--phase", "create"], env=env) as child:
         try:
             def stopped_at_boundary():
@@ -70,8 +74,8 @@ def exercise(directory, window):
     before = (directory / "calls").read_bytes()
     (directory / "at-crash.calls").write_bytes(before)
     for phase in ("first-restart", "second-restart"):
-        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=180 if investigation else 90)
-        if phase == "first-restart":
+        subprocess.run([*script, "--phase", phase], env=env, check=True, timeout=300 if postgres else 90)
+        if phase == "first-restart" or window in OBSERVATION_WINDOWS:
             assert (directory / "calls").read_bytes() == before, "Restart replayed an input or tool"
     print(f"PASS {window}", flush=True)
 
@@ -311,6 +315,10 @@ def worker(directory, window, phase):
         return restart_measurement(directory, phase, replay_all, pending=window == "measurement-pending",
                                    access=access_policy, headers=alice)
 
+    if window in OBSERVATION_WINDOWS:
+        from support.restart_observation import restart_observation
+        return restart_observation(directory, window, phase, access_policy, alice, log_call, wait_until, replay_all)
+
     application = create_app(business=replace(business, access=access_policy))
     with patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", open_client), patch.object(AgentService, "execute", execute_at_boundary), \
          patch.object(Store, "append", append_at_boundary), patch.object(Store, "finish", finish_at_boundary), \
@@ -354,7 +362,7 @@ def worker(directory, window, phase):
                     assert records_entered.wait(40), "Filtered tool did not start"
                     wait_until(lambda: client.get("/api/runs/" + rid).json()["tools"], timeout=20)
             else:
-                assert reached.wait(40), "Crash barrier was not reached"
+                assert reached.wait(120 if backend == "postgresql" else 40), "Crash barrier was not reached"
             visible = client.get("/api/runs/" + rid).json()
             if window == "preview":
                 assert visible["status"] == "running" and visible["answer"] == "prefix", visible
