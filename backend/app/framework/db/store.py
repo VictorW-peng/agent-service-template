@@ -9,6 +9,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
+from . import observation
+from .schema import observations, steps
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
@@ -24,6 +26,7 @@ STATUS = {
 }
 NAMES = {v: k for k, v in STATUS.items()}
 PURGE_BATCH_SIZE = 1000
+RUN_COLUMNS = tuple(c for c in r.c if c.name not in ("success_state", "access_manifest", "internal_reason"))
 
 
 def canonical_json(value):
@@ -68,8 +71,9 @@ class _Database:
         self.app_id = app_id
 
     @asynccontextmanager
-    async def _write(self, check_active=None):
-        async with self.engine.begin() as conn:
+    async def _write(self, check_active=None, *, optional=False):
+        transaction = observation.optional_transaction(self.engine) if optional else self.engine.begin()
+        async with transaction as conn:
             # SQLite ignores FOR UPDATE. Reserve the writer before reading shared state.
             if conn.dialect.name == "sqlite":
                 await conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -105,6 +109,9 @@ class Store(_Database):
                 rid, "interrupted", recovery=True, error_code="service_interrupted", error_message="服务重启，运行已中断。"
             )
 
+        async with self._write() as conn:
+            await observation.recover(conn, self.app_id)
+
     @storage_operation
     async def pending_deletions(self):
         async with self.engine.connect() as conn:
@@ -128,7 +135,7 @@ class Store(_Database):
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (e, parts, r):
+        for table in (steps, observations, parts, e, r):
             while True:
                 async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)
@@ -331,7 +338,7 @@ class _OwnerStore(_Database):
             rows = (
                 (
                     await conn.execute(
-                        sa.select(*[c for c in r.c if c.name not in ("success_state", "access_manifest")])
+                        sa.select(*RUN_COLUMNS)
                         .where(r.c.session_id == session["id"], r.c.created_by == self.app_id)
                         .order_by(r.c.id)
                     )
@@ -398,7 +405,7 @@ class _OwnerStore(_Database):
         row = (
             (
                 await conn.execute(
-                    sa.select(*[c for c in r.c if c.name not in ("success_state", "access_manifest")])
+                    sa.select(*RUN_COLUMNS)
                     .where(r.c.run_no == rid, r.c.session_id == session["id"], r.c.created_by == self.app_id)
                     .with_for_update()
                 )
@@ -407,6 +414,43 @@ class _OwnerStore(_Database):
             .one()
         )
         return session, row
+
+    async def _observation_run(self, conn, record):
+        session, run = await self._locked_run(conn, record.run_id)
+        if record.agent_id != self.app_id or record.session_id != session["session_no"] or run["is_deleted"]:
+            raise Missing(record.run_id)
+        return run
+
+    @storage_operation
+    async def save_observation(self, snapshot, step=None):
+        async with self._write(optional=True) as conn:
+            run = await self._observation_run(conn, snapshot)
+            await observation.save(conn, self._audit, run, snapshot, step)
+
+    async def _insert_audit(self, conn, record):
+        run = await self._observation_run(conn, record)
+        if record.outcome == "pending" and run["status"] >= STATUS["stopping"]:
+            raise AgentStopped()
+        await observation.insert_audit(conn, self._audit, self._owner, record)
+
+    @storage_operation
+    async def prepare_audit(self, record):
+        if (record.outcome, record.dispatch) != ("pending", "uncertain"):
+            raise ValueError("Invalid audit preparation")
+        async with self._write() as conn:
+            # A duplicate key is never permission to execute again.
+            await self._insert_audit(conn, record)
+
+    @storage_operation
+    async def finish_audit(self, record):
+        if record.outcome == "pending":
+            raise ValueError("A terminal audit outcome is required")
+        async with self._write() as conn:
+            if await observation.settle_audit(conn, self.app_id, self._owner, record):
+                return
+            if (record.outcome, record.dispatch) != ("not_executed", "not_sent"):
+                raise Missing(record.invocation_id)
+            await self._insert_audit(conn, record)
 
     @storage_operation
     async def retry_input(self, rid):
@@ -517,7 +561,7 @@ class _OwnerStore(_Database):
 
     @storage_operation
     async def finish(self, rid, status, *, state=None, manifest=None, fragments=(), error_code=None,
-                     error_message=None, recovery=False, check_active=None):
+                     error_message=None, internal_reason=None, recovery=False, check_active=None):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -532,6 +576,8 @@ class _OwnerStore(_Database):
             if row["status"] == STATUS["stopping"] and not (recovery and status == "interrupted"):
                 status = "stopped"
                 error_code = error_message = None
+            if status != "failed":
+                internal_reason = None
             # Terminal repeats and committed stops are settled before success is judged.
             if status == "completed":
                 if row["output_type"] is None:
@@ -547,6 +593,7 @@ class _OwnerStore(_Database):
                 status=STATUS[status],
                 finished_at=sa.func.now(),
                 updated_at=sa.func.now(),
+                internal_reason=internal_reason,
                 error_message=error_message,
                 error_code=error_code,
             )

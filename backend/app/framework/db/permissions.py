@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from .declarations import CRUD
 from .errors import DatabaseStartupError, database_stage
-from .schema import events, fragments, runs, sessions
+from .schema import audits, events, fragments, observations, runs, sessions, steps
 
 # SDK credential and agent initialization uses upserts. Chat also deletes sessions and their messages.
 UPSERT = ("SELECT", "INSERT", "UPDATE")
@@ -16,6 +16,9 @@ REQUIRED_TABLE_PRIVILEGES = {
     "agentscope.messages": CRUD,
     sessions.fullname: CRUD,
     runs.fullname: CRUD,
+    observations.fullname: CRUD,
+    steps.fullname: CRUD,
+    audits.fullname: UPSERT,
     fragments.fullname: ("SELECT", "INSERT", "DELETE"),
     events.fullname: ("SELECT", "INSERT", "DELETE"),
 }
@@ -32,7 +35,7 @@ def required_table_privileges(conn, business):
 
 
 def sequence_columns(business):
-    for table in (sessions, runs, events, fragments):
+    for table in (sessions, runs, events, fragments, observations, steps, audits):
         yield table.fullname, "id"
     if business:
         for table, grant in business.grants.items():

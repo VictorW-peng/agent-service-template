@@ -186,7 +186,8 @@ backend/
 │                   ├── 0004_run_results.py
 │                   ├── 0005_context_fragments.py
 │                   ├── 0005_session_access.py
-│                   └── 0006_context_fragments.py
+│                   ├── 0006_context_fragments.py
+│                   └── 0007_run_observation.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -310,7 +311,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent

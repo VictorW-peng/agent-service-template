@@ -128,7 +128,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 **正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。同一账号负责迁移、[权限校验](../../backend/app/framework/db/permissions.py)及应用读写。原先分设账号的部署升级前须核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
 
-从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。SQLite 使用格式 5，旧文件处理与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。SQLite 使用格式 6，旧文件处理与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 

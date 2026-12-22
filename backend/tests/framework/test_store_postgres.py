@@ -33,6 +33,15 @@ class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT indexdef FROM pg_indexes WHERE schemaname='agent_app' "
                 "AND indexname='idx_t_session_owner_updated'"))
             self.assertIn("(created_by, owner_kind, owner_id, is_deleted, updated_at, id)", index)
+            indexes = dict((await conn.execute(text(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='agent_app' "
+                "AND tablename IN ('t_run_observation','log_run_step','log_tool_audit')"
+            ))).all())
+            for name, columns in (("idx_t_run_observation_session_id_id", "(session_id, id)"),
+                                  ("idx_log_run_step_session_id_id", "(session_id, id)"),
+                                  ("idx_log_run_step_run_id_seq", "(run_id, seq)"),
+                                  ("idx_log_tool_audit_run", "(created_by, run_no, id)")):
+                self.assertIn(columns, indexes[name])
             for kind, user_id in (("user", None), (None, "alice")):
                 with self.assertRaises(IntegrityError):
                     async with conn.begin_nested():

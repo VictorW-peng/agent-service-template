@@ -42,6 +42,19 @@ class RunContextMigrationTests(unittest.TestCase):
         config.attributes["connection"] = self.conn
         command.upgrade(config, revision)
 
+    def test_upgrade_from_merged_head_preserves_old_runs_without_inventing_usage(self):
+        sql = self.conn.exec_driver_sql
+        with self.conn.begin():
+            self.upgrade_branch("0006_context_fragments")
+        self.migrate()
+        self.assertEqual(sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
+                         "0007_run_observation")
+        self.assertEqual(sql("SELECT internal_reason FROM agent_app.t_run").all(), [(None,)] * 6)
+        for table in ("t_run_observation", "log_run_step", "log_tool_audit"):
+            self.assertEqual(sql(f"SELECT count(*) FROM agent_app.{table}").scalar_one(), 0)
+        with self.assertRaises(sa.exc.IntegrityError):
+            sql("UPDATE agent_app.t_run SET internal_reason='invalid'")
+
     def test_upgrade_from_fragments_preserves_payload_and_adds_access(self):
         sql = self.conn.exec_driver_sql
         with self.conn.begin():
@@ -51,7 +64,7 @@ class RunContextMigrationTests(unittest.TestCase):
                 VALUES (1, 'app', 'app', 1, 1, 'ref', 0, 0, 4, 'text', 'kept')""")
         self.migrate()
         self.assertEqual(sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
-                         "0006_context_fragments")
+                         "0007_run_observation")
         self.assertEqual(sql("SELECT payload FROM agent_app.t_context_fragment").scalar_one(), "kept")
         self.assertEqual(sql("SELECT owner_kind, owner_id FROM agent_app.t_session WHERE id=1").one(),
                          (None, None))
@@ -64,7 +77,7 @@ class RunContextMigrationTests(unittest.TestCase):
             sql("UPDATE agent_app.t_session SET owner_kind='user', owner_id='alice' WHERE id=1")
         self.migrate()
         self.assertEqual(sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
-                         "0006_context_fragments")
+                         "0007_run_observation")
         self.assertEqual(sql("SELECT owner_kind, owner_id FROM agent_app.t_session WHERE id=1").one(),
                          ("user", "alice"))
         self.assertEqual(sql("SELECT count(*) FROM agent_app.t_context_fragment").scalar_one(), 0)
@@ -81,7 +94,7 @@ class RunContextMigrationTests(unittest.TestCase):
             ("e", "first", 3, 1, None, None, None), ("deleted", "removed", 99, None, None, None, None),
         ])
         self.assertEqual(self.conn.exec_driver_sql(
-            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0006_context_fragments")
+            "SELECT version_num FROM agent_app.alembic_version").scalar_one(), "0007_run_observation")
         self.assertEqual(self.conn.exec_driver_sql(
             "SELECT owner_kind, owner_id FROM agent_app.t_session").all(), [(None, None)] * 3)
         with self.assertRaises(sa.exc.IntegrityError):
