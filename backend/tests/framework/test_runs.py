@@ -16,6 +16,7 @@ from app.bootstrap import application
 from app.extensions import RunHooks
 from app.main import create_app
 from app.framework.runtime.errors import DatabaseUnavailable
+from support.tool_audit import tool_logs
 from support.store_fixture import development_store, instrument_development_runs
 from support.run_tasks import assert_timeout_record
 from support.runs import find_first, model_stream, poll_run, read_marker, replay, wait_run, with_model
@@ -171,7 +172,7 @@ class RunTests(unittest.TestCase):
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=first.text + last.text)
 
         business = replace(application, local_tools=(lookup,))
-        with with_model(respond, business=business) as client, self.assertLogs("uvicorn.error.mcp_audit") as audit:
+        with with_model(respond, business=business) as client, self.assertLogs("app.framework.runtime.observation_log") as audit:
             ids = client.post("/api/runs", json={"input": "test"}).json()
             run = wait_run(client, ids["run_id"])
             self.assertEqual(run["status"], "completed")
@@ -186,9 +187,8 @@ class RunTests(unittest.TestCase):
             self.assertEqual(len({tool["reply_id"] for tool in tools}), 1)
             self.assertEqual(len({tool["invocation_id"] for tool in tools}), 2)
             for tool in tools:
-                records = [line for line in audit.output if tool["invocation_id"] in line]
-                self.assertEqual(len(records), 2)
-                self.assertIn("status=success", records[-1])
+                records = [r for r in tool_logs(audit) if r["invocation_id"] == tool["invocation_id"]]
+                self.assertEqual([r["status"] for r in records], ["success"])
 
     def test_business_branding_and_environment_overrides(self):
         from agentscope.app.storage import AgentData

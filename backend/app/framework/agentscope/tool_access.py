@@ -1,12 +1,14 @@
 """Authorize one bound invocation before dispatch and before consuming results."""
+import asyncio
 import json
+import re
 from copy import deepcopy
 from functools import partial
-from inspect import signature
+from inspect import iscoroutine, signature
 
-from ..extensions import DirectCallError, tool_identity
-from ..runtime.contracts import canonical_json
-from ..runtime.errors import AccessDenied
+from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
+from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
+from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable
 from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
@@ -49,9 +51,107 @@ def bind_arguments(business, schema, arguments):
         raise DirectCallError("invalid_arguments") from None
 
 
+class InvocationAudit:
+    """Adapt one trusted binding to the runtime. Keep raw values out of observation."""
+
+    def __init__(self, attempt, versions, invocation, function):
+        self.attempt = attempt
+        self.call = invocation
+        self.audit = None
+        source = invocation.source
+        if function is not None:
+            source = local_source(function)[0]
+        elif source == "mcp":
+            source = "static" if invocation.version == "-" else "nacos"
+        elif invocation.name == attempt.tools.script_name and source == "local":
+            source = "skill"
+        self.ref = ToolRef(
+            invocation_id=invocation.invocation_id, initiator=invocation.initiator, source=source,
+            tool_name=invocation.name if source != "unknown" and isinstance(invocation.name, str)
+            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", invocation.name) else None,
+            service_name=None if invocation.service == "-" else invocation.service,
+            service_version=None if invocation.version == "-" else invocation.version,
+            tool_version=versions.get(function) if function is not None else None,
+        )
+
+    def observation(self):
+        if self.audit is None:
+            attempt = self.attempt
+            if attempt.observation is None:
+                raise AuditUnavailable()
+            sdk_key = attempt.call_ids.get(self.call.invocation_id)
+            parent = getattr(attempt, "model_parents", {}).get(sdk_key)
+            self.audit = attempt.observation.tool(self.ref, started=self.call.started, parent_step_id=parent)
+        return self.audit
+
+    def fields(self, phase, outcome, receipt=None):
+        selector = self.attempt.hooks.audit_fields
+        if selector is None:
+            return None
+        view = ToolAuditView(
+            phase=phase, run_id=self.call.run_id, invocation_id=self.ref.invocation_id,
+            initiator=self.ref.initiator, source=self.ref.source, tool_name=self.ref.tool_name,
+            service_name=self.ref.service_name, authorization=self.call.authorization, basis=self.call.basis,
+            dispatch="dispatched" if self.call.dispatched else "not_sent",
+            outcome=outcome, reason=self.call.reason, receipt=receipt,
+        )
+        try:
+            value = selector(view)
+            if iscoroutine(value):
+                value.close()
+            return value
+        except Exception:
+            # Use the runtime's single field-rejection path without exposing the exception.
+            return False
+
+    async def prepare(self):
+        await self.observation().prepare(self.call.basis, self.fields("prepare", "pending"))
+
+    def dispatched(self):
+        self.observation().dispatched()
+
+    async def finish(self, receipt):
+        call = self.call
+        status = call.status
+        outcome = "not_executed"
+        if call.dispatched:
+            outcome = status if status in ("success", "failed", "unknown") else "unknown"
+        record = ToolOutcome(authorization=call.authorization, basis=call.basis,
+                             dispatch="dispatched" if call.dispatched else "not_sent",
+                             outcome=outcome, reason=call.reason, duration_ms=call.duration_ms)
+        # Revocation can cancel the SDK task during this write. Join the write
+        # before propagating cancellation, without retrying an uncertain commit.
+        fields = self.fields("finish", outcome, receipt)
+        pending = asyncio.create_task(self.observation().finish(record, fields))
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            await asyncio.gather(pending, return_exceptions=True)
+            raise
+
+
+async def recheck(attempt, invocation, source, arguments, *, delegated):
+    attempt.check_active()
+    sending = source, invocation.initiator, canonical_json(arguments)
+    try:
+        permit = await attempt.access.recheck(sending=sending)
+        attempt.check_active()
+        if permit is None or (delegated and not permit.public and not permit.delegation):
+            raise AccessDenied()
+    except AccessDenied:
+        invocation.record("denied")
+        attempt.check_active()
+        raise DirectCallError("denied") from None
+    except AccessUnavailable:
+        invocation.record("access_unavailable")
+        raise
+    return permit
+
+
 async def authorize(attempt, invocation, source, arguments, *, delegated):
     attempt.check_active()
-    if invocation is None or invocation.dispatched or attempt.access is None:
+    if (invocation is None or invocation.dispatched or invocation.status is not None
+            or attempt.access is None):
         raise DirectCallError("denied")
     try:
         permit = await attempt.access.require(
@@ -59,10 +159,19 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
             arguments=json.loads(canonical_json(arguments)), delegated=delegated,
         )
     except AccessDenied:
-        attempt.check_active()  # A revoked run must not become a recoverable tool denial.
+        invocation.record("denied")
+        attempt.check_active()
         raise DirectCallError("denied") from None
+    except AccessUnavailable:
+        invocation.record("access_unavailable")
+        raise
     attempt.check_active()
-    return permit
+    try:
+        await invocation.prepare("public" if permit.public else "restricted")
+    except AuditUnavailable:
+        invocation.record("not_sent", reason="audit_unavailable")
+        raise
+    return await recheck(attempt, invocation, source, arguments, delegated=delegated)
 
 
 async def authorize_function(attempt, invocation, fn, arguments, *, delegated=False):
@@ -72,7 +181,24 @@ async def authorize_function(attempt, invocation, fn, arguments, *, delegated=Fa
             or (not delegated or invocation.initiator == "model")
             and attempt.tools.local_tools.get(invocation.name) is not fn):
         raise DirectCallError("denied")
-    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active)
+    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id)
+    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active, call)
+
+
+async def finish_error(invocation, exc):
+    if isinstance(exc, DirectCallError):
+        status = exc.kind
+    elif isinstance(exc, AccessDenied):
+        status = "denied"
+    elif isinstance(exc, AccessUnavailable):
+        status = "access_unavailable"
+    elif isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+        return await invocation.finish(reason="cancelled")
+    elif isinstance(exc, TimeoutError):
+        status = "timeout"
+    else:
+        status = "failed"
+    await invocation.finish(status)
 
 
 async def check_result(attempt):
@@ -81,7 +207,9 @@ async def check_result(attempt):
     attempt.check_active()
 
 
-def bind_remote_access(attempt):
+def bind_remote_access(attempt, versions):
+    attempt.tools.audit_factory = partial(InvocationAudit, attempt, versions)
+
     async def before_send(invocation, source, arguments, available):
         try:
             permit = await authorize(attempt, invocation, source, arguments, delegated=True)

@@ -137,7 +137,7 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                     state = ToolResultState.DENIED
                 status = "denied" if state == ToolResultState.DENIED else "invalid_arguments"
                 if invocation is not None:
-                    invocation.audit(status)
+                    await invocation.finish(status)
                     if filtered:
                         record_outcome(attempt, invocation, status)
                 message = "工具不可用。" if status == "denied" else "参数无效。"

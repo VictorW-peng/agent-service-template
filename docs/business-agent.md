@@ -520,6 +520,39 @@ run.update_prompt(data={"remaining": value})
 
 业务调用通过 `summarize` 显式发布摘要。首次访问新目标被拒时，模型收到拒绝提示，工具状态为 `denied`。已使用的权限失效或核验异常会结束运行。只有成功返回的空集合才能报告零条。接入后用两个身份交错验证允许、拒绝、依赖不可用及撤权，核对实际调用次数、模型输入、运行详情和日志。
 
+#### 核对工具调用和业务回执
+
+通过 `run.call_local`、`run.call_direct`、`run.call_mcp` 发起的预查和模型调用自动留下独立审计。未公开的预查、参数无效和拒绝也按调用号区分。`run.authorize_data` 只核验数据访问许可，业务自行执行的读写仍由业务方审计。隐藏、截断或转换公开结果不改变执行结论。
+
+本地和直连函数在执行期间可以从 `app.extensions` 导入 `current_tool_call`，取得只读的 `run_id` 和 `invocation_id`。按下游协议自选传递方式。两个标识只用于核对，不能替代委托或业务幂等键。函数返回或取消后，复制到其他线程或任务的作用域也会失效。
+
+可在 `BusinessApp(local_tool_versions={query_sample: "2.1"})` 按函数对象声明版本。键须为已注册的本地函数或带 `@direct_tool` 的直连函数，版本是至多 255 个字符的非空可打印文本。该只读映射不会向模型开放工具或授予权限。未声明版本时仍记录可信来源和应用版本。
+
+有额外审计要求时，在本轮的 `RunHooks` 上设置同步回调。下面的例子假设业务工具 `create_ticket` 返回字典，且业务方已确认允许保留其中的工单号。
+
+```python
+from app.extensions import AuditFields, RunHooks, ToolAuditView
+
+
+def audit_fields(view: ToolAuditView) -> AuditFields | None:
+    if view.source != "direct" or view.tool_name != "create_ticket":
+        return None
+    if view.phase == "prepare":
+        return AuditFields(action="create", object_type="ticket", policy_id="ticket-create")
+    if view.outcome == "success" and isinstance(view.receipt, dict):
+        return AuditFields(business_no=view.receipt.get("ticket_no"))
+    return None
+
+
+def bind(run):
+    return RunHooks(audit_fields=audit_fields)
+```
+
+- 回调只做同步字段选择，不请求外部服务。用 `view.invocation_id` 关联同名并发调用，勿用返回顺序。预检拒绝只进入 `finish`。`view.receipt` 只在结果复核通过且业务原本可读该回执时临时提供。不要保存整个视图、参数、原始回执、个人信息或凭据。
+- `AuditFields` 只接收 `action`、`object_type`、`object_id`、`policy_id`、`business_no`。每项均可省略，提供时须为不含控制字符的非空短标识，最多 255 个字符。结束时只能补空项，冲突、无效或回调异常会丢弃当次补充。
+- 必要审计预写未确认时不会派发。预写后复核权限及委托，构造 HTTP 请求后委托再轮换时拒绝发送。超时可同时表示结果未知。结果更新失败时保留待核实记录，先按运行号和调用号向源端核对，避免重复操作。
+- 审计与会话独立保留，删除会话后仍可由有权限的运维人员核对。接入时用两个身份交错调用同一工具，检查下游收到的调用号、授权、受限记录和公开摘要，确认普通日志没有原始用户编号或敏感字段。
+
 #### 声明本地和远程工具
 
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。

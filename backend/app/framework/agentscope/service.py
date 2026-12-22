@@ -43,7 +43,7 @@ def validate_run_hooks(hooks, output_type):
         raise HookConflict()
     if output_type is not None and hooks.after_saved is not None:
         raise HookIncompatible()
-    for callback in (hooks.after_saved, hooks.after_result):
+    for callback in (hooks.after_saved, hooks.after_result, hooks.audit_fields):
         if callback is None:
             continue
         if not callable(callback):
@@ -52,6 +52,9 @@ def validate_run_hooks(hooks, output_type):
             signature(callback).bind(object())
         except (TypeError, ValueError):
             raise HookConfigurationError() from None
+    if hooks.audit_fields is not None and (
+            iscoroutinefunction(hooks.audit_fields) or iscoroutinefunction(hooks.audit_fields.__call__)):
+        raise HookConfigurationError()
     if hooks.after_result is not None and not iscoroutinefunction(hooks.after_result):
         raise HookConfigurationError()
 
@@ -198,7 +201,7 @@ class AgentService(SessionStorage):
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
-            bind_remote_access(attempt)
+            bind_remote_access(attempt, self.business.local_tool_versions)
             attempt.retention = Retention(attempt, accepted, self.output_types)
             attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
             state = await attempt.retention.restore(base_state, accepted)
@@ -332,15 +335,17 @@ class AgentService(SessionStorage):
             return ExecutionState(state, attempt.offloader.fragments)
         finally:
             attempt.closed = True
-            if attempt.tools is not None:
-                attempt.tools.finish_model_calls()
-            self.active.pop(run_id)
-            self.bus.bindings.pop(key)
             try:
                 await attempt.exit_stack.aclose()
             finally:
-                for client in attempt.clients:
-                    await client.close()
+                try:
+                    if attempt.tools is not None:
+                        await attempt.tools.finish_model_calls()
+                finally:
+                    self.active.pop(run_id)
+                    self.bus.bindings.pop(key)
+                    for client in attempt.clients:
+                        await client.close()
 
     async def _interrupt_attempt(self, sid, attempt):
         if attempt.task:
