@@ -14,6 +14,7 @@ from agentscope.tool import ToolChoice
 from app.bootstrap import application
 from app.extensions import RunHooks, ToolResultRule
 from support.runs import find_first, model_stream, replay, run_metrics, structured_call, wait_run, with_model
+from support.tool_audit import audit_rows
 from .test_structured_results import DEVICE
 
 
@@ -177,6 +178,79 @@ def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
         follow = ask(client, "continue", session_id=sid)
         assert follow["status"] == "completed" and follow["base_run_id"] == first["run_id"]
         assert "evidence" in str(requests[2]) and "lost-attempt" not in str(requests[2])
+
+
+def test_one_run_links_hidden_prequery_compression_and_repeated_calls(capsys):
+    requests, calls = [], []
+
+    async def lookup() -> str:
+        """Read the selected record."""
+        calls.append("lookup")
+        await asyncio.sleep(0.04)
+        return "record"
+
+    def bind(run):
+        class Query(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                if requests:
+                    await run.call_local(lookup)
+                async for event in next_handler(**input_kwargs):
+                    yield event
+
+            async def on_model_call(self, agent, input_kwargs, next_handler):
+                choice = ToolChoice(mode="required", tools=["lookup"]) if len(calls) in (1, 2) else ToolChoice(mode="none")
+                return await next_handler(tool_choice=choice)
+
+        return RunHooks(middlewares=(Query(),))
+
+    class Answer(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": keepalive\n\n"
+            await asyncio.sleep(0.04)
+            yield model_stream({"content": "answer"}, None).content
+            await asyncio.sleep(0.04)
+            yield model_stream({"content": "!"}, "stop").content
+
+    async def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return model_stream({"content": "甲" * 6500}, "stop")
+        if is_summary(body):
+            await asyncio.sleep(0.04)
+            return summary_response()
+        if len(calls) < 3:
+            tool = dict(index=0, id="same", type="function", function=dict(name="lookup", arguments="{}"))
+            return model_stream({"tool_calls": [tool]}, "tool_calls")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Answer())
+
+    business = replace(application, bind=bind, local_tools=(lookup,))
+    with with_model(respond, business=business, **SMALL) as client:
+        sid = ask(client, "previous")["session_id"]
+        result = ask(client, "current", session_id=sid)
+        assert result["status"] == "completed" and result["answer"] == "answer!"
+        rid = result["run_id"]
+        summary, steps = run_metrics(client, rid)
+        audits = audit_rows(client)
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    current = [r for r in records if r.get("run_id") == rid]
+    assert current and all(r["session_id"] == sid and r["agent_id"] == summary.agent_id for r in current)
+    assert len(calls) == len(audits) == 3 and len(result["tools"]) == 2
+    tools = [s for s in steps if s.kind == "tool"]
+    assert [s.step_id for s in tools] == [a["invocation_id"] for a in audits]
+    assert [s.step_id for s in tools[1:]] == [t["invocation_id"] for t in result["tools"]]
+    assert all(s.duration_ms >= 30 for s in tools)
+    models = [s for s in steps if s.kind == "model"]
+    compression, = [s for s in steps if s.kind == "compression"]
+    assert compression.duration_ms >= 30 and models[0].parent_step_id == compression.step_id
+    assert len(models) == len(requests) - 1 == summary.model_calls
+    assert models[-1].first_response_ms >= 30
+    assert models[-1].duration_ms - models[-1].first_response_ms >= 30
+    assert summary.duration_ms >= sum(s.duration_ms for s in [*tools, *models])
+    for event, key, expected in (("model.ended", "model_call_id", models), ("tool.ended", "invocation_id", tools)):
+        assert [(r[key], r["elapsed_ms"]) for r in current if r["event"] == event] == [
+            (s.step_id, s.duration_ms) for s in expected]
+    assert [r["elapsed_ms"] for r in current if r["event"] == "run.ended"] == [summary.duration_ms]
 
 
 def test_oversized_history_is_summarized_in_order_within_budget():
