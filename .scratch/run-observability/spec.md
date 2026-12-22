@@ -1,6 +1,6 @@
 # MVP 任务 08 · 日志、Token、用量预算与工具审计
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -173,6 +173,19 @@ Agent 每次调用 MCP 时传递运行标识 `run_id` 与单次调用标识 `inv
 | D01–D03 | 02、03、04、05 按实际请求核对提示词、模型、工具版本、发送页面、直连标识和可控 MCP 错序回执。 |
 | E01、E02 | [07 双库验证](issues/07-integrated-recovery.md#强制退出和恢复) 对 SQLite 和 PostgreSQL 分别验证同一组 8 个窗口，核对终态、重启、清理和独立审计。 |
 | J01 | [08 本地设备示例联合验收](issues/08-mcp-joint-verification.md#本地设备示例联合验收)对齐 11 条 Agent 审计、10 次 MCP 实收和 7 次模拟源访问。覆盖并发逆序、授权隔离、两处拒绝、两类超时和脱敏。先前 Nacos 公开查询的证据单列。 |
+
+#### 合入前验证
+
+2026-12-22，在 Windows 上验证 `9188821`。对照[正式评审](review.md)通过的 `a7c22b6`，后续两次测试修正分别让关服用例重连后保留 SQLite 数据（`216d9c4`），以及缩短 Skill 回读用例的工作区路径、让用量帧用例的数据库写入排队（`e852abe`）。其余变更为评审记录。运行时代码未变，沿用上表的双库恢复、双端脚本和 MCP 联合验收证据。
+
+在 `backend/` 执行[完整离线测试](../../README.md#完整离线测试)，两条命令均通过。
+
+| 命令 | 结果 |
+| --- | --- |
+| `uv run --locked pytest -q -n 4 --dist worksteal --durations=15` | 963 项及 415 个子测试通过，17 项条件跳过。4 条告警来自 Nacos 依赖使用已弃用的 Pydantic 配置方式。 |
+| `uv run --locked pytest -q ../scripts/tests` | 模板发布脚本 7 项通过。 |
+
+本轮离线环境未接入 PostgreSQL 测试库（9 项）和 Docker（1 项）。Windows 上跳过 Linux 专用场景（6 项），另有 1 项因当前账号无符号链接创建权限而跳过。
 
 #### A · 运行观测与可见范围
 

@@ -454,7 +454,11 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 业务应用沿用原有入口。用受理返回的 `run_id` 查前台标准错误或后台服务日志中的单行 JSON。先看 `run.ended` 的总耗时，再按 `model_call_id` 或 `invocation_id` 区分各次请求。模型的 `first_response_ms` 是首次有效响应耗时，`elapsed_ms` 包含后续生成。历史压缩的步骤耗时已经包含其中的模型请求，汇总时避免重复相加。启停脚本和第三方库也会输出普通文本。
 
-有数据库访问权限的运维人员可在应用范围内用 `t_run.run_no` 找到运行，再用该行的 `id` 关联 `t_run_observation.run_id` 和 `log_run_step.run_id`。汇总只累计端点报告的输入和输出，零值有效，缺报留空。看 `usage_state` 判断用量是否完整，看 `details_complete` 判断步骤是否有缺口。模型步骤中的资源记录可核对提示词来源、版本、更新序号及实际送入模型的 Skill 页面。技能阅读和脚本执行分开记录。
+有数据库访问权限的运维人员可在应用范围内用 `t_run.run_no` 找到运行，再用该行的 `id` 关联 `t_run_observation.run_id` 和 `log_run_step.run_id`。汇总只累计端点报告的输入和输出，零值有效，缺报留空。
+
+- `usage_state` 区分未发出模型请求（`none`）、已发出但用量全缺（`unknown`）、部分缺报（`partial`）和全部已知（`complete`）。另查 `details_complete` 判断步骤记录是否有缺口。用量完整时，步骤仍可能缺失。
+- 对照发现步骤的 `skill_matches`、模型请求的 `skill_candidates` 与 `skill_pages`，分别核对检索命中、列给模型的候选和实际送入该次请求的页面。成功读取主说明才算使用 Skill。脚本执行另查工具审计。
+- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
 
 观测写入异常时，必要交付仍可继续。强退后只恢复已保存的事实，缺失的耗时或用量不能按零计算。删除会话会一并清理汇总、步骤和资源信息。独立保留的 [工具审计](#核对工具调用和业务回执) 仍可按应用、`run_no` 和 `invocation_id` 核对。运行计量与受限审计均不返回给对话页面。
 
