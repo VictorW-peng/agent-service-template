@@ -35,6 +35,12 @@ async def access_timeout(seconds, *, deadline=None):
             raise TimeoutError
 
 
+def covers_knowledge(current: WholeLibrary | Documents | None, used: WholeLibrary | Documents) -> bool:
+    return isinstance(current, WholeLibrary) or (
+        isinstance(current, Documents) and isinstance(used, Documents) and used.ids <= current.ids
+    )
+
+
 def _check_permit(permit, kind):
     if permit is None:
         raise AccessDenied

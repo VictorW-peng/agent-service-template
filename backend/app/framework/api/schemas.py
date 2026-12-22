@@ -5,9 +5,24 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 from ..runtime.content import tool_identity
 
 
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
+
+
+class KnowledgeTrial(BaseModel, strict=True, extra="forbid"):
+    query: Question
+    libraries: list[str] | None = None
+
+    @field_validator("libraries")
+    @classmethod
+    def selected(cls, value):
+        if value is None:
+            raise ValueError("libraries must be a list when supplied")
+        return value
+
+
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    input: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
+    input: Question
     session_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
     output_type: Annotated[str, StringConstraints(min_length=1)] | None = None
 

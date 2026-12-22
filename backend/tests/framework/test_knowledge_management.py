@@ -7,34 +7,9 @@ import pytest
 
 from app.bootstrap import application
 from app.extensions import Documents, KnowledgeTarget, WholeLibrary
-from app.framework.config import paths
 from support.access import TestAccess
+from support.knowledge import configuration, deployment
 from support.runs import model_stream, replay, wait_run, with_model
-
-
-def configuration(**overrides):
-    return {
-        "base_url": "https://knowledge.test/api/v1",
-        "key_env": "TEST_KNOWLEDGE_API_KEY",
-        "timeout_seconds": 8,
-        "mode": "agentic",
-        "match_count": 6,
-        "vector_threshold": 0.2,
-        "max_chunk_chars": 1400,
-        "max_total_chars": 5000,
-        "libraries": {"safety": {"id": "kb-1", "enabled": True}},
-        **overrides,
-    }
-
-
-@pytest.fixture
-def deployment(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "ROOT", tmp_path)
-    monkeypatch.setenv("AGENT_KNOWLEDGE_CONFIG", "knowledge.test.json")
-    monkeypatch.setenv("TEST_KNOWLEDGE_API_KEY", "private-marker")
-    path = tmp_path / "knowledge.test.json"
-    path.write_text(json.dumps(configuration()), encoding="utf-8")
-    return path
 
 
 def test_enabled_requires_key_before_startup(deployment, monkeypatch):
@@ -109,6 +84,7 @@ def test_management_needs_explicit_grant_even_when_off(deployment, monkeypatch):
     with with_model(None) as client:
         assert client.post("/api/knowledge/check").status_code == 403
         assert client.get("/api/knowledge/libraries").status_code == 403
+        assert client.post("/api/knowledge/test", json={"query": "A08"}).status_code == 403
 
     auth = TestAccess()
     auth.denied.add(("bob", "knowledge_manage"))
@@ -119,6 +95,10 @@ def test_management_needs_explicit_grant_even_when_off(deployment, monkeypatch):
             assert method(path, headers=auth.headers("bob")).status_code == 403
             assert method(path, headers=auth.headers("alice")).json() == {"status": "disabled"}
             assert method(path + "?id=kb-3", headers=auth.headers("alice")).status_code == 422
+        path = "/kb/v2/knowledge/test"
+        assert client.post(path, json={"query": "A08"}).status_code == 401
+        assert client.post(path, json={"query": "A08"}, headers=auth.headers("bob")).status_code == 403
+        assert client.post(path, json={"query": "A08"}, headers=auth.headers("alice")).json() == {"status": "disabled"}
         assert client.post("/kb/v2/knowledge/check", headers=auth.headers("alice"),
                            json={"base_url": "elsewhere"}).status_code == 422
 
