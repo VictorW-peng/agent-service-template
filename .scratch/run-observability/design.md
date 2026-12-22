@@ -289,14 +289,14 @@
 
 ### 8. 内部约束与实施顺序
 
-以下检查均未执行。测试文件相对 `backend/tests/framework/`。脚本专项在服务根执行，见[验证与启停](../../backend/AGENTS.md#验证与启停)及 [Linux 生产运行与发布](../../backend/AGENTS.md#linux-生产运行与发布)。按[工单目录](issues/)分工，规格和工单保留各自的逐项验收记录。
+2026-12-22，在集成版本 `10539a8` 汇总以下内部检查。I01 见工单 01、06、07 的独立挂载、双端脚本与生产预检，I02 见 01、02、05 的生命周期及故障注入，I03 见 02、05、06、07 的上下文和交付，I04 见 03–05 与 07 的派发及断连，I05 见 04 的可控端点和 07 的脱敏复验，I06 见 01 的迁移与 [07 的双库强退](issues/07-integrated-recovery.md#强制退出和恢复)。具体用例按行为分布在原有模块和独立新增的测试模块中，见各单验证记录。测试文件相对 `backend/tests/framework/`。脚本专项在服务根执行，见[验证与启停](../../backend/AGENTS.md#验证与启停)及 [Linux 生产运行与发布](../../backend/AGENTS.md#linux-生产运行与发布)。按[工单目录](issues/)分工，规格和工单保留各自的逐项验收记录。
 
-- [ ] **I01 依赖与接入。** 扩展 `fast/test_imports.py`、`fast/test_environment.py`、`test_api_prefix.py` 和旧应用接入用例，验证挂载后无父目录依赖、配置隔离、合法及非法上限、缺省兼容、不可变扩展和公开边界。扩展 [test_service.py](../../backend/tests/framework/test_service.py) 的重启保护及健康探测用例。分别在 Windows 和 Linux 验证非法预算重启失败后，`status` 仍指向原 PID，启动记录及健康状态不变，错误不含输入值。用 [test_preflight.py](../../backend/tests/framework/test_preflight.py) 核对生产预检与启动同判，预检不发业务请求。
-- [ ] **I02 计量与生命周期。** 新增 `fast/test_observation.py` 验证快照重复、乱序提交、重复结束、并发隔离和明细失败后的预算。扩展 `test_runs.py`、`test_timeouts.py`，覆盖建流失败、末帧迟到、取消、撤权及停止与终态提交竞争。注入持续慢写，核对超时回收、缺口标记及取消传播。在已确认终态后关闭服务，确认不再调用终态提交且仅有一条结束事件。
-- [ ] **I03 上下文与交付。** 扩展 `test_capability_discovery.py`、`test_complete_budget.py`、`test_context_window.py`、`test_structured_results.py`、`test_local_skills.py`、`test_context_readback.py`。覆盖发现往返、裁减无摘要、摘要嵌套与弃用、届满后停止、同批工具被阻止、冒用终稿名、两种资料读取、校验后归档失败。
-- [ ] **I04 审计与派发。** 扩展 `test_tool_access.py`、`test_local_tools.py`、`test_direct.py`、`test_tool_results.py`、`test_skill_scripts.py`。覆盖同步线程和异步 SDK 在预写期间委托轮换或撤回、已构造 HTTP 请求发送前轮换、确认丢失、业务主动调用取消、生成器关闭、线程迟到、引导进程已建但输入未放行。核对每个调用号最多派发一次，作用域已回收。
-- [ ] **I05 跨端隔离。** 扩展 `test_catalog.py`、`test_mcp_transport.py`、`test_mcp_acceptance.py`。替换旧委托键和要求输出 `tool=extra` 的断言。验证未注册工具名脱敏、并发错序、串行复用、委托隔离、默认及别名请求号、业务同名字段、非法或缺失字段、未知码、同状态不同码及同码不同状态。取消与超时不污染其他请求，不切换端点或重放。
-- [ ] **I06 数据库。** 扩展 `test_sqlite_storage.py`、`test_run_context_migration.py`、`test_store_migrations.py`、`test_store_postgres.py`、`test_store_purge.py` 和 `../check_restart.py`。验证两条旧历史、七张应用表及运行私有列、权限及删除与迟到写入竞争。强退覆盖模型已发首帧未到、工具预写后、派发后及终态提交与观测收尾之间。保留原 `committed` 成功断点和 `measurement` 窗口，另在失败与停止提交后强退。对照预算阻断、达标后归档失败和停止抢先提交，仅首例保留私有原因。
+- [x] **I01 依赖与接入。** 扩展 `fast/test_imports.py`、`fast/test_environment.py`、`test_api_prefix.py` 和旧应用接入用例，验证挂载后无父目录依赖、配置隔离、合法及非法上限、缺省兼容、不可变扩展和公开边界。扩展 [test_service.py](../../backend/tests/framework/test_service.py) 的重启保护及健康探测用例。分别在 Windows 和 Linux 验证非法预算重启失败后，`status` 仍指向原 PID，启动记录及健康状态不变，错误不含输入值。用 [test_preflight.py](../../backend/tests/framework/test_preflight.py) 核对生产预检与启动同判，预检不发业务请求。
+- [x] **I02 计量与生命周期。** 新增 `fast/test_observation.py` 验证快照重复、乱序提交、重复结束、并发隔离和明细失败后的预算。扩展 `test_runs.py`、`test_timeouts.py`，覆盖建流失败、末帧迟到、取消、撤权及停止与终态提交竞争。注入持续慢写，核对超时回收、缺口标记及取消传播。在已确认终态后关闭服务，确认不再调用终态提交且仅有一条结束事件。
+- [x] **I03 上下文与交付。** 扩展 `test_capability_discovery.py`、`test_complete_budget.py`、`test_context_window.py`、`test_structured_results.py`、`test_local_skills.py`、`test_context_readback.py`。覆盖发现往返、裁减无摘要、摘要嵌套与弃用、届满后停止、同批工具被阻止、冒用终稿名、两种资料读取、校验后归档失败。
+- [x] **I04 审计与派发。** 扩展 `test_tool_access.py`、`test_local_tools.py`、`test_direct.py`、`test_tool_results.py`、`test_skill_scripts.py`。覆盖同步线程和异步 SDK 在预写期间委托轮换或撤回、已构造 HTTP 请求发送前轮换、确认丢失、业务主动调用取消、生成器关闭、线程迟到、引导进程已建但输入未放行。核对每个调用号最多派发一次，作用域已回收。
+- [x] **I05 跨端隔离。** 扩展 `test_catalog.py`、`test_mcp_transport.py`、`test_mcp_acceptance.py`。替换旧委托键和要求输出 `tool=extra` 的断言。验证未注册工具名脱敏、并发错序、串行复用、委托隔离、默认及别名请求号、业务同名字段、非法或缺失字段、未知码、同状态不同码及同码不同状态。取消与超时不污染其他请求，不切换端点或重放。
+- [x] **I06 数据库。** 扩展 `test_sqlite_storage.py`、`test_run_context_migration.py`、`test_store_migrations.py`、`test_store_postgres.py`、`test_store_purge.py` 和 `../check_restart.py`。验证两条旧历史、七张应用表及运行私有列、权限及删除与迟到写入竞争。强退覆盖模型已发首帧未到、工具预写后、派发后及终态提交与观测收尾之间。保留原 `committed` 成功断点和 `measurement` 窗口，另在失败与停止提交后强退。对照预算阻断、达标后归档失败和停止抢先提交，仅首例保留私有原因。
 
 **实施顺序。** 获准实施后，01 先落地运行契约、存储、恢复与日志。02 模型计量和 03 本地及直连工具审计并行。03 完成后可开展 04 MCP 与 05 Skill。06 预算依赖 02、03，07 在 04、05、06 汇合后分别验证双库。08 只依赖 04 和具备相应能力的获准 MCP 服务。任务 09 可复用调用号，不在本次增加确认流程。
 
