@@ -165,7 +165,8 @@ def test_compression_and_correction_never_run_an_extra_prequery_or_send_summary_
         if is_summary(body):
             return summary_response()
         value = {"device_id": "D-final"} if len(requests) == 4 else {"wrong": "draft"}
-        call = structured_call(value, "fixed" if len(requests) == 4 else "draft")
+        wrapped = dict(result=value, citations=[dict(path="/alarm_count", numbers=[1])])
+        call = structured_call(wrapped, "fixed" if len(requests) == 4 else "draft")
         return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
 
     with with_model(model, business=assistant(output_types=(DEVICE,)), **SMALL) as client:
@@ -178,6 +179,8 @@ def test_compression_and_correction_never_run_an_extra_prequery_or_send_summary_
     assert fragments and "prior-private" not in str((snapshots, fragments))
     assert "now-private" not in str((snapshots, fragments))
     assert second["status"] == "completed"
+    assert second["structured_output"] == {"device_id": "D-final", "alarm_count": 0}
+    assert second["citations"][0]["paths"] == ["/alarm_count"]
     assert [q["query"] for q in queries] == ["A08?", "status?"]
     assert sent == [[{1}], [], [{1}], [{1}, {1}]]
     assert is_summary(requests[1]) and "prior-private" not in str(requests[1:])

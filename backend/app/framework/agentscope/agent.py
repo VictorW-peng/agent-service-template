@@ -8,7 +8,7 @@ from .context import window
 from .events import active_attempt
 from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
-from .structured import INTERNAL_TOOL_NAME, StructuredRun
+from .structured import INTERNAL_TOOL_NAME, KnowledgeOutput, StructuredRun
 from .tools import RunToolkit
 
 
@@ -66,6 +66,8 @@ class RunToolBinding(MiddlewareBase):
         supplied = input_kwargs.get("structured_schema")
         if supplied is not None and supplied is not expected:
             raise RuntimeError("Business middleware cannot replace the selected structured schema")
+        if expected is not None and self.attempt.knowledge:
+            expected = KnowledgeOutput[expected]
         run = self.attempt.structured
         if run is None or run.schema is not expected:
             run = StructuredRun(expected) if expected is not None else None

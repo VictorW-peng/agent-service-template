@@ -6,11 +6,14 @@ arguments; it validates the model's original JSON without SDK type repair.
 """
 import inspect
 import json
+from typing import Generic, TypeVar
 
 from agentscope.agent._structured_output_tool import _GenerateStructuredOutput
 from agentscope.message import HintBlock, TextBlock, ToolResultState
 from agentscope.tool import RegisteredTool, ToolChunk
+from pydantic import BaseModel, ConfigDict
 
+from ..extensions import select
 from ..runtime.errors import IncompleteModelReply
 from ..runtime.contracts import canonical_json
 
@@ -18,6 +21,30 @@ INTERNAL_TOOL_NAME = _GenerateStructuredOutput.name
 FOLLOW_UP_PREFIX = "上一轮结构化结果："
 _CALL_PARAMETERS = inspect.signature(_GenerateStructuredOutput.call).parameters
 RESERVED_ARGUMENTS = frozenset(name for name in _CALL_PARAMETERS if name != "kwargs")
+
+Result = TypeVar("Result", bound=BaseModel)
+
+
+class FieldEvidence(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    path: str
+    numbers: list[int]
+
+
+class KnowledgeOutput(BaseModel, Generic[Result]):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    result: Result
+    citations: list[FieldEvidence]
+
+
+def has_field(result, path):
+    if not path:
+        return False
+    try:
+        select(result, path)
+    except (KeyError, IndexError, ValueError):
+        return False
+    return True
 
 
 def snapshot(value):
@@ -115,6 +142,9 @@ class StructuredRun:
 
     def record_success(self, reply_id, call_id, value):
         self.successes.append((reply_id, call_id, snapshot(value)))
+
+    def validated(self, reply_id, call_id):
+        return any(reply == reply_id and call == call_id for reply, call, _ in self.successes)
 
     def candidate(self, reply_id):
         """Return the one validated object receipted for the last reply."""

@@ -87,6 +87,8 @@ class RunKnowledge:
         self.successful = set()
         self.step_ready = False
         self.blocks = {}
+        self.field_citations = {}
+        self.invalid_fields = False
 
     async def readable(self):
         """Discovery only, without registering grants for ongoing use."""
@@ -259,12 +261,41 @@ class RunKnowledge:
     def invalid_markers(self):
         return any(block.invalid or block.pending for block in self.blocks.values())
 
+    def bind_fields(self, value, has_field):
+        """Check the serialized result against this generation step before receipting it."""
+        if not self.step_ready:
+            return "必须先成功查询必查知识库，再生成业务对象。"
+        if not isinstance(value["result"], dict):
+            return "业务结果必须序列化为 JSON 对象。"
+        paths = {}
+        invalid = False
+        covered = set()
+        for item in value["citations"]:
+            path = item["path"]
+            if not item["numbers"] or not has_field(value["result"], path):
+                invalid = True
+                continue
+            for number in item["numbers"]:
+                if str(number) not in self.available:
+                    invalid = True
+                    continue
+                paths.setdefault(number, {})[path] = None
+                covered.add(path)
+        if self.strict and (invalid or not covered or not covered.issuperset(self.plan.fields)):
+            return "请修正字段引用，使用本步收到的资料编号，并覆盖所有要求的字段。"
+        self.field_citations = {
+            n: Citation(number=n, paths=tuple(fields), **vars(self.available[str(n)][1]))
+            for n, fields in paths.items()
+        }
+        self.invalid_fields = invalid
+
     def citations(self):
-        used = {}
+        used = self.field_citations.copy()
         for block in self.blocks.values():
             for n, source in block.used.items():
-                used.setdefault(n, source)
-        return tuple(Citation(number=n, **vars(source)) for n, source in sorted(used.items()))
+                if n not in used:
+                    used[n] = Citation(number=n, **vars(source))
+        return tuple(used[n] for n in sorted(used))
 
     def delivery(self, answer, citations):
         origins = {str(c.number): dict(instance=self.config.base_url, library_id=self.config.libraries[c.library].id)
@@ -279,7 +310,7 @@ class RunKnowledge:
             messages["部分知识片段已截短或省略。"] = None
         if self.window_limited:
             messages["模型窗口不足，部分知识片段未提供。"] = None
-        if self.invalid_markers():
+        if self.invalid_markers() or self.invalid_fields:
             messages["部分知识引用无效，已省略。"] = None
         return "".join(messages)
 

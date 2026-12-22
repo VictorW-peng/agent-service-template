@@ -324,7 +324,8 @@ class AgentService(SessionStorage):
                 reply_start = final_start = len(texts)
                 for block in msg.content:
                     if block.type == "tool_result":
-                        if not (attempt.structured and attempt.structured.is_internal(reply, block.id)):
+                        # Keep prose accompanying a valid report, never a rejected draft.
+                        if not (attempt.structured and attempt.structured.validated(reply, block.id)):
                             final_start = len(texts)
                     elif block.type == "text":
                         texts.append(block.text)
@@ -342,6 +343,8 @@ class AgentService(SessionStorage):
             delivery = None
             if attempt.knowledge:
                 await attempt.access.recheck()
+                if structured_value is not None:
+                    structured_value = structured_value["result"]
                 reply = attempt.reply_ids[-1]
                 answer, pending = attempt.knowledge.finalize_text(
                     reply, final_start - reply_start, "".join(texts[final_start:]))
@@ -352,6 +355,7 @@ class AgentService(SessionStorage):
                 delivery = attempt.knowledge.delivery(answer, citations)
                 history = history_answer(run_id, answer, delivery["citations"])
                 saved_state = delivered_state(saved_state, attempt.reply_ids, history)
+                saved_state.reply_context.structured_output = structured_value
             state = attempt.retention.save(saved_state, declaration, structured_value)
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None

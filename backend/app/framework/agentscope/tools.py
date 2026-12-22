@@ -522,7 +522,14 @@ class RunToolkit(Toolkit):
                 chunk = structured.error_chunk(
                     "ValidationError: Structured output is not JSON serializable. Please correct it and call this tool again.")
             else:
-                run.record_success(state.reply_id, tool_call.id, value)
+                knowledge = self.attempt.knowledge
+                error = knowledge.bind_fields(value, structured.has_field) if knowledge else None
+                if error:
+                    # The SDK ends the loop whenever structured_output is populated.
+                    state.reply_context.structured_output = None
+                    chunk = structured.error_chunk("ValidationError: " + error)
+                else:
+                    run.record_success(state.reply_id, tool_call.id, value)
         yield chunk
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
