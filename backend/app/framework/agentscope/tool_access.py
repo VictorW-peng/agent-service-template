@@ -1,10 +1,13 @@
 """Authorize one bound invocation before dispatch and before consuming results."""
 import asyncio
 import json
-import re
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial
 from inspect import iscoroutine, signature
+
+import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
 from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
@@ -12,6 +15,9 @@ from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable
 from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
+
+
+TRANSPORT_ERRORS = (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)
 
 
 def local_source(fn):
@@ -51,6 +57,13 @@ def bind_arguments(business, schema, arguments):
         raise DirectCallError("invalid_arguments") from None
 
 
+def _audit_identifier(value):
+    # Match the storage columns without truncating two distinct bindings to the same name.
+    if isinstance(value, str) and len(value) <= 255 and value.strip() and value.isprintable():
+        return value
+    return None
+
+
 class InvocationAudit:
     """Adapt one trusted binding to the runtime. Keep raw values out of observation."""
 
@@ -66,18 +79,27 @@ class InvocationAudit:
         elif source == "mcp":
             target = attempt.tools.targets.get((invocation.service, invocation.name))
             source = target.binding.source if target else "unknown"
-            if target and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", target.binding.name):
-                service_name = target.binding.name
-                service_version = target.binding.version
+            if target:
+                service_name = _audit_identifier(target.binding.name)
+                service_version = _audit_identifier(target.binding.version)
         elif invocation.name == attempt.tools.script_name and source == "local":
             source = "skill"
         self.ref = ToolRef(
             invocation_id=invocation.invocation_id, initiator=invocation.initiator, source=source,
-            tool_name=invocation.name if source != "unknown" and isinstance(invocation.name, str)
-            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", invocation.name) else None,
+            tool_name=_audit_identifier(invocation.name) if source != "unknown" else None,
             service_name=service_name, service_version=service_version,
             tool_version=versions.get(function) if function is not None else None,
         )
+
+    def bind_script(self, skill, script, release):
+        self.ref = replace(self.ref, skill_name=skill, script=script, skill_release=release)
+
+    @contextmanager
+    def script_input(self):
+        # A failed pipe may already have delivered bytes to the bootstrap.
+        self.input_uncertain = True
+        yield
+        self.input_uncertain = False
 
     def observation(self):
         if self.audit is None:
@@ -144,14 +166,10 @@ class InvocationAudit:
             raise
 
 
-async def recheck(attempt, invocation, source, arguments, *, delegated):
-    attempt.check_active()
-    sending = source, invocation.initiator, canonical_json(arguments)
+@contextmanager
+def _record_access_failure(attempt, invocation):
     try:
-        permit = await attempt.access.recheck(sending=sending)
-        attempt.check_active()
-        if permit is None or (delegated and not permit.public and not permit.delegation):
-            raise AccessDenied()
+        yield
     except AccessDenied:
         invocation.record("denied")
         attempt.check_active()
@@ -159,6 +177,16 @@ async def recheck(attempt, invocation, source, arguments, *, delegated):
     except AccessUnavailable:
         invocation.record("access_unavailable")
         raise
+
+
+async def recheck(attempt, invocation, source, arguments, *, delegated):
+    attempt.check_active()
+    sending = source, invocation.initiator, canonical_json(arguments)
+    with _record_access_failure(attempt, invocation):
+        permit = await attempt.access.recheck(sending=sending)
+        attempt.check_active()
+        if permit is None or (delegated and not permit.public and not permit.delegation):
+            raise AccessDenied()
     if invocation.initiator == "model":
         await attempt.check_model_actions((invocation,))
     return permit
@@ -169,18 +197,11 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     if (invocation is None or invocation.dispatched or invocation.status is not None
             or attempt.access is None):
         raise DirectCallError("denied")
-    try:
+    with _record_access_failure(attempt, invocation):
         permit = await attempt.access.require(
             "tool", source, initiator=invocation.initiator,
             arguments=json.loads(canonical_json(arguments)), delegated=delegated,
         )
-    except AccessDenied:
-        invocation.record("denied")
-        attempt.check_active()
-        raise DirectCallError("denied") from None
-    except AccessUnavailable:
-        invocation.record("access_unavailable")
-        raise
     attempt.check_active()
     try:
         await invocation.prepare("public" if permit.public else "restricted")
@@ -210,8 +231,10 @@ async def finish_error(invocation, exc):
         status = "access_unavailable"
     elif isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
         return await invocation.finish(reason="cancelled")
-    elif isinstance(exc, TimeoutError):
+    elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         status = "timeout"
+    elif invocation.dispatched and isinstance(exc, TRANSPORT_ERRORS):
+        return await invocation.finish("unknown", reason="transport_error")
     else:
         status = "failed"
     await invocation.finish(status)

@@ -51,8 +51,7 @@ class RunSkillScript(ToolBase):
             return ToolChunk(content=[TextBlock(text="脚本或参数无效。")], state=ToolResultState.ERROR)
         skill, script = call["skill"], call["script"]
         if invocation.audit is not None:
-            invocation.audit.ref = replace(invocation.audit.ref, skill_name=skill, script=script,
-                                           skill_release=attempt.skills.packages[skill].release)
+            invocation.audit.bind_script(skill, script, attempt.skills.packages[skill].release)
         receipt = ScriptReceipt(invocation_id=invocation.invocation_id, skill=skill, script=script,
                                 status="error", model_complete=False, output_status=None)
         try:
@@ -121,10 +120,8 @@ async def execute(attempt, invocation, skill, script, path, arguments):
     async def release_input():
         await check_binding()
         invocation.dispatch()
-        # A failed pipe may already have delivered bytes to the bootstrap.
-        invocation.audit.input_uncertain = True
-        yield
-        invocation.audit.input_uncertain = False
+        with invocation.audit.script_input():
+            yield
 
     await check_binding()
     work = root.parent.parent / attempt.run_id / invocation.invocation_id

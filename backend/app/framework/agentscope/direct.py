@@ -9,13 +9,13 @@ import httpx
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError, current_delegation, current_tool_principal
+from ..extensions import DirectCallError, current_delegation, current_tool_call, current_tool_principal
 from ..runtime.contracts import canonical_json
 from ..tools.audit import public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.runtime import pause_transport_timeout
-from .results import direct_status, filtered_chunk, record_outcome
-from .tool_access import authorize_function, bind_arguments, check_result, finish_error, local_source
+from .results import current_invocation, direct_status, filtered_chunk, record_outcome
+from .tool_access import TRANSPORT_ERRORS, authorize_function, bind_arguments, check_result, finish_error, local_source
 
 
 class DirectClients:
@@ -49,8 +49,12 @@ class DirectClients:
                     # A prepared request cannot safely be rewritten after rotation.
                     if permit is None or permit.delegation != current_delegation():
                         raise DirectCallError("denied")
-                    if not invocation.dispatched:
-                        invocation.dispatch()
+                # A shared client outlives each individual HTTP tool invocation.
+                active = invocation if attempt is not None else current_invocation.get()
+                if active is None or active.invocation_id != current_tool_call().invocation_id:
+                    raise DirectCallError("denied")
+                if not active.dispatched:
+                    active.dispatch()
 
             client.event_hooks["request"].append(check_origin)
             # Keep the factory alive so its identity cannot be reused.
@@ -116,13 +120,14 @@ async def execute(attempt, fn, arguments, invocation):
                             rule.http, attempt=attempt, sending=sending, timer=limit, invocation=invocation)
                     else:
                         client = attempt.direct_clients.get(rule.http)
+                        stack.callback(current_invocation.reset, current_invocation.set(invocation))
                     fn = partial(fn, client)
                 attempt.check_active()
                 async with limit:
                     limit.reschedule(asyncio.get_running_loop().time() + rule.timeout)
                     with scope():
                         if iscoroutinefunction(fn):
-                            if rule.http is None or not attempt.isolate_clients:
+                            if rule.http is None:
                                 invocation.dispatch()
                             result = await fn(**arguments)
                         else:
@@ -143,7 +148,7 @@ async def execute(attempt, fn, arguments, invocation):
                 raise
             if limit.expired() or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 raise DirectCallError("timeout") from None
-            if isinstance(exc, (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)):
+            if isinstance(exc, TRANSPORT_ERRORS):
                 invocation.record("unknown", reason="transport_error")
             raise DirectCallError("failed") from None
         if limit.expired():

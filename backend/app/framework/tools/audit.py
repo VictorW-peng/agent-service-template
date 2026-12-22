@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import time
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import uuid4
@@ -10,6 +11,8 @@ audit_logger = logging.getLogger("uvicorn.error.mcp_audit")
 
 
 class AuditSink(Protocol):
+    def bind_script(self, skill: str, script: str, release: str | None) -> None: ...
+    def script_input(self) -> AbstractContextManager[None]: ...
     async def prepare(self) -> None: ...
     def dispatched(self) -> None: ...
     async def finish(self, receipt) -> None: ...
