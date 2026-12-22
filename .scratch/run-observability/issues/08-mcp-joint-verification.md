@@ -28,4 +28,26 @@ Agent 与 MCP 接入人员能从一次真实调用在两端找到同一笔操作
 
 ## 验证记录
 
-尚未执行，待真实服务联调。按 J01 各场景记录两端版本、验证方法、结果和未执行原因。仅通过的项目勾选。
+2026-12-22，J01 部分执行。Windows、Python 3.13.9，本机 Agent `8c1fb73`（模板 `0.2.0`），开发身份，独立临时 SQLite。仅连接当前 Nacos 中获准的 `langchain-docs`。Nacos 绑定和 Agent 审计的服务版本均为 `1.0.1`，实际 MCP 握手 `serverInfo.version` 为 `1.0.0`。保留两处版本，服务端构建版本及 MCP-05/06 是否启用仍待部署方核实。首次发现时 Nacos 订阅出现 gRPC 错误，未发出工具请求。目录就绪后仅发起以下一次运行。
+
+### 真实请求关联
+
+通过 `with_model` 提供固定模型回复，从 `POST /api/runs`（202）触发业务回调 `run.call_mcp`。核实原名 `search_docs_by_lang_chain` 和 `readOnlyHint=true` 后，对同一公开文档查询先调用一次，再并发两次。对照 HTTP 出站帧、同次 MCP SDK 回执、日志及 `audit_rows`。下表按出站顺序列出标识前八位，配对使用完整标识。
+
+| 调用 | run_id | invocation_id | HTTP 客户端 | Agent 授权 / 派发 / 回执 | request_id | upstream_state |
+| --- | --- | --- | --- | --- | --- | --- |
+| 首次 | `b4a6cae8` | `aac67f1a` | A | allowed / dispatched / success | NULL | NULL |
+| 并发 1 | `b4a6cae8` | `bbd799de` | B | allowed / dispatched / success | NULL | NULL |
+| 并发 2 | `b4a6cae8` | `193dfb5a` | A | allowed / dispatched / success | NULL | NULL |
+
+三笔审计均为 `business / nacos`，服务、版本和原名与绑定一致。后两次请求均在对方返回前发出。成功响应均无可读取的 `structuredContent.result_meta` 对象，未声明受信别名，审计请求号留空，未用 HTTP 请求号填充。缺少可供配对的 MCP 侧记录。未收到失败回执，无法核对 `app/tool_error`。
+
+### 权限与隔离
+
+三次 `tools/call` 的 `params._meta` 中，`app/` 下只有 `app/run_id`、`app/invocation_id`，无新旧委托键。请求头无这两项标识值，其他观测到的 MCP POST 帧无 `app/` 字段。客户端 A 复用时仍只传该次公开调用的追踪字段。当前授权仅覆盖公开查询，未调用反馈工具。缺少获准的受保护只读工具、委托验证记录及源端计数，未验证受保护转公开后的隔离、Agent 拒绝零实收、MCP 拒绝独立请求号及追踪不改变权限。
+
+### 超时与脱敏
+
+三次派发均收到成功回执，观测到三次出站调用。首次目录订阅错误发生在派发前。未构造无回执超时或标准超时错误，缺少源端执行和重放计数。运行完成，公开工具列表为空。查询词及 30 个回执正文片段在 Agent 控制台日志、审计、公开运行与会话详情、事件回放和可控模型请求中均未检出。三个调用号均出现在日志中，公开内容未检出。配置值子串检查在日志和审计中有命中，未注入真实配置的离线对照在固定字段中也能复现。该检查无法独立证明凭据脱敏通过，服务端日志与审计也未获核对。
+
+以上仅记录 JOINT-01.4 中任务 08 的真实联调进度。[04 的 D03](04-mcp-invocation-tracing.md#验证记录) 单独留证。平台整项仍需两种身份、空集、部分数据、权限变化和错误输入的源端、MCP、模型及公开详情对照。
