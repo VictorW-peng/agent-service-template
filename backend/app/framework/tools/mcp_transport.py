@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import sys
 import time
 from collections import OrderedDict
@@ -153,6 +154,34 @@ async def list_all(client):
         seen.add(cursor)
 
 
+_ERROR_CODES = {
+    "UNAUTHENTICATED", "ACCESS_DENIED", "INVALID_ARGUMENT", "CONFIRMATION_REQUIRED",
+    "CONFIRMATION_INVALID", "OPERATION_CONFLICT", "LIMIT_EXCEEDED", "CONCURRENCY_EXCEEDED",
+    "DEPENDENCY_TIMEOUT", "DEPENDENCY_UNAVAILABLE", "DEPENDENCY_REJECTED",
+    "DEPENDENCY_INVALID_RESPONSE", "OUTPUT_TOO_LARGE", "BUSINESS_ERROR", "INTERNAL_ERROR",
+}
+
+
+def record_receipt(invocation, result, alias):
+    """Keep only the fields designated by this call's MCP contract."""
+    data, key = (result.meta, "app/tool_error") if result.is_error else (result.structured_content, alias)
+    metadata = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(metadata, dict):
+        metadata = {}
+    if result.is_error:
+        code = metadata.get("code")
+        reason = "mcp_" + code.lower() if isinstance(code, str) and code in _ERROR_CODES else None
+        invocation.record("failed", reason=reason)
+        state = metadata.get("execution_state")
+        if state in ("not_sent", "rejected", "completed", "unknown"):
+            invocation.upstream_state = state
+    else:
+        invocation.record("success")
+    request_id = metadata.get("request_id")
+    if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id):
+        invocation.request_id = request_id
+
+
 class MCPTransport:
     def __init__(self):
         self.idle = OrderedDict()
@@ -228,7 +257,7 @@ class MCPTransport:
                 timing.enter("tools/list")
             return await list_all(client)
 
-    async def call(self, endpoint, name, arguments, *, before_send):
+    async def call(self, endpoint, name, arguments, *, before_send, received):
         async with self.connect(endpoint) as client:
             # Populate this session's parameter headers and check the live contract before dispatch.
             matches = [tool for tool in await list_all(client) if tool.name == name]
@@ -236,15 +265,18 @@ class MCPTransport:
                 error = ContractChanged(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:
-                    # High-level Client.call_tool can relist and replay on a header mismatch.
-                    delegation = await before_send()
-                    if delegation is not None:
-                        return await client.session.call_tool(name, arguments,
-                                                              meta={"agent-service/delegation": delegation})
-                    return await client.session.call_tool(name, arguments)
-                except ToolCallError as exc:
+                    meta = await before_send()
+                except Exception as exc:
+                    # Keep local audit and authorization errors out of the SDK task group.
                     error = exc
-                except MCPError:
-                    error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
+                else:
+                    try:
+                        # High-level Client.call_tool can relist and replay on a header mismatch.
+                        result = await client.session.call_tool(name, arguments, meta=meta)
+                    except MCPError:
+                        error = ToolCallError(f"{name} 无法核实结果：端点拒绝了本次调用。")
+                    else:
+                        received(result)
+                        return result
         # Raise outside the SDK task group so this tool failure keeps its own exception type.
         raise error

@@ -424,8 +424,16 @@ class _OwnerStore(_Database):
     @storage_operation
     async def save_observation(self, snapshot, step=None):
         async with self._write(optional=True) as conn:
-            run = await self._observation_run(conn, snapshot)
-            await observation.save(conn, self._audit, run, snapshot, step)
+            if conn.dialect.name == "postgresql":
+                if snapshot.agent_id != self.app_id:
+                    raise Missing(snapshot.run_id)
+                locked = observation.locked_measurement(self._visible, snapshot)
+                keys = dict(self._audit, session_id=locked.c.session_id, run_id=locked.c.run_id)
+            else:
+                run = await self._observation_run(conn, snapshot)
+                keys = dict(self._audit, session_id=run["session_id"], run_id=run["id"])
+            if not await observation.save(conn, keys, snapshot, step):
+                raise Missing(snapshot.run_id)
 
     async def _insert_audit(self, conn, record):
         run = await self._observation_run(conn, record)

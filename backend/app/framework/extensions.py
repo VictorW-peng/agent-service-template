@@ -431,8 +431,18 @@ class BusinessApp[C]:
     tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
     access: AccessPolicy | None = None
     local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)
+    mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
     def __post_init__(self):
+        if not isinstance(self.mcp_result_meta_aliases, Mapping):
+            raise ValueError("mcp_result_meta_aliases must be a mapping")
+        aliases = dict(self.mcp_result_meta_aliases)
+        for key, alias in aliases.items():
+            if (not isinstance(key, tuple) or len(key) != 2
+                    or not all(type(part) is str and part.strip() for part in key)
+                    or type(alias) is not str or not alias.strip() or not alias.isprintable()):
+                raise ValueError("Invalid mcp_result_meta_aliases declaration")
+        object.__setattr__(self, "mcp_result_meta_aliases", MappingProxyType(aliases))
         if not isinstance(self.local_tool_versions, Mapping):
             raise ValueError("local_tool_versions must be a mapping")
         versions = dict(self.local_tool_versions)

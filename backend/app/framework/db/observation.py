@@ -6,13 +6,18 @@ from dataclasses import fields
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 
-from .schema import active, audits, observations, runs, steps
+from .schema import active, audits, observations, runs, sessions, steps
 from ..runtime.contracts import AuditFields, ToolOutcome
 
 
 @asynccontextmanager
 async def optional_transaction(engine):
     async with engine.connect() as conn:
+        if conn.dialect.name == "postgresql":
+            # The locking CTE and both upserts are one atomic statement. Avoid
+            # separate BEGIN/COMMIT round trips within the observation deadline.
+            yield await conn.execution_options(isolation_level="AUTOCOMMIT")
+            return
         # SQLite's background thread cannot interrupt a blocking lock wait.
         # Cap it for both BEGIN and COMMIT without changing mandatory writes.
         previous = None
@@ -27,23 +32,47 @@ async def optional_transaction(engine):
                 await conn.exec_driver_sql(f"PRAGMA busy_timeout={previous}")
 
 
-async def save_revision(conn, table, keys, values):
-    dialect = sqlite if conn.dialect.name == "sqlite" else postgresql
-    insert = dialect.insert(table).values(**values)
+def revision(table, keys, values, *, postgres):
+    if not postgres:
+        insert = sqlite.insert(table).values(**values)
+    else:
+        # INSERT ... SELECT writes nothing when the owner or run no longer matches.
+        columns = [value if isinstance(value, sa.ColumnElement) else sa.literal(value, type_=table.c[key].type)
+                   for key, value in values.items()]
+        insert = postgresql.insert(table).from_select(list(values), sa.select(*columns))
     changes = {name: insert.excluded[name] for name in values if name not in keys}
-    await conn.execute(insert.on_conflict_do_update(
+    return insert.on_conflict_do_update(
         index_elements=keys,
         set_=dict(changes, updated_at=sa.func.now()),
         where=sa.and_(table.c.revision < insert.excluded.revision, table.c.finished_at.is_(None)),
-    ))
+    )
 
 
-async def save(conn, audit, run, snapshot, step):
-    keys = dict(audit, session_id=run["session_id"], run_id=run["id"])
-    await save_revision(conn, observations, ("run_id",), vars(snapshot) | keys)
+def locked_measurement(visible, snapshot):
+    # Lock in the same order as _locked_run. A dependency between the two
+    # locking CTEs prevents the planner from locking the run before its session.
+    session = sa.select(sessions.c.id).where(
+        visible, sessions.c.session_no == snapshot.session_id,
+    ).with_for_update().cte()
+    return sa.select(runs.c.session_id, runs.c.id.label("run_id")).join_from(
+        runs, session, session.c.id == runs.c.session_id,
+    ).where(runs.c.run_no == snapshot.run_id, runs.c.created_by == snapshot.agent_id,
+            runs.c.is_deleted == 0).with_for_update(of=runs).cte()
+
+
+async def save(conn, keys, snapshot, step):
+    postgres = conn.dialect.name == "postgresql"
+    writes = [revision(observations, ("run_id",), vars(snapshot) | keys, postgres=postgres)]
     # A stale summary may still carry this step's newest revision.
     if step is not None:
-        await save_revision(conn, steps, ("run_id", "step_id"), vars(step) | keys)
+        writes.append(revision(steps, ("run_id", "step_id"), vars(step) | keys, postgres=postgres))
+    if postgres:
+        # Send both upserts and the ownership check in one PostgreSQL round trip.
+        result = sa.select(keys["run_id"]).add_cte(*(stmt.cte() for stmt in writes))
+        return await conn.scalar(result) is not None
+    for stmt in writes:
+        await conn.execute(stmt)
+    return True
 
 
 async def recover(conn, app_id):
