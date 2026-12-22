@@ -214,22 +214,22 @@ async def lookup_alarm(run, alarm_code):
 
 ### 2. 可观察行为
 
-在 `backend/tests/framework/` 按下列场景增加关联用例，复用 `tests/support/runs.py` 的 `with_model`、`model_stream`、`wait_run`、`replay` 与 `tests/support/access.py` 的双用户策略。进程内保留真实执行循环，模型和 WeKnora 在 HTTP Seam 记录实收请求并控制响应。用不同标记区分公开出处、本轮未采用内容和越权原文。以下均为待实施用例，设计阶段未执行。
+在 `backend/tests/framework/` 按下列场景增加关联用例，复用 `tests/support/runs.py` 的 `with_model`、`model_stream`、`wait_run`、`replay` 与 `tests/support/access.py` 的双用户策略。进程内保留真实执行循环，模型和 WeKnora 在 HTTP Seam 记录实收请求并控制响应。用不同标记区分公开出处、本轮未采用内容和越权原文。执行结果及分项证据见[规格验收清单](spec.md#验收清单)。
 
-- [ ] **A01–A04** 从启动入口覆盖无配置、错误配置、切换环境、局部停用及外部不可达。用两人请求三项管理操作，核对目录过滤、管理与阅读分离、已确认删除及超时后的下一次请求。
-- [ ] **B01–B04** 参考 `test_capability_discovery.py`、`test_context_window.py`。按预查、业务选中一条、发现、模型补查的顺序记录 HTTP 请求。核对首步时机、工具可见性、空选、去重、阈值、总量和小窗口实际入模内容。关闭本轮和仅浏览时均无查询。
-- [ ] **C01–C03** 参考 `test_session_access.py`、`test_tool_access.py`。比较全库与限文件的出站请求，混入越权来源。分别在首次授权、派发后、模型送出前和交付前改变权限，检查停止、订阅关闭、迟到返回及原文访问。验证更换同名绑定无法打开旧原文。
-- [ ] **D01–D03** 用可暂停模型逐段输出。依次构造空结果、拒绝、核验异常、超时、故障、部分成功、必查未调用及后续补查成功。同步检查实时预览、普通 SSE、断线补读、运行详情、会话快照。强制核验前所有公开渠道均无候选，辅助模式可见早期正文。
-- [ ] **D04–D05** 参考 `test_structured_results.py`、`test_integrated_results.py`。覆盖跨增量编号、后补同号、未选候选、纯对象多字段、无效路径、纠错和回调失败。核对公开正文、引用、业务对象及追问起点，重启重读确认一致。
-- [ ] **E01–E02** 参考 `test_context_readback.py`、`test_history_access.py`。强制压缩、回读、重启、追问、更新资料再查和重试。记录后续实收模型输入及记忆工厂参数，确认未交付片段不跨轮，两个应用和两个用户的作用域互不串用。
+- [x] **A01–A04** 从启动入口覆盖无配置、错误配置、切换环境、局部停用及外部不可达。用两人请求三项管理操作，核对目录过滤、管理与阅读分离、已确认删除及超时后的下一次请求。
+- [x] **B01–B04** 参考 `test_capability_discovery.py`、`test_context_window.py`。按预查、业务选中一条、发现、模型补查的顺序记录 HTTP 请求。核对首步时机、工具可见性、空选、去重、阈值、总量和小窗口实际入模内容。关闭本轮和仅浏览时均无查询。
+- [x] **C01–C03** 参考 `test_session_access.py`、`test_tool_access.py`。比较全库与限文件的出站请求，混入越权来源。分别在首次授权、派发后、模型送出前和交付前改变权限，检查停止、订阅关闭、迟到返回及原文访问。验证更换同名绑定无法打开旧原文。
+- [x] **D01–D03** 用可暂停模型逐段输出。依次构造空结果、拒绝、核验异常、超时、故障、部分成功、必查未调用及后续补查成功。同步检查实时预览、普通 SSE、断线补读、运行详情、会话快照。强制核验前所有公开渠道均无候选，辅助模式可见早期正文。
+- [x] **D04–D05** 参考 `test_structured_results.py`、`test_integrated_results.py`。覆盖跨增量编号、后补同号、未选候选、纯对象多字段、无效路径、纠错和回调失败。核对公开正文、引用、业务对象及追问起点，重启重读确认一致。
+- [x] **E01–E02** 参考 `test_context_readback.py`、`test_history_access.py`。强制压缩、回读、重启、追问、更新资料再查和重试。记录后续实收模型输入及记忆工厂参数，确认未交付片段不跨轮，两个应用和两个用户的作用域互不串用。
 
 ### 3. 内部约束与专项
 
-以下同样待实施，单独记录证据，不以内部断言替代上面的行为验收。
+依赖、留存与审计见工单 [03](issues/03-automatic-retrieval.md#验收记录)、[04](issues/04-agent-and-business-retrieval.md#验收记录) 和 [08](issues/08-knowledge-history-and-originals.md#验收记录)。存储见 [05](issues/05-answer-citations.md#验收记录)。按要求未连接真实 WeKnora，[10](issues/10-weknora-joint-verification.md#验收记录) 保留待验。
 
-- [ ] **依赖与留存** 检查公开导出和导入方向，确认无原生知识库、本地索引或额外运行时。检查本轮复核项不进入复用清单，内部检索参数与片段未进入调试请求日志、审计、摘要、卸载或记忆。保留同轮普通业务工具的可见结果。
-- [ ] **预算和审计** 参考 `test_integrated_observation_budget.py`、`test_store_observation.py`。覆盖预算尾包、审计预写失败、未知结果、发现不派发、重复试算不登记送达、停止竞态和工具同名冲突。
-- [ ] **存储** 参考 `test_sqlite_storage.py`、`test_run_context_migration.py`。验证旧行兼容、格式不符不改原文件、成功事务回滚和恢复。用已获准的 PostgreSQL 单独验证从现有 head 升级与回退条件。
+- [x] **依赖与留存** 检查公开导出和导入方向，确认无原生知识库、本地索引或额外运行时。检查本轮复核项不进入复用清单，内部检索参数与片段未进入调试请求日志、审计、摘要、卸载或记忆。保留同轮普通业务工具的可见结果。
+- [x] **预算和审计** 参考 `test_integrated_observation_budget.py`、`test_store_observation.py`。覆盖预算尾包、审计预写失败、未知结果、发现不派发、重复试算不登记送达、停止竞态和工具同名冲突。
+- [x] **存储** 参考 `test_sqlite_storage.py`、`test_run_context_migration.py`。验证旧行兼容、格式不符不改原文件、成功事务回滚和恢复。用已获准的 PostgreSQL 单独验证从现有 head 升级与回退条件。
 - [ ] **真实服务** 单独在获准实例记录实际版本、认证、文件限定、来源位置和撤权表现。若部署不支持文件限定或可靠来源核对，拒绝对应范围，不降级到整库。离线结果不作联调证据。
 
 ## 待确认问题
