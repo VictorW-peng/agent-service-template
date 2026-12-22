@@ -25,6 +25,8 @@ def test_example_is_safe_to_copy_for_local_development():
     assert example["SERVER_HOST"] == "127.0.0.1"
     assert example["SERVER_PORT"] == "15002"
     assert example["AGENT_API_PREFIX"] == "/api"
+    assert example["AGENT_RUN_TOKEN_LIMIT"] == ""
+    assert "AGENT_RUN_TOKEN_LIMIT" not in os.environ
     for key in ("OPENAI_API_KEY", "NACOS_USERNAME", "NACOS_PASSWORD",
                 "MCP_SERVICE_AUTH_VALUE", "POSTGRESQL_DATABASE_URL"):
         assert example[key] == ""
@@ -107,7 +109,8 @@ def test_formal_environments_forbid_development_identity(name):
     assert "AGENT_AUTH_MODE" in result.stderr and name in result.stderr
 
 
-def test_listener_preflight_rejects_an_occupied_address_until_released():
+def test_listener_preflight_rejects_an_occupied_address_until_released(monkeypatch):
+    monkeypatch.setenv("AGENT_RUN_TOKEN_LIMIT", "invalid")
     with socket.create_server(("127.0.0.1", 0)) as occupied:
         host, port = occupied.getsockname()
         command = [sys.executable, "-m", "scripts.listener", "--check-bind", host, str(port)]
@@ -115,6 +118,17 @@ def test_listener_preflight_rejects_an_occupied_address_until_released():
         assert result.returncode != 0
         assert f"Cannot bind {host}:{port}" in result.stderr
     subprocess.run(command, check=True)
+
+
+def test_run_token_limit_is_optional_positive_decimal_int64():
+    assert settings.run_token_limit(None) is None
+    assert settings.run_token_limit("   ") is None
+    assert settings.run_token_limit(" 0001 ") == 1
+    assert settings.run_token_limit("9223372036854775807") == 2**63 - 1
+    for value in ("0", "-3", "1.5", "1e2", "1_000", "１２", "9223372036854775808", "1" * 5000):
+        with pytest.raises(ValueError, match="AGENT_RUN_TOKEN_LIMIT") as error:
+            settings.run_token_limit(value)
+        assert value not in str(error.value)
 
 
 def test_listener_defaults_and_bounds(monkeypatch):

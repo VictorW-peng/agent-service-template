@@ -5,7 +5,7 @@ import socket
 from urllib.parse import urlsplit
 
 from app.framework.config.health import CheckError, check_health
-from app.framework.config.settings import api_prefix, auth_mode, server_listener
+from app.framework.config.settings import api_prefix, auth_mode, run_token_limit, server_listener
 
 
 def check_bind(host, port):
@@ -37,6 +37,10 @@ if __name__ == "__main__":
         check_bind(args.check_bind[0], int(args.check_bind[1]))
         raise SystemExit(0)
     auth_mode(debug_model_requests=args.show_model_requests)
+    try:
+        run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     host, port = server_listener()
     target = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     if ":" in target:
