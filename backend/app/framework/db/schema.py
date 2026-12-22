@@ -208,7 +208,7 @@ audits = sa.Table(
     sa.Column("business_no", sa.String(255), comment="业务单号"),
     sa.UniqueConstraint("created_by", "invocation_id", name="uk_log_tool_audit_identity"),
     sa.CheckConstraint("owner_kind IN ('user','development')", name="owner"),
-    sa.CheckConstraint("authorization IN ('not_checked','allowed','denied','unavailable')", name="authorization"),
+    sa.CheckConstraint("\"authorization\" IN ('not_checked','allowed','denied','unavailable')", name="authorization"),
     sa.CheckConstraint("dispatch IN ('not_sent','uncertain','dispatched')", name="dispatch"),
     sa.CheckConstraint("outcome IN ('pending','not_executed','success','failed','unknown')", name="outcome"),
     sa.CheckConstraint("duration_ms >= 0", name="duration"),
