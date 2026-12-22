@@ -272,7 +272,12 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
                 client.portal.call(stopped.set)
             assert reached.wait(timeout), window
             if window != "before-frame":
-                assert_audit(window, client, rid, directory, creating=True)
+                invocation = assert_audit(window, client, rid, directory, creating=True)
+                if window in PENDING:
+                    # The SDK publishes tool.started independently of the execution
+                    # task. Hold the dispatch barrier until that public event commits.
+                    visible, = wait_until(lambda: client.get("/api/runs/" + rid).json()["tools"])
+                    assert visible["invocation_id"] == invocation
             session_key = wait_for_measurements(client, window, rid, wait_until)
             calls = (directory / "calls").read_text(encoding="utf-8").splitlines()
             assert calls == EXPECTED_CALLS[window], calls
