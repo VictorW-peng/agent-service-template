@@ -7,7 +7,7 @@ from agentscope.tool import ToolBase
 
 from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
-from ..discovery import DiscoverCapabilities
+from ..discovery import DiscoverCapabilities, SearchKnowledge
 from ..results import budget_for
 from ..structured import FOLLOW_UP_PREFIX
 from .history import largest
@@ -323,7 +323,8 @@ class RunOffloader:
                     if key in self.sent and block.type == "tool_result":
                         # The SDK keeps the original page, which may exceed what actually fit on first delivery.
                         block = block.model_copy(update={"output": self.sent[key]})
-                    if key in self.attempt.script_calls and block.type == "tool_call":
+                    if block.type == "tool_call" and (key in self.attempt.script_calls
+                            or isinstance(self.attempt.internal_calls.get(key), SearchKnowledge)):
                         block = block.model_copy(update={"input": "{}"})
                     if key in self.offloaded and block.type == "tool_result":
                         refs = [ref for ref in self.offloaded[key] if ref not in self.hidden_refs]
@@ -373,8 +374,8 @@ class RunOffloader:
                         origin = entry["origin"]
                         self.retention.reply_sources.extend(origin.get("sources", ()))
                         self.retention.reply_sources.extend(read_sources(origin, **args))
-                if isinstance(self.attempt.internal_calls.get(key), DiscoverCapabilities):
-                    # Directory pages and discovery receipts are for this step only.
+                if isinstance(self.attempt.internal_calls.get(key), (DiscoverCapabilities, SearchKnowledge)):
+                    # Directory pages and lookup receipts are for this step only.
                     self.trimmed.add(key)
                 elif key in self.attempt.internal_calls:
                     self.sent[key] = block.output

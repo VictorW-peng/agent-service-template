@@ -9,11 +9,12 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
+from ..knowledge.run import select_all, validate_search
 from ..runtime.contracts import canonical_json
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .capabilities import Capabilities
-from .discovery import DiscoverCapabilities
+from .discovery import DiscoverCapabilities, SearchKnowledge
 from .context.readback import ReadContext, UNAVAILABLE
 from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
@@ -29,7 +30,7 @@ SKILL_NAMES = frozenset({"Skill", ReadSkillFile.name, RunSkillScript.name})
 
 
 def validate_internal_names(functions, bindings, *, skills_enabled):
-    reserved = {ReadContext.name, DiscoverCapabilities.name}
+    reserved = {ReadContext.name, DiscoverCapabilities.name, SearchKnowledge.name}
     if skills_enabled:
         reserved.update(SKILL_NAMES)
     for index, function in enumerate(functions):
@@ -175,7 +176,7 @@ class RunToolkit(Toolkit):
             self.script = attempt.script_tool = RunSkillScript()
             run.script_name = self.script.name
             self.schemas[run.script_name] = deepcopy(structured.tool_schema(self.script))
-        reserved = {ReadContext.name, DiscoverCapabilities.name}
+        reserved = {ReadContext.name, DiscoverCapabilities.name, SearchKnowledge.name}
         if skills_enabled or (skills and skills.enabled):
             reserved.update(SKILL_NAMES)
         if self.structured_enabled:
@@ -187,9 +188,26 @@ class RunToolkit(Toolkit):
         self._approved = {**local, **self.remote}
         self.run = run
         if attempt is not None:
-            attempt.capabilities = Capabilities(attempt, set(self._approved))
-            if self._approved or skills.packages:
+            run.knowledge_name = SearchKnowledge.name
+            candidates = set(self._approved)
+            if getattr(attempt, "knowledge", None) and attempt.knowledge.plan.mode in ("agentic", "combined"):
+                candidates.add(SearchKnowledge.name)
+            attempt.capabilities = Capabilities(attempt, candidates)
+            if candidates or skills.packages:
                 self.bind_private(DiscoverCapabilities(), attempt.capabilities.discover)
+
+    async def get_tool_schemas(self, groups=None):
+        # Refresh before business middleware narrows this step. Discovery does not pin a grant.
+        if self.attempt is not None and SearchKnowledge.name in self.attempt.capabilities.business:
+            libraries = await self.attempt.knowledge.readable()
+            tool = self.attempt.knowledge_tool = SearchKnowledge(libraries) if libraries else None
+            if tool:
+                self._approved[tool.name] = tool
+                self.schemas[tool.name] = deepcopy(structured.tool_schema(tool))
+            else:
+                self._approved.pop(SearchKnowledge.name, None)
+                self.schemas.pop(SearchKnowledge.name, None)
+        return await super().get_tool_schemas(groups)
 
     def bind_private(self, tool, handler):
         """Keep the actual instance and dispatch target independent of mutable SDK tool groups."""
@@ -201,6 +219,10 @@ class RunToolkit(Toolkit):
         self.schemas[name] = deepcopy(structured.tool_schema(tool))
 
     def trusted(self, name):
+        if name == SearchKnowledge.name:
+            tool = self.approved_tool(name)
+            return (tool is not None and tool is self.attempt.knowledge_tool
+                    and structured.tool_schema(tool) == self.schemas[name])
         if self.script and name == RunSkillScript.name:
             return (self.script is self.attempt.script_tool and structured.tool_schema(self.script) == self.schemas[name])
         tool = self.private.get(name)
@@ -315,7 +337,7 @@ class RunToolkit(Toolkit):
         if tool_name in self.schemas:
             if not self.trusted(tool_name):
                 raise ToolNotFoundError("Tool unavailable")
-            return self.private.get(tool_name, self.script)
+            return self._approved.get(tool_name) or self.private.get(tool_name, self.script)
         if self.structured_enabled and tool_name == structured.INTERNAL_TOOL_NAME:
             internal = self.structured_tool()
             if internal is not None:
@@ -399,10 +421,11 @@ class RunToolkit(Toolkit):
             raise RuntimeError("Tool call identity changed")
         invocation = self.run.active_model_call(reply, call_id)
         script_call = self.script and name == RunSkillScript.name
+        knowledge_call = name == SearchKnowledge.name
         if (identity != original or internal_name or not self.selected(name)
                 or (self.attempt is not None and (invocation is None or name not in self.offered))
-                or (script_call and (not self.bound_call(state, tool_call) or not self.trusted(name)
-                                    or invocation.dispatched))
+                or ((script_call or knowledge_call) and (not self.bound_call(state, tool_call)
+                    or not self.trusted(name) or invocation.dispatched or invocation.settled))
                 or (invocation is not None and invocation.name != name)):
             # The model-visible call and the executed target must be one identity.
             if invocation is None:
@@ -414,8 +437,11 @@ class RunToolkit(Toolkit):
             yield chunk
             yield ToolResponse(id=call_id).append_chunk(chunk)
             return
-        if script_call:
-            chunk = await self.script.invoke(self.attempt, invocation, tool_call.input)
+        if knowledge_call or script_call:
+            if knowledge_call:
+                chunk = await self._search_knowledge(invocation, tool_call.input)
+            else:
+                chunk = await self.script.invoke(self.attempt, invocation, tool_call.input)
             self.attempt.check_active()
             yield chunk
             yield ToolResponse(id=call_id).append_chunk(chunk)
@@ -447,6 +473,23 @@ class RunToolkit(Toolkit):
             chunk = await tool.invoke(arguments, invocation)
         yield chunk
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
+
+    async def _search_knowledge(self, invocation, raw):
+        allowed = self.attempt.knowledge_tool.libraries
+        try:
+            args = parse_object(raw)
+            if args.keys() - {"query", "libraries"}:
+                raise ValueError
+            query, libraries = validate_search(args.get("query"), args.get("libraries", allowed), allowed)
+        except (TypeError, ValueError, RecursionError):
+            await invocation.finish("invalid_arguments")
+            output = {"status": "invalid_arguments"}
+        else:
+            result = await self.attempt.knowledge.search(
+                query, libraries=libraries, for_model=select_all, invocation=invocation)
+            output = {"count": len(result.items), "statuses": [o.status for o in result.outcomes]}
+        record_outcome(self.attempt, invocation, invocation.status, "available", output)
+        return ToolChunk(content=[TextBlock(text=canonical_json(output))], state=ToolResultState.SUCCESS)
 
     async def _call_structured(self, tool_call, state):
         run = self.structured_run

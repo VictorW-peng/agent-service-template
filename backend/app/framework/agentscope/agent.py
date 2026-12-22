@@ -121,7 +121,7 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                 return kept, None
             attempt = active_attempt.get()
             invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_result.id)
-            if (tool_result.name in self.toolkit.private or
+            if (tool_result.name in self.toolkit.private or (invocation and invocation.source == "knowledge") or
                     attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None):
                 raise ToolResultUnavailable()
             # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
@@ -141,8 +141,8 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             attempt = active_attempt.get(None)
             invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
             rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
-            filtered = (rules is not None
-                        and rules.for_invocation(self.toolkit.run, invocation) is not None)
+            filtered = ((invocation is not None and invocation.source == "knowledge")
+                        or (rules is not None and rules.for_invocation(self.toolkit.run, invocation) is not None))
             if tool_call.name in self.toolkit.private:
                 message = '{"status":"unavailable"}'
             elif filtered or self.toolkit.approved_tool(tool_call.name) is not None:

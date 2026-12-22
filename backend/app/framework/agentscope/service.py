@@ -219,7 +219,7 @@ class AgentService(SessionStorage):
                           principal=accepted.access.principal if accepted.access else None,
                           _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
-                          _update_prompt=attempt.update_prompt,
+                          _update_prompt=attempt.update_prompt, _search_knowledge=attempt.search_knowledge,
                           _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),

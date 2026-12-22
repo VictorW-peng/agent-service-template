@@ -4,7 +4,7 @@ from hashlib import blake2b
 from uuid import uuid4
 
 from ..runtime.contracts import Citation, Hit, KnowledgeResult, Outcome
-from ..runtime.errors import AccessUnavailable, AuditUnavailable
+from ..runtime.errors import AccessUnavailable, AuditUnavailable, valid_public_text
 from .weknora import LibraryResult
 
 
@@ -18,6 +18,14 @@ MESSAGES = {
     "invalid_binding": "知识库绑定已失效。",
     "not_queried": "尚未查询必查知识库。",
 }
+
+
+def validate_search(query, libraries, allowed):
+    if not valid_public_text(query) or len(query.strip()) > 16000:
+        raise ValueError("Invalid knowledge query")
+    if not isinstance(libraries, (tuple, list)) or any(name not in allowed for name in libraries):
+        raise ValueError("Invalid knowledge libraries")
+    return query.strip(), tuple(libraries)
 
 
 def select_all(result):
@@ -78,6 +86,24 @@ class RunKnowledge:
         self.successful = set()
         self.blocks = {}
 
+    async def readable(self):
+        """Discovery only, without registering grants for ongoing use."""
+        names = []
+        for name in self.plan.libraries:
+            status = self.service.status(name)
+            if status == "enabled":
+                try:
+                    if await self.access.knowledge_scope(self.config.libraries[name].id, name):
+                        names.append(name)
+                        continue
+                    status = "denied"
+                except AccessUnavailable:
+                    self.access.check_active()
+                    status = "access_unavailable"
+            if name in self.plan.required or self.plan.evidence == "required":
+                self.outcomes[name] = Outcome(None, status)
+        return tuple(names)
+
     async def prequery(self, question):
         if self.automatic:
             self.automatic = False
@@ -110,7 +136,7 @@ class RunKnowledge:
         self.check_budget()
         return result
 
-    def _register(self, name, result, items):
+    def _register(self, name, result, items, remaining):
         # No await while assigning numbers. Compare the full text before truncation.
         status = result.status
         truncated = result.truncated
@@ -122,21 +148,40 @@ class RunKnowledge:
             if digest != original:
                 status = "unavailable"
                 continue
-            text = chunk.text[:self.config.max_chunk_chars]
+            if number in items:
+                continue
+            limit = self.config.max_chunk_chars
+            if remaining is not None:
+                if not remaining or len(items) == self.config.match_count:
+                    truncated = True
+                    continue
+                limit = min(limit, remaining)
+            text = chunk.text[:limit]
+            if remaining is not None:
+                remaining -= len(text)
             truncated |= len(text) < len(chunk.text)
-            items.setdefault(number, Hit(number, text, source))
+            items[number] = Hit(number, text, source)
         if status in ("hit", "empty"):
             self.successful.add(name)
         visible = name if status not in ("denied", "access_unavailable") else None
         outcome = Outcome(visible, status, truncated)
         self.outcomes[name] = outcome
-        return outcome
+        return outcome, remaining
 
     async def search(self, query, *, libraries=None, for_model=None, invocation=None) -> KnowledgeResult:
         self.check_budget()
         call = invocation or self.invocation("search_knowledge", "business", "knowledge")
         progress = dict(invocation_id=call.invocation_id, tool_call_id=uuid4().hex, name=call.name,
                         reply_id=None, initiator=call.initiator, source=call.source)
+        # Automatic and model retrieval must defer the global limit until required libraries are ranked.
+        remaining = None if for_model is select_all else self.config.max_total_chars
+        if remaining is not None:
+            try:
+                query, libraries = validate_search(
+                    query, self.plan.libraries if libraries is None else libraries, self.plan.libraries)
+            except ValueError:
+                await call.finish("invalid_arguments")
+                raise
         outcomes = []
         items = {}
         try:
@@ -145,7 +190,8 @@ class RunKnowledge:
             for name in self.plan.libraries:
                 if libraries is None or name in libraries:
                     result = await self._lookup(call, name, query)
-                    outcomes.append(self._register(name, result, items))
+                    outcome, remaining = self._register(name, result, items, remaining)
+                    outcomes.append(outcome)
             batch = [o.status for o in outcomes]
             if not call.dispatched:
                 call.record("access_unavailable" if "access_unavailable" in batch else "denied")

@@ -2,7 +2,7 @@
 import json
 import math
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from .runtime.errors import BusinessFailure, valid_public_text
 from .runtime.contracts import (
     AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
-    Documents, KnowledgeScope, KnowledgeTarget, WholeLibrary,
+    Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
 
@@ -307,6 +307,15 @@ class Run[C]:
     _read_asset: Callable[[str, str], Awaitable[bytes]] | None = field(default=None, repr=False, compare=False)
     _authorize_data: Callable | None = field(default=None, repr=False, compare=False)
     _call_local: Callable | None = field(default=None, repr=False, compare=False)
+    _search_knowledge: Callable | None = field(default=None, repr=False, compare=False)
+
+    async def search_knowledge(self, query: str, *, libraries: tuple[str, ...] | list[str] | None = None,
+                               for_model: Callable[[KnowledgeResult], Iterable[int]] | None = None) -> KnowledgeResult:
+        """Search within this run. A synchronous selector may share numbers from this batch."""
+        self._check_active()
+        if self._search_knowledge is None:
+            return KnowledgeResult((Outcome(None, "disabled"),), ())
+        return await self._search_knowledge(query, libraries=libraries, for_model=for_model)
 
     async def read_skill_asset(self, *, skill: str, path: str) -> bytes:
         """Read an assets/ file from a Skill selected before the current model step."""

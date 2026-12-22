@@ -11,6 +11,34 @@ PAGE_SIZE = 5
 MAX_CANDIDATES = 3
 
 
+class SearchKnowledge(ToolBase):
+    name = "search_knowledge"
+    is_read_only = True
+    is_concurrency_safe = False
+
+    def __init__(self, libraries):
+        super().__init__()
+        self.description = self.describe(libraries)
+        self.input_schema = {
+            "type": "object", "additionalProperties": False, "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 16000},
+                "libraries": {"type": "array", "items": {"type": "string", "enum": list(libraries)}},
+            },
+        }
+
+    @staticmethod
+    def describe(libraries):
+        return "检索知识库中的设备手册、规范和操作规程，可选库：" + "、".join(libraries)
+
+    @property
+    def libraries(self):
+        return tuple(self.input_schema["properties"]["libraries"]["items"]["enum"])
+
+    async def check_permissions(self, tool_input, context):
+        return PermissionDecision(PermissionBehavior.ALLOW, "Check knowledge scope at dispatch")
+
+
 class DiscoverCapabilities(ToolBase):
     name = "discover_capabilities"
     description = ("需外部事实、专业规程或操作时用 find，query 填任务对象和动作或完整名称，命中后下一步选用。"

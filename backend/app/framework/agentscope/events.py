@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
+from ..runtime.contracts import KnowledgeResult, Outcome
 from ..runtime.errors import AgentStopped, BudgetExceeded
 from .structured import INTERNAL_TOOL_NAME
 
@@ -37,6 +38,7 @@ class Attempt:
         self.input_id = input_id
         self.access = None
         self.knowledge = None
+        self.knowledge_tool = None
         self.knowledge_message = None
         self.queue_id = None
         self.sink = emit
@@ -75,6 +77,11 @@ class Attempt:
         self.prompt_revision = 0
         self.prompt_versions = {}
         self.data_json = ""
+
+    async def search_knowledge(self, query, *, libraries, for_model):
+        if self.knowledge is None:
+            return KnowledgeResult((Outcome(None, "disabled"),), ())
+        return await self.knowledge.search(query, libraries=libraries, for_model=for_model)
 
     def update_prompt(self, requirements, data_json):
         if requirements is not None:
@@ -223,6 +230,10 @@ class Attempt:
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = await self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            if invocation.source == "knowledge":
+                self.filtered_invocations.add(invocation.invocation_id)
+                if kind == "TOOL_RESULT_END":
+                    self.internal_calls[reply, call] = self.knowledge_tool
             if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
                 self.script_calls.add((reply, call))
                 self.filtered_invocations.add(invocation.invocation_id)
