@@ -26,6 +26,8 @@ Blocked by: 05 正文引用与持久化
 
 ## 验收记录
 
+本单受测代码见 `9005173`。
+
 2026-12-23，`codex/kr-08` 合入工单 04 后基于 `f926e9b` 实施。在工作树 `backend/` 使用主仓虚拟环境、临时 SQLite 和真实 AgentScope 执行循环，模型与 WeKnora 在 HTTP 边界模拟，原文解析使用测试业务回调。以下 12 项均通过。
 
 ```powershell

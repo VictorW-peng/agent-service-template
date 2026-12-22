@@ -28,6 +28,8 @@ Blocked by: 02 知识检索与权限控制
 
 ## 验收记录
 
+本单受测代码见 `e3f8bfe`。
+
 2026-12-23，`codex/kr-03` 已合并 `codex/knowledge-retrieval`，包含工单 02、09。Windows 工作树 `backend/` 复用主仓 Python，模拟 WeKnora 和模型 HTTP，保留 AgentScope 与临时 SQLite。以下关联测试 16 项通过，1 条警告。未连接真实服务。
 
 ```powershell

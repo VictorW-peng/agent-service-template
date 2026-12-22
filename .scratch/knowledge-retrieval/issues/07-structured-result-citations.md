@@ -26,6 +26,8 @@ Blocked by: 06 必查知识库与强制依据
 
 ## 验收记录
 
+本单受测代码见 `b2c404a`。
+
 2026-12-23，`codex/kr-07` 合入 `codex/knowledge-retrieval` 的 `64cc5fc` 后，在 Windows 工作树 `backend/` 使用主仓虚拟环境分批运行 24 项关联测试，全部通过。模型和 WeKnora 在 HTTP 边界模拟，保留 AgentScope 执行、SQLite 存储及重启。未连接真实服务。
 
 - **D05 纯对象**　`test_knowledge_structured.py::test_pure_report_merges_paths_and_preserves_original_object` 核对正文为空，风险和建议共享 1 号出处，建议还引用 2 号。重复编号去重，回调收到原对象和只读引用，详情与快照一致。
@@ -33,3 +35,5 @@ Blocked by: 06 必查知识库与强制依据
 - **D02、D05 纠错与失败**　`test_exhausted_corrections_do_not_substitute_prose_for_required_object` 验证必查超时或缺少字段依据时，有正文引用也不能报成功。回执试验仅调换 SDK 保存的引用顺序，运行失败且不触发归档。自定义序列化返回空值后能纠正，Token 预算耗尽时不追加请求。`test_knowledge_auto.py` 压缩纠错用例核对原对象的默认值字段可以引用，摘要无临时资料且预查不重复。
 - **D05 回调与提交**　`test_failed_delivery_never_replaces_last_report` 验证合规的同一步正文与对象一起交付。SDK 状态保存失败、归档失败和回调中停止时均无正式对象及引用，追问起点保留。复验 `test_structured_results.py` 的中断清理候选和 `test_store.py` 的重复恢复无引用。
 - **E01 历史兼容**　`test_restart_exposes_only_corrected_business_object_and_historical_sources` 先用有引用的正文和不合规字段提交，再纠正为纯对象。检查成功状态、公开会话、SSE 和重启后的模型请求，无原始片段、草稿、内部工具及私有包装。追问带原对象和原运行出处。复验关闭检索时的纯对象和原参数严格纠错，以及 `fast/test_imports.py` 的仓库依赖检查。
+
+**组合验证**　集成分支 `a4a4e21` 与 `b2c404a` 的 `backend/` 差异为空。在 07 工作树运行 `test_extensions.py`、三路检索 `test_combined_search_shares_numbers_and_selects_only_on_next_request`、强制交付 `test_strict_only_accepts_final_answer_after_last_investigation`、`test_visibility_during_verification`、压缩回读 `test_compression_and_readback_keep_only_public_knowledge_and_regular_tools` 和记忆隔离 `test_private_temp_messages_stay_out_of_real_memory_in_all_modes`。14 项和 6 个子用例通过，Nacos 依赖发出 1 条 Pydantic 弃用警告。

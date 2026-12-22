@@ -26,6 +26,8 @@ Blocked by: 01 WeKnora 接入与绑定管理
 
 ## 验收记录
 
+本单受测代码见 `947119a`。
+
 2026-12-22，工单 02 在 `codex/kr-02` 合并最新 `codex/knowledge-retrieval` 后，从 Windows 工作树的 `backend/` 复用主仓后端 Python。下列命令通过 47 项、9 个子用例，只有既有 Nacos 依赖的 Pydantic 弃用警告。使用临时 SQLite 和模拟 HTTP，未连接真实服务。
 
 ```powershell

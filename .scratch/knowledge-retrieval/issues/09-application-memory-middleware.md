@@ -25,6 +25,8 @@ Blocked by: None (can start immediately)
 
 ## 验收记录
 
+本单受测代码见 `26aea9d`。
+
 2026-12-22，`codex/kr-09` 在工作树的 `backend/` 复用主仓后端 Python，执行 `../../../../backend/.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider -q --tb=short tests/framework/test_memory.py --show-capture=no`。8 项通过，仅有 Nacos 依赖的 Pydantic 弃用警告。测试使用进程内 HTTP、模拟模型和临时 SQLite，未连接真实服务。
 
 - **默认关闭**　`test_default_has_no_memory_and_preserves_business_middleware_and_sessions_after_restart` 核对默认未注册工厂，连续两轮问答后重开服务，快照保留两次回答，第三次提问沿用第二次运行的状态。业务中间件三次均执行，模型请求没有检索工具。

@@ -25,6 +25,8 @@ Blocked by: None (can start immediately)
 
 ## 验收记录
 
+本单受测代码见 `395f6ef`。
+
 2026-12-22，`codex/kr-01` 合入工单 09 后，在 Windows 工作树的 `backend/` 复用主仓后端 Python 执行下列关联测试。44 项、46 个子用例通过，仅有 Nacos 依赖的 Pydantic 弃用警告。测试使用临时 SQLite 和模拟 HTTP，未连接真实服务。
 
 ```powershell

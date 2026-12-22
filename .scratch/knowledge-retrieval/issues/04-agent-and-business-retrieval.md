@@ -27,7 +27,9 @@ Blocked by: 03 自动检索与模型输入
 
 ## 验收记录
 
-2026-12-22，Windows PowerShell，在工单工作树的 `backend/` 使用主仓虚拟环境运行以下命令。基线包含 03 和 05。23 项通过，其中本工单 17 项。两个 HTTP 边界均为离线模拟，未连接真实服务。
+本单受测代码见 `68cd10e`。
+
+2026-12-23，Windows PowerShell，在工单工作树的 `backend/` 使用主仓虚拟环境运行以下命令。基线包含 03 和 05。23 项通过，其中本工单 17 项。两个 HTTP 边界均为离线模拟，未连接真实服务。
 
 ```powershell
 ../../../../backend/.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider -q --tb=short --show-capture=no --disable-warnings tests/framework/test_knowledge_agentic.py tests/framework/test_knowledge_auto.py::test_prequery_once_before_first_inference_even_with_discovery tests/framework/test_knowledge_auto.py::test_numbered_chunks_deduplicate_before_limits_and_reject_conflicting_text tests/framework/test_capability_discovery.py::test_find_by_intent_and_switch_candidates_without_cross_grant tests/framework/fast/test_imports.py::ImportPolicy::test_repository tests/framework/test_knowledge_delivery.py::test_later_model_step_cannot_cite_evidence_lost_to_window tests/framework/test_knowledge_delivery.py::test_mixed_scope_preserves_business_tool_and_callback_failure_discards_citations

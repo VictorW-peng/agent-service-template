@@ -27,6 +27,8 @@ Blocked by: 03 自动检索与模型输入
 
 ## 验收记录
 
+本单受测代码见 `964c864`。
+
 2026-12-23，`codex/kr-05` 合并 `codex/knowledge-retrieval` 后完成。Windows 工作树 `backend/` 使用主仓虚拟环境，按改动分批运行下列 25 项离线测试，全部通过。使用真实 AgentScope 流程和临时 SQLite，在 HTTP 边界模拟模型与 WeKnora。另用已获准的 PostgreSQL 实例执行 1 项隔离迁移测试，通过。
 
 - **D04 正文与出处**　`test_knowledge_delivery.py::test_only_used_sources_reach_callbacks_run_and_session` 在未采用 1 号、重复命中 2 号、正文按 3、2、2 引用时核对回调、详情和快照，均只列 2、3 号。检查页码、空路径和原文、链接、凭据标记。

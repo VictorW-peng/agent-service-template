@@ -26,6 +26,8 @@ Blocked by: 04 Agent 自主检索与业务主动检索、05 正文引用与持�
 
 ## 验收记录
 
+本单受测代码见 `23a91e7`。合入 08 后的复验版本为 `5c6c3c8`。
+
 2026-12-23，Windows PowerShell，在工单工作树 `backend/` 使用主仓虚拟环境执行以下命令，22 项通过，其中本工单 16 项。使用真实 AgentScope 流程和临时 SQLite，在模型与 WeKnora 的 HTTP 边界模拟响应，未连接真实服务。
 
 ```powershell
