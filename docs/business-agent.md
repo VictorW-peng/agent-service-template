@@ -108,9 +108,14 @@ backend/
 │       │   ├── access.py             登录解析、应用与助手准入、网页身份标记
 │       │   ├── runs.py               发问、查询、停止、重试和授权
 │       │   ├── sessions.py           列表、详情与删除
+│       │   ├── knowledge.py          连接检测、可读目录、试查与原文访问
 │       │   ├── events.py             SSE 编码、游标与心跳
 │       │   ├── schemas.py            请求模型和公开字段
 │       │   └── errors.py             HTTP 状态与安全文案
+│       ├── knowledge/
+│       │   ├── config.py             服务配置和知识库绑定校验
+│       │   ├── weknora.py            逐库查询、核对来源和提取位置
+│       │   └── run.py                本轮编号、选材和交付依据
 │       ├── runtime/
 │       │   ├── contracts.py          AcceptedRun、执行、回复读取、存储、事件回调契约
 │       │   ├── access.py             许可校验和核验时限
@@ -191,7 +196,8 @@ backend/
 │                   ├── 0005_context_fragments.py
 │                   ├── 0005_session_access.py
 │                   ├── 0006_context_fragments.py
-│                   └── 0007_run_observation.py
+│                   ├── 0007_run_observation.py
+│                   └── 0008_knowledge_delivery.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -474,12 +480,14 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 未设置 `AGENT_KNOWLEDGE_CONFIG` 时检索关闭。启用时，按 [环境示例](../backend/.env.example) 在服务目录内放置私有 JSON，通过服务端环境提供 `key_env` 指定的密钥。每个环境只连一个 WeKnora 实例。业务代码使用逻辑名，切换实际库或停用某个库时更新部署配置并重启。
 
-先在 [AccessPolicy](#接入已有登录和权限) 配置两个独立判断。
+例如使用 `knowledge.production.json`，在 `.env.production` 中配置 `AGENT_KNOWLEDGE_CONFIG=knowledge.production.json`。容器部署还需将该文件只读挂载到 `/service/backend/knowledge.production.json`，默认 Compose 没有挂载知识配置。不要将配置打进镜像。目录缺项、超时或拒绝访问不会自动停用绑定，确认库已删除后将对应的 `enabled` 设为 `false` 并重启。
+
+在 [AccessPolicy](#接入已有登录和权限) 配置两个独立判断。
 
 - `decide(login, target)` 遇到 `target.kind == "knowledge_manage"` 时，按企业规则决定谁能检测连接、查看目录和试查。默认 API 前缀下依次调用 `POST /api/knowledge/check`、`GET /api/knowledge/libraries` 和 `POST /api/knowledge/test`。前两项无参数。试查可发送 `{"query":"A08 振动报警","libraries":["manual"]}`，不会创建会话。目录可以包含未绑定的库，查看目录不会改变绑定。
 - 异步 `knowledge_scope(login, target)` 根据应用、本人、实际库 ID 与已授权的业务上下文返回 `WholeLibrary()`、`Documents(frozenset(...))` 或 `None`。文件 ID 必须由授权源确认属于该库。管理请求没有业务上下文，未绑定库没有逻辑名。开发身份和管理人员同样需要阅读授权。仅限文件时，请求只携带获准的文件 ID。
 
-部署模式可选 `off`、`auto`（首次推理前预查）、`agentic`（由模型发现并调用 `search_knowledge`）或 `combined`（两者结合）。在 `BusinessApp.knowledge` 声明应用策略，在已有的同步 `bind` 中按任务调整。省略的设置继承上层策略。选库只能收窄，关闭后下层不能重新开启。普通运行请求无需增加参数。
+部署模式可选 `off`、`auto`（首次推理前预查）、`agentic`（由模型发现并调用 `search_knowledge`）或 `combined`（两者结合）。在 `BusinessApp.knowledge` 声明应用策略，在已有的同步 `bind` 中按任务调整。省略的设置继承上层策略。选库只能收窄，关闭后下层不能重新开启。普通运行请求无需增加参数。以下示例假设已绑定 `safety` 和 `manual` 两个库，并已注册 `risk_report` 输出类型。
 
 ```python
 from app.extensions import KnowledgePlan, RunHooks
