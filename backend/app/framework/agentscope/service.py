@@ -201,7 +201,7 @@ class AgentService(SessionStorage):
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
-            bind_remote_access(attempt, self.business.local_tool_versions)
+            bind_remote_access(attempt, self.business)
             attempt.retention = Retention(attempt, accepted, self.output_types)
             attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
             state = await attempt.retention.restore(base_state, accepted)

@@ -127,7 +127,7 @@ class StructuredToolIntegrationTests(TestCase):
                 async def list_tools(cursor):
                     tools = [Tool(name="read", input_schema=remote.schemas["read"])]
                     return SimpleNamespace(tools=tools, next_cursor=None)
-                async def call_tool(name, arguments):
+                async def call_tool(name, arguments, *, meta):
                     calls.append((name, arguments))
                     return CallToolResult(
                         content=[TextContent(type="text", text="supplement " + PRIVATE + "supplement")],
@@ -225,7 +225,7 @@ class StructuredToolIntegrationTests(TestCase):
                 async def list_tools(cursor):
                     return SimpleNamespace(
                         tools=[Tool(name="read", input_schema=remote.schemas["read"])], next_cursor=None)
-                async def call_tool(name, arguments):
+                async def call_tool(name, arguments, *, meta):
                     calls.append((name, arguments))
                     return CallToolResult(
                         content=[TextContent(type="text", text="supplement " + PRIVATE)],

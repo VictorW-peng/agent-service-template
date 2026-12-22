@@ -21,11 +21,13 @@ from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
 from app.framework.tools.nacos import Binding, RegistryError
+from support.tool_audit import audit_rows, tool_logs
 from support.store_fixture import instrument_development_runs
 from support.runs import find_response, model_stream, wait_run, with_model, replay
-from support.mcp import SCHEMA, Registry, catalog_factory, endpoint, wait_for_tools
+from support.mcp import SCHEMA, Registry, audited_run, catalog_factory, endpoint, wait_for_tools
 
 
+OBSERVATION = "app.framework.runtime.observation_log"
 EQUIPMENT = Binding("equipment", "1.2", None, None, "设备状态")
 ORDERS = Binding("orders", "2", None, None, "工单")
 
@@ -38,6 +40,7 @@ class AcceptanceTests(TestCase):
                           "orders/2": [endpoint("orders/2", "order")]}
         self.listed = {key: group[0].schemas.copy() for key, group in self.endpoints.items()}
         self.calls = []
+        self.delegations = []
         self.visible = []
         self.failed_calls = set()
         self.offline = set()
@@ -61,7 +64,8 @@ class AcceptanceTests(TestCase):
             if not failed and hasattr(self, "tool_text"):
                 text = self.tool_text
             return CallToolResult(content=[TextContent(type="text", text=text)], is_error=failed,
-                                  structured_content=getattr(self, "structured_result", None))
+                                  structured_content=getattr(self, "structured_result", None),
+                                  meta=getattr(self, "result_meta", None))
         yield SimpleNamespace(list_tools=list_tools, session=SimpleNamespace(call_tool=call_tool))
 
     def discover_before_calls(self, respond):
@@ -214,7 +218,6 @@ class AcceptanceTests(TestCase):
 
         auth = TestAccess()
         decisions, denied = [], []
-        self.delegations = []
 
         async def decide(login, target):
             if target.kind != "tool":
@@ -255,9 +258,150 @@ class AcceptanceTests(TestCase):
                         self.assertEqual(denied, ["denied"])
                     else:
                         self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": i}) for i in (7, 8)])
-                        self.assertEqual(self.delegations,
-                                         [{"agent-service/delegation": f"grant-{i}"} for i in ("model", "business")])
+                        rows = audit_rows(client)[-2:]
+                        self.assertEqual([row["initiator"] for row in rows], ["model", "business"])
+                        self.assertEqual(self.delegations, [
+                            {"app/delegation": f"grant-{row['initiator']}", "app/run_id": row["run_no"],
+                             "app/invocation_id": row["invocation_id"]} for row in rows
+                        ])
                         self.assertNotIn("grant-", answer)
+
+    def test_request_id_matches_only_declared_metadata(self):
+        key = ("equipment", "status")
+        for config in ([], {("", "status"): "x"}, {("equipment",): "x"}, {key: " "}, {key: "bad\n"}):
+            with self.assertRaisesRegex(ValueError, "mcp_result_meta_aliases"):
+                replace(application, mcp_result_meta_aliases=config)
+
+        for kind in ("static", "nacos"):
+            options = {"static_bindings": self.static_equipment("status", "alarms")} if kind == "static" else {}
+            self.delegations.clear()
+            aliases = {key: "metadata"}
+            business = replace(application, mcp_result_meta_aliases=aliases)
+            aliases.clear()
+            with self.assertRaises(TypeError):
+                business.mcp_result_meta_aliases[key] = "wrong"
+            with self.agent("none" if options else "general", business=business, **options) as client:
+                self.structured_result = {"request_id": "body", "result_meta": {"request_id": "default.1"},
+                                          "metadata": {"request_id": "alias:1"}}
+                self.ask(client, "status alarms")
+                self.structured_result["metadata"] = {"request_id": "invalid!"}
+                self.ask(client, "status")
+                del self.structured_result["metadata"]
+                self.ask(client, "status")
+                rows = audit_rows(client)
+                self.assertCountEqual([(r["tool_name"], r["request_id"]) for r in rows],
+                                      [("status", "alias:1"), ("alarms", "default.1"),
+                                       ("status", None), ("status", None)])
+                for row in rows:
+                    self.assertEqual((row["source"], row["service_name"], row["service_version"]),
+                                     (kind, "equipment", None if options else "1.2"))
+                self.assertEqual(self.delegations, [{"app/run_id": r["run_no"],
+                                                      "app/invocation_id": r["invocation_id"]} for r in rows])
+
+    def test_failure_code_request_and_upstream_state_are_independent(self):
+        self.failed_calls.add("status")
+        self.structured_result = {"result_meta": {"request_id": "private-body"}}
+        with self.agent("general") as client:
+            for code, state, request in [
+                ("UNAUTHENTICATED", "not_sent", "Auth:1"), ("INVALID_ARGUMENT", "not_sent", "Arg:2"),
+                ("ACCESS_DENIED", "not_sent", "deny.1"), ("INTERNAL_ERROR", "not_sent", "fail_1"),
+                ("ACCESS_DENIED", "completed", "done"), ("DEPENDENCY_TIMEOUT", "unknown", "timeout"),
+                ("private-code", "rejected", "usable"), ([], {}, "bad id"), ("BUSINESS_ERROR", "bad", "x"*129),
+            ]:
+                self.result_meta = {"app/tool_error": {"code": code, "execution_state": state, "request_id": request,
+                                                       "message": "private-error", "business_code": "private-code"}}
+                self.ask(client, "status")
+                row = audit_rows(client)[-1]
+                self.assertEqual((row["authorization"], row["dispatch"], row["outcome"]),
+                                 ("allowed", "dispatched", "failed"))
+                self.assertEqual(row["reason"], "mcp_" + code.lower() if code and code != "private-code" else None)
+                self.assertEqual(row["upstream_state"], state if state and state != "bad" else None)
+                self.assertEqual(row["request_id"], request if request != "bad id" and len(request) <= 128 else None)
+                self.assertNotIn("private-", str(row))
+            self.assertEqual(len(self.calls), 9)
+
+    def test_prequery_and_model_recheck_final_grant_and_block_without_audit(self):
+        from agentscope.middleware import MiddlewareBase
+        from app.extensions import AccessPolicy, Permit
+        from app.framework.db.store import _OwnerStore
+        from app.framework.runtime.errors import AuditUnavailable
+        from support.access import TestAccess
+
+        prepare, finish = _OwnerStore.prepare_audit, _OwnerStore.finish_audit
+        entered = Event()
+        grants = {}
+
+        async def decide(login, target):
+            if target.kind != "tool":
+                return Permit()
+            token = grants.get(target.initiator, "initial")
+            return Permit(scope_ref="fixed", delegation=token)
+
+        async def prewrite(store, record):
+            if mode == "failure":
+                raise DatabaseUnavailable()
+            await prepare(store, record)
+            if mode == "lost":
+                raise DatabaseUnavailable()
+            if mode == "stop":
+                entered.set()
+                await asyncio.Event().wait()
+            grants[record.initiator] = None if mode == "withdraw" else "final-" + record.initiator
+
+        async def settle(store, record):
+            if mode == "unconfirmed":
+                raise DatabaseUnavailable()
+            await finish(store, record)
+
+        def bind(run):
+            class Query(MiddlewareBase):
+                async def on_reply(self, agent, input_kwargs, next_handler):
+                    try:
+                        await run.call_mcp("equipment", "status", {"id": 1})
+                    except (ToolCallError, AuditUnavailable):
+                        pass
+                    async for event in next_handler(**input_kwargs):
+                        yield event
+            return RunHooks(middlewares=(Query(),))
+
+        business = replace(application, bind=bind, access=AccessPolicy(resolve=TestAccess().resolve, decide=decide))
+        self.requested_tools = ["status"]
+        for kind in ("static", "nacos"):
+            options = {"static_bindings": self.static_equipment("status")} if kind == "static" else {}
+            with (self.agent("none" if options else "general", business=business, **options) as client,
+                  patch.object(_OwnerStore, "prepare_audit", prewrite), patch.object(_OwnerStore, "finish_audit", settle)):
+                for mode in ("rotate", "withdraw", "failure", "lost", "stop", "unconfirmed"):
+                    with self.subTest(kind=kind, mode=mode):
+                        grants.clear()
+                        entered.clear()
+                        self.calls.clear()
+                        self.delegations.clear()
+                        rid = client.post("/api/runs", json={"input": "check"}).json()["run_id"]
+                        if mode == "stop":
+                            self.assertTrue(entered.wait(5))
+                            client.post(f"/api/runs/{rid}/stop")
+                        result = wait_run(client, rid)
+                        rows = [r for r in audit_rows(client) if r["run_no"] == rid]
+                        self.assertEqual([r["initiator"] for r in rows],
+                                         ["business"] if mode == "stop" else ["business", "model"])
+                        self.assertEqual({r["source"] for r in rows}, {kind})
+                        if mode in ("rotate", "unconfirmed"):
+                            self.assertEqual([d["app/delegation"] for d in self.delegations],
+                                             ["final-business", "final-model"])
+                            self.assertEqual(len(self.calls), 2)
+                            expected = ("dispatched", "success") if mode == "rotate" else ("uncertain", "pending")
+                        else:
+                            self.assertFalse(self.calls)
+                            expected = ("not_sent", "not_executed")
+                            if mode == "stop":
+                                self.assertEqual(result["status"], "stopped")
+                                self.assertEqual(rows[0]["reason"], "cancelled")
+                            elif mode in ("failure", "lost"):
+                                self.assertEqual({row["reason"] for row in rows}, {"audit_unavailable"})
+                            else:
+                                self.assertEqual({row["authorization"] for row in rows}, {"denied"})
+                        self.assertEqual({(r["dispatch"], r["outcome"]) for r in rows}, {expected})
+                        self.assertIn("status", [t["name"] for t in client.get("/api/app").json()["tools"]])
 
     def test_static_drift(self):
         def respond(request):
@@ -267,10 +411,12 @@ class AcceptanceTests(TestCase):
 
         options = self.static_equipment("status", "alarms")
         with self.agent("none", respond=respond, static_bindings=options) as client:
-            previous = client.portal.call(client.app.state.catalog.for_run, "prior")
+            previous = client.portal.call(audited_run, client.app.state.catalog, "prior")
             with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
                 self.assertIn("工具定义已变更", self.ask(client, "status"))
-            self.assertIn("event=contract_changed service=equipment", str(audit.output))
+            self.assertEqual(audit_rows(client)[0]["reason"], "contract_changed")
+            self.assertTrue(any(row["status"] == "contract_changed" and row["service_name"] == "equipment"
+                                for row in tool_logs(audit, "catalog")))
             self.assertEqual(self.calls, [])
             self.listed["equipment/1.2"]["status"] = SCHEMA
             with self.assertRaisesRegex(ToolCallError, "工具不可用"):
@@ -318,7 +464,7 @@ class AcceptanceTests(TestCase):
             self.assertIn("工具定义已变更", self.ask(client, "status alarms"))
             self.assertEqual(self.calls, [("equipment/1.2", "alarms", {"id": 7})])
             schemas["status"] = SCHEMA
-            run = client.portal.call(client.app.state.catalog.for_run, "restored")
+            run = client.portal.call(audited_run, client.app.state.catalog, "restored")
             schemas["status"] = {"type": "object", "properties": []}
             with self.assertRaisesRegex(ToolCallError, "工具定义已变更"):
                 client.portal.call(run.call, "equipment", "status", {"id": 8})
@@ -339,7 +485,7 @@ class AcceptanceTests(TestCase):
         @asynccontextmanager
         async def blocked(endpoint):
             async with connect(endpoint) as client:
-                async def send(name, arguments):
+                async def send(name, arguments, *, meta):
                     self.calls.append((name, arguments))
                     started.set()
                     await asyncio.Event().wait()
@@ -347,7 +493,7 @@ class AcceptanceTests(TestCase):
                 yield client
 
         self.requested_tools = ["status", "alarms", "lookup"]
-        with patch.object(self, "connect", blocked), self.assertLogs("uvicorn.error.mcp_audit") as audit:
+        with patch.object(self, "connect", blocked), self.assertLogs(OBSERVATION) as audit:
             with self.agent("none", static_bindings=options, local_tools=(lookup,),
                             business=replace(application, local_tools=(lookup,))) as client:
                 rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
@@ -374,7 +520,7 @@ class AcceptanceTests(TestCase):
         def respond(request):
             return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Partial())
 
-        with self.assertLogs("uvicorn.error.mcp_audit") as audit, self.agent("general", respond=respond) as client:
+        with self.assertLogs(OBSERVATION) as audit, self.agent("general", respond=respond) as client:
             rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
             self.assertTrue(streaming.wait(5))
             client.post(f"/api/runs/{rid}/stop")
@@ -383,18 +529,21 @@ class AcceptanceTests(TestCase):
         self.check_audits(audit, rid, {"status": "not_sent"})
 
     def check_audits(self, audit, rid, expected):
-        lines = [line for line in audit.output if f"Tool call run={rid} " in line]
-        self.assertEqual(len(lines), 2 * len(expected), lines)
-        ids = set()
-        for name, status in expected.items():
-            start, end = [line for line in lines if f"tool={name} " in line]
-            self.assertIn("phase=started", start)
-            self.assertIn("phase=finished", end)
-            self.assertIn(f"status={status} ", end)
-            invocation = start.split("invocation_id=")[1].split()[0]
-            self.assertIn(f"invocation_id={invocation} ", end)
-            ids.add(invocation)
-        self.assertEqual(len(ids), len(expected))
+        starts = tool_logs(audit, "tool.started")
+        ends = tool_logs(audit)
+        self.assertEqual(len(starts), len(expected))
+        self.assertEqual(len(ends), len(expected))
+        self.assertEqual({row["run_id"] for row in starts + ends}, {rid})
+        self.assertCountEqual([(row["tool_name"], row["invocation_id"]) for row in starts],
+                              [(row["tool_name"], row["invocation_id"]) for row in ends])
+        self.assertEqual({row["tool_name"]: row["status"] for row in ends},
+                         {key: "not_executed" if val == "not_sent" else val for key, val in expected.items()})
+
+    def check_timeout(self, client, audit):
+        row, = audit_rows(client)
+        end, = tool_logs(audit)
+        self.assertEqual(row["invocation_id"], end["invocation_id"])
+        self.assertEqual((row["tool_name"], row["outcome"], row["reason"]), ("status", "unknown", "timeout"))
 
     def test_static_preflight(self):
         def respond(request):
@@ -406,11 +555,12 @@ class AcceptanceTests(TestCase):
 
         options = self.static_equipment("status")
         with self.agent("none", respond=respond, static_bindings=options) as client:
-            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+            with self.assertLogs(OBSERVATION, "INFO") as audit:
                 answer = self.ask(client, "status", stream=True)
             self.assertIn("参数无效", answer)
             self.assertNotIn("private-marker", answer + str(audit.output))
-            self.assertIn("tool=status status=invalid_arguments", str(audit.output))
+            record, = tool_logs(audit)
+            self.assertEqual((record["tool_name"], record["reason"]), ("status", "invalid_arguments"))
             self.assertEqual(self.calls, [])
 
     def test_static_access(self):
@@ -445,25 +595,25 @@ class AcceptanceTests(TestCase):
                     path.write_text("{}", encoding="utf8")
                     expected = set(model.get("modelTools", []))
                     self.assertEqual({t["name"] for t in client.get("/api/app").json()["tools"]}, expected)
-                    with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                    with self.assertLogs(OBSERVATION, "INFO") as audit:
                         self.ask(client, "status alarms", stream=True)
                     self.assertEqual(self.visible[-1], expected)
                     self.assertEqual([call[2]["id"] for call in self.calls], [7, 8] if expected else [8])
                     self.assertNotIn("private-marker", str(audit.output))
-                    records = [line for line in audit.output if "Tool call run=" in line]
-                    self.assertEqual(len(records), 8)
-                    self.assertEqual(len({line.split("run=")[1].split()[0] for line in records}), 1)
-                    for line in records:
-                        if "phase=started" in line:
-                            continue
-                        key = line.split("invocation_id=")[1].split()[0]
-                        self.assertEqual(sum(key in item and "phase=started" in item for item in records), 1)
-                        if "tool=status" in line:
-                            self.assertIn("source=mcp service=fixed version=-", line)
-                            success = "initiator=business" in line or expected
-                            self.assertIn("status=success" if success else "status=denied", line)
+                    records = audit_rows(client)
+                    self.assertEqual(len(records), 4)
+                    self.assertEqual(len({row["run_no"] for row in records}), 1)
+                    self.assertCountEqual([r["invocation_id"] for r in records],
+                                          [r["invocation_id"] for r in tool_logs(audit, "tool.started")])
+                    self.assertNotIn("alarms", str(records) + str(audit.output))
+                    for row in records:
+                        if row["tool_name"] == "status":
+                            self.assertEqual((row["source"], row["service_name"], row["service_version"]),
+                                             ("static", "fixed", None))
+                            success = row["initiator"] == "business" or expected
+                            self.assertEqual(row["outcome"], "success" if success else "not_executed")
                         else:
-                            self.assertIn("status=denied", line)
+                            self.assertEqual(row["authorization"], "denied")
             with with_model(self.discover_before_calls(self.model_response), AGENT_STATIC_MCP_FILE=str(path)) as client:
                 self.assertEqual(client.get("/api/app").json()["tools"], [])
 
@@ -513,7 +663,7 @@ class AcceptanceTests(TestCase):
         with self.agent("probe", business=replace(application, bind=bind),
                         respond=lambda _: model_stream({"content": "ok"}, "stop")) as client:
             for mode in summaries:
-                with self.subTest(mode=mode), self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+                with self.subTest(mode=mode), self.assertLogs(OBSERVATION, "INFO") as audit:
                     ids = client.post("/api/runs", json={"input": mode}).json()
                     run = wait_run(client, ids["run_id"])
                     self.assertEqual(run["status"], "completed", run)
@@ -534,7 +684,7 @@ class AcceptanceTests(TestCase):
                     self.assertEqual([e["type"] for e in calls], ["tool.started", "tool.finished"])
                     self.assertEqual({e["invocation_id"] for e in calls}, {tool["invocation_id"]})
                     self.assertEqual(calls[-1]["output"], tool["output"])
-                    self.assertIn("invocation_id=" + tool["invocation_id"], public)
+                    self.assertEqual(tool_logs(audit)[0]["invocation_id"], tool["invocation_id"])
         self.assertEqual(self.calls, [("records/1", "read", {"id": 7})] * 3)
 
     def test_live_and_resumed_tool_results_survive_lost_receipts_without_reexecution(self):
@@ -661,7 +811,7 @@ class AcceptanceTests(TestCase):
             return str(id)
 
         self.failed_calls.add("alarms")
-        with self.agent("general", local_tools=[lookup]) as client, self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+        with self.agent("general", local_tools=[lookup]) as client, self.assertLogs(OBSERVATION, "INFO") as logs:
             self.requested_tools = ["lookup", "absent", "alarms"]
             ids = client.post("/api/runs", json={"input": "inspect"}).json()
             run = wait_run(client, ids["run_id"])
@@ -672,10 +822,11 @@ class AcceptanceTests(TestCase):
             for t in run["tools"]:
                 source, outcome = expected[t["name"]]
                 self.assertEqual(t["source"], source)
-                records = [line for line in logs.output if "invocation_id=" + t["invocation_id"] in line]
-                self.assertEqual(len(records), 2)
-                self.assertIn("status=" + outcome, records[1])
-                self.assertIn("initiator=model source=" + source, records[1])
+                row, = [r for r in audit_rows(client) if r["invocation_id"] == t["invocation_id"]]
+                self.assertEqual(row["source"], "nacos" if source == "mcp" else source)
+                self.assertEqual(row["initiator"], "model")
+                self.assertEqual(row["outcome"], "not_executed" if outcome == "denied" else outcome)
+            self.assertNotIn("absent", str(audit_rows(client)) + str(logs.output))
 
     def test_version_switch_and_rollback_are_isolated_by_data_id(self):
         async def switch():
@@ -683,7 +834,7 @@ class AcceptanceTests(TestCase):
             async with open_catalog(registry=nullcontext(other)) as catalog:
                 await self.registry.listeners["general"]()
                 await wait_for_tools(client.app.state.catalog, "status", "events")
-                run = await catalog.for_run("limited")
+                run = await audited_run(catalog, "limited")
                 self.assertEqual(run.remote_model_names, {"status"})
                 result = await run.call("equipment", "status", {"id": 5})
                 self.assertEqual(result.content[0].text, "equipment/1.2/status 5")
@@ -700,10 +851,11 @@ class AcceptanceTests(TestCase):
             self.policies["general"] = {"equipment": replace(EQUIPMENT, version="1.3")}
             client.portal.call(switch)
             self.assertNotIn(("plant", "equipment", "1.2"), self.registry.listeners)
-            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as logs:
+            with self.assertLogs(OBSERVATION, "INFO") as logs:
                 self.assertIn("equipment/1.2/events 7", self.ask(client, "events"))
             self.assertEqual(self.visible[-1], {"events"})
-            self.assertIn("version=1.3 tool=events status=success", " ".join(logs.output))
+            row = audit_rows(client)[-1]
+            self.assertEqual((row["service_version"], row["tool_name"], row["outcome"]), ("1.3", "events", "success"))
 
             self.policies["general"] = {"equipment": EQUIPMENT}
             client.portal.call(self.registry.listeners["general"])
@@ -755,6 +907,8 @@ class AcceptanceTests(TestCase):
             self.assertEqual(self.visible[-1], {"status", "events"})
             self.assertCountEqual([name for _, name, _ in self.calls], ["status", "events"])
             self.assertIn("equipment/1.2/events 7", answer)
+            self.assertCountEqual([r["tool_name"] for r in audit_rows(client)[-4:]],
+                                  ["events", "status", None, None])
             records = [json.loads(record.getMessage()) for record in logs.records]
             self.assertEqual({row["reason"] for row in records}, {"unregistered_tool", "contract_mismatch"})
             for name in ("extra", "alarms"):
@@ -764,15 +918,16 @@ class AcceptanceTests(TestCase):
         binding = replace(EQUIPMENT, tools=frozenset({"status", "alarms"}), model_tools=frozenset({"alarms"}))
         self.policies["workflow"] = {"equipment": binding}
 
-        async def workflow(run_id):
-            run = await client.app.state.catalog.for_run(run_id)
-            result = await run.call("equipment", "status", {"id": 8})
-            self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
-            for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
-                with self.assertRaises(ToolCallError):
-                    await run.call("equipment", name, args)
+        def bind(run):
+            async def workflow(answer):
+                result = await run.call_mcp("equipment", "status", {"id": 8})
+                self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
+                for name, args in [("extra", {"id": 8}), ("status", {"id": "8"})]:
+                    with self.assertRaises(ToolCallError):
+                        await run.call_mcp("equipment", name, args)
+            return RunHooks(after_saved=workflow)
 
-        with self.agent("workflow") as client, self.assertLogs("uvicorn.error.mcp_audit", level="INFO") as logs:
+        with self.agent("workflow", business=replace(application, bind=bind)) as client, self.assertLogs(OBSERVATION) as logs:
             self.requested_tools = ["status", "alarms"]
             response = client.post("/api/runs", json={"input": "设备巡检"})
             self.assertEqual(response.status_code, 202, response.text)
@@ -782,18 +937,16 @@ class AcceptanceTests(TestCase):
             self.assertEqual(len({t["invocation_id"] for t in run["tools"]}), 2)
             for tool in run["tools"]:
                 self.assertEqual((tool["initiator"], tool["source"]), ("model", "mcp"))
-                records = [line for line in logs.output if "invocation_id=" + tool["invocation_id"] in line]
-                self.assertEqual(len(records), 2, records)
-                self.assertIn("phase=started", records[0])
-                self.assertIn("status=" + ("denied" if tool["name"] == "status" else "success"), records[1])
-            client.portal.call(workflow, run_id)
+                record, = [r for r in tool_logs(logs) if r["invocation_id"] == tool["invocation_id"]]
+                self.assertEqual(record["status"], "not_executed" if tool["name"] == "status" else "success")
             self.assertEqual(self.visible[-1], {"alarms"})
             self.assertCountEqual(self.calls, [("equipment/1.2", "status", {"id": 8}),
-                                         ("equipment/1.2", "alarms", {"id": 7})])
-            for source, tool, status in [("business", "status", "success"), ("model", "status", "denied"),
-                                         ("model", "alarms", "success")]:
-                audit = f"run={run_id} initiator={source} source=mcp service=equipment version=1.2 tool={tool} status={status}"
-                self.assertTrue(any(audit in line for line in logs.output), logs.output)
+                                              ("equipment/1.2", "alarms", {"id": 7})])
+            records = audit_rows(client)
+            self.assertEqual({r["run_no"] for r in records}, {run_id})
+            self.assertCountEqual([(r["initiator"], r["tool_name"], r["reason"]) for r in records], [
+                ("business", "status", None), ("model", "status", "denied"), ("model", "alarms", None),
+                ("business", None, "denied"), ("business", "status", "invalid_arguments")])
 
     def test_selected_tool_obeys_model_then_business_revocation(self):
         async def revoke_after_selection(request):
@@ -805,11 +958,13 @@ class AcceptanceTests(TestCase):
             return response
 
         with self.agent("general", respond=revoke_after_selection) as client:
-            previous = client.portal.call(client.app.state.catalog.for_run, "existing-workflow")
-            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit:
+            previous = client.portal.call(audited_run, client.app.state.catalog, "existing-workflow")
+            with self.assertLogs(OBSERVATION, "INFO") as audit:
                 self.ask(client, "status")
             self.assertIn("status", self.visible[-1])
-            self.assertIn("initiator=model source=mcp service=equipment version=1.2 tool=status status=denied", " ".join(audit.output))
+            row, = audit_rows(client)
+            self.assertEqual((row["initiator"], row["source"], row["service_name"], row["service_version"],
+                              row["tool_name"], row["reason"]), ("model", "nacos", "equipment", "1.2", "status", "denied"))
             self.assertEqual(self.calls, [])
             result = client.portal.call(previous.call, "equipment", "status", {"id": 8})
             self.assertEqual(result.content[0].text, "equipment/1.2/status 8")
@@ -930,8 +1085,8 @@ class AcceptanceTests(TestCase):
             async with connect(endpoint) as remote:
                 send = remote.session.call_tool
 
-                async def timeout(name, arguments):
-                    await send(name, arguments)
+                async def timeout(name, arguments, *, meta):
+                    await send(name, arguments, meta=meta)
                     raise error
 
                 remote.session.call_tool = timeout
@@ -944,13 +1099,13 @@ class AcceptanceTests(TestCase):
                 self.subTest(error=type(error)),
                 patch.object(self, "connect", timeout_after_send),
                 self.agent("general") as client,
-                self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
+                self.assertLogs(OBSERVATION, "INFO") as audit,
             ):
                 answer = self.ask(client, "status", stream=True)
                 self.assertIn("equipment/status 无法核实结果：工具调用超时", answer)
                 self.assertNotIn("private-marker", answer + str(audit.output))
                 self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
-                self.assertIn("tool=status status=unknown", str(audit.output))
+                self.check_timeout(client, audit)
 
     def test_configured_timeout_after_send_returns_tool_error_without_replay(self):
         registry = Registry("general", self.policies, self.endpoints)
@@ -960,8 +1115,8 @@ class AcceptanceTests(TestCase):
             async with self.connect(endpoint) as remote:
                 send = remote.session.call_tool
 
-                async def stall(name, arguments):
-                    result = await send(name, arguments)
+                async def stall(name, arguments, *, meta):
+                    result = await send(name, arguments, meta=meta)
                     await asyncio.sleep(0.4)
                     return result
 
@@ -972,42 +1127,49 @@ class AcceptanceTests(TestCase):
             patch("app.framework.tools.catalog.NacosRegistry", return_value=nullcontext(registry)),
             patch("app.framework.tools.mcp_transport.MCPTransport.connect", staticmethod(stall_after_send)),
             with_model(self.discover_before_calls(self.model_response), data_id="general", MCP_CALL_TIMEOUT_SECONDS="0.1") as client,
-            self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit,
+            self.assertLogs(OBSERVATION, "INFO") as audit,
         ):
             self.assertIn("equipment/status 无法核实结果：工具调用超时", self.ask(client, "status", stream=True))
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
-            self.assertIn("tool=status status=unknown", str(audit.output))
+            self.check_timeout(client, audit)
 
     def test_failed_business_call_is_not_replayed_on_recovery(self):
         connect = self.connect
+        self.endpoints["equipment/1.2"].append(endpoint("backup/1.2", "status", "alarms"))
+        self.listed["backup/1.2"] = self.listed["equipment/1.2"]
 
         @asynccontextmanager
         async def disconnect_after_send(candidate):
             async with connect(candidate) as session:
                 send = session.session.call_tool
 
-                async def fail(name, arguments):
-                    await send(name, arguments)
+                async def fail(name, arguments, *, meta):
+                    await send(name, arguments, meta=meta)
                     raise ConnectionError("private-test-key")
 
                 if not self.calls:
                     session.session.call_tool = fail
                 yield session
 
-        async def workflow():
-            run = await client.app.state.catalog.for_run("lost-response")
-            with self.assertRaises(ToolCallError):
-                await run.call("equipment", "status", {"id": 913579})
-            await wait_for_tools(client.app.state.catalog, "status", "alarms")
+        def bind(run):
+            async def workflow(answer):
+                if run.input == "lost-response":
+                    with self.assertRaises(ToolCallError):
+                        await run.call_mcp("equipment", "status", {"id": 913579})
+            return RunHooks(after_saved=workflow)
 
-        with patch.object(self, "connect", disconnect_after_send), self.agent("general", recovery_interval=0.02) as client:
-            with self.assertLogs("uvicorn.error.mcp_audit", "INFO") as audit, self.assertLogs("app.framework.tools") as logs:
-                client.portal.call(workflow)
+        with patch.object(self, "connect", disconnect_after_send), self.agent(
+                "general", business=replace(application, bind=bind), recovery_interval=0.02) as client:
+            with self.assertLogs(OBSERVATION) as audit, self.assertLogs("app.framework.tools") as logs:
+                self.ask(client, "lost-response", requested_tools=["absent"])
+                client.portal.call(wait_for_tools, client.app.state.catalog, "status", "alarms")
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 913579})])
+            row = audit_rows(client)[-1]
+            self.assertEqual((row["initiator"], row["source"], row["dispatch"], row["outcome"]),
+                             ("business", "nacos", "dispatched", "unknown"))
+            self.assertEqual(row["invocation_id"], self.delegations[0]["app/invocation_id"])
             self.assertIn("equipment/1.2/status 7", self.ask(client, "status"))
             self.assertEqual(len(self.calls), 2)
-        self.assertIn("run=lost-response initiator=business source=mcp service=equipment version=1.2 tool=status status=unknown",
-                      " ".join(audit.output))
         records = " ".join(audit.output + logs.output)
         self.assertTrue(any(json.loads(record.getMessage())["reason"] == "connection_error" for record in logs.records))
         self.assertNotIn("private-test-key", records)
@@ -1058,8 +1220,8 @@ class AcceptanceTests(TestCase):
             async with connect(endpoint) as remote:
                 send = remote.session.call_tool
 
-                async def delay(name, arguments):
-                    result = await send(name, arguments)
+                async def delay(name, arguments, *, meta):
+                    result = await send(name, arguments, meta=meta)
                     arrived.set()
                     try:
                         await release.wait()
@@ -1089,8 +1251,11 @@ class AcceptanceTests(TestCase):
                         await wait_for_tools(client.app.state.catalog)
                 return rows
 
+        receipts = []
+        self.structured_result = {"result_meta": {"request_id": "late"}}
+        business = replace(application, bind=lambda run: RunHooks(audit_fields=lambda view: receipts.append(view.receipt)))
         with (patch.dict(os.environ, AGENT_ACCESS_RECHECK_SECONDS="0.08"),
-              patch.object(self, "connect", slow_endpoint), self.agent("general", respond=respond) as client):
+              patch.object(self, "connect", slow_endpoint), self.agent("general", respond=respond, business=business) as client):
             runs = instrument_development_runs(client.app.state.runs)
             ids = client.post("/api/runs", json={"input": "lookup"}).json()
             sid = ids["session_id"]
@@ -1106,6 +1271,9 @@ class AcceptanceTests(TestCase):
                 client.portal.call(release.set)
             run = wait_run(client, ids["run_id"])
             self.assertTrue(returned.is_set())
+            row, = audit_rows(client)
+            self.assertEqual((row["request_id"], row["outcome"]), ("late", "success"))
+            self.assertEqual(receipts, [None, None])
             self.assertEqual(run["error_code"], "access_revoked", run)
             self.assertEqual(len(requests), 1)
             self.assertEqual(self.calls, [("equipment/1.2", "status", {"id": 7})])
