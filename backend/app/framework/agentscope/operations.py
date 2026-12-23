@@ -1,18 +1,48 @@
 """Bind approved tools to the run's operation coordinator."""
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from ..extensions import DirectCallError
 from ..runtime.contracts import BoundCall
-from .tool_access import authorize, finish_error, local_source, recheck
+from .tool_access import authorize, check_result, finish_error, local_source, lookup_receipt, recheck
+
+
+async def dispatch_result(attempt, invocation, permit, dispatch, *, audit_receipt=True, streaming=False):
+    """Settle transport before querying an uncertain write, still inside its run queue."""
+    if permit.restored:
+        await invocation.finish(reason="already_completed")
+    else:
+        try:
+            result = await dispatch()
+        except Exception as exc:
+            if not permit.write or not permit.claimed:
+                raise
+            await finish_error(invocation, exc)
+            await permit.reconcile()
+            if not permit.restored:
+                raise
+        else:
+            if streaming and isinstance(result, AsyncGenerator):
+                # The SDK holds the permit until it closes the local stream.
+                return result
+            await check_result(attempt)
+            await invocation.finish(receipt=result if audit_receipt else None)
+            await permit.reconcile()
+            if not permit.restored:
+                return result
+    await check_result(attempt)
+    return permit.result
 
 
 @asynccontextmanager
 async def controlled(attempt, invocation, policy, source, arguments, *, authorize, revalidate, version=None):
+    invocation.audit.bind_operation(policy)
     call = BoundCall(
         invocation_id=invocation.invocation_id, initiator=invocation.initiator, source=source,
         arguments=arguments, policy=policy, authorize=authorize, revalidate=revalidate,
         version=version, check_active=attempt.check_active,
         on_error=lambda exc: finish_error(invocation, exc),
+        lookup=lambda row: lookup_receipt(attempt, invocation, policy, source, version, row),
     )
     try:
         async with attempt.operations.execute(call) as permit:

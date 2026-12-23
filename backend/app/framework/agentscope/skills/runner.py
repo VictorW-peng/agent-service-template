@@ -10,9 +10,9 @@ from agentscope.tool import ToolBase, ToolChunk
 from ...extensions import DirectCallError, ScriptReceipt
 from ...runtime.contracts import canonical_json
 from ...runtime.errors import OperationNotExecuted
-from ..operations import controlled
+from ..operations import controlled, dispatch_result
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
-from ..tool_access import authorize, check_result, finish_error, recheck
+from ..tool_access import authorize, finish_error, recheck
 from .catalog import joined
 from .files import inspect_path
 from .package import IncompatibleTarget, parse_object, script_validator, verify_package
@@ -129,19 +129,19 @@ async def execute(attempt, invocation, skill, script, path, arguments):
             invocation.record("not_sent", reason="invalid_package")
             raise InvalidPackage from None
         await permit.revalidate()
-        try:
-            raw = await launch(attempt, invocation, permit, root, path, arguments)
-        except OutputLimitExceeded:
-            invocation.record("unknown", reason="output_limit")
-            raise
-        if permit.write:
-            invocation.upstream_state = permit.classify(raw)
-        invocation.record("success")
-        try:
-            await check_result(attempt)
-        finally:
-            await invocation.finish()
-        return raw
+
+        async def dispatch():
+            try:
+                raw = await launch(attempt, invocation, permit, root, path, arguments)
+            except OutputLimitExceeded:
+                invocation.record("unknown", reason="output_limit")
+                raise
+            if permit.write:
+                invocation.upstream_state = permit.classify(raw)
+            invocation.record("success")
+            return raw
+
+        return await dispatch_result(attempt, invocation, permit, dispatch, audit_receipt=False)
 
 
 async def launch(attempt, invocation, permit, root, path, arguments):
