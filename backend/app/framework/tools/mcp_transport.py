@@ -67,6 +67,11 @@ def contracts_match(registered, live):
     return json.dumps(contract(registered), sort_keys=True) == json.dumps(contract(live), sort_keys=True)
 
 
+def live_contract_matches(endpoint, name, listed):
+    matches = [tool for tool in listed if tool.name == name]
+    return len(matches) == 1 and contracts_match(endpoint.schemas[name], matches[0].input_schema)
+
+
 class ToolCallError(RuntimeError):
     """The approved tool could not produce a verified result."""
 
@@ -264,8 +269,9 @@ class MCPTransport:
     async def call(self, endpoint, name, arguments, *, before_send, received):
         async with self.connect(endpoint) as client:
             # Populate this session's parameter headers and check the live contract before dispatch.
-            matches = [tool for tool in await list_all(client) if tool.name == name]
-            if len(matches) != 1 or not contracts_match(endpoint.schemas[name], matches[0].input_schema):
+            listed = await list_all(client)
+            required = (name, endpoint.receipt_tool) if endpoint.receipt_tool else (name,)
+            if not all(live_contract_matches(endpoint, tool, listed) for tool in required):
                 error = ContractChanged(f"{name} 无法核实结果：工具定义已变更。")
             else:
                 try:

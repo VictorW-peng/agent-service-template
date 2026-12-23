@@ -73,7 +73,8 @@ def show_request(request, attempt):
         selected.pop("messages", None)
     attempt.request_sequence += 1
     known = attempt.debug_secrets
-    known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name))
+    known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD", "MCP_DELEGATION_SECRET")
+                 if os.getenv(name))
     known.update(attempt.tools.credential_values())
     secrets = known | {json.dumps(secret, ensure_ascii=False)[1:-1] for secret in known}
     record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,

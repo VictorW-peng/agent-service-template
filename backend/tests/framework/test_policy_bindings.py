@@ -62,15 +62,18 @@ def test_nacos_wildcard_only_binds_explicit_policy_names():
 
 
 def discovery(service, **options):
-    schema = {"type": "object"}
-    endpoint = Endpoint("https://plant.test/mcp", "streamable_http", {}, dict.fromkeys(["status", "repair"], schema))
+    endpoint = Endpoint("https://plant.test/mcp", "streamable_http", {}, {
+        "status": {"type": "object", "properties": {"operation_id": {"type": "string"}},
+                   "required": ["operation_id"]},
+        "repair": {"type": "object"},
+    })
     registry = SimpleNamespace(
         namespace="test", configured=True,
         watch_bindings=AsyncMock(), watch_service=AsyncMock(),
         read_bindings=AsyncMock(side_effect=lambda: parse_bindings(
             service if isinstance(service, str) else json.dumps({"plant": service}))),
         resolve=AsyncMock(return_value=[endpoint]))
-    listed = [Tool(name=name, input_schema=schema) for name in endpoint.schemas]
+    listed = [Tool(name=name, input_schema=schema) for name, schema in endpoint.schemas.items()]
     transport = SimpleNamespace(list_tools=AsyncMock(return_value=listed))
     return open_catalog(registry=nullcontext(registry), transport=transport, **options)
 
@@ -231,6 +234,7 @@ def test_invalid_signing_update_preserves_unrelated_queries():
     async def exercise():
         async with discovery(service, validate_policy=validate_alias) as catalog:
             before = await catalog.for_run("before")
+            assert before.model_available("repair")
             service["ttlSeconds"] = 3601
             after = await catalog.for_run("after")
             assert not before.model_available("repair")

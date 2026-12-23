@@ -13,6 +13,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from app.framework.runtime.errors import AuditUnavailable
 from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, ToolCallError
+from app.framework.tools.nacos import Endpoint
 
 
 def test_malformed_tool_response_stays_out_of_logs_and_public_history(caplog):
@@ -253,13 +254,12 @@ class TransportTests(IsolatedAsyncioTestCase):
                                     await serving
                                 await asyncio.sleep(0.01)
                             path = "/mcp" if protocol == "streamable_http" else "/sse"
-                            endpoint = SimpleNamespace(url=f"http://127.0.0.1:{port}{path}",
-                                                       headers={}, transport=protocol)
+                            endpoint = Endpoint(f"http://127.0.0.1:{port}{path}", protocol, {}, {})
                             transport = MCPTransport()
                             self.addAsyncCleanup(transport.aclose)
                             tools = await transport.list_tools(endpoint)
                             self.assertEqual([tool.name for tool in tools], ["lookup"])
-                            endpoint.schemas = {"lookup": tools[0].input_schema}
+                            endpoint.schemas["lookup"] = tools[0].input_schema
                             async def deny():
                                 raise denied
 

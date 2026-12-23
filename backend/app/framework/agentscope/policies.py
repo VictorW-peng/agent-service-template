@@ -6,11 +6,12 @@ from inspect import isfunction
 from types import MappingProxyType
 
 from ..extensions import (
-    ReadOnly, RequireConfirmation, SkillScripts, ToolAdapterSet, ToolKey, ToolResultRule, WriteOperation,
+    ConfirmationSigner, ReadOnly, RequireConfirmation, SkillScripts, ToolAdapterSet, ToolKey, ToolResultRule, WriteOperation,
     validate_result_rule,
 )
 from ..tools.declarations import valid_text
 from ..tools.diagnostics import catalog_log
+from .confirmation_signer import standard_signer
 from .skills.catalog import Package, valid_script_name
 from .skills.package import valid_segment
 
@@ -18,15 +19,9 @@ logger = logging.getLogger(__name__)
 
 
 def ready(operation, source, *, binding=None):
-    # MCP still needs transport-level dispatch and confirmation signing.
-    if operation is None:
-        reason = "missing_operation"
-    elif binding is None or (operation.kind == "read" and operation.confirmation == "direct"
-                             and operation.recheck is None):
+    if operation is not None:
         return True
-    else:
-        reason = "operation_coordinator_required"
-    catalog_log(logger, source, reason, binding=binding, status="disabled")
+    catalog_log(logger, source, "missing_operation", binding=binding, status="disabled")
     return False
 
 
@@ -43,7 +38,7 @@ class Policies:
     operations: Mapping[str, ReadOnly | WriteOperation]
     results: Mapping[str, ToolResultRule]
     requirements: Mapping[ToolKey, RequireConfirmation]
-    signer: object | None = field(repr=False)
+    signer: ConfirmationSigner | None = field(repr=False)
 
     def local_allowed(self, function):
         return ready(self.for_local(function), "direct" if hasattr(function, "__direct_tool__") else "local")
@@ -104,9 +99,11 @@ class Policies:
         ref = binding.policies.get(name)
         operation = self.validate_remote(binding, name, ref) if ref else None
         if isinstance(operation, WriteOperation):
-            receipt = binding.policies.get(ref.receipt_tool)
-            if not (ref.write_contract == "mcp-05" and ref.audience and receipt
-                    and isinstance(self.operations.get(receipt.operation), ReadOnly)
+            rule = binding.policies.get(ref.receipt_tool)
+            receipt = self.validate_remote(binding, ref.receipt_tool, rule) if rule else None
+            # A receipt runs inside the write permit. A serial read would require a nested permit.
+            if not (ref.write_contract == "mcp-05" and ref.audience
+                    and isinstance(receipt, ReadOnly) and receipt.confirmation == "direct" and receipt.recheck is None
                     and (binding.tools is None or ref.receipt_tool in binding.tools)):
                 catalog_log(logger, binding.source, "missing_write_contract", binding=binding, status="disabled")
                 return False
@@ -185,8 +182,9 @@ def compile_policies(business):
             raise ValueError(f"require_confirmation[{index}]: invalid or duplicate declaration")
         requirements[item.target] = item
     local = {fn: declared_operation(fn) for fn in business.local_tools}
+    signer = business.confirmation_signer
     policies = Policies(MappingProxyType(local), MappingProxyType(operations), MappingProxyType(results),
-                        MappingProxyType(requirements), business.confirmation_signer)
+                        MappingProxyType(requirements), standard_signer() if signer is None else signer)
     for target in requirements:
         if callable(target):
             policies.for_local(target)

@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from inspect import isasyncgenfunction, iscoroutinefunction, isfunction, signature
 from types import MappingProxyType
-from typing import Generic, Literal, TypeVar
+from typing import Generic, Literal, Protocol, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -192,6 +192,24 @@ class RunResult:
     @property
     def structured_output(self) -> dict | None:
         return None if self._snapshot is None else json.loads(self._snapshot)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConfirmationGrant:
+    """The approved MCP-05 write. Arguments are represented only by their digest."""
+
+    issuer: str
+    ttl_seconds: int
+    audience: str
+    subject: str = field(repr=False)
+    app: str
+    tool: str
+    operation_id: str
+    args_digest: str = field(repr=False)
+
+
+class ConfirmationSigner(Protocol):
+    async def sign(self, grant: ConfirmationGrant) -> str: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -650,7 +668,7 @@ class BusinessApp[C]:
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
     tool_adapters: tuple[ToolAdapterSet, ...] = ()
-    confirmation_signer: object | None = field(default=None, repr=False)
+    confirmation_signer: ConfirmationSigner | None = field(default=None, repr=False)
     require_confirmation: tuple[RequireConfirmation, ...] = ()
     access: AccessPolicy | None = None
     local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)

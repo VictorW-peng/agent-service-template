@@ -13,6 +13,7 @@ dependencies = [
     "referencing",
     "openai",
     "packaging",
+    "pyjwt",
     "pyyaml",
     "pydantic",
     "uvicorn",

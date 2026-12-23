@@ -273,7 +273,9 @@ class Catalog:
         if state is None or state.static_endpoint is None or not authorized(self, target, "business"):
             return
         state.epoch += 1
-        del state.targets[target.definition.name]
+        changed = target.definition.name
+        state.targets = {name: item for name, item in state.targets.items()
+                         if name != changed and item.endpoint.receipt_tool != changed}
         state.retry = True
         self.audit_service(state, "contract_changed")
 

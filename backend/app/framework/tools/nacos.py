@@ -101,6 +101,7 @@ class Endpoint:
     transport: str
     headers: dict[str, str] = field(repr=False)
     schemas: dict[str, dict]
+    receipt_tool: str | None = None
 
 
 def tool_names(value):
