@@ -377,7 +377,14 @@ class UserRuns:
         active = self.active.get(rid)
         if active and active.access.owner == self.access.owner and active.operations:
             active.operations.stop()
-        status = await self.store.stop(rid)
+        try:
+            status = await self.store.stop(rid)
+        except StorageError:
+            # The stop may already be committed. Read through this owner's
+            # store before signalling the executor, without issuing it twice.
+            status = (await self.store.execution(rid))["status"]
+            if status in ("accepted", "running"):
+                raise
         if status == "stopping" and (active := self.active.get(rid)):
             sid = active.sid
             active.stopping.set()
