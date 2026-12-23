@@ -9,6 +9,13 @@ from .mcp_transport import ContractChanged, DiscoveryTiming, ToolCallError, reco
 from .policy import authorized, model_targets, valid_arguments
 
 
+WRITE_ERROR_MESSAGES = {
+    "completed": "业务系统已完成写入，但未能返回完整结果。请勿重复提交。",
+    "not_sent": "业务系统已确认本次写入未发出。",
+    "rejected": "业务系统已拒绝本次写入。",
+}
+
+
 @contextmanager
 def pause_transport_timeout(timer):
     """Charge permission checks to their own budget, without renewing transport time."""
@@ -35,9 +42,8 @@ class RunTools:
         self.run_id = run_id
         self.script_name = None
         self.knowledge_name = None
-        self.authorize = None
+        self.execute_remote = None
         self.audit_factory = None
-        self.check_result = None
         self.mcp_result_meta_aliases = {}
         self._in_use = Counter()
         self._active_calls = {}
@@ -176,7 +182,7 @@ class RunTools:
         result, _ = await self._call(target.binding.name, name, arguments, "model", invocation)
         return result
 
-    async def _call(self, service, name, arguments, initiator, invocation=None):
+    async def _call(self, service, name, arguments, initiator, invocation=None, *, receipt_state=None):
         target = self.targets.get((service, name))
         state = self.catalog.services.get(service)
         binding = target.binding if target else self.catalog.binding_for(service)
@@ -204,49 +210,25 @@ class RunTools:
                 status = "denied"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
 
-        def received(result):
-            alias = self.mcp_result_meta_aliases.get((target.binding.name, target.definition.name), "result_meta")
-            record_receipt(invocation, result, alias)
-
-        async def before_send():
+        async def transport(send, evidence):
             nonlocal status, tracked
-            check_access()
-            if self.authorize is None or invocation.audit is None or self.check_result is None:
-                status = "access_unavailable"
-                raise ToolCallError("无法核验工具调用。", kind="denied")
-            # The permission service has its own deadline. Its failure says
-            # nothing about the health of this MCP endpoint.
-            with pause_transport_timeout(limit):
-                status = "access_unavailable"
-                try:
-                    delegation = await self.authorize(invocation, remote_source(target), arguments, binding_valid)
-                except ToolCallError:
-                    status = "denied"
-                    raise
-            check_access()
-            self._in_use[key] += 1
-            tracked = True
-            # No confirmed reply after dispatch means that the operation may have run.
-            invocation.dispatch()
-            status = "unknown"
-            meta = {"app/run_id": invocation.run_id, "app/invocation_id": invocation.invocation_id}
-            if delegation is not None:
-                meta["app/delegation"] = delegation
-            return meta
 
-        try:
-            check_access()
-            status = "invalid_arguments"
-            if not valid_arguments(target, arguments):
-                raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。", kind="invalid_arguments")
-            arguments = json.loads(json.dumps(arguments, allow_nan=False))
-            status = "failed"
-            if state.static_endpoint is None:
-                await self.catalog.verify_policy()
+            def received(result):
+                alias = self.mcp_result_meta_aliases.get((service, name), "result_meta")
+                record_receipt(invocation, result, alias)
+                evidence(result)
+
+            async def before_send():
+                nonlocal status, tracked
                 check_access()
-                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                    state.log("retained", "registration_timeout")
-                check_access()
+                with pause_transport_timeout(limit):
+                    status = "access_unavailable"
+                    meta = await send()
+                self._in_use[key] += 1
+                tracked = True
+                status = "unknown"
+                return meta
+
             epoch = state.epoch
             timing = DiscoveryTiming("tool_call")
             try:
@@ -259,7 +241,7 @@ class RunTools:
                 raise
             except ToolCallError:
                 if status == "unknown":
-                    status = "failed"  # Explicit endpoint error.
+                    status = "failed"
                 raise
             except Exception as exc:
                 if status in ("access_unavailable", "denied"):
@@ -271,11 +253,42 @@ class RunTools:
                 reason = "工具调用超时" if timeout else "工具调用失败"
                 raise ToolCallError(f"{service}/{name} 无法核实结果：{reason}。",
                                     kind="timeout" if timeout else "error") from None
-            await self.check_result()
-            check_access()
             if result.is_error:
-                status = "failed"
+                if target.endpoint.receipt_tool and invocation.upstream_state in WRITE_ERROR_MESSAGES:
+                    raise ToolCallError(WRITE_ERROR_MESSAGES[invocation.upstream_state])
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具执行失败。", kind="error")
+            return result
+
+        async def dispatch(send, evidence):
+            nonlocal tracked
+            try:
+                return await transport(send, evidence)
+            except BaseException:
+                # An offline endpoint cannot remain in use while looking up a receipt.
+                if tracked:
+                    self._in_use[key] -= 1
+                    tracked = False
+                raise
+
+        try:
+            check_access()
+            status = "invalid_arguments"
+            if not valid_arguments(target, arguments):
+                raise ToolCallError(f"{service}/{name} 无法核实结果：参数无效。", kind="invalid_arguments")
+            arguments = json.loads(json.dumps(arguments, allow_nan=False))
+            if self.execute_remote is None or invocation.audit is None:
+                status = "access_unavailable"
+                raise ToolCallError("无法核验工具调用。", kind="denied")
+            status = "failed"
+            if state.static_endpoint is None:
+                await self.catalog.verify_policy()
+                check_access()
+                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
+                    state.log("retained", "registration_timeout")
+                check_access()
+            result = await self.execute_remote(invocation, target, arguments, check_access, binding_valid,
+                                               dispatch, receipt_state)
+            check_access()
             status = "success"
             return result, invocation
         except asyncio.CancelledError:
@@ -285,6 +298,6 @@ class RunTools:
         finally:
             # A transport failure may take the endpoint offline. Keep the binding
             # only for other in-flight calls and results still used by this run.
-            if tracked and status != "success":
+            if tracked and (status != "success" or receipt_state is not None):
                 self._in_use[key] -= 1
             await invocation.finish(status, receipt=result if status == "success" else None)

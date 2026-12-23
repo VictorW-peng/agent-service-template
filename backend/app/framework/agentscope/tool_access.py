@@ -13,7 +13,6 @@ import httpx
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
 from ..runtime.contracts import ToolOutcome, ToolRef, WriteEvidence, canonical_json, operation_digest
 from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
-from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
 
@@ -73,6 +72,7 @@ class InvocationAudit:
         self.versions = versions
         self.call = invocation
         self.audit = None
+        self.confirmed = False
         self.input_uncertain = False
         source = invocation.source
         service_name = service_version = None
@@ -157,17 +157,20 @@ class InvocationAudit:
             outcome = "unknown"
         elif call.dispatched:
             outcome = status if status in ("success", "failed", "unknown") else "unknown"
+        evidence = "response" if call.upstream_state and self.ref.effect == "write" else None
+        if self.ref.related_invocation_id:
+            evidence = "receipt"
         record = ToolOutcome(authorization=call.authorization, basis=call.basis,
                              dispatch=self.dispatch,
                              outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
                              request_id=call.request_id, upstream_state=call.upstream_state,
-                             evidence_source="response" if call.upstream_state and self.ref.effect == "write" else None)
+                             evidence_source=evidence)
         # Revocation can cancel the SDK task during this write. Join the write
         # before propagating cancellation, without retrying an uncertain commit.
         fields = self.fields("finish", outcome, receipt)
         pending = asyncio.create_task(self.observation().finish(record, fields))
         try:
-            await asyncio.shield(pending)
+            self.confirmed = await asyncio.shield(pending)
         except asyncio.CancelledError:
             await asyncio.gather(pending, return_exceptions=True)
             raise
@@ -251,23 +254,17 @@ async def check_result(attempt):
 
 
 def bind_remote_access(attempt, business):
+    from .mcp_operations import execute_remote
+
     attempt.tools.audit_factory = partial(InvocationAudit, attempt, business.local_tool_versions)
     attempt.tools.mcp_result_meta_aliases = business.mcp_result_meta_aliases
-
-    async def before_send(invocation, source, arguments, available):
-        try:
-            permit = await authorize(attempt, invocation, source, arguments, delegated=True)
-        except DirectCallError:
-            raise ToolCallError("无权调用该工具。", kind="denied") from None
-        attempt.access.track_tool(source, invocation.initiator, available)
-        return None if permit.public else permit.delegation
-
-    attempt.tools.authorize = before_send
-    attempt.tools.check_result = partial(check_result, attempt)
+    attempt.tools.execute_remote = partial(execute_remote, attempt)
 
 
 def receipt_binding(attempt, invocation, policy, source, version, row):
     """Only the original, currently bound rule may look up this operation."""
+    from .mcp_operations import remote_version
+
     def matches(candidate, revision):
         return (operation_digest(candidate) == row["source_ref"]
                 and operation_digest(candidate, revision) == row["rule_ref"])
@@ -283,12 +280,20 @@ def receipt_binding(attempt, invocation, policy, source, version, row):
         origin = ("skill", name, script)
         if matches(origin, binding.package.release):
             candidates.append((origin, binding.operation))
+    for target in attempt.tools.targets.values():
+        origin = remote_source(target)
+        ref = target.binding.policies.get(target.definition.name)
+        if ref and ref.write_contract and matches(origin, remote_version(target)):
+            candidates.append((origin, None))
     return candidates[0] if len(candidates) == 1 else (None, None)
 
 
 async def lookup_receipt(attempt, invocation, policy, source, version, row):
     """A receipt is an independent read, even on a retry of an approved write."""
     origin, rule = receipt_binding(attempt, invocation, policy, source, version, row)
+    if origin and origin[0] in ("static", "nacos"):
+        from .mcp_receipts import lookup_receipt as lookup_mcp
+        return await lookup_mcp(attempt, attempt.tools.targets[origin[1], origin[3]], row)
     lookup = getattr(getattr(rule, "receipt", None), "lookup", None)
     if not lookup or not row["last_invocation_id"]:
         return None

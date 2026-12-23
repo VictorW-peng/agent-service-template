@@ -46,7 +46,8 @@ async def controlled(attempt, invocation, policy, source, arguments, *, authoriz
     )
     try:
         async with attempt.operations.execute(call) as permit:
-            invocation.operation_id = permit.operation_id
+            if permit.operation_id is not None:
+                invocation.operation_id = permit.operation_id
             yield permit
     except BaseException as exc:
         if not invocation.settled:

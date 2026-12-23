@@ -12,6 +12,7 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 
 from ..knowledge.run import select_all, validate_search
 from ..runtime.contracts import canonical_json
+from ..runtime.errors import OperationNotExecuted
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .capabilities import Capabilities
@@ -74,6 +75,10 @@ class ModelTool(ToolBase):
             return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
         try:
             result = await self.run.call_model(self.name, arguments, invocation)
+        except OperationNotExecuted as exc:
+            if rule is not None and invocation is not None:
+                record_outcome(attempt, invocation, "error")
+            return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
         except ToolCallError as exc:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(exc.kind))
