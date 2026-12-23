@@ -331,7 +331,7 @@ A08 的 `alarm_ref=A` 和 `alarm_ref=B` 都显示同一报警代码。业务键�
 
 ### 14. 验收入口与证据
 
-[规格验收清单](spec.md#验收清单)是 A01～J01 的唯一进度记录。下表引用规格的故事序号和实现决策序号。实施后把每项的命令或步骤、环境、实际结果与脱敏证据写回对应记录。当前只有设计，全部行为和内部检查均未执行。
+[规格验收清单](spec.md#验收清单)是 A01～J01 的唯一进度记录。下表引用规格的故事序号和实现决策序号。实施后把每项的命令或步骤、环境、实际结果与脱敏证据写回对应记录。
 
 - 从 `backend/` 使用 `.\service.ps1 test -q <用例路径>` 或 `bash service.sh test -q <用例路径>` 运行关联用例。复用 `tests/support/runs.py` 的模型、运行、订阅和等待辅助，在 `tests/framework/` 新增 `test_confirmations.py`、`test_operation_retries.py` 和 `test_operation_policies.py`。按 §16 复用现有专项。固定模型输出，保留真实 AgentScope 循环、模型工具与业务主动调用、授权、存储及 HTTP 请求。归属和并发用例准备两名不同用户以及同一用户的两个独立入口。
 - 准备两条同码报警、可变条件和权限、受控时钟、可阻塞的真实调用边界、记录请求和实际写入次数的下游。分别对照模型实际输入、SSE、快照、用户历史、独立审计和源端回执。验证“Agent 零派发”“服务收到后拒绝”“已写入但响应丢失”时分别查三处计数。避免只断言 HTTP 成功、生成文案、私有函数顺序或精确的等待毫秒数。
@@ -367,10 +367,10 @@ A08 的 `alarm_ref=A` 和 `alarm_ref=B` 都显示同一报警代码。业务键�
 
 ### 16. 内部约束与故障注入
 
-以下为实施检查，服务于 §15 已列的验收项。当前因尚未实施均未执行。新增用例按模块就近放置，已有用例按影响选择。日常验证通过后停止扩大范围，向 `main` 提交非纯文档 PR 前按仓库约定执行完整离线测试。
+以下为实施检查，服务于 §15 已列的验收项。新增用例按模块就近放置，已有用例按影响选择。日常验证通过后停止扩大范围，向 `main` 提交非纯文档 PR 前按仓库约定执行完整离线测试。
 
 - [ ] **I01 模块边界与迁移。** 执行 `fast/test_imports.py`、`test_store_migrations.py`、`test_run_context_migration.py`、`test_sqlite_storage.py`。查版本头、旧数据、新库、运行角色权限、部分索引和拒绝有损降级。只调整“当前版本”断言，保留历史迁移样本。
-- [ ] **I02 声明和隔离。** 扩展 `test_local_tools.py`、`test_local_skills.py`、`test_skill_scripts.py`、`test_tool_results.py`。复用函数对象交错绑定不同应用，轮换 MCP 策略或脚本版本，检查旧选择不能放行新内容，私有参数及签发材料不进入结果、日志和审计。
+- [x] **I02 声明和隔离。** 扩展 `test_local_tools.py`、`test_local_skills.py`、`test_skill_scripts.py`、`test_tool_results.py`。复用函数对象交错绑定不同应用，轮换 MCP 策略或脚本版本，检查旧选择不能放行新内容，私有参数及签发材料不进入结果、日志和审计。见[工单 01 验证记录](issues/01-tool-policies-and-results.md#验证记录)，实际签发与跨端验证另见 I06。
 - [ ] **I03 本人事务和事件。** 扩展 `test_runs.py`、`test_session_access.py`、`test_live_stream.py`、`test_committed_stream.py`。在决定落库前、提交后通知前和提交响应丢失时中断。检查回滚无事件、游标连续、一次决定仅一个处理事件、旧客户端无响应时能到期。
 - [ ] **I04 派发竞争。** 扩展 `test_tool_access.py`、`test_tool_boundary.py`、`test_business_database.py`。控制同步线程、HTTP 预读和写请求、脚本输入、异步流关闭、事务获取与提交。验证停止先到时不能迟发、无重复消费、等待时不占连接、只读事务写入被数据库拒绝、嵌套调用不死锁。
 - [ ] **I05 证据与恢复。** 扩展 `test_store_observation.py`、`test_sqlite_concurrency.py`、`test_store_postgres.py`、`test_observation_postgres.py`。在审计预写、派发预留和结算处注入失败，核对 §11.3，覆盖恢复后再次恢复、删除与迟到回执竞争。先前未核实写入不能被新的未派发记录覆盖。
