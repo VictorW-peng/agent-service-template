@@ -136,6 +136,21 @@ def upgrade():
 
 
 class ReadonlyTransactionTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
+    async def test_postgres_rejects_write_in_readonly_transaction(self):
+        from sqlalchemy.exc import DBAPIError
+        from app.framework.agentscope.transactions import readonly_connection
+        from app.framework.db.connection import create_engine
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        # Closing a plain connection rolls back even if an unexpected write succeeds.
+        async with engine.connect() as conn, readonly_connection(conn):
+            self.assertEqual((await conn.exec_driver_sql("SHOW transaction_read_only")).scalar_one(), "on")
+            with self.assertRaises(DBAPIError) as failure:
+                await conn.exec_driver_sql("CREATE TABLE agent_app.readonly_probe (id integer)")
+            self.assertEqual(failure.exception.orig.sqlstate, "25006")
+
     async def test_postgres_sets_transaction_readonly_before_first_query(self):
         from unittest.mock import AsyncMock, call
         from sqlalchemy.dialects import postgresql
@@ -197,6 +212,83 @@ class ReadonlyTransactionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TransactionTests(unittest.TestCase):
+    def test_lost_commit_response_blocks_new_writes_without_repeating_archive(self):
+        from contextlib import asynccontextmanager
+        from dataclasses import replace
+        from app.bootstrap import application
+        from app.extensions import OperationNotExecuted, RunHooks
+        from support.runs import model_stream, wait_run, with_model
+
+        observed = []
+
+        def bind(run):
+            async def archive(answer):
+                try:
+                    async with run.transaction() as conn:
+                        await conn.exec_driver_sql("CREATE TABLE reports(body TEXT)")
+                        await conn.exec_driver_sql("INSERT INTO reports VALUES ('saved')")
+                except OSError:
+                    observed.append("unconfirmed")
+                try:
+                    async with run.transaction():
+                        observed.append("second write")
+                except OperationNotExecuted as exc:
+                    observed.append(exc.kind)
+                async with run.transaction(readonly=True) as conn:
+                    observed.append((await conn.exec_driver_sql("SELECT body FROM reports")).scalar_one())
+
+            return RunHooks(after_saved=archive)
+
+        app = replace(application, bind=bind)
+        with with_model(lambda _: model_stream({"content": "ok"}, "stop"), business=app) as client:
+            begin = client.app.state.business_transaction
+
+            @asynccontextmanager
+            async def lose_first_response():
+                async with begin() as conn:
+                    yield conn
+                if not observed:
+                    raise OSError("commit response lost")
+
+            client.app.state.runs.service.transaction = lose_first_response
+            rid = client.post("/api/runs", json={"input": "archive"}).json()["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            self.assertEqual(observed, ["unconfirmed", "write_blocked", "saved"])
+
+    def test_stop_prevents_commit_even_when_archive_swallows_cancellation(self):
+        import asyncio
+        from dataclasses import replace
+        from threading import Event
+        from sqlalchemy import event
+        from app.bootstrap import application
+        from app.extensions import RunHooks
+        from support.runs import model_stream, wait_run, with_model
+
+        entered, observed = Event(), []
+
+        def bind(run):
+            async def archive(answer):
+                async with run.transaction() as conn:
+                    # Do not take SQLite's write lock, which the concurrent stop needs.
+                    await conn.exec_driver_sql("SELECT 1")
+                    event.listen(conn.sync_connection, "commit", lambda _: observed.append("commit"))
+                    event.listen(conn.sync_connection, "rollback", lambda _: observed.append("rollback"))
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        observed.append("cancelled")
+
+            return RunHooks(after_saved=archive)
+
+        app = replace(application, bind=bind)
+        with with_model(lambda _: model_stream({"content": "ok"}, "stop"), business=app) as client:
+            rid = client.post("/api/runs", json={"input": "archive"}).json()["run_id"]
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(client.post(f"/api/runs/{rid}/stop").status_code, 202)
+            self.assertEqual(wait_run(client, rid)["status"], "stopped")
+            self.assertEqual(observed, ["cancelled", "rollback"])
+
     def test_run_readonly_transaction_guards_writes_and_nested_transactions(self):
         from dataclasses import replace
         from sqlalchemy.exc import OperationalError
