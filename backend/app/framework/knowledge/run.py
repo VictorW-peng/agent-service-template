@@ -4,20 +4,9 @@ from hashlib import blake2b
 from uuid import uuid4
 
 from ..runtime.contracts import Citation, Hit, KnowledgeResult, Outcome
+from ..runtime.errors import KNOWLEDGE_MESSAGES as MESSAGES
 from ..runtime.errors import AccessUnavailable, AuditUnavailable, IncompleteModelReply, valid_public_text
 from .weknora import LibraryResult
-
-
-MESSAGES = {
-    "empty": "未找到匹配资料。",
-    "denied": "无权查阅部分资料。",
-    "access_unavailable": "暂时无法核验资料访问权限。",
-    "timeout": "知识检索超时。",
-    "unavailable": "知识服务不可用或返回异常。",
-    "disabled": "知识库已停用。",
-    "invalid_binding": "知识库绑定已失效。",
-    "not_queried": "尚未查询必查知识库。",
-}
 
 
 def validate_search(query, libraries, allowed):
@@ -33,24 +22,27 @@ def select_all(result):
 
 
 class CitedText:
-    """Validate numeric markers only against the evidence sent for this block."""
-    marker = re.compile(r"\[([+-]?[0-9]+)\]|\[[+-]?[0-9]*\Z")
+    """Validate a step's prose across deltas and intervening thinking blocks."""
+    marker = re.compile(r"\[([+-]?[0-9]+)\]")
+    incomplete = re.compile(r"(?<!`)`+\Z|\[[+-]?[0-9]*\Z")
 
-    def __init__(self, available):
+    def __init__(self, available, start):
         self.available = available
+        self.start = start
         self.pending = ""
+        self.previous = ""
+        self.code_start = None
+        self.deferred = []
         self.invalid = False
         self.used = {}
         self.parts = []
 
-    def append(self, delta):
-        text, self.pending = self.pending + delta, ""
-
+    def _prose(self, text):
         def replace(match):
             token = match.group(1)
-            if token is None:
-                self.pending = match[0]
-                return ""
+            before = text[match.start() - 1] if match.start() else self.previous
+            if token == "0" and before.isascii() and (before.isalnum() or before == "_"):
+                return match[0]
             if token not in self.available:
                 self.invalid = True
                 return ""
@@ -58,10 +50,68 @@ class CitedText:
             self.used[number] = source
             return match[0]
 
-        visible = self.marker.sub(replace, text)
-        if visible:
+        if visible := self.marker.sub(replace, text):
             self.parts.append(visible)
-        return visible
+        # A removed marker must not turn the next [0] into an array index.
+        self.previous = text[-1]
+
+    def _resolve_unclosed(self):
+        # The unmatched opener was literal. A different pair can start in
+        # the streamed prefix and close after the first ambiguous number.
+        parts = self.parts[self.code_start + 1:]
+        streamed = len(parts)
+        parts.extend(self.deferred)
+        last = {len(part): i for i, part in enumerate(parts) if part.startswith("`")}
+        width = 0
+        for i, part in enumerate(parts):
+            if part.startswith("`"):
+                if width == len(part):
+                    width = 0
+                elif not width and i < last[len(part)]:
+                    width = len(part)
+            if i < streamed:
+                continue
+            if width:
+                self.parts.append(part)
+            else:
+                self._prose(part)
+        self.deferred.clear()
+
+    def append(self, delta, *, final=False):
+        text, self.pending = self.pending + delta, ""
+        if tail := self.incomplete.search(text):
+            if not final:
+                self.pending = tail[0]
+                text = text[:tail.start()]
+            elif tail[0].startswith("["):
+                self.invalid = True
+                text = text[:tail.start()]
+
+        start = len(self.parts)
+        for part in re.split(r"(`+)", text):
+            if not part:
+                continue
+            if part.startswith("`"):
+                if self.code_start is None:
+                    self.code_start = len(self.parts)
+                elif part == self.parts[self.code_start]:
+                    self.code_start = None
+                    self.parts.extend(self.deferred)
+                    self.deferred.clear()
+            if self.deferred:
+                self.deferred.append(part)
+                continue
+            if self.code_start is not None and (marker := self.marker.search(part)):
+                # Stream up to the first ambiguous number. Only a matching
+                # delimiter can establish that the number belongs to code.
+                self.deferred.append(part[marker.start():])
+                part = part[:marker.start()]
+            if part:
+                self._prose(part)
+
+        if final and self.deferred:
+            self._resolve_unclosed()
+        return "".join(self.parts[start:])
 
 
 class RunKnowledge:
@@ -87,6 +137,7 @@ class RunKnowledge:
         self.discovery_gaps = {}
         self.successful = set()
         self.step_ready = False
+        self.suppressed_until = {}
         self.blocks = {}
         self.field_citations = {}
         self.invalid_fields = False
@@ -96,16 +147,15 @@ class RunKnowledge:
         names = []
         gaps = {}
         for name in self.plan.libraries:
-            status = self.service.status(name)
+            try:
+                scope = await self.access.knowledge_scope(self.config.libraries[name].id, name)
+                status = self.service.status(name) if scope else "denied"
+            except AccessUnavailable:
+                self.access.check_active()
+                status = "access_unavailable"
             if status == "enabled":
-                try:
-                    if await self.access.knowledge_scope(self.config.libraries[name].id, name):
-                        names.append(name)
-                        continue
-                    status = "denied"
-                except AccessUnavailable:
-                    self.access.check_active()
-                    status = "access_unavailable"
+                names.append(name)
+                continue
             gaps[name] = Outcome(None, status)
         # Refresh discovery notices without overwriting actual search results.
         self.discovery_gaps = {name: gap for name, gap in gaps.items()
@@ -118,24 +168,28 @@ class RunKnowledge:
             await self.search(self.plan.query or question, for_model=select_all)
 
     async def _lookup(self, call, name, query):
-        if (status := self.service.status(name)) != "enabled":
-            return LibraryResult(status)
         library_id = self.config.libraries[name].id
         try:
-            if call.basis is None:
+            # Binding diagnostics are visible only to readers, even without a dispatch.
+            if call.basis is None or self.service.status(name) != "enabled":
                 if not await self.access.knowledge_scope(library_id, name):
                     return LibraryResult("denied")
+            if call.basis is None:
                 try:
                     await call.prepare("restricted")
                 except AuditUnavailable:
                     call.record("not_sent", reason="audit_unavailable")
                     raise
+            if (status := self.service.status(name)) != "enabled":
+                return LibraryResult(status)
             scope = await self.access.use_knowledge(library_id, name)
         except AccessUnavailable:
             self.access.check_active()
             return LibraryResult("access_unavailable")
         if not scope:
             return LibraryResult("denied")
+        if (status := self.service.status(name)) != "enabled":
+            return LibraryResult(status)
         self.check_budget()
         if not call.dispatched:
             call.dispatch()
@@ -193,19 +247,28 @@ class RunKnowledge:
                 raise
         outcomes = []
         items = {}
+        transport_error = False
         try:
             if invocation is None:
                 await self.emit("tool.started", {**progress, "_entry_id": call.invocation_id + "/tool.started"})
             for name in self.plan.libraries:
                 if libraries is None or name in libraries:
                     result = await self._lookup(call, name, query)
+                    transport_error |= result.transport_error
                     outcome, remaining = self._register(name, result, items, remaining)
                     outcomes.append(outcome)
             batch = [o.status for o in outcomes]
             if not call.dispatched:
-                call.record("access_unavailable" if "access_unavailable" in batch else "denied")
+                if "access_unavailable" in batch:
+                    call.record("access_unavailable")
+                elif "denied" in batch:
+                    call.record("denied")
+                else:
+                    call.record("not_sent")
             elif "timeout" in batch:
                 call.record("unknown", reason="timeout")
+            elif transport_error:
+                call.record("unknown", reason="transport_error")
             else:
                 call.record("success" if all(o.successful for o in outcomes) else "failed")
         finally:
@@ -231,23 +294,38 @@ class RunKnowledge:
     def required_met(self):
         return self.successful.issuperset(self.plan.required)
 
+    def required_gaps(self):
+        outcomes = self.outcomes | self.discovery_gaps
+        return tuple(outcomes[name].status for name in self.plan.required if name not in self.successful)
+
     def verify_text(self, reply, index, delta):
         if not self.step_ready:
+            self.suppressed_until[reply] = index + 1
             return ""
-        key = self.step, reply, index
+        key = self.step, reply
         if key not in self.blocks:
-            self.blocks[key] = CitedText(self.available)
+            self.blocks[key] = CitedText(self.available, index)
         visible = self.blocks[key].append(delta)
         return "" if self.strict else visible
 
-    def finalize_text(self, reply, start, saved_text):
+    def finish_step(self, reply):
+        block = self.blocks.get((self.step, reply))
+        if block is None:
+            return ""
+        visible = block.append("", final=True)
+        return "" if self.strict else visible
+
+    def finalize_text(self, reply, start, saved_blocks):
         """Return the public answer and only the part still waiting to be emitted."""
+        # A business lookup can satisfy the requirement without an SDK tool boundary.
+        start = max(start, self.suppressed_until.get(reply, 0))
+        saved_text = "".join(saved_blocks[start:])
         extra = ""
         if not self.step_ready and self.required_met:
             extra = "必查资料在回答生成后才取得，请重新提问。"
         elif self.strict and self.step_ready:
             self.blocks = {key: block for key, block in self.blocks.items()
-                           if key[1] == reply and key[2] >= start}
+                           if key[1] == reply and block.start >= start}
             if not saved_text.strip():
                 # A validated structured result may have no accompanying prose.
                 self.blocks.clear()
@@ -264,7 +342,7 @@ class RunKnowledge:
         return answer, answer if self.strict else suffix
 
     def invalid_markers(self):
-        return any(block.invalid or block.pending for block in self.blocks.values())
+        return any(block.invalid for block in self.blocks.values())
 
     def bind_fields(self, value, has_field):
         """Check the serialized result against this generation step before receipting it."""

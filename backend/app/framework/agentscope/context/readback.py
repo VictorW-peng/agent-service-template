@@ -18,6 +18,12 @@ UNAVAILABLE = {"status": "unavailable"}
 OVERSIZED = {"status": "item_too_large"}
 
 
+def knowledge_turn_tools(blocks):
+    """Keep tool pairs, without model arguments that may quote temporary passages."""
+    return [block.model_copy(update={"input": "{}"}) if block.type == "tool_call" else block
+            for block in blocks if block.type in ("tool_call", "tool_result")]
+
+
 class ReadContext(ToolBase):
     name = "read_context"
     description = "按引用取回历史记录或文本。start 从 0 开始，count 最多 50 条或 16384 字符。"

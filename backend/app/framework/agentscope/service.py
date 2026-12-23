@@ -18,10 +18,10 @@ from ..config.settings import TimeoutSettings, resolve_window, service_identity,
 from ..runtime.contracts import AcceptedRun, ExecutionState, canonical_json
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
-    OutputTypeUnavailable,
+    OutputTypeUnavailable, RequiredKnowledgeUnavailable,
 )
 from .direct import DirectClients, call_direct
-from .agent import RunToolBinding, template_agent
+from .agent import KnowledgeMemory, RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
@@ -29,7 +29,7 @@ from .results import bind_tool_results, call_local
 from .storage import SessionStorage
 from .structured import delivered_text, same_json, snapshot
 from .context.retention import Retention
-from .context.readback import RunOffloader
+from .context.readback import RunOffloader, knowledge_turn_tools
 from .skills.catalog import open_skills, recover_skills
 from .skills.process import cancel_processes
 from .skills.resources import read_asset
@@ -101,7 +101,7 @@ def delivered_state(state, reply_ids, answer):
     found = False
     for message in state.context:
         if message.role == "assistant" and message.id in reply_ids:
-            message.content = [block for block in message.content if block.type in ("tool_call", "tool_result")]
+            message.content = knowledge_turn_tools(message.content)
             if message.id == state.reply_id:
                 found = True
                 if answer:
@@ -172,10 +172,12 @@ class AgentService(SessionStorage):
                     if plan:
                         attempt.knowledge = RunKnowledge(
                             self.knowledge, attempt.access, plan, invocation=attempt.tools.invocation,
-                            emit=attempt.sink, check_budget=attempt.check_budget,
+                            emit=attempt.sink, check_budget=attempt.check_knowledge_action,
                         )
                 if self.business.memory is not None:
                     memory = self.business.memory(attempt.access.owner)
+                    if attempt.knowledge:
+                        memory = KnowledgeMemory(memory, attempt)
                     attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
                 if attempt.hooks.token_limit is not None:
                     if attempt.observation is None:
@@ -319,6 +321,8 @@ class AgentService(SessionStorage):
                 if msg.finished_reason == "exceed_max_iters" and attempt.output_schema is not None:
                     # SDK may exit with no final object instead of requesting a correction.
                     attempt.check_budget()
+                    if attempt.knowledge and (gaps := attempt.knowledge.required_gaps()):
+                        raise RequiredKnowledgeUnavailable(gaps)
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
                 reply_start = final_start = len(texts)
@@ -347,7 +351,7 @@ class AgentService(SessionStorage):
                     structured_value = structured_value["result"]
                 reply = attempt.reply_ids[-1]
                 answer, pending = attempt.knowledge.finalize_text(
-                    reply, final_start - reply_start, "".join(texts[final_start:]))
+                    reply, final_start - reply_start, texts[reply_start:])
                 if pending:
                     await emit("answer.delta", dict(reply_id=reply, block_index=len(attempt.text_indices[reply]),
                                                     text=pending))
@@ -390,7 +394,11 @@ class AgentService(SessionStorage):
                     pending = callback(argument)
                     if not isawaitable(pending):
                         raise HookConfigurationError()
-                    await pending
+                    attempt.delivering = True
+                    try:
+                        await pending
+                    finally:
+                        attempt.delivering = False
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())
@@ -411,6 +419,7 @@ class AgentService(SessionStorage):
             return ExecutionState(state, attempt.offloader.fragments, delivery)
         finally:
             attempt.closed = True
+            attempt.model_arguments.clear()
             attempt.knowledge = None
             try:
                 await attempt.exit_stack.aclose()

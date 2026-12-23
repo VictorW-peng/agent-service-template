@@ -241,6 +241,65 @@ def test_compression_and_readback_keep_only_public_knowledge_and_regular_tools(d
         assert private not in str((summaries, first, second, steps[2:]))
 
 
+def test_regular_tool_arguments_cannot_carry_knowledge_into_later_turns(deployment, weknora, tmp_path):
+    from .test_context_window import SMALL, is_summary, summary_response
+
+    configure(deployment)
+    queries = weknora(search_response(chunk(content="private-topic")))
+    grants, topics, requests, summaries = Grants(), [], [], []
+    allowed = {"doc-7"}
+
+    async def scope(login, target):
+        return Documents(frozenset(allowed))
+
+    def lookup(topic: str) -> str:
+        """Check the requested topic."""
+        topics.append(topic)
+        return "lookup-ok"
+
+    @find_first("lookup")
+    def model(request):
+        body = json.loads(request.content)
+        if is_summary(body):
+            summaries.append(body)
+            return summary_response()
+        requests.append(body)
+        if len(requests) == 1:
+            return model_stream({"tool_calls": [
+                dict(index=0, id="lookup", type="function",
+                     function=dict(name="lookup", arguments='{"topic":"private-topic"}')),
+            ]}, "tool_calls")
+        if len(requests) == 2:
+            return model_stream({"content": "x" * 17800 + "公开答复[1]。"}, "stop")
+        return model_stream({"content": "解释。"}, "stop")
+
+    def bind(run):
+        return RunHooks() if run.context else RunHooks(knowledge=KnowledgePlan(mode="off"))
+
+    app = replace(application, access=replace(grants.policy, knowledge_scope=scope), local_tools=(lookup,),
+                  context=ContextPolicy(Device, authorize), bind=bind)
+    options = dict(business=app, default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path))
+    with with_model(model, **options) as client:
+        first = ask(client, context=dict(name="A08"))
+        sid = first["session_id"]
+        assert first["status"] == "completed" and topics == ["private-topic"]
+        assert "private-topic" in str(requests[0]) and "private-topic" not in str(first)
+        assert next(t for t in first["tools"] if t["name"] == "lookup")["output"] == "lookup-ok"
+        allowed.clear()
+        assert ask(client, "回顾", session_id=sid)["status"] == "completed"
+        assert "lookup-ok" in str(requests[-1]) and "公开答复[1]" in str(requests[-1])
+    with with_model(model, **options, **SMALL) as client:
+        assert ask(client, "压缩", session_id=sid)["status"] == "completed"
+        assert summaries and "lookup-ok" in str(summaries)
+        assert client.get(f"/api/runs/{first['run_id']}").json() == first
+    grants.revoked.add("A08")
+    with with_model(model, **options) as client:
+        assert ask(client, "解释", session_id=sid)["status"] == "completed"
+        assert "lookup-ok" not in str(requests[-1]) and "公开答复[1]" in str(requests[-1])
+    assert len(queries) == 1
+    assert "private-topic" not in str((summaries, requests[2:]))
+
+
 def test_current_checks_and_retry_use_fresh_grants_evidence_and_numbering(deployment, weknora):
     configure(deployment)
     queries = weknora(

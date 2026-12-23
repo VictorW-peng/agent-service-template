@@ -1,4 +1,6 @@
 """Compare verified citations at the streaming, business and persisted boundaries."""
+import pytest
+
 from app.extensions import RunHooks
 from support.knowledge import chunk, deployment, search_response, weknora
 from support.runs import model_stream, replay, wait_run, with_model
@@ -32,6 +34,106 @@ def test_only_used_sources_reach_callbacks_run_and_session(deployment, weknora):
     ]
     assert tuple(c.public() for c in results[0].citations) == tuple(run["citations"])
     assert "private" not in str((run, events, results))
+
+
+def test_citations_keep_document_links_behind_the_original_endpoint(deployment, weknora):
+    import json
+    from app.extensions import WholeLibrary
+
+    configure(deployment)
+    url = "https://documents.test/reader/doc-7"
+    queries = weknora(search_response(
+        chunk(knowledge_title=url, knowledge_filename="A08.pdf"),
+        chunk(id="p2", knowledge_title="", knowledge_filename=url, content="no-name"),
+    ))
+    requests, results = [], []
+    allowed = True
+
+    async def scope(login, target):
+        return WholeLibrary() if allowed else None
+
+    async def original(login, source):
+        assert source.title == "A08.pdf"
+        return url
+
+    async def receive(value):
+        results.append(value)
+
+    def model(request):
+        requests.append(json.loads(request.content))
+        return model_stream({"content": "检查[1]。" if len(requests) == 1 else "OK"}, "stop")
+
+    app = assistant(scope, bind=lambda run: RunHooks(after_result=receive), open_original=original)
+    with with_model(model, business=app) as client:
+        first = ask(client)
+        path = f"/api/runs/{first['run_id']}/citations/1/original"
+        assert client.get(path).json() == {"url": url}
+        allowed = False
+        assert client.get(path).status_code == 403
+        follow = ask(client, "解释上次回答", session_id=first["session_id"])
+        snapshot = client.get(f"/api/sessions/{first['session_id']}").json()
+    assert first["status"] == follow["status"] == "completed"
+    assert len(queries) == 1
+    assert first["citations"][0]["title"] == results[0].citations[0].title == "A08.pdf"
+    assert len(requests) == 2 and all("A08.pdf" in str(request) for request in requests)
+    for private in (url, "no-name"):
+        assert private not in str((requests, results, first, follow, snapshot))
+
+
+@pytest.mark.parametrize("rerank,has_row,expected", [
+    (dict(outcome="ok", result_count=1), False, "unavailable"),
+    (dict(outcome="ok", result_count=0), False, "unavailable"),
+    (dict(outcome="no_candidates", result_count=1), True, "unavailable"),
+    (dict(outcome="all_below_threshold", result_count=1), True, "unavailable"),
+    pytest.param(dict(outcome="all_below_threshold", candidate_count=0, result_count=0), False,
+                 "unavailable", id="zero-candidates-below-threshold"),
+    (dict(outcome="all_below_threshold", candidate_count=2, result_count=0), False, "empty"),
+    pytest.param(dict(outcome="all_below_threshold", candidate_count=2, result_count=1, images_kept=1),
+                 False, "hit", id="below-threshold-with-kept-image-only"),
+    (dict(outcome="no_candidates", candidate_count=1, result_count=0), False, "unavailable"),
+    (dict(outcome="ok", candidate_count=0, result_count=1), True, "unavailable"),
+    (dict(outcome="no_candidates", candidate_count=0, result_count=0), False, "empty"),
+    (dict(outcome="ok", candidate_count=3, result_count=1), True, "hit"),
+    pytest.param(dict(outcome="fallback_top1", candidate_count=2, result_count=2, images_kept=1),
+                 True, "hit", id="top-one-with-kept-image"),
+    (None, False, "empty"),
+    (None, True, "hit"),
+])
+def test_required_library_checks_rerank_diagnostics(deployment, weknora, rerank, has_row, expected):
+    import json
+    from app.extensions import KnowledgePlan
+
+    configure(deployment, libraries={"cases": {"id": "kb-2", "enabled": True},
+                                     "safety": {"id": "kb-1", "enabled": True}})
+    cases = chunk(knowledge_base_id="kb-2", content="维修案例")
+    rows = [chunk(content="安全条款")] if has_row else []
+    if rerank and rerank.get("images_kept"):
+        rows.append(chunk(id="fig", knowledge_id="doc-8", chunk_type="image_vector",
+                          metadata={"kept_by": "image_vector"}, content="图注说明"))
+    fields = {"meta": {"rerank": rerank}} if rerank is not None else {}
+    queries = weknora(search_response(cases), search_response(*rows, **fields))
+    requests = []
+
+    def model(request):
+        requests.append(json.loads(request.content))
+        return model_stream({"content": "需要停机[1]。"}, "stop")
+
+    with with_model(model, business=assistant(knowledge=KnowledgePlan(required=("safety",)))) as client:
+        run = ask(client)
+        events = replay(client, run["session_id"])
+        assert client.get(f"/api/sessions/{run['session_id']}").json()["runs"] == [run]
+    assert run["status"] == "completed"
+    assert len(queries) == 2 and len(requests) == 1
+    assert "维修案例" in str(requests[0])
+    for row in rows:
+        assert (row["content"] in str(requests[0])) == (expected == "hit")
+    if expected == "unavailable":
+        assert "返回异常" in run["answer"]
+        assert "需要停机" not in str((run, events)) and not run["citations"]
+    else:
+        assert "需要停机[1]" in run["answer"]
+        assert ("未找到匹配" in run["answer"]) == (expected == "empty")
+        assert [item["library"] for item in run["citations"]] == ["cases"]
 
 
 def test_partial_markers_hold_only_the_number_and_reject_unsent_sources(deployment, weknora):

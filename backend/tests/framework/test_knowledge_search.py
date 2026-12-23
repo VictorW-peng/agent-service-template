@@ -184,6 +184,85 @@ def test_locations_and_text_are_bounded_in_upstream_order(deployment, weknora):
         assert result["outcomes"][0]["truncated"] is True
 
 
+def test_trial_requires_a_document_name_without_a_link(deployment, weknora):
+    url = "https://private.test/manual?source=test"
+    weknora(search_response(
+        chunk(knowledge_title=url, knowledge_filename="规程.pdf"),
+        chunk(id="p2", knowledge_filename=url),
+        chunk(id="p3", knowledge_title=f"[规程]({url})", content="no-name"),
+        chunk(id="p4", knowledge_title="", knowledge_filename=url, content="no-name"),
+        chunk(id="p5", knowledge_title="//private.test/manual", content="no-name"),
+        chunk(id="p6", knowledge_title="A//B",
+              source_locators=[dict(type="sheet", sheet=url, row_start=1, row_end=2)]),
+        chunk(id=url),
+        chunk(knowledge_id=url),
+    ))
+    with trial_client() as client:
+        result = client.post(PATH, json={"query": "A08"}).json()
+    assert [item["source"]["title"] for item in result["items"]] == ["规程.pdf", "规程", "A//B"]
+    assert "location" not in result["items"][-1]["source"]
+    assert result["outcomes"][0]["status"] == "unavailable"
+    assert url not in str(result) and "no-name" not in str(result)
+
+
+def test_trial_matches_rerank_count_before_local_deduplication(deployment, weknora):
+    weknora(search_response(meta={"rerank": {"outcome": "ok", "result_count": 1}}),
+            search_response(chunk(), meta={"rerank": {"result_count": True}}),
+            search_response(meta={"rerank": {"outcome": []}}),
+            search_response(meta={"rerank": {"candidate_count": -1}}),
+            search_response(meta={"rerank": {"candidate_count": False}}),
+            search_response(chunk(), chunk(), meta={"rerank": {"outcome": "ok", "result_count": 2}}),
+            search_response(meta={"rerank": {"outcome": "no_candidates", "result_count": 0}}),
+            search_response())
+    with trial_client() as client:
+        for status in ("unavailable",) * 5 + ("hit", "empty", "empty"):
+            result = client.post(PATH, json={"query": "A08"}).json()
+            assert result["outcomes"][0]["status"] == status
+            assert len(result["items"]) == int(status == "hit")
+
+
+def test_trial_checks_rerank_outcome_even_without_result_count(deployment, weknora):
+    cases = [
+        ("no_candidates", 1, "unavailable"), ("all_below_threshold", 1, "unavailable"),
+        ("ok", 0, "unavailable"), ("threshold_degraded", 0, "unavailable"),
+        ("fallback_top1", 0, "unavailable"), ("fallback_top1", 2, "unavailable"),
+        ("all_below_threshold", 0, "empty"), ("threshold_degraded", 1, "hit"),
+        ("fallback_top1", 1, "hit"), ("disabled", 0, "empty"), ("disabled", 1, "hit"),
+        ("no_model", 0, "empty"), ("no_model", 1, "hit"),
+    ]
+    weknora(*(search_response(*([chunk()] * size), meta={"rerank": {"outcome": outcome}})
+              for outcome, size, _ in cases))
+    with trial_client() as client:
+        for outcome, size, status in cases:
+            result = client.post(PATH, json={"query": "A08"}).json()
+            assert result["outcomes"][0]["status"] == status, (outcome, size)
+            assert len(result["items"]) == int(status == "hit"), (outcome, size)
+
+
+def test_trial_distinguishes_kept_images_from_reranked_rows(deployment, weknora):
+    text = chunk()
+    caption = chunk(id="fig", knowledge_id="doc-8", content="图注说明", chunk_type="image_vector",
+                    metadata={"kept_by": "image_vector"})
+    fallback = dict(outcome="fallback_top1", candidate_count=2, result_count=2, images_kept=1)
+    below = dict(outcome="all_below_threshold", candidate_count=2, result_count=1, images_kept=1)
+    cases = [
+        (fallback, [text, caption], "hit"),
+        (below, [caption], "hit"),
+        (fallback, [text, chunk(id="other")], "unavailable"),
+        (below, [dict(caption, metadata={})], "unavailable"),
+        (below, [dict(caption, chunk_type="text")], "unavailable"),
+        (dict(fallback, result_count=1), [text, caption], "unavailable"),
+        (dict(below, candidate_count=0, result_count=0, images_kept=0), [], "unavailable"),
+    ]
+    weknora(*(search_response(*rows, meta={"rerank": rerank}) for rerank, rows, _ in cases))
+    with trial_client() as client:
+        for rerank, rows, status in cases:
+            result = client.post(PATH, json={"query": "A08"}).json()
+            assert result["outcomes"][0]["status"] == status, (rerank, rows)
+            expected = [row["content"] for row in rows] if status == "hit" else []
+            assert [item["text"] for item in result["items"]] == expected
+
+
 def test_trial_limits_unique_chunks_and_checks_conflicts_after_the_limit(deployment, weknora):
     deployment.write_text(json.dumps(configuration(match_count=2)), "utf-8")
     first, second = chunk(content="a"), chunk(id="p2", content="b")

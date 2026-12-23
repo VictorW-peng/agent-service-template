@@ -31,6 +31,12 @@ def model_stream(delta, finish, *, usage=None):
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
 
 
+def streamed_reply(*deltas, finish="stop"):
+    chunks = [model_stream(delta, None).content for delta in deltas[:-1]]
+    chunks.append(model_stream(deltas[-1], finish).content)
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+
+
 def run_metrics(client, rid):
     """Read private evidence by public run number, outside the user API."""
     from sqlalchemy import select

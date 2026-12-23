@@ -234,7 +234,11 @@ class RunToolkit(Toolkit):
         return sent is None or name in sent
 
     def bound_call(self, state, call):
-        return (self.call_binding.identity.get(None) == _call_identity(state, call)
+        identity = _call_identity(state, call)
+        if self.attempt.requires_model_arguments(call.name):
+            if self.attempt.model_arguments.get(identity) != call.input:
+                return False
+        return (self.call_binding.identity.get(None) == identity
                 and self.call_binding.arguments.get(None) == call.input and self.selected(call.name))
 
     @property

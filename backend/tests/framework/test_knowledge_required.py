@@ -1,6 +1,7 @@
 """Observe mandatory searches and checked answers through the public run API."""
 import asyncio
 import json
+import time
 from threading import Event
 
 import httpx
@@ -9,7 +10,7 @@ import pytest
 
 from app.extensions import KnowledgePlan, RunHooks
 from support.knowledge import chunk, deployment, search_response, weknora
-from support.runs import find_response, model_stream, replay, wait_run, with_model
+from support.runs import find_response, model_stream, replay, streamed_reply, wait_run, with_model
 from .test_knowledge_auto import ask, assistant, configure
 
 
@@ -62,6 +63,10 @@ def test_agentic_required_search_releases_only_subsequent_steps(deployment, wekn
     assert "过早结论" not in str(events)
 
 
+def answer_text(events):
+    return "".join(event["text"] for event in events if event["type"] == "answer.delta")
+
+
 def watch(client, sid):
     frames, ready, ended = [], Event(), asyncio.Event()
 
@@ -89,8 +94,27 @@ def watch(client, sid):
     return frames, task
 
 
-@pytest.mark.parametrize("evidence", ["required", "assist"])
-def test_visibility_during_verification(deployment, weknora, evidence):
+@pytest.mark.parametrize(("evidence", "first_frame", "preview", "expected"), [
+    ("required", "停机[1", "", "停机[1]。"),
+    ("assist", "停机[1", "停机", "停机[1]。"),
+    ("assist", "停机`说明[99]确认[1", "停机`说明", "停机`说明确认[1]。\n\n部分知识引用无效，已省略。"),
+])
+def test_visibility_during_verification(deployment, weknora, evidence, first_frame, preview, expected):
+    run = observe_paused_answer(deployment, weknora, evidence, [first_frame], "]。", preview)
+    assert run["answer"] == expected and len(run["citations"]) == 1
+
+
+@pytest.mark.parametrize("first,second,last", [
+    ("代码示例：\n```js\nconst message = `已确认`;\n", "console.log(message);\n", "```\n结束。"),
+    ('代码示例：\n```js\nconst message = "已确认";\n', "console.log(message);\n", "```\n结束。"),
+    ("用一个 ` 和两个 `` 举例。", "以下是检查步骤。", "完成。"),
+])
+def test_mixed_backticks_stream_before_the_closing_frame(deployment, weknora, first, second, last):
+    run = observe_paused_answer(deployment, weknora, "assist", [first, second], last, first + second)
+    assert run["answer"] == first + second + last and run["citations"] == []
+
+
+def observe_paused_answer(deployment, weknora, evidence, frames, last, preview):
     configure(deployment)
     weknora(search_response(chunk()))
     start, paused, resume = Event(), Event(), Event()
@@ -98,10 +122,11 @@ def test_visibility_during_verification(deployment, weknora, evidence):
     class Frames(httpx2.AsyncByteStream):
         async def __aiter__(self):
             assert await asyncio.to_thread(start.wait, 8)
-            yield model_stream({"content": "停机[1"}, None).content
+            for frame in frames:
+                yield model_stream({"content": frame}, None).content
             paused.set()
             assert await asyncio.to_thread(resume.wait, 8)
-            yield model_stream({"content": "]。"}, "stop").content
+            yield model_stream({"content": last}, "stop").content
 
     def model(request):
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Frames())
@@ -116,12 +141,19 @@ def test_visibility_during_verification(deployment, weknora, evidence):
             assert paused.wait(5)
             catchup, second = watch(client, sid)
             detail = client.get(f"/api/runs/{rid}").json()
+            # The persisted answer can lag behind the live preview by one flush.
+            deadline = time.monotonic() + 3
+            while len(detail["answer"]) < len(preview) and time.monotonic() < deadline:
+                time.sleep(0.02)
+                detail = client.get(f"/api/runs/{rid}").json()
             session = client.get(f"/api/sessions/{sid}").json()
             assert any(f["type"] == "tool.finished" for f in catchup)
             if evidence == "required":
                 assert "停机" not in str((live, catchup, detail, session))
             else:
-                assert any(f["type"] == "answer.preview" and f["text"] == "停机" for f in live)
+                assert "".join(f["text"] for f in live if f["type"] == "answer.preview") == preview
+                assert detail["answer"] == preview
+                assert "[99]" not in str((live, catchup, detail, session))
         finally:
             start.set()
             resume.set()
@@ -129,13 +161,101 @@ def test_visibility_during_verification(deployment, weknora, evidence):
         first.result()
         second.result()
         for events in (live, catchup, replay(client, sid)):
-            assert "".join(f["text"] for f in events if f["type"] == "answer.delta") == "停机[1]。"
-        assert run["answer"] == "停机[1]。" and len(run["citations"]) == 1
+            assert answer_text(events) == run["answer"]
         assert client.get(f"/api/sessions/{sid}").json()["runs"] == [run]
+        return run
+
+
+@pytest.mark.parametrize("evidence", ["assist", "required"])
+def test_marker_continues_across_thinking_blocks_of_one_step(deployment, weknora, evidence):
+    configure(deployment)
+    weknora(search_response(chunk()))
+
+    def model(request):
+        return streamed_reply({"content": "answer[1"}, {"reasoning_content": "private-thought"}, {"content": "]."})
+
+    with with_model(model, business=assistant(knowledge=KnowledgePlan(evidence=evidence))) as client:
+        run = ask(client)
+        events = replay(client, run["session_id"])
+        session = client.get(f"/api/sessions/{run['session_id']}").json()
+    assert run["status"] == "completed" and session["runs"] == [run]
+    assert run["answer"] == "answer[1]." and [c["number"] for c in run["citations"]] == [1]
+    assert answer_text(events) == run["answer"]
+    assert "private-thought" not in str((events, session))
+
+
+def test_marker_cannot_continue_across_model_requests(deployment, weknora):
+    configure(deployment, "combined")
+    weknora(search_response(chunk()), search_response(chunk()))
+    replies = iter([find_response("search_knowledge"), investigate("检查[1"), model_stream({"content": "]。"}, "stop")])
+    with with_model(lambda _: next(replies), business=assistant()) as client:
+        run = ask(client)
+    assert run["status"] == "completed" and run["citations"] == []
+    assert "[1]" not in run["answer"] and "引用无效" in run["answer"]
+
+
+@pytest.mark.parametrize("evidence", ["assist", "required"])
+def test_code_and_zero_index_survive_streaming_without_becoming_citations(deployment, weknora, evidence):
+    configure(deployment)
+    weknora(search_response(chunk(), chunk(id="unused")))
+
+    def model(request):
+        return streamed_reply({"content": "读取 values"}, {"content": "[0"}, {"content": "] 和 `items[2"},
+                              {"content": "]、[99]`，复核["}, {"content": "1]。"})
+
+    with with_model(model, business=assistant(knowledge=KnowledgePlan(evidence=evidence))) as client:
+        run = ask(client)
+        events = replay(client, run["session_id"])
+    assert run["status"] == "completed" and run["answer"] == "读取 values[0] 和 `items[2]、[99]`，复核[1]。"
+    assert [c["number"] for c in run["citations"]] == [1]
+    assert answer_text(events) == run["answer"]
+
+
+def test_unclosed_code_resolves_before_the_next_lookup(deployment, weknora):
+    configure(deployment, "combined")
+    weknora(search_response(chunk()), search_response(chunk(id="new")))
+    replies = iter([find_response("search_knowledge"), investigate("之前`[1][2]。"),
+                    model_stream({"content": "之后[2]。"}, "stop")])
+    with with_model(lambda _: next(replies), business=assistant()) as client:
+        run = ask(client)
+        events = replay(client, run["session_id"])
+    assert run["answer"] == "之前`[1]。之后[2]。\n\n部分知识引用无效，已省略。"
+    assert [c["number"] for c in run["citations"]] == [1, 2]
+    assert answer_text(events) == run["answer"]
+
+
+@pytest.mark.parametrize(("first", "last", "expected"), [
+    ("规程[1]。符号 ` 后需停机[9", "9]。", "规程[1]。符号 ` 后需停机。\n\n部分知识引用无效，已省略。"),
+    ("说明 ` 确认[1", "]。", "说明 ` 确认[1]。"),
+    ("符号 ` 后，`", "`items[99]``确认[1]。", "符号 ` 后，``items[99]``确认[1]。"),
+    ("确认[1]。a[99]", "[0]。", "确认[1]。a。\n\n部分知识引用无效，已省略。"),
+])
+def test_streamed_prose_checks_markers_before_delivery(deployment, weknora, first, last, expected):
+    configure(deployment)
+    weknora(search_response(chunk()))
+    archived = []
+
+    async def receive(result):
+        archived.append(result)
+
+    def model(request):
+        return streamed_reply({"content": first}, {"content": last})
+
+    with with_model(model, business=assistant(bind=lambda run: RunHooks(after_result=receive))) as client:
+        run = ask(client)
+        events = replay(client, run["session_id"])
+        snapshot = client.get(f"/api/sessions/{run['session_id']}").json()
+    result, = archived
+    assert run["status"] == "completed" and snapshot["runs"] == [run]
+    assert answer_text(events) == expected
+    assert run["answer"] == result.answer == expected
+    assert [c["number"] for c in run["citations"]] == [c.number for c in result.citations] == [1]
 
 
 @pytest.mark.parametrize(("draft", "empty"), [
     ("停机[1][2]", False), ("停机[1][0]", False), ("停机[1][99", False), ("停机", False), ("停机[1]", True),
+    ("停机 `values[1]`", False), ("规程[1]。符号 ` 后需停机[99]。", False),
+    ("停机符号 ` 后，``items[1]``", False),
 ])
 def test_strict_rejects_unverified_answer_as_a_whole(deployment, weknora, draft, empty):
     from agentscope.middleware import MiddlewareBase
@@ -189,7 +309,7 @@ def test_strict_only_accepts_final_answer_after_last_investigation(deployment, w
         assert [c["number"] for c in run["citations"]] == [1]
     else:
         assert "依据" in run["answer"] and run["answer"] != final and not run["citations"]
-    assert "".join(f["text"] for f in events if f["type"] == "answer.delta") == run["answer"]
+    assert answer_text(events) == run["answer"]
 
 
 @pytest.mark.parametrize("evidence", ["assist", "required"])

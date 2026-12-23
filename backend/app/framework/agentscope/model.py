@@ -250,6 +250,7 @@ def has_text_delta(delta):
 async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
+    arguments = {}
     async for chunk in budget.chunks(stream):
         if chunk.usage is not None:
             counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
@@ -292,11 +293,18 @@ async def completed_chunks(stream, attempt, budget):
                 if (call.id and call.id != original) or (name and name != tool_name):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
-                if name or getattr(call.function, "arguments", None):
+                fragment = getattr(call.function, "arguments", None)
+                if budget.batch is None and attempt.requires_model_arguments(tool_name):
+                    # Capture the wire arguments before the SDK exposes mutable reply blocks.
+                    key = attempt.reply_ids[-1], sdk_id, tool_name
+                    arguments.setdefault(key, []).append(fragment or "")
+                if name or fragment:
                     budget.progress()
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
+    if budget.batch is None and attempt.knowledge:
+        attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
 
 
 class EnvironmentModel(OpenAIChatModel):

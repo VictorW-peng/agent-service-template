@@ -7,6 +7,7 @@ from agentscope.app.message_bus import InMemoryMessageBus
 
 from ..runtime.contracts import KnowledgeResult, Outcome
 from ..runtime.errors import AgentStopped, BudgetExceeded
+from .discovery import SearchKnowledge
 from .structured import INTERNAL_TOOL_NAME
 
 active_attempt = ContextVar("agent_service_attempt")
@@ -40,6 +41,8 @@ class Attempt:
         self.knowledge = None
         self.knowledge_tool = None
         self.knowledge_message = None
+        self.model_arguments = {}
+        self.delivering = False
         self.queue_id = None
         self.sink = emit
         self.loop = asyncio.get_running_loop()
@@ -82,6 +85,18 @@ class Attempt:
         if self.knowledge is None:
             return KnowledgeResult((Outcome(None, "disabled"),), ())
         return await self.knowledge.search(query, libraries=libraries, for_model=for_model)
+
+    def requires_model_arguments(self, name):
+        return self.knowledge is not None and (
+            name == SearchKnowledge.name or (self.output_schema is not None and name == INTERNAL_TOOL_NAME)
+        )
+
+    def check_knowledge_action(self):
+        # Once the SDK has finished, only the business delivery hook is running.
+        if self.delivering:
+            self.check_active()
+        else:
+            self.check_budget()
 
     def update_prompt(self, requirements, data_json):
         if requirements is not None:
@@ -213,6 +228,12 @@ class Attempt:
                 if not text:
                     return
             await emit("answer.delta", {**payload, "block_index": index, "text": text})
+        elif kind == "MODEL_CALL_END" and self.knowledge:
+            text = self.knowledge.finish_step(reply)
+            if text:
+                await self.access.recheck()
+                index = len(self.text_indices[reply]) - 1
+                await emit("answer.delta", {**payload, "block_index": index, "text": text})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_CALL_START":

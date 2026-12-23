@@ -83,6 +83,74 @@ RISK = dict(path="/risk", numbers=[1])
 VALID = [RISK, dict(path=ADVICE, numbers=[1])]
 
 
+@pytest.mark.parametrize("text", ["已核对[1]。", ""])
+def test_report_after_business_lookup_excludes_the_earlier_unchecked_step(deployment, weknora, text):
+    from agentscope.middleware import MiddlewareBase
+
+    queries = weknora(search_response(chunk()))
+    archived, requests = [], []
+
+    def bind(run):
+        class Lookup(MiddlewareBase):
+            async def on_reasoning(self, agent, input_kwargs, next_handler):
+                async for event in next_handler():
+                    yield event
+                if len(requests) == 1:
+                    await run.search_knowledge("A08", for_model=lambda result: [result.items[0].number])
+
+        async def archive(result):
+            archived.append(result)
+
+        return RunHooks(middlewares=(Lookup(),), after_result=archive)
+
+    def model(request):
+        requests.append(len(queries))
+        if len(requests) == 1:
+            return model_stream({"content": "过早判断[1]。"}, "stop")
+        return final(VALID, text=text)
+
+    plan = KnowledgePlan(required=("safety",), evidence="required", fields=PLAN.fields)
+    business = assistant(knowledge=plan, output_types=(REPORT,), bind=bind)
+    with with_model(model, business=react_limited(business)) as client:
+        run = ask(client, output_type="report")
+        events = replay(client, run["session_id"])
+        session = client.get("/api/sessions/" + run["session_id"]).json()
+    assert requests == [0, 1] and len(queries) == 1
+    assert run["status"] == "completed" and session["runs"] == [run]
+    assert run["answer"] == archived[0].answer == text
+    assert run["structured_output"] == RESULT and run["citations"][0]["paths"] == ["/risk", ADVICE]
+    assert "".join(e["text"] for e in events if e["type"] == "answer.delta") == text
+    assert "过早判断" not in str((events, archived, session))
+
+
+@pytest.mark.parametrize("reason", ["无权查阅", "暂时无法核验"])
+def test_required_report_failure_explains_unreadable_scope(deployment, weknora, reason):
+    queries = weknora()
+    requests = []
+
+    async def scope(login, target):
+        if reason == "暂时无法核验":
+            raise RuntimeError("private-diagnostic")
+
+    def model(request):
+        requests.append(request)
+        return final([], text="不应送达", call_id=str(len(requests)))
+
+    business = assistant(scope, output_types=(REPORT,), knowledge=KnowledgePlan(required=("safety",)))
+    with with_model(model, business=react_limited(business)) as client:
+        run = ask(client, output_type="report")
+        session = client.get("/api/sessions/" + run["session_id"]).json()
+        events = replay(client, run["session_id"])
+    assert len(requests) == 2 and not queries
+    assert run["status"] == "failed" and run["answer"] == ""
+    assert run["structured_output"] is None and not run["citations"]
+    assert session["context_head_run_id"] is None and session["runs"] == [run]
+    ended, = [e for e in events if e["type"] == "run.ended"]
+    assert reason in run["error"] == ended["error"]
+    for marker in ("safety", "private-diagnostic", "不应送达", "模型端点"):
+        assert marker not in str((events, session))
+
+
 @pytest.mark.parametrize("citations", [
     [RISK], [*VALID, dict(path="/missing", numbers=[1])], [*VALID, dict(path="/risk", numbers=[9])],
     [*VALID, dict(path="/risk", numbers=[True])], [*VALID, dict(**RISK, extra=True)], [],

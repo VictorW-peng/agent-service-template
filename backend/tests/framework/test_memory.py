@@ -9,10 +9,12 @@ from agentscope.tool import ToolChoice
 from fastapi.testclient import TestClient
 
 from app.bootstrap import application
-from app.extensions import Owner, RunHooks, run_for
+from app.extensions import KnowledgePlan, Owner, RunHooks, run_for
 from app.main import create_app
 from support.access import TestAccess
+from support.knowledge import chunk, deployment, search_response, weknora
 from support.runs import find_response, model_environment, model_stream, read_marker, wait_run, with_model
+from .test_knowledge_auto import ask, assistant
 from .test_run_budget import LIMIT_MESSAGE, with_tail
 
 
@@ -180,3 +182,55 @@ def test_memory_preserves_run_budget_after_discovery():
         run = wait_run(client, rid)
     assert run["status"] == "failed" and run["error"] == LIMIT_MESSAGE
     assert len(requests) == 1
+
+
+def test_memory_observes_regular_results_but_not_pending_knowledge_steps(deployment, weknora):
+    queries = weknora(search_response(chunk(content="temporary-fragment")))
+    memory, requests = RecordingMemory(), []
+
+    def model(request):
+        requests.append(json.loads(request.content)["messages"])
+        if len(requests) == 1:
+            return find_response("search_knowledge", "read_marker")
+        if len(requests) == 2:
+            return model_stream({"content": "private-draft", "tool_calls": [
+                dict(index=0, id="search", type="function",
+                     function=dict(name="search_knowledge", arguments='{"query":"private-query"}')),
+                dict(index=1, id="read", type="function", function=dict(name="read_marker", arguments="{}")),
+            ]}, "tool_calls")
+        return model_stream({"content": "已核验[1]。"}, "stop")
+
+    business = assistant(memory=memory, knowledge=KnowledgePlan(evidence="required"), local_tools=(read_marker,))
+    with with_model(model, business=business) as client:
+        run = ask(client)
+    assert run["status"] == "completed" and run["answer"] == "已核验[1]。"
+    assert len(queries) == 1 and queries[0]["query"] == "private-query"
+    assert len(requests) == 3 and "temporary-fragment" in str(requests[-1])
+    assert "sample-marker" in str(requests[-1]) and "sample-marker" in str(run["tools"])
+    assert len(memory.records) == 6 and all("A08?" in record for record in memory.records)
+    assert "sample-marker" in memory.records[-1]
+    for private in ("temporary-fragment", "private-query", "private-draft"):
+        assert private not in str(memory.records)
+
+
+def test_memory_can_still_add_messages_and_narrow_tools_during_knowledge_run(deployment):
+    requests = []
+
+    class Recall(MiddlewareBase):
+        async def on_system_prompt(self, agent, current_prompt):
+            return current_prompt + "\nrecall-policy"
+
+        async def on_model_call(self, agent, input_kwargs, next_handler):
+            system, *messages = input_kwargs["messages"]
+            return await next_handler(messages=[system, UserMsg("memory", "recalled-note"), *messages],
+                                      tool_choice=ToolChoice(mode="none"))
+
+    def model(request):
+        requests.append(json.loads(request.content))
+        return model_stream({"content": "ok"}, "stop")
+
+    with with_model(model, business=assistant(memory=lambda owner: Recall(), local_tools=(read_marker,))) as client:
+        assert ask(client)["answer"] == "ok"
+    request, = requests
+    assert not request.get("tools")
+    assert "recall-policy" in str(request["messages"][0]) and "recalled-note" in str(request["messages"][1])

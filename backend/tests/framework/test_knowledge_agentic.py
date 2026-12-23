@@ -94,7 +94,101 @@ def test_forged_unoffered_and_invalid_calls_never_dispatch(deployment, weknora):
     assert run["status"] == "completed" and not queries
     assert len(rows) == 5 and all(r["dispatch"] == "not_sent" for r in rows)
     assert rows[0]["reason"] == "denied" and rows[-1]["reason"] == "invalid_arguments"
+    assert rows[-2]["authorization"] == "not_checked" and rows[-2]["reason"] is None
     assert "admin" not in str((run, rows))
+
+
+def test_all_disabled_prequery_and_empty_selection_are_not_denials(deployment, weknora):
+    from app.extensions import RunHooks
+
+    configure(deployment, libraries={"safety": {"id": "kb-1", "enabled": False}})
+    queries = weknora()
+    checks, batches = [], []
+
+    async def scope(login, target):
+        checks.append(target)
+
+    def bind(run):
+        async def receive(result):
+            batches.append(await run.search_knowledge("A08", libraries=[]))
+
+        return RunHooks(after_result=receive)
+
+    with with_model(scripted([]), business=assistant(scope, bind=bind)) as client:
+        run = ask(client)
+        rows = audit_rows(client)
+        events = replay(client, run["session_id"])
+    assert run["status"] == "completed" and not checks and not queries
+    assert not batches[0].items and not batches[0].outcomes
+    assert [(r["authorization"], r["dispatch"], r["outcome"]) for r in rows] == [
+        ("not_checked", "not_sent", "not_executed")] * 2
+    assert [e["status"] for e in events if e["type"] == "tool.finished"] == ["not_sent"] * 2
+
+
+@pytest.mark.parametrize("status", ["disabled", "invalid_binding"])
+def test_inactive_binding_diagnostics_require_read_access(deployment, weknora, status):
+    import httpx
+    from agentscope.middleware import MiddlewareBase
+    from app.extensions import KnowledgePlan, RunHooks
+
+    configure(deployment, "agentic", libraries={"safety": {"id": "kb-1", "enabled": status != "disabled"}})
+    deleted = httpx.Response(410, json={"success": False, "error": {
+        "code": "KNOWLEDGE_BASE_DELETED", "knowledge_base_id": "kb-1",
+    }})
+    queries = weknora(deleted)
+    batches, requests = [], []
+    granted = True
+
+    async def scope(login, target):
+        if granted is None:
+            raise TimeoutError
+        return WholeLibrary() if granted else None
+
+    def bind(run):
+        class Lookup(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                batches.append(await run.search_knowledge("A08"))
+                async for item in next_handler(**input_kwargs):
+                    yield item
+
+        return RunHooks(middlewares=(Lookup(),), knowledge=KnowledgePlan(required=("safety",)))
+
+    with with_model(scripted(requests), business=assistant(scope, bind=bind)) as client:
+        if status == "invalid_binding":
+            result = client.post("/api/knowledge/test", json={"query": "A08"}).json()
+            assert result["outcomes"][0]["status"] == status
+        for granted, expected in ((False, "denied"), (None, "access_unavailable"), (True, status)):
+            run = ask(client)
+            outcome, = batches[-1].outcomes
+            assert outcome.status == expected and not batches[-1].items
+            assert outcome.library == ("safety" if granted else None)
+            assert "safety" not in str((run, requests))
+        rows = audit_rows(client)
+    assert len(queries) == int(status == "invalid_binding")
+    assert len(rows) == 3 and all(r["dispatch"] == "not_sent" for r in rows)
+    assert [r["authorization"] for r in rows[:2]] == ["denied", "unavailable"]
+    assert (rows[-1]["authorization"], rows[-1]["basis"]) == ("allowed", "restricted")
+
+
+def test_lost_search_receipt_is_unknown_and_http_error_is_failed(deployment, weknora):
+    import httpx
+
+    configure(deployment, libraries=LIBRARIES)
+    queries = weknora(httpx.ReadError("private-reason"), search_response(),
+                      httpx.RemoteProtocolError("private-reason"), search_response(),
+                      httpx.Response(500, text="private-reason"), search_response())
+    requests = []
+    with with_model(scripted(requests), business=assistant()) as client:
+        runs = [ask(client) for _ in range(3)]
+        rows = audit_rows(client)
+    assert len(queries) == 6 and len(requests) == 3
+    assert all("服务不可用" in run["answer"] for run in runs)
+    assert "private-reason" not in str((requests, rows, runs))
+    assert [(r["dispatch"], r["outcome"], r["reason"]) for r in rows] == [
+        ("dispatched", "unknown", "transport_error"),
+        ("dispatched", "unknown", "transport_error"),
+        ("dispatched", "failed", "failed"),
+    ]
 
 
 def test_combined_search_shares_numbers_and_selects_only_on_next_request(deployment, weknora):
