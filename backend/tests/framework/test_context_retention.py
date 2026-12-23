@@ -5,7 +5,7 @@ from dataclasses import replace
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule
+from app.extensions import ContextPolicy, Keep, OutputType, ReadOnly, RunHooks, ToolResultRule, tool_policy
 from support.runs import find_first, model_stream, structured_call, wait_run, with_model
 from .test_context_window import ask
 from .test_structured_results import all_text
@@ -87,6 +87,7 @@ def test_two_summaries_preserve_observations_and_delivered_inference():
             run.update_prompt(data={"item": "precheck-only"})
         return RunHooks()
 
+    @tool_policy(ReadOnly())
     def measure():
         """Measure current offset."""
         return {"records": [{"offset": -0.013, "unit": "nm-observed", "id": "E-001"}], "secret": "raw-only"}
@@ -182,6 +183,7 @@ def test_complete_missing_evidence_fails_only_for_an_applicable_object():
     async def authorize(request, obj):
         pass
 
+    @tool_policy(ReadOnly())
     def measure():
         """Return an observation without its required record ID."""
         return {"offset": -1.25, "unit": "nm"}
@@ -282,6 +284,7 @@ def test_fresh_reading_requires_new_observation_and_current_access():
             return allowed
         return recheck
 
+    @tool_policy(ReadOnly())
     def measure():
         """Get current reading."""
         calls.append(len(calls) + 1)

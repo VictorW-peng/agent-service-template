@@ -6,7 +6,7 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from support.runs import find_response, model_stream, replay, run_metrics, with_model
 from .test_context_readback import invoke, tool_result
 from .test_context_window import SMALL, ask
@@ -38,6 +38,7 @@ def test_greeting_cost_is_independent_of_catalog_and_prior_discovery(tmp_path):
         assert ask(client, "你好", session_id=sid)["status"] == "completed"
         assert ask(client, "tes")["status"] == "completed"
     def make_tool(index):
+        @tool_policy(ReadOnly())
         def lookup():
             raise AssertionError("No business action expected")
 
@@ -95,6 +96,7 @@ def test_browse_does_not_activate_and_guessed_package_is_denied(tmp_path):
 def test_find_by_intent_and_switch_candidates_without_cross_grant(tmp_path):
     requests, calls = [], []
 
+    @tool_policy(ReadOnly())
     def docs_lookup(topic: str):
         """查询 LangGraph 开发文档与 API。"""
         calls.append(topic)
@@ -126,6 +128,7 @@ def test_find_by_intent_and_switch_candidates_without_cross_grant(tmp_path):
 def test_same_response_cannot_use_new_candidate_or_bypass_revocation():
     calls, requests = [], []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Get device readings."""
         calls.append(True)
@@ -156,9 +159,11 @@ def test_same_response_cannot_use_new_candidate_or_bypass_revocation():
 def test_optional_definition_drops_before_history_is_compressed():
     requests = []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Get current measurement."""
 
+    @tool_policy(ReadOnly())
     def large():
         pass
 

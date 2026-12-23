@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, with_config
 from fastapi.testclient import TestClient
 
 from app.bootstrap import application
-from app.extensions import OutputType, RunHooks
+from app.extensions import OutputType, ReadOnly, RunHooks, tool_policy
 from app.main import create_app
 from support.output_aliases import SharedMaps, SharedRows, StrictSharedRows
 from support.runs import model_environment, model_stream, replay, wait_run, with_model
@@ -506,6 +506,7 @@ class OutputTypeDiscoveryTests(TestCase):
     def test_literal_values_are_never_evaluated_as_type_references(self):
         called = []
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Look up a record."""
             called.append(True)
@@ -608,6 +609,7 @@ class OutputTypeDiscoveryTests(TestCase):
     def test_startup_validation_does_not_call_tools_or_model(self):
         called = []
 
+        @tool_policy(ReadOnly())
         def tool() -> str:
             """A tool that must not execute during validation."""
             called.append("tool")

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Permit
+from app.extensions import ContextPolicy, Permit, ReadOnly, tool_policy
 from framework.test_session_access import Device
 from support.access import TestAccess
 from support.runs import find_first, model_stream, wait_run, with_model
@@ -325,6 +325,7 @@ def test_old_delivery_survives_schema_and_rule_changes_without_granting_a_new_qu
 
     grants, calls, requests = Grants(), [], []
 
+    @tool_policy(ReadOnly())
     def readings(device: str):
         """Read alarms for a device."""
         calls.append(device)
@@ -516,7 +517,7 @@ def test_revoked_inflight_http_cannot_fill_either_stream_or_saved_history(caplog
     def factory():
         return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(downstream))
 
-    @direct_tool(http=factory, public_result=str)
+    @direct_tool(operation=ReadOnly(), http=factory, public_result=str)
     async def lookup(client, /, device: str):
         """Get the requested reading."""
         return (await client.get("/" + device, headers={"X-Delegate": current_delegation()})).text
@@ -584,11 +585,11 @@ def test_removed_mcp_binding_blocks_inference_or_commit(phase):
 
     from app.extensions import AccessPolicy
     from app.framework.tools.nacos import Binding, RegistryError
-    from support.mcp import Registry, catalog_factory, endpoint, wait_for_tools
+    from support.mcp import Registry, catalog_factory, endpoint, query_policies, wait_for_tools
 
     grants, sent, requests = Grants(), [], []
     remote = endpoint("alarm/1", "status")
-    binding = Binding("alarm", "1", None, None, "Alarm")
+    binding = Binding("alarm", "1", None, None, "Alarm", policies=query_policies("status"))
     policies = {"general": {"alarm": binding}}
     registry = Registry("general", policies, {"alarm/1": [remote]})
     reuse = []

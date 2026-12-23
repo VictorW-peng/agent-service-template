@@ -16,7 +16,7 @@ import httpx2
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
-from app.extensions import RunHooks, direct_tool
+from app.extensions import ReadOnly, RunHooks, direct_tool, tool_policy
 from app.framework.runtime.errors import DatabaseUnavailable
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import ToolCallError
@@ -24,12 +24,13 @@ from app.framework.tools.nacos import Binding, RegistryError
 from support.tool_audit import audit_rows, tool_logs
 from support.store_fixture import instrument_development_runs
 from support.runs import find_response, model_stream, wait_run, with_model, replay
-from support.mcp import SCHEMA, Registry, audited_run, catalog_factory, endpoint, wait_for_tools
+from support.mcp import SCHEMA, Registry, audited_run, catalog_factory, endpoint, query_policies, wait_for_tools
 
 
 OBSERVATION = "app.framework.runtime.observation_log"
-EQUIPMENT = Binding("equipment", "1.2", None, None, "设备状态")
-ORDERS = Binding("orders", "2", None, None, "工单")
+EQUIPMENT = Binding("equipment", "1.2", None, None, "设备状态",
+                    policies=query_policies("status", "alarms", "events", "GenerateStructuredOutput"))
+ORDERS = Binding("orders", "2", None, None, "工单", policies=query_policies("order"))
 
 
 class AcceptanceTests(TestCase):
@@ -209,7 +210,8 @@ class AcceptanceTests(TestCase):
 
     def static_equipment(self, *tools):
         names = frozenset(tools)
-        fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names)
+        fixed = replace(EQUIPMENT, version=None, tools=names, model_tools=names,
+                        policies=query_policies(*names))
         return {"equipment": (fixed, self.endpoints["equipment/1.2"][0])}
 
     def test_mcp_authorizes_current_user_after_live_listing_with_request_only_delegation(self):
@@ -475,7 +477,7 @@ class AcceptanceTests(TestCase):
         options = self.static_equipment("status", "alarms")
         started = Event()
 
-        @direct_tool(public_result=str)
+        @direct_tool(operation=ReadOnly(), public_result=str)
         async def lookup(id: int):
             """Read a record."""
             self.calls.append(("direct", "lookup", id))
@@ -586,6 +588,7 @@ class AcceptanceTests(TestCase):
             for transport, model in [("sse", {}), ("streamable_http", {"modelTools": []}),
                                      ("streamable_http", {"modelTools": ["status"]})]:
                 entry = {"url": "https://fixture.test/equipment/1.2", "tools": ["status"],
+                         "policies": {"status": {"operation": "query"}},
                          "headersFromEnv": {"Authorization": "MCP_TEST_KEY"},
                          "credentialOrigin": "https://fixture.test", "transport": transport, **model}
                 path.write_text(json.dumps({"fixed": entry}), encoding="utf8")
@@ -644,7 +647,9 @@ class AcceptanceTests(TestCase):
                     connect.assert_not_called()
 
     def test_business_summary_is_the_only_public_mcp_result(self):
-        self.policies["probe"] = {"records": Binding("records", "1", None, frozenset(), "")}
+        self.policies["probe"] = {
+            "records": Binding("records", "1", None, frozenset(), "", policies=query_policies("read")),
+        }
         remote = endpoint("records/1", "read")
         self.endpoints["records/1"] = [remote]
         self.listed["records/1"] = remote.schemas
@@ -763,6 +768,7 @@ class AcceptanceTests(TestCase):
                 self.assertNotIn("equipment/1.2/status 3", str(stream))
 
     def test_mixed_tools_preserve_structured_mcp_result_and_local_text(self):
+        @tool_policy(ReadOnly())
         def format_id(id: int) -> str:
             """Format a test record identifier."""
             return f"T-{id}"
@@ -806,6 +812,7 @@ class AcceptanceTests(TestCase):
         self.assertTrue(any(e["type"] == "tool.finished" for e in events))
 
     def test_unregistered_call_and_local_execution_have_distinct_audits(self):
+        @tool_policy(ReadOnly())
         def lookup(id: int) -> str:
             """Find a local identifier."""
             return str(id)

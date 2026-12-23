@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from app.framework.db.schema import audits, events, fragments, observations, runs, sessions, steps
 from app.framework.db.store import NAMES, _OwnerStore as Store
 from app.main import create_app
@@ -236,8 +236,9 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
         if window == "audit-prepared":
             await barrier()
 
+    @tool_policy(ReadOnly())
     async def record() -> str:
-        """Record an operation at the source."""
+        """Return a simulated source receipt and trace the invocation for the restart probe."""
         log_call("tool")
         if window == "tool-dispatched":
             await barrier()

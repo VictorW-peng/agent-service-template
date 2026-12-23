@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 
 from app.bootstrap import application
-from app.extensions import RunHooks, ToolResultRule
+from app.extensions import ReadOnly, RunHooks, ToolResultRule, tool_policy
 from support.runs import find_first, find_response, model_stream, replay, with_model
 from support.tool_audit import audit_rows
 from .test_context_readback import invoke
@@ -35,7 +35,7 @@ TOOL = "run_skill_script"
 
 
 def executable(name):
-    return dict(name=name, allow_scripts=True)
+    return dict(name=name, allow_scripts=True, operation="query")
 
 
 def scripts(tmp_path, name="one"):
@@ -417,6 +417,7 @@ def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_p
     enable(tmp_path, executable("one"))
     steps, requests = [], []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Read a business status independently of the deployed Skill."""
         return "business-ready"

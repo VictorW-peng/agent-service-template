@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from app.framework.db.schema import runs
 from support.access import TestAccess
 from support.store_fixture import instrument_development_runs
@@ -80,6 +80,7 @@ def test_late_usage_blocks_every_pending_call_including_a_business_tool_named_li
     requests = []
     sent = []
 
+    @tool_policy(ReadOnly())
     def GenerateStructuredOutput(token_limit: int) -> str:
         """A business operation with no special privileges."""
         sent.append(token_limit)
@@ -169,8 +170,9 @@ def test_completed_answer_and_authorized_archive_survive_the_last_request(struct
     requests = []
     archived = []
 
+    @tool_policy(ReadOnly())
     def persist(value: str) -> str:
-        """Save a verified answer."""
+        """Return a synthetic archive receipt for the supplied answer."""
         archived.append(value)
         return "saved"
 
@@ -214,8 +216,9 @@ def test_delivery_failure_at_the_limit_keeps_its_own_cause(outcome):
     entered = Event()
     sent = []
 
+    @tool_policy(ReadOnly())
     def persist() -> str:
-        """Persist a result."""
+        """Simulate archive availability without storing an answer."""
         sent.append(True)
         return "saved"
 

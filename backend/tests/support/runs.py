@@ -13,6 +13,7 @@ import httpx2 as httpx
 from fastapi.testclient import TestClient
 from openai import DefaultAsyncHttpxClient
 
+from app.extensions import ReadOnly, tool_policy
 from app.main import create_app
 from .http_fixture import sqlite_database
 from .run_tasks import active_task
@@ -211,6 +212,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
     return client.portal.call(consume)
 
 
+@tool_policy(ReadOnly())
 def read_marker() -> str:
     """Return a fixed marker for local tool calls."""
     return "sample-marker"

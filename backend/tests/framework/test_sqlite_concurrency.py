@@ -12,7 +12,7 @@ from unittest.mock import patch
 from agentscope.app.storage import AgentData
 from sqlalchemy import event
 
-from app.extensions import Branding, BusinessApp, RunHooks
+from app.extensions import Branding, BusinessApp, ReadOnly, RunHooks, tool_policy
 from app.framework.db.store import Store
 from app.framework.runtime.errors import DatabaseUnavailable, Missing, StorageError
 from support.store_fixture import development_store, instrument_development_runs
@@ -78,6 +78,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
         saved, timed_out = Event(), Event()
         release = asyncio.Event()
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Look up a marker."""
             tools.append("lookup")
@@ -136,6 +137,7 @@ class SQLiteConcurrencyTests(unittest.TestCase):
         release = asyncio.Event()
         messages = []
 
+        @tool_policy(ReadOnly())
         async def echo(label: str) -> str:
             """Return the supplied label."""
             tools.append(label)

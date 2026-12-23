@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import event, text
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from support.run_tasks import assert_timeout_record
 from support.runs import find_response, model_stream, wait_run, with_model, replay
 
@@ -49,6 +49,7 @@ class ArchiveTests(TestCase):
     def test_tool_preamble_does_not_count_as_a_final_answer(self):
         archived = []
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Read device status."""
             return "ok"

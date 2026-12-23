@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -13,6 +14,7 @@ from openai import APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
+from app.extensions import ReadOnly, tool_policy
 from app.framework.runtime.access import Access
 from app.framework.runtime.contracts import AcceptedRun
 from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, ModelAccessDenied
@@ -49,7 +51,8 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             "OPENAI_BASE_URL": "http://test.invalid/v1",
         }), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", client):
             async with open_catalog(local_tools=local_tools, registry=nullcontext(SimpleNamespace(configured=False))) as catalog:
-                async with open_agent_service(engine, url, catalog, application, transaction=engine.begin) as service:
+                business = replace(application, local_tools=tuple(local_tools))
+                async with open_agent_service(engine, url, catalog, business, transaction=engine.begin) as service:
                     yield service
         self.assertTrue(all(client.is_closed for client in clients))
 
@@ -312,6 +315,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 self.assertTrue(released.is_set())
 
     async def test_multiple_calls_to_same_local_function_keep_each_result(self):
+        @tool_policy(ReadOnly())
         def lookup(key: str) -> str:
             """Look up a test identifier."""
             return key.upper()

@@ -8,7 +8,7 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.tool import FunctionTool, ToolChoice
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from support.tool_audit import tool_logs
 from support.runs import read_marker, model_stream, wait_run, with_model
 
@@ -17,6 +17,7 @@ class ToolBoundaryTests(TestCase):
     def test_tool_choice_and_middleware_limit_both_prompt_and_schemas(self):
         requests = []
 
+        @tool_policy(ReadOnly())
         def other_tool() -> str:
             """Another operation."""
             return "ok"
