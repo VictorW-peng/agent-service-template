@@ -19,7 +19,7 @@ from ..extensions import DirectCallError, SkillScripts, ToolResultRule, validate
 from ..runtime.errors import AuditUnavailable, OperationNotExecuted
 from ..tools.audit import publish_summary
 from .skills.package import valid_segment
-from .operations import controlled_function
+from .operations import controlled_function, dispatch_result
 from .tool_access import bind_arguments, check_result, finish_error, function_identity
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
@@ -445,29 +445,36 @@ async def execute_local(attempt, function, invocation, arguments, definition, *,
         values = bind_arguments(function, definition.input_schema, arguments)
         async with AsyncExitStack() as stack:
             permit = await stack.enter_async_context(controlled_function(attempt, invocation, function, values))
-            access = await permit.arm()
-            with function_identity(attempt, invocation, access):
-                permit.claim(invocation.dispatch)
-                result = function(**values)
-                if isawaitable(result):
-                    result = await result
-                if raw:
-                    result = await _local_raw(result)
-                elif isinstance(result, (Generator, AsyncGenerator)):
-                    owner = _local_streams.get()
-                    # Keep the permit until the SDK consumes or closes the stream.
-                    owner.push_async_exit(stack.pop_all())
-                    owner.push_async_callback(invocation.finish, reason="cancelled")
-                    stream = checked_stream(attempt, result, access, invocation, permit)
-                    return await owner.enter_async_context(aclosing(stream))
-                if permit.write and not _terminal_state(result):
-                    invocation.upstream_state = permit.classify(result)
-                invocation.record("failed" if _terminal_state(result) else "success")
-                if not raw:
-                    result = await _SDK_RESULT.call(value=result)
-            await check_result(attempt)
-            await invocation.finish(receipt=result if raw else None)
-            return result
+
+            async def dispatch():
+                access = await permit.arm()
+                with function_identity(attempt, invocation, access):
+                    permit.claim(invocation.dispatch)
+                    result = function(**values)
+                    if isawaitable(result):
+                        result = await result
+                    if raw:
+                        result = await _local_raw(result)
+                    elif isinstance(result, (Generator, AsyncGenerator)):
+                        owner = _local_streams.get()
+                        owner.push_async_exit(stack.pop_all())
+                        owner.push_async_callback(invocation.finish, reason="cancelled")
+                        stream = checked_stream(attempt, result, access, invocation, permit)
+                        return await owner.enter_async_context(aclosing(stream))
+                    if permit.write and not _terminal_state(result):
+                        invocation.upstream_state = permit.classify(result)
+                    invocation.record("failed" if _terminal_state(result) else "success")
+                    return result
+
+            result = await dispatch_result(attempt, invocation, permit, dispatch, audit_receipt=raw, streaming=not raw)
+            if permit.restored and isinstance(result, (Generator, AsyncGenerator)):
+                result = await _local_raw(result)
+                await check_result(attempt)
+            elif permit.restored and raw:
+                result = await _local_raw(result)
+            if raw or isinstance(result, AsyncGenerator):
+                return result
+            return await _SDK_RESULT.call(value=result)
     except BaseException as exc:
         await finish_error(invocation, exc)
         raise
@@ -476,6 +483,7 @@ async def execute_local(attempt, function, invocation, arguments, definition, *,
 async def checked_stream(attempt, stream, access, invocation, permit):
     evidence = [] if permit.write and permit.call.policy.receipt is not None else None
     done = object()
+    failure = None
     try:
         while True:
             attempt.check_active()
@@ -487,17 +495,21 @@ async def checked_stream(attempt, stream, access, invocation, permit):
             except Exception as exc:
                 await finish_error(invocation, exc)
                 attempt.check_active()
-                yield ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
-                return
+                failure = ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
+                break
             if item is done:
                 if permit.write and invocation.status is None:
                     invocation.upstream_state = permit.classify(tuple(evidence or ()))
                 await invocation.finish("success")
-                return
+                break
             if evidence is not None:
                 evidence.append(item)
             if _terminal_state(chunk):
                 invocation.record("failed")
+                if permit.write:
+                    await invocation.finish()
+                    failure = chunk
+                    break
             await check_result(attempt)
             yield chunk
     finally:
@@ -506,6 +518,17 @@ async def checked_stream(attempt, stream, access, invocation, permit):
                 await stream.aclose()
             else:
                 stream.close()
+    try:
+        await permit.reconcile()
+    except OperationNotExecuted as error:
+        yield ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+    else:
+        if permit.restored:
+            value = await _local_raw(permit.result)
+            await check_result(attempt)
+            yield await _SDK_RESULT.call(value=value)
+        elif failure is not None:
+            yield failure
 
 
 def authorized_local_tool(function, attempt, permission):

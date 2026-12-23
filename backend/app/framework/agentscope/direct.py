@@ -17,9 +17,9 @@ from ..runtime.errors import OperationNotExecuted
 from ..tools.audit import public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.runtime import pause_transport_timeout
-from .operations import controlled_function
+from .operations import controlled_function, dispatch_result
 from .results import direct_status, filtered_chunk, record_outcome
-from .tool_access import TRANSPORT_ERRORS, bind_arguments, check_result, finish_error, function_identity
+from .tool_access import TRANSPORT_ERRORS, bind_arguments, finish_error, function_identity
 
 
 _before_send = ContextVar("direct_before_send", default=None)
@@ -125,9 +125,9 @@ async def execute(attempt, fn, arguments, invocation):
 
         arguments = bind_arguments(business, schema, arguments)
         async with controlled_function(attempt, invocation, fn, arguments, delegated=True) as permit:
-            result = await dispatch(attempt, invocation, fn, rule, arguments, permit)
-            await check_result(attempt)
-            await invocation.finish(receipt=result)
+            result = await dispatch_result(
+                attempt, invocation, permit, lambda: dispatch(attempt, invocation, fn, rule, arguments, permit),
+            )
         if invocation.initiator == "model" and not filtered:
             try:
                 result = public_copy(rule.public_result(result))
