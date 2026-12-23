@@ -18,10 +18,11 @@ logger = logging.getLogger(__name__)
 
 
 def ready(operation, source, *, binding=None):
-    # Until a coordinator owns dispatch, no confirmation, recheck or write may be skipped.
+    # MCP still needs transport-level dispatch and confirmation signing.
     if operation is None:
         reason = "missing_operation"
-    elif operation.kind == "read" and operation.confirmation == "direct" and operation.recheck is None:
+    elif binding is None or (operation.kind == "read" and operation.confirmation == "direct"
+                             and operation.recheck is None):
         return True
     else:
         reason = "operation_coordinator_required"

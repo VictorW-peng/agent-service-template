@@ -11,7 +11,7 @@ import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
 from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
-from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable
+from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
@@ -125,7 +125,7 @@ class InvocationAudit:
             phase=phase, run_id=self.call.run_id, invocation_id=self.ref.invocation_id,
             initiator=self.ref.initiator, source=self.ref.source, tool_name=self.ref.tool_name,
             service_name=self.ref.service_name, authorization=self.call.authorization, basis=self.call.basis,
-            dispatch=self.dispatch,
+            dispatch=self.dispatch, operation_id=self.call.operation_id,
             outcome=outcome, reason=self.call.reason, receipt=receipt,
         )
         try:
@@ -211,20 +211,15 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     return await recheck(attempt, invocation, source, arguments, delegated=delegated)
 
 
-async def authorize_function(attempt, invocation, fn, arguments, *, delegated=False):
-    if not attempt.policies.local_allowed(fn):
-        raise DirectCallError("denied")
-    source = local_source(fn)
-    permit = await authorize(attempt, invocation, source, arguments, delegated=delegated)
-    if (local_source(fn) != source or invocation.name != fn.__name__
-            or (not delegated or invocation.initiator == "model")
-            and attempt.tools.local_tools.get(invocation.name) is not fn):
-        raise DirectCallError("denied")
-    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id)
-    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active, call)
+def function_identity(attempt, invocation, permit):
+    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id,
+                       operation_id=invocation.operation_id)
+    return tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call)
 
 
 async def finish_error(invocation, exc):
+    if isinstance(exc, OperationNotExecuted):
+        return await invocation.finish(reason=exc.kind)
     if isinstance(exc, DirectCallError):
         status = exc.kind
     elif isinstance(exc, AccessDenied):

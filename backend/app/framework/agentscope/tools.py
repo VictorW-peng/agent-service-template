@@ -1,4 +1,5 @@
 import json
+from contextlib import aclosing
 from contextvars import ContextVar
 from copy import deepcopy
 from inspect import signature
@@ -20,7 +21,7 @@ from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
 from .skills.runner import RunSkillScript
 from .results import (
-    ToolResultUnavailable, authorized_local_tool, budget_for, current_invocation, direct_status,
+    ToolResultUnavailable, authorized_local_tool, budget_for, direct_status, local_scope,
     filtered_chunk, record_outcome,
 )
 from .tool_access import local_source
@@ -459,14 +460,11 @@ class RunToolkit(Toolkit):
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
         if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
-            token = current_invocation.set(invocation)
-            try:
-                async for item in super().call_tool(tool_call, state):
+            async with local_scope(invocation), aclosing(super().call_tool(tool_call, state)) as stream:
+                async for item in stream:
                     if self.attempt is not None:
                         self.attempt.check_active()
                     yield item
-            finally:
-                current_invocation.reset(token)
             return
         try:
             arguments = json.loads(tool_call.input)

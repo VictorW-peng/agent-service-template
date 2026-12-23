@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from inspect import isawaitable, isfunction
@@ -15,10 +16,11 @@ from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
 from ..extensions import DirectCallError, SkillScripts, ToolResultRule, validate_result_rule
-from ..runtime.errors import AuditUnavailable
+from ..runtime.errors import AuditUnavailable, OperationNotExecuted
 from ..tools.audit import publish_summary
 from .skills.package import valid_segment
-from .tool_access import authorize_function, bind_arguments, check_result, finish_error
+from .operations import controlled_function
+from .tool_access import bind_arguments, check_result, finish_error, function_identity
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
@@ -27,6 +29,16 @@ UNAVAILABLE_NOTICE = "工具调用失败。"
 DEFAULT_SCRIPT_RULE = ToolResultRule(model=lambda run, raw: raw["model"])
 
 current_invocation: ContextVar[object | None] = ContextVar("tool_result_invocation", default=None)
+_local_streams = ContextVar("local_streams")
+
+
+@asynccontextmanager
+async def local_scope(invocation):
+    # AgentScope wraps generators without propagating aclose to the wrapped stream.
+    async with AsyncExitStack() as stack:
+        stack.callback(current_invocation.reset, current_invocation.set(invocation))
+        stack.callback(_local_streams.reset, _local_streams.set(stack))
+        yield
 
 
 class ToolResultUnavailable(DeveloperOrientedException):
@@ -418,7 +430,7 @@ async def call_local(attempt, function, arguments, summarize):
         raise DirectCallError("denied")
     try:
         raw = await execute_local(attempt, function, invocation, arguments, FunctionTool(function))
-    except (DirectCallError, AuditUnavailable):
+    except (DirectCallError, AuditUnavailable, OperationNotExecuted):
         raise
     except Exception:
         await invocation.finish("failed")
@@ -431,52 +443,69 @@ async def call_local(attempt, function, arguments, summarize):
 async def execute_local(attempt, function, invocation, arguments, definition, *, raw=True):
     try:
         values = bind_arguments(function, definition.input_schema, arguments)
-        scope = await authorize_function(attempt, invocation, function, values)
-        with scope():
-            invocation.dispatch()
-            result = function(**values)
-            if isawaitable(result):
-                result = await result
-            if raw:
-                result = await _local_raw(result)
-            if not isinstance(result, (Generator, AsyncGenerator)):
+        async with AsyncExitStack() as stack:
+            permit = await stack.enter_async_context(controlled_function(attempt, invocation, function, values))
+            access = await permit.arm()
+            with function_identity(attempt, invocation, access):
+                permit.claim(invocation.dispatch)
+                result = function(**values)
+                if isawaitable(result):
+                    result = await result
+                if raw:
+                    result = await _local_raw(result)
+                elif isinstance(result, (Generator, AsyncGenerator)):
+                    owner = _local_streams.get()
+                    # Keep the permit until the SDK consumes or closes the stream.
+                    owner.push_async_exit(stack.pop_all())
+                    owner.push_async_callback(invocation.finish, reason="cancelled")
+                    stream = checked_stream(attempt, result, access, invocation, permit)
+                    return await owner.enter_async_context(aclosing(stream))
+                if permit.write and not _terminal_state(result):
+                    invocation.upstream_state = permit.classify(result)
                 invocation.record("failed" if _terminal_state(result) else "success")
-            if not raw:
-                result = await _SDK_RESULT.call(value=result)
-        if isinstance(result, AsyncGenerator):
-            return checked_stream(attempt, result, scope, invocation)
-        await check_result(attempt)
-        await invocation.finish(receipt=result if raw else None)
-        return result
+                if not raw:
+                    result = await _SDK_RESULT.call(value=result)
+            await check_result(attempt)
+            await invocation.finish(receipt=result if raw else None)
+            return result
     except BaseException as exc:
         await finish_error(invocation, exc)
         raise
 
 
-async def checked_stream(attempt, stream, scope, invocation):
+async def checked_stream(attempt, stream, access, invocation, permit):
+    evidence = [] if permit.write and permit.call.policy.receipt is not None else None
+    done = object()
     try:
         while True:
             attempt.check_active()
             try:
-                with scope():
-                    item = await anext(stream)
-            except StopAsyncIteration:
-                await invocation.finish("success")
-                break
+                with function_identity(attempt, invocation, access):
+                    item = await anext(stream, done) if isinstance(stream, AsyncGenerator) else next(stream, done)
+                if item is not done:
+                    chunk = await _SDK_RESULT.call(value=item)
             except Exception as exc:
                 await finish_error(invocation, exc)
                 attempt.check_active()
                 yield ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
                 return
-            if _terminal_state(item):
+            if item is done:
+                if permit.write and invocation.status is None:
+                    invocation.upstream_state = permit.classify(tuple(evidence or ()))
+                await invocation.finish("success")
+                return
+            if evidence is not None:
+                evidence.append(item)
+            if _terminal_state(chunk):
                 invocation.record("failed")
             await check_result(attempt)
-            yield item
+            yield chunk
     finally:
-        try:
-            await stream.aclose()
-        finally:
-            await invocation.finish(reason="cancelled")
+        with function_identity(attempt, invocation, access):
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
+            else:
+                stream.close()
 
 
 def authorized_local_tool(function, attempt, permission):
@@ -505,6 +534,9 @@ async def run_local(attempt, function, invocation, arguments, definition):
         denied = exc.kind == "denied"
         return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(exc))],
                          state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
+    except OperationNotExecuted as exc:
+        record_outcome(attempt, invocation, "error")
+        return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
     except _TerminalChunk as exc:
         status = _state_status(exc.state)
         record_outcome(attempt, invocation, status)

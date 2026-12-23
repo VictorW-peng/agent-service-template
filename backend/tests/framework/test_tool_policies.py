@@ -86,9 +86,9 @@ class PolicyTests(TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
                 configure()
 
-    def test_missing_or_pending_policy_blocks_both_callers_and_preserves_other_tools(self):
+    def test_missing_policy_blocks_both_callers_and_confirmed_tools_are_available(self):
         from app.extensions import DirectCallError, RunHooks
-        from support.runs import model_stream, wait_run, with_model
+        from support.runs import model_stream, wait_confirmation, wait_run, with_model
 
         effects, outcomes = [], []
 
@@ -126,10 +126,16 @@ class PolicyTests(TestCase):
         with with_model(lambda request: model_stream({"content": "ok"}, "stop"), business=business) as client:
             names = [item["name"] for item in client.get("/api/app").json()["tools"]]
             rid = client.post("/api/runs", json={"input": "go"}).json()["run_id"]
+            cid = None
+            for expected in ([], ["costly"]):
+                cid = wait_confirmation(client, rid, previous=cid)["confirmation_id"]
+                self.assertEqual(effects, expected)
+                response = client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"})
+                self.assertEqual(response.status_code, 200)
             self.assertEqual(wait_run(client, rid)["status"], "completed")
-        self.assertEqual(names, ["allowed"])
-        self.assertEqual(effects, [])
-        self.assertEqual(outcomes, ["denied"] * 4 + ["allowed"])
+        self.assertEqual(names, ["allowed", "costly"])
+        self.assertEqual(effects, ["costly", "private"])
+        self.assertEqual(outcomes, ["denied", "denied", None, None, "allowed"])
 
     def test_two_applications_project_independent_views_of_shared_direct_tool(self):
         from app.extensions import ToolResultRule
@@ -234,8 +240,8 @@ class PolicyTests(TestCase):
 
 def test_skill_policy_and_projection_are_bound_to_specific_script(tmp_path):
     from app.extensions import ToolAdapterSet, ToolResultRule
-    from support.runs import find_response, model_stream, with_model
-    from .test_skill_scripts import args, scripts, enable, invoke, ask, TOOL
+    from support.runs import find_response, model_stream, wait_confirmation, wait_run, with_model
+    from .test_skill_scripts import args, scripts, enable, invoke, TOOL
 
     folder = scripts(tmp_path)
     for script in ("base.py", "detail.py", "costly.py"):
@@ -252,9 +258,12 @@ def test_skill_policy_and_projection_are_bound_to_specific_script(tmp_path):
              model_stream({"content": "ok"}, "stop")]
     with with_model(lambda request: steps.pop(0), business=replace(application, tool_adapters=(adapter,)),
                     AGENT_SKILLS_DIR=str(tmp_path)) as client:
-        run = ask(client, "check")
-    assert [tool["status"] for tool in run["tools"]] == ["success", "success", "denied"]
-    assert [tool["output"] for tool in run["tools"][:2]] == ["one", "item"]
+        rid = client.post("/api/runs", json={"input": "check"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).status_code == 200
+        run = wait_run(client, rid)
+    assert [tool["status"] for tool in run["tools"]] == ["success"] * 3
+    assert [tool["output"] for tool in run["tools"]] == ["one", "item", "one"]
     assert "private" not in str(run)
 
 

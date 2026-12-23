@@ -40,6 +40,7 @@ class Invocation:
     settled: bool = False
     request_id: str | None = None
     upstream_state: str | None = None
+    operation_id: str | None = field(default=None, kw_only=True)
     _transition: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     @property
