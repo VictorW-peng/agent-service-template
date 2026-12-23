@@ -108,5 +108,11 @@ def project(run, events, final_blocks):
             if tool.get("status") == "running":
                 tool["status"] = "unknown"
     order = {reply: index for index, reply in enumerate(run["reply_ids"])}
-    run["answer"] = "".join(texts[key] for key in sorted(texts, key=lambda k: (order.get(k[0], -1), k[1])))
+    delivery = run.pop("knowledge_delivery", None)
+    if delivery is not None:
+        run["answer"] = delivery["answer"]
+        run["citations"] = delivery["citations"]
+    else:
+        run["answer"] = "".join(texts[key] for key in sorted(texts, key=lambda k: (order.get(k[0], -1), k[1])))
+        run["citations"] = []
     run["tools"] = list(tools.values())

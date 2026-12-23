@@ -5,7 +5,9 @@ from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
+from ..runtime.contracts import KnowledgeResult, Outcome
 from ..runtime.errors import AgentStopped, BudgetExceeded
+from .discovery import SearchKnowledge
 from .structured import INTERNAL_TOOL_NAME
 
 active_attempt = ContextVar("agent_service_attempt")
@@ -36,6 +38,11 @@ class Attempt:
         self.run_id = run_id
         self.input_id = input_id
         self.access = None
+        self.knowledge = None
+        self.knowledge_tool = None
+        self.knowledge_message = None
+        self.model_arguments = {}
+        self.delivering = False
         self.queue_id = None
         self.sink = emit
         self.loop = asyncio.get_running_loop()
@@ -73,6 +80,23 @@ class Attempt:
         self.prompt_revision = 0
         self.prompt_versions = {}
         self.data_json = ""
+
+    async def search_knowledge(self, query, *, libraries, for_model):
+        if self.knowledge is None:
+            return KnowledgeResult((Outcome(None, "disabled"),), ())
+        return await self.knowledge.search(query, libraries=libraries, for_model=for_model)
+
+    def requires_model_arguments(self, name):
+        return self.knowledge is not None and (
+            name == SearchKnowledge.name or (self.output_schema is not None and name == INTERNAL_TOOL_NAME)
+        )
+
+    def check_knowledge_action(self):
+        # Once the SDK has finished, only the business delivery hook is running.
+        if self.delivering:
+            self.check_active()
+        else:
+            self.check_budget()
 
     def update_prompt(self, requirements, data_json):
         if requirements is not None:
@@ -196,8 +220,20 @@ class Attempt:
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
         elif kind == "TEXT_BLOCK_DELTA":
-            await emit("answer.delta", {**payload, "block_index": self.text_indices[reply][event["block_id"]],
-                                             "text": event["delta"]})
+            index = self.text_indices[reply][event["block_id"]]
+            text = event["delta"]
+            if self.knowledge:
+                await self.access.recheck()
+                text = self.knowledge.verify_text(reply, index, text)
+                if not text:
+                    return
+            await emit("answer.delta", {**payload, "block_index": index, "text": text})
+        elif kind == "MODEL_CALL_END" and self.knowledge:
+            text = self.knowledge.finish_step(reply)
+            if text:
+                await self.access.recheck()
+                index = len(self.text_indices[reply]) - 1
+                await emit("answer.delta", {**payload, "block_index": index, "text": text})
         elif kind == "TOOL_CALL_START" or kind.startswith("TOOL_RESULT_"):
             call = event["tool_call_id"]
             if kind == "TOOL_CALL_START":
@@ -215,6 +251,10 @@ class Attempt:
                 return
             state = event["state"] if kind == "TOOL_RESULT_END" else None
             invocation = await self.tools.model_event(reply, call, event.get("tool_call_name"), state)
+            if invocation.source == "knowledge":
+                self.filtered_invocations.add(invocation.invocation_id)
+                if kind == "TOOL_RESULT_END":
+                    self.internal_calls[reply, call] = self.knowledge_tool
             if invocation.name and invocation.name == getattr(self.tools, "script_name", None):
                 self.script_calls.add((reply, call))
                 self.filtered_invocations.add(invocation.invocation_id)

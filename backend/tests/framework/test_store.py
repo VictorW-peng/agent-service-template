@@ -308,11 +308,16 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         sa.event.listen(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
         try:
             with self.assertRaises(AccessDenied):
-                await self.store.finish(rid, "completed", state={"private": 1}, check_active=check)
+                delivery = dict(answer="draft[1]", citations=[{"number": 1}], origins={})
+                await self.store.finish(rid, "completed", state={"private": 1}, check_active=check,
+                                        knowledge_delivery=delivery)
         finally:
             sa.event.remove(self.engine.sync_engine, "after_cursor_execute", revoke_during_write)
         self.assertEqual(await self.store.revision(sid), before)
         self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
+        async with self.engine.connect() as conn:
+            from app.framework.db.schema import runs
+            self.assertIsNone(await conn.scalar(sa.select(runs.c.knowledge_delivery)))
         self.assertEqual(await self.store.finish(rid, "failed", error_code="access_revoked"), "failed")
         self.assertIsNone((await self.history.run(rid))["structured_output"])
         self.assertEqual(await self.store.finish(rid, "completed", state={}, check_active=check), "failed")
@@ -323,7 +328,11 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             ids = await self.store.accept("question")
             sid, rid = ids["session_id"], ids["run_id"]
             self.assertEqual(await self.store.stop(rid), "stopping")
-            result = await self.store.finish(rid, status, state={}, error_message="candidate")
+            delivery = dict(answer="candidate[1]", citations=[{"number": 1}], origins={})
+            result = await self.store.finish(rid, status, state={}, error_message="candidate",
+                                             knowledge_delivery=delivery)
+            view = await self.history.run(rid)
+            self.assertEqual((view["answer"], view["citations"]), ("", []))
             self.assertEqual(result, "stopped")
             self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
             self.assertIsNone((await self.history.run(rid))["error"])
@@ -387,6 +396,8 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         await self.app_store.recover()
         snap = await self.history.run(rid)
         self.assertEqual((snap["answer"], snap["status"]), ("partial", "interrupted"))
+        self.assertEqual(snap["citations"], [])
+        self.assertIsNone((await self.history.session(sid))["context_head_run_id"])
         self.assertEqual((snap["tools"][0]["output"], snap["tools"][0]["status"]), ("known", "unknown"))
         self.assertEqual(snap["reply_ids"], ["reply"])
         self.assertEqual(await self.store.stop(rid), "interrupted")

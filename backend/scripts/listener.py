@@ -39,6 +39,9 @@ if __name__ == "__main__":
     auth_mode(debug_model_requests=args.show_model_requests)
     try:
         run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
+        if os.getenv("AGENT_KNOWLEDGE_CONFIG"):
+            from app.framework.knowledge.config import load_config
+            load_config()
     except ValueError as error:
         raise SystemExit(str(error)) from None
     host, port = server_listener()

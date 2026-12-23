@@ -386,6 +386,7 @@ class _OwnerStore(_Database):
             error_code=row["error_code"],
             output_type=row["output_type"],
             structured_output=structured,
+            knowledge_delivery=row["knowledge_delivery"] if row["status"] == STATUS["completed"] else None,
             created_at=row["created_at"],
             finished_at=row["finished_at"],
         )
@@ -568,8 +569,8 @@ class _OwnerStore(_Database):
             return tuple(Fragment(*row) for row in rows)
 
     @storage_operation
-    async def finish(self, rid, status, *, state=None, manifest=None, fragments=(), error_code=None,
-                     error_message=None, internal_reason=None, recovery=False, check_active=None):
+    async def finish(self, rid, status, *, state=None, manifest=None, fragments=(), knowledge_delivery=None,
+                     error_code=None, error_message=None, internal_reason=None, recovery=False, check_active=None):
         if status not in TERMINAL:
             raise ValueError("Invalid terminal status")
         if status == "completed" and state is None:
@@ -614,6 +615,7 @@ class _OwnerStore(_Database):
                         for fragment in fragments
                     ])
                 changes["success_state"] = state
+                changes["knowledge_delivery"] = knowledge_delivery
                 changes["access_manifest"] = manifest
                 await conn.execute(
                     s.update().where(s.c.id == session["id"]).values(context_head_run_id=row["id"])

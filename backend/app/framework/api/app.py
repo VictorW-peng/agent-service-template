@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request
 
-from . import events, runs, sessions
+from . import events, knowledge, runs, sessions
 from .access import RequestAccess
 from .errors import register_errors
 
@@ -24,7 +24,7 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
 
     register_errors(app)
     runs.register_runs(app, business.context, output_type_names, prefix=api_prefix)
-    for router in (runs.api, sessions.api, events.api):
+    for router in (runs.api, sessions.api, events.api, knowledge.api):
         app.include_router(router, prefix=api_prefix)
     if business.router is not None:
         app.include_router(business.router, prefix=f"{api_prefix}/business")

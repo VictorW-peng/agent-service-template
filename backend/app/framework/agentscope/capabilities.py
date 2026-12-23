@@ -1,7 +1,7 @@
 """Per-attempt discovery. Lookup never mutates the grant for the current response."""
 from functools import partial
 
-from .discovery import DiscoverCapabilities, Item, MAX_CANDIDATES, normalize, search
+from .discovery import DiscoverCapabilities, Item, MAX_CANDIDATES, SearchKnowledge, normalize, search
 
 
 class Capabilities:
@@ -24,8 +24,15 @@ class Capabilities:
         return await self.attempt.internal_result("discovery", key, action, args, resources=resources)
 
     async def _search(self, args, key, *, resources):
-        items = [item for item in self.catalog if item.kind == "skill"
-                 or self.attempt.tools.model_available(item.name)]
+        items = []
+        for item in self.catalog:
+            if item.kind == "tool" and item.name == SearchKnowledge.name:
+                if libraries := await self.attempt.knowledge.readable():
+                    items.append(Item("tool", item.name, SearchKnowledge.describe(libraries)))
+            elif item.kind == "skill" or self.attempt.tools.model_available(item.name):
+                items.append(item)
+        # Compare the next offer with the actual page, including any scope changes.
+        self.catalog = items
         result, matches = search(items, args)
         skills = [item.name for item in matches if item.kind == "skill"]
         if skills:
@@ -56,7 +63,8 @@ class Capabilities:
             for tool in tools:
                 fn = tool["function"]
                 if fn["name"] in self.business:
-                    target = self.attempt.tools.model_targets.get(fn["name"])
+                    target = (self.attempt.tools.model_targets.get(fn["name"])
+                              if fn["name"] != SearchKnowledge.name else None)
                     purpose = target.binding.description if target else ""
                     catalog.append(Item("tool", fn["name"], fn.get("description") or "", purpose or ""))
             if skills.packages and skills.viewer.name in names:

@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0007_run_observation"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0008_knowledge_delivery"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -122,7 +122,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0007_run_observation")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0008_knowledge_delivery")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -150,8 +150,13 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0007_run_observation"
+            history_for("agent_app").get_current_head(), "0008_knowledge_delivery"
         )
+        revision = history_for("agent_app").get_revision("0008_knowledge_delivery")
+        self.assertEqual(revision.down_revision, "0007_run_observation")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        self.assertIn("knowledge_delivery JSONB", output.getvalue())
         revision = history_for("agent_app").get_revision("0007_run_observation")
         self.assertEqual(revision.down_revision, "0006_context_fragments")
         self.assertCountEqual(history_for("agent_app").get_revision("0006_context_fragments").down_revision,

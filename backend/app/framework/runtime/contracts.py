@@ -1,6 +1,6 @@
 """Ports supplied to the runtime by the composition root."""
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
@@ -29,7 +29,7 @@ class Login:
 @dataclass(frozen=True, kw_only=True)
 class AccessTarget:
     app_id: str
-    kind: Literal["app", "agent", "object", "data", "tool", "reuse"]
+    kind: Literal["app", "agent", "object", "data", "tool", "reuse", "knowledge_manage"]
     source: tuple[str, ...] = ()
     initiator: Literal["business", "model"] | None = None
     arguments: dict | None = field(default=None, repr=False)
@@ -38,6 +38,83 @@ class AccessTarget:
     origin_run_id: str | None = None
     session_id: str | None = None
     run_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class KnowledgeTarget:
+    app_id: str
+    library_id: str
+    name: str | None
+    context: dict | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class WholeLibrary:
+    """Grant read access to the entire target library."""
+
+
+@dataclass(frozen=True)
+class Documents:
+    """Grant access to these documents, confirmed to belong to the target library."""
+    ids: frozenset[str] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class KnowledgeSource:
+    library: str
+    document_id: str
+    chunk_id: str
+    title: str
+    version: str | None = None
+    location: Mapping[str, int | str] | None = field(default=None, hash=False)
+
+    def public(self):
+        item = dict(library=self.library, document_id=self.document_id, chunk_id=self.chunk_id, title=self.title)
+        if self.version is not None:
+            item["version"] = self.version
+        if self.location:
+            item["location"] = dict(self.location)
+        return item
+
+
+@dataclass(frozen=True, kw_only=True)
+class Citation(KnowledgeSource):
+    number: int
+    paths: tuple[str, ...] = ()
+
+    def public(self):
+        return dict(super().public(), number=self.number, paths=list(self.paths))
+
+
+SearchStatus = Literal["hit", "empty", "denied", "access_unavailable", "timeout",
+                       "unavailable", "disabled", "invalid_binding"]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    library: str | None
+    status: SearchStatus | Literal["not_queried"]
+    truncated: bool = False
+
+    @property
+    def successful(self) -> bool:
+        return self.status in ("hit", "empty")
+
+
+@dataclass(frozen=True)
+class Hit:
+    number: int
+    text: str = field(repr=False)
+    source: KnowledgeSource
+
+
+@dataclass(frozen=True)
+class KnowledgeResult:
+    outcomes: tuple[Outcome, ...]
+    items: tuple[Hit, ...]
+
+
+KnowledgeScope = Callable[[Login, KnowledgeTarget], Awaitable[WholeLibrary | Documents | None]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,6 +159,16 @@ class Fragment:
 class ExecutionState:
     snapshot: dict
     fragments: tuple[Fragment, ...] = ()
+    knowledge_delivery: dict | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeliveredTurn:
+    run_id: str
+    question: str
+    answer: str
+    structured_output: dict | None
+    citations: list[dict]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -239,7 +326,7 @@ Emit = Callable[[str, dict], Awaitable[None]]
 
 class Executor(Protocol):
     def can_reuse(self, source: "Source") -> bool: ...
-    def rebuild(self, session_id: str, turns: list[tuple[str, str, dict | None]]) -> dict: ...
+    def rebuild(self, session_id: str, turns: list[DeliveredTurn]) -> dict: ...
 
     async def execute(self, session_id: str, run_id: str, input: str, input_message_id: str,
                       base_state: dict | None, emit: Emit, stop_requested: Callable[[], bool],
@@ -270,7 +357,7 @@ class RunStore(Protocol):
     async def can_read(self, rid: str) -> bool: ...
     async def read_fragments(self, current_run_id: str, owner_run_id: str, ref: str,
                              first_part: int, last_part: int) -> tuple[Fragment, ...]: ...
-    async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(),
+    async def finish(self, rid: str, status: str, *, state=None, manifest=None, fragments=(), knowledge_delivery=None,
                      error_code=None, error_message=None, internal_reason=None,
                      recovery: bool = False, check_active: Callable[[], None] | None = None): ...
     async def stop(self, rid: str) -> str: ...
@@ -308,9 +395,13 @@ class Source:
 
 class RunAccess(Protocol):
     @property
+    def owner(self) -> Owner: ...
+    @property
     def principal(self) -> "Principal": ...
     @property
     def sources(self) -> tuple[Source, ...]: ...
+    async def knowledge_scope(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
+    async def use_knowledge(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
     def allows_tool_origin(self, run_id: str, source: tuple[str, ...]) -> bool: ...
     def check_active(self) -> None: ...
     async def recheck(self, *, sending: tuple[tuple[str, ...], str, str] | None = None) -> Permit | None: ...

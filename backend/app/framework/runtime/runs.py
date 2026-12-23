@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from .access import access_timeout
-from .contracts import AcceptedRun, ApplicationStore, Executor, ReplyReader, RunStore, canonical_json
+from .contracts import AcceptedRun, ApplicationStore, DeliveredTurn, Executor, ReplyReader, RunStore, canonical_json
 from .errors import (
     AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, failure,
 )
@@ -249,7 +249,8 @@ class UserRuns:
         for rid in branch:
             run = await self.history.run(rid)
             access.check_active()
-            turns.append((run["input"], run["answer"], run["structured_output"]))
+            turns.append(DeliveredTurn(run_id=rid, question=run["input"], answer=run["answer"],
+                                       structured_output=run["structured_output"], citations=run["citations"]))
         return self.service.rebuild(info["session_id"], turns)
 
     async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None):
@@ -303,6 +304,7 @@ class UserRuns:
             await access.recheck()
             manifest = encode(access.sources) if self.access.decide is not None else None
             await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments,
+                              knowledge_delivery=state.knowledge_delivery,
                               manifest=manifest, check_active=access.check_active)
         except UnconfirmedOutput:
             self.log(rid, "run.error", level="ERROR", stage="output", reason="unconfirmed")
@@ -337,6 +339,7 @@ class UserRuns:
         finally:
             access.on_failure = None
             await checks.close()
+            access.release_knowledge()
             if active and active.interrupt:
                 await asyncio.gather(active.interrupt, return_exceptions=True)
             if active is None or active.committed_status is None:

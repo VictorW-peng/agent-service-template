@@ -69,6 +69,23 @@ class AuditUnavailable(BusinessFailure):
     public_message = "暂时无法执行该操作。"
 
 
+KNOWLEDGE_MESSAGES = {
+    "empty": "未找到匹配资料。",
+    "denied": "无权查阅部分资料。",
+    "access_unavailable": "暂时无法核验资料访问权限。",
+    "timeout": "知识检索超时。",
+    "unavailable": "知识服务不可用或返回异常。",
+    "disabled": "知识库已停用。",
+    "invalid_binding": "知识库绑定已失效。",
+    "not_queried": "尚未查询必查知识库。",
+}
+
+
+class RequiredKnowledgeUnavailable(Exception):
+    def __init__(self, statuses):
+        self.statuses = frozenset(statuses)
+
+
 class IncompleteModelReply(RuntimeError):
     pass
 
@@ -115,6 +132,9 @@ def failure(error):
         if not valid_public_text(code) or len(code) > ERROR_CODE_LIMIT:
             code = BusinessFailure.code
         return code, message if valid_public_text(message) else BusinessFailure.public_message
+    if isinstance(error, RequiredKnowledgeUnavailable):
+        reasons = "".join(message for status, message in KNOWLEDGE_MESSAGES.items() if status in error.statuses)
+        return "agent_error", reasons + "必查知识库未查成功，无法生成结构化结果。"
     if isinstance(error, TimeoutError):
         return "timeout", "本次请求超时。"
     if isinstance(error, ContextCapacityExceeded):

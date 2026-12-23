@@ -2,7 +2,7 @@
 import json
 import math
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
@@ -18,7 +18,10 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .runtime.errors import BusinessFailure, valid_public_text
-from .runtime.contracts import AccessTarget, AuditFields, Login, Permit, Principal, ReadTarget, Recheck, canonical_json
+from .runtime.contracts import (
+    AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
+    Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
+)
 from .db.declarations import BusinessSchema, TableGrant
 
 
@@ -26,6 +29,7 @@ from .db.declarations import BusinessSchema, TableGrant
 class AccessPolicy:
     resolve: Callable[[Request], Awaitable[Login | None]]
     decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]]
+    knowledge_scope: KnowledgeScope | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -169,10 +173,13 @@ class RunResult:
     output_type: str | None
     answer: str
     script_receipts: tuple[ScriptReceipt, ...]
+    citations: tuple[Citation, ...]
     _snapshot: str | None = field(repr=False)
 
     def __init__(self, *, output_type: str | None = None, answer: str = "",
-                 structured_output: dict | None = None, script_receipts: tuple[ScriptReceipt, ...] = ()):
+                 structured_output: dict | None = None, script_receipts: tuple[ScriptReceipt, ...] = (),
+                 citations: tuple[Citation, ...] = ()):
+        object.__setattr__(self, "citations", tuple(citations))
         object.__setattr__(self, "script_receipts", tuple(script_receipts))
         object.__setattr__(self, "output_type", output_type)
         object.__setattr__(self, "answer", answer)
@@ -300,6 +307,15 @@ class Run[C]:
     _read_asset: Callable[[str, str], Awaitable[bytes]] | None = field(default=None, repr=False, compare=False)
     _authorize_data: Callable | None = field(default=None, repr=False, compare=False)
     _call_local: Callable | None = field(default=None, repr=False, compare=False)
+    _search_knowledge: Callable | None = field(default=None, repr=False, compare=False)
+
+    async def search_knowledge(self, query: str, *, libraries: tuple[str, ...] | list[str] | None = None,
+                               for_model: Callable[[KnowledgeResult], Iterable[int]] | None = None) -> KnowledgeResult:
+        """Search within this run. A synchronous selector may share numbers from this batch."""
+        self._check_active()
+        if self._search_knowledge is None:
+            return KnowledgeResult((Outcome(None, "disabled"),), ())
+        return await self._search_knowledge(query, libraries=libraries, for_model=for_model)
 
     async def read_skill_asset(self, *, skill: str, path: str) -> bytes:
         """Read an assets/ file from a Skill selected before the current model step."""
@@ -382,7 +398,63 @@ def run_for(agent: Agent) -> Run:
 
 
 @dataclass(frozen=True, kw_only=True)
+class KnowledgePlan:
+    mode: Literal["off", "auto", "agentic", "combined"] | None = None
+    libraries: tuple[str, ...] | None = None
+    required: tuple[str, ...] | None = None
+    evidence: Literal["assist", "required"] | None = None
+    query: str | None = field(default=None, repr=False)
+    fields: tuple[str, ...] | None = None
+
+
+def knowledge_plan(config, *layers):
+    if config is None:
+        return None
+    mode, libraries = config.mode, tuple(config.libraries)
+    required, evidence, query, fields = (), "assist", None, ()
+    for layer in layers:
+        if layer is None:
+            continue
+        if not isinstance(layer, KnowledgePlan):
+            raise ValueError("Invalid knowledge plan")
+        for names in (layer.libraries, layer.required, layer.fields):
+            if names is not None and (not isinstance(names, tuple) or not all(map(valid_public_text, names))
+                                      or len(set(names)) != len(names)):
+                raise ValueError("Invalid knowledge selection")
+        if layer.mode is not None:
+            if layer.mode not in ("off", "auto", "agentic", "combined"):
+                raise ValueError("Invalid knowledge mode")
+            if mode != "off":
+                mode = layer.mode
+        if layer.libraries is not None:
+            if not set(layer.libraries) <= set(libraries):
+                raise ValueError("Unknown or excluded knowledge library")
+            libraries = tuple(name for name in libraries if name in layer.libraries)
+        if layer.required is not None:
+            required = tuple(dict.fromkeys((*required, *layer.required)))
+        if not set(required) <= set(libraries):
+            raise ValueError("Required library excluded")
+        if layer.evidence is not None:
+            if layer.evidence not in ("assist", "required"):
+                raise ValueError("Invalid knowledge evidence")
+            evidence = layer.evidence
+        if layer.fields is not None:
+            fields = layer.fields
+        if fields and (evidence != "required" or not all(tokens(path) for path in fields)):
+            raise ValueError("Invalid knowledge fields")
+        if layer.query is not None:
+            if not valid_public_text(layer.query) or len(layer.query.strip()) > 16000:
+                raise ValueError("Invalid knowledge query")
+            query = layer.query.strip()
+    if mode != "off":
+        libraries = tuple(name for name in libraries if config.libraries[name].enabled or name in required)
+        return KnowledgePlan(mode=mode, libraries=libraries, required=required,
+                             evidence=evidence, query=query, fields=fields)
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunHooks:
+    knowledge: KnowledgePlan | None = None
     token_limit: int | None = None
     audit_fields: Callable[[ToolAuditView], AuditFields | None] | None = None
     middlewares: tuple[MiddlewareBase, ...] = ()
@@ -432,6 +504,10 @@ class BusinessApp[C]:
     access: AccessPolicy | None = None
     local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    memory: Callable[[Owner], MiddlewareBase] | None = None
+    knowledge: KnowledgePlan | None = None
+    # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
+    open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 
     def __post_init__(self):
         if not isinstance(self.mcp_result_meta_aliases, Mapping):

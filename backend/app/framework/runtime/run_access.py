@@ -3,7 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
 
-from .access import access_timeout
+from .access import access_timeout, covers_knowledge
 from .contracts import AccessTarget, Source, canonical_json
 from .errors import AccessDenied, AccessUnavailable
 
@@ -34,14 +34,44 @@ class BoundAccess:
         self._context = deepcopy(context)
         self._lock = asyncio.Lock()
         self._used = {}
+        self._knowledge = {}
         self._bindings = {}
         self.failure = None
         self.invalidated = asyncio.Event()
         self.on_failure = None
 
     @property
+    def owner(self):
+        return self.access.owner
+
+    @property
     def principal(self):
         return self.access.principal
+
+    async def knowledge_scope(self, library_id, name):
+        self.check_active()
+        key = library_id, name
+        try:
+            scope = await self.access.knowledge_scope(library_id, name, self._context)
+        except AccessUnavailable:
+            if key in self._knowledge:
+                self.invalidate(AccessUnavailable)
+            raise
+        if key in self._knowledge and not covers_knowledge(scope, self._knowledge[key]):
+            self.invalidate(AccessDenied)
+        self.check_active()
+        return scope
+
+    async def use_knowledge(self, library_id, name):
+        """Keep first reads outside the shared deadline and the reusable manifest."""
+        key = library_id, name
+        scope = await self.knowledge_scope(*key)
+        if scope:
+            async with self._batch(register=(key, scope)) as current:
+                return current
+
+    def release_knowledge(self):
+        self._knowledge.clear()
 
     def target(self, kind, source, *, initiator=None, arguments=None):
         return AccessTarget(app_id=self.access.owner.app_id, kind=kind, source=source,
@@ -73,7 +103,7 @@ class BoundAccess:
                 self._bindings[item] = available
 
     @asynccontextmanager
-    async def _batch(self, sending=None):
+    async def _batch(self, sending=None, *, register=None):
         """One deadline covers admission, all in-use sources and the new decision."""
         self.check_active()
         admission = False
@@ -95,9 +125,17 @@ class BoundAccess:
                             raise AccessDenied()
                         if target.kind == "tool" and sending == (target.source, target.initiator, arguments):
                             send_permit = current
+                    for key in self._knowledge:
+                        current = await self.knowledge_scope(*key)
+                        if register and register[0] == key:
+                            # Use the latest grant even if another search registered it first.
+                            register = key, current
                     # A catalog notification may arrive during any awaited decision.
                     if any(not available(source) for source, available in self._bindings.items()):
                         raise AccessDenied()
+                    if register:
+                        key, send_permit = register
+                        self._knowledge[key] = send_permit
                 self.check_active()
                 reviewing = False
                 yield send_permit

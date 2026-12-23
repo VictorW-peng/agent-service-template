@@ -25,8 +25,12 @@ from .framework.db.connection import parse_database_url
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
-from .framework.extensions import AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType
+from .framework.extensions import (
+    AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType, knowledge_plan,
+)
 from .framework.outputs import compile_output_types
+from .framework.knowledge.config import KnowledgeConfig, load_config
+from .framework.knowledge.weknora import open_knowledge
 from .framework.agentscope.results import compile_tool_results
 
 
@@ -68,14 +72,23 @@ def validate_business(business: BusinessApp) -> None:
     if (access := business.access) is not None:
         if not isinstance(access, AccessPolicy):
             raise ValueError("app.business.application.access must be an AccessPolicy")
-        for name, args in (("resolve", (None,)), ("decide", (None, None))):
+        for name, args in (("resolve", (None,)), ("decide", (None, None)), ("knowledge_scope", (None, None))):
             fn = getattr(access, name)
+            if name == "knowledge_scope" and fn is None:
+                continue
             if not iscoroutinefunction(fn):
                 raise ValueError(f"app.business.application.access.{name} must be async")
             try:
                 signature(fn).bind(*args)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"app.business.application.access.{name} must accept {len(args)} arguments") from exc
+    if (resolver := business.open_original) is not None:
+        if not iscoroutinefunction(resolver):
+            raise ValueError("app.business.application.open_original must be async")
+        try:
+            signature(resolver).bind(None, None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.open_original must accept login and source") from exc
     if (policy := business.context) is not None:
         if not isinstance(policy, ContextPolicy):
             raise ValueError("app.business.application.context must be a ContextPolicy")
@@ -97,6 +110,14 @@ def validate_business(business: BusinessApp) -> None:
             signature(business.bind).bind(None)
         except (TypeError, ValueError) as exc:
             raise ValueError("app.business.application.bind must accept a run") from exc
+    if (factory := business.memory) is not None:
+        if iscoroutinefunction(factory) or (not isinstance(factory, type)
+                                            and iscoroutinefunction(getattr(factory, "__call__", None))):
+            raise ValueError("app.business.application.memory must be synchronous")
+        try:
+            signature(factory).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.memory must accept an owner") from exc
     if business.router is not None and not isinstance(business.router, APIRouter):
         raise ValueError("app.business.application.router must be an APIRouter")
     if business.database is not None and not isinstance(business.database, BusinessSchema):
@@ -112,6 +133,7 @@ class _RuntimeSettings:
     token_limit: int | None
     static_bindings: dict
     skills_dir: Path | None
+    knowledge: KnowledgeConfig | None
 
 
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
@@ -138,8 +160,11 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     static = {} if catalog_factory else load_static(static_mcp_file())
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
+    knowledge = load_config()
+    knowledge_plan(knowledge, business.knowledge)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
-                            token_limit=token_limit, static_bindings=static, skills_dir=skills_dir)
+                            token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
+                            knowledge=knowledge)
 
 
 def check_production(expected_name, expected_version):
@@ -207,14 +232,17 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
             static_bindings=runtime.static_bindings)
         db = database() if database else runtime_database(sdk_schema(), business.database)
-        async with console_logging(), db as (engine, url), tools as catalog:
+        async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
+                    db as (engine, url), tools as catalog):
+            app.state.knowledge = knowledge
+            app.state.open_original = business.open_original
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
             app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
                                                          skills_enabled=runtime.skills_dir is not None)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=runtime.timeouts, generation=runtime.generation,
-                                          window=runtime.window,
+                                          window=runtime.window, knowledge=knowledge,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results,
                                           skills_dir=runtime.skills_dir) as service:

@@ -68,6 +68,9 @@ def show_request(request, attempt):
               "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
+    if attempt.knowledge:
+        # Messages can contain temporary fragments and private lookup arguments.
+        selected.pop("messages", None)
     attempt.request_sequence += 1
     known = attempt.debug_secrets
     known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD") if os.getenv(name))
@@ -95,6 +98,8 @@ async def start_request(request):
     budget.start("model_connect", budget.timeouts.connect)
     if budget.call is not None:
         budget.call.sent()
+        if attempt.knowledge and budget.batch is None:
+            attempt.knowledge.delivered(budget.call.model_call_id, budget.knowledge_numbers)
 
 
 def model_call(attempt, model_name, messages, tools):
@@ -245,6 +250,7 @@ def has_text_delta(delta):
 async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
+    arguments = {}
     async for chunk in budget.chunks(stream):
         if chunk.usage is not None:
             counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
@@ -287,11 +293,18 @@ async def completed_chunks(stream, attempt, budget):
                 if (call.id and call.id != original) or (name and name != tool_name):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
-                if name or getattr(call.function, "arguments", None):
+                fragment = getattr(call.function, "arguments", None)
+                if budget.batch is None and attempt.requires_model_arguments(tool_name):
+                    # Capture the wire arguments before the SDK exposes mutable reply blocks.
+                    key = attempt.reply_ids[-1], sdk_id, tool_name
+                    arguments.setdefault(key, []).append(fragment or "")
+                if name or fragment:
                     budget.progress()
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
+    if budget.batch is None and attempt.knowledge:
+        attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
 
 
 class EnvironmentModel(OpenAIChatModel):
@@ -360,6 +373,11 @@ class EnvironmentModel(OpenAIChatModel):
             await self.attempt.access.recheck()
         self.attempt.check_active()
         budget = ModelBudget(self.attempt, model_call(self.attempt, model_name, messages, tools))
+        budget.knowledge_numbers = frozenset()
+        if self.attempt.knowledge_message and budget.batch is None:
+            message_id, numbers = self.attempt.knowledge_message
+            if any(msg.id == message_id for msg in messages):
+                budget.knowledge_numbers = numbers
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):

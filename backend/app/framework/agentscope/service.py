@@ -1,25 +1,27 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from inspect import isawaitable, iscoroutinefunction, signature
 
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
 from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatModelConfig, SessionConfig
-from agentscope.message import AssistantMsg, UserMsg
+from agentscope.message import AssistantMsg, TextBlock, UserMsg
 from agentscope.state import AgentState
 
-from ..extensions import Run, RunHooks, RunResult
+from ..extensions import Run, RunHooks, RunResult, knowledge_plan
+from ..knowledge.run import RunKnowledge
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
-from ..runtime.contracts import AcceptedRun, ExecutionState
+from ..runtime.contracts import AcceptedRun, ExecutionState, canonical_json
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
-    OutputTypeUnavailable,
+    OutputTypeUnavailable, RequiredKnowledgeUnavailable,
 )
 from .direct import DirectClients, call_direct
-from .agent import RunToolBinding, template_agent
+from .agent import KnowledgeMemory, RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
@@ -27,7 +29,7 @@ from .results import bind_tool_results, call_local
 from .storage import SessionStorage
 from .structured import delivered_text, same_json, snapshot
 from .context.retention import Retention
-from .context.readback import RunOffloader
+from .context.readback import RunOffloader, knowledge_turn_tools
 from .skills.catalog import open_skills, recover_skills
 from .skills.process import cancel_processes
 from .skills.resources import read_asset
@@ -84,9 +86,35 @@ def verified_structured(record, session_id, attempt):
         raise IncompleteModelReply("Structured result cannot be saved") from None
 
 
+def history_answer(run_id, answer, citations):
+    if not citations:
+        return answer
+    sources = canonical_json(dict(run_id=run_id, citations=citations))
+    return f"{answer}\n\n历史出处（仅解释当时的回答，编号只在原运行有效）：{sources}"
+
+
+def delivered_state(state, reply_ids, answer):
+    """Keep ordinary tool receipts but never restore an unverified SDK draft."""
+    state = state.model_copy(deep=True)
+    if state.reply_id != reply_ids[-1]:
+        raise IncompleteModelReply("Stored answer belongs to another reply")
+    found = False
+    for message in state.context:
+        if message.role == "assistant" and message.id in reply_ids:
+            message.content = knowledge_turn_tools(message.content)
+            if message.id == state.reply_id:
+                found = True
+                if answer:
+                    message.content.append(TextBlock(text=answer))
+    if not found:
+        raise IncompleteModelReply("Stored answer is missing")
+    return state
+
+
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
-                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None):
+                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None, knowledge=None):
+        self.knowledge = knowledge
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -117,11 +145,11 @@ class AgentService(SessionStorage):
 
     def rebuild(self, session_id, turns):
         state = AgentState(session_id=session_id)
-        for question, answer, structured in turns:
-            text = answer
-            if structured is not None:
-                text += delivered_text(structured)
-            state.context.extend([UserMsg("user", question), AssistantMsg(self.business.agent.name, text)])
+        for turn in turns:
+            text = history_answer(turn.run_id, turn.answer, turn.citations)
+            if turn.structured_output is not None:
+                text += delivered_text(turn.structured_output)
+            state.context.extend([UserMsg("user", turn.question), AssistantMsg(self.business.agent.name, text)])
         return RebuiltState(state.model_dump(mode="json"))
 
     async def middlewares(self, user_id, agent_id, session_id):
@@ -136,6 +164,21 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if self.knowledge is not None:
+                    try:
+                        plan = knowledge_plan(self.knowledge.config, self.business.knowledge, attempt.hooks.knowledge)
+                    except ValueError:
+                        raise HookConfigurationError() from None
+                    if plan:
+                        attempt.knowledge = RunKnowledge(
+                            self.knowledge, attempt.access, plan, invocation=attempt.tools.invocation,
+                            emit=attempt.sink, check_budget=attempt.check_knowledge_action,
+                        )
+                if self.business.memory is not None:
+                    memory = self.business.memory(attempt.access.owner)
+                    if attempt.knowledge:
+                        memory = KnowledgeMemory(memory, attempt)
+                    attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
                 if attempt.hooks.token_limit is not None:
                     if attempt.observation is None:
                         raise HookConfigurationError()
@@ -185,7 +228,7 @@ class AgentService(SessionStorage):
                           principal=accepted.access.principal if accepted.access else None,
                           _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=self.transaction,
-                          _update_prompt=attempt.update_prompt,
+                          _update_prompt=attempt.update_prompt, _search_knowledge=attempt.search_knowledge,
                           _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
@@ -278,12 +321,16 @@ class AgentService(SessionStorage):
                 if msg.finished_reason == "exceed_max_iters" and attempt.output_schema is not None:
                     # SDK may exit with no final object instead of requesting a correction.
                     attempt.check_budget()
+                    if attempt.knowledge and (gaps := attempt.knowledge.required_gaps()):
+                        raise RequiredKnowledgeUnavailable(gaps)
                 if msg.finished_reason != "completed":
                     raise RuntimeError("Model reply did not complete")
-                final_start = len(texts)
+                reply_start = final_start = len(texts)
                 for block in msg.content:
                     if block.type == "tool_result":
-                        final_start = len(texts)
+                        # Keep prose accompanying a valid report, never a rejected draft.
+                        if not (attempt.structured and attempt.structured.validated(reply, block.id)):
+                            final_start = len(texts)
                     elif block.type == "text":
                         texts.append(block.text)
             answer = "".join(texts)
@@ -295,7 +342,25 @@ class AgentService(SessionStorage):
                 structured_value = verified_structured(record, session_id, attempt)
             elif not any(text.strip() for text in texts[final_start:]):
                 raise IncompleteModelReply("Model returned no answer")
-            state = attempt.retention.save(record.state, declaration, structured_value)
+            saved_state = record.state
+            citations = ()
+            delivery = None
+            if attempt.knowledge:
+                await attempt.access.recheck()
+                if structured_value is not None:
+                    structured_value = structured_value["result"]
+                reply = attempt.reply_ids[-1]
+                answer, pending = attempt.knowledge.finalize_text(
+                    reply, final_start - reply_start, texts[reply_start:])
+                if pending:
+                    await emit("answer.delta", dict(reply_id=reply, block_index=len(attempt.text_indices[reply]),
+                                                    text=pending))
+                citations = attempt.knowledge.citations()
+                delivery = attempt.knowledge.delivery(answer, citations)
+                history = history_answer(run_id, answer, delivery["citations"])
+                saved_state = delivered_state(saved_state, attempt.reply_ids, history)
+                saved_state.reply_context.structured_output = structured_value
+            state = attempt.retention.save(saved_state, declaration, structured_value)
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
@@ -309,11 +374,12 @@ class AgentService(SessionStorage):
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
                     argument = RunResult(output_type=attempt.run.output_type, answer=answer,
-                                         structured_output=structured_value, script_receipts=receipts)
+                                         structured_output=structured_value, script_receipts=receipts,
+                                         citations=citations)
             else:
                 if attempt.hooks.after_result is not None:
                     callback = attempt.hooks.after_result
-                    argument = RunResult(answer=answer, script_receipts=receipts)
+                    argument = RunResult(answer=answer, script_receipts=receipts, citations=citations)
                 elif attempt.hooks.after_saved is not None:
                     callback = attempt.hooks.after_saved
                     argument = answer
@@ -328,7 +394,11 @@ class AgentService(SessionStorage):
                     pending = callback(argument)
                     if not isawaitable(pending):
                         raise HookConfigurationError()
-                    await pending
+                    attempt.delivering = True
+                    try:
+                        await pending
+                    finally:
+                        attempt.delivering = False
 
                 # Reuse the stop target after the SDK worker has exited.
                 attempt.task = asyncio.create_task(after_saved())
@@ -346,9 +416,11 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return ExecutionState(state, attempt.offloader.fragments)
+            return ExecutionState(state, attempt.offloader.fragments, delivery)
         finally:
             attempt.closed = True
+            attempt.model_arguments.clear()
+            attempt.knowledge = None
             try:
                 await attempt.exit_stack.aclose()
             finally:
@@ -386,13 +458,13 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None, window=None, skills_dir=None):
+                             tool_results=None, window=None, skills_dir=None, knowledge=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results, skills_dir=skills_dir)
+                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

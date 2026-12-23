@@ -34,6 +34,7 @@ class RunTools:
         self.catalog = catalog
         self.run_id = run_id
         self.script_name = None
+        self.knowledge_name = None
         self.authorize = None
         self.audit_factory = None
         self.check_result = None
@@ -88,7 +89,8 @@ class RunTools:
                     yield value
 
     def model_available(self, name):
-        return name in self.local_tools or authorized(self.catalog, self.model_targets[name], "model")
+        return (name == self.knowledge_name or name in self.local_tools
+                or authorized(self.catalog, self.model_targets[name], "model"))
 
     def unavailable_capabilities(self, unavailable, selected):
         # Report only public descriptions still approved under the current binding.
@@ -140,13 +142,15 @@ class RunTools:
             self._active_calls[key] = invocation
         if state is not None:
             del self._active_calls[key]
-            if invocation.source != "local" and invocation.name not in self.remote_model_names:
+            if invocation.source not in ("local", "knowledge") and invocation.name not in self.remote_model_names:
                 await invocation.finish("denied")
             else:
                 await invocation.finish("denied" if state == "denied" else None)
         return invocation
 
     def model_invocation(self, name):
+        if name == self.knowledge_name:
+            return self.invocation(name, "model", "knowledge")
         if name in self.local_tools or (self.script_name and name == self.script_name):
             return self.invocation(name, "model", "local", function=self.local_tools.get(name))
         candidates = self.origins.get(name, ())

@@ -5,11 +5,50 @@ from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .context import window
+from .context.readback import knowledge_turn_tools
 from .events import active_attempt
 from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
-from .structured import INTERNAL_TOOL_NAME, StructuredRun
+from .structured import INTERNAL_TOOL_NAME, KnowledgeOutput, StructuredRun
 from .tools import RunToolkit
+
+
+class KnowledgeMemory:
+    """Give the memory hook a separate view of the in-progress reply."""
+
+    def __init__(self, memory, attempt):
+        self.memory = memory
+        self.attempt = attempt
+
+    def __getattr__(self, name):
+        # Keep the original middleware's hook selection and all other SDK hooks.
+        return getattr(self.memory, name)
+
+    def _visible(self, message):
+        attempt = self.attempt
+        tools = []
+        for block in knowledge_turn_tools(message.content):
+            key = message.id, block.id
+            if key in attempt.internal_calls or (attempt.structured and attempt.structured.is_internal(*key)):
+                continue
+            tools.append(block)
+        return message.model_copy(update={"content": tools, "structured_output": None})
+
+    async def on_model_call(self, agent, input_kwargs, next_handler):
+        messages = input_kwargs["messages"]
+        replies = {msg.id: msg for msg in messages
+                   if msg.role == "assistant" and msg.id in self.attempt.reply_ids}
+        visible = [self._visible(msg) if msg.id in replies else msg for msg in messages]
+        view = dict(input_kwargs, messages=visible)
+
+        async def delegate(**kwargs):
+            # Restore the SDK's original tool exchanges for the rest of the chain.
+            # A memory hook can still add messages and narrow the tool selection.
+            request = view | kwargs
+            request["messages"] = [replies.get(msg.id, msg) for msg in request["messages"]]
+            return await next_handler(**request)
+
+        return await self.memory.on_model_call(agent=agent, input_kwargs=view, next_handler=delegate)
 
 
 class RunToolBinding(MiddlewareBase):
@@ -33,6 +72,8 @@ class RunToolBinding(MiddlewareBase):
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
         self.attempt.check_budget()
+        if self.attempt.knowledge:
+            await self.attempt.knowledge.prequery(self.attempt.run.input)
         tools, choice = self.toolkit.model_input(input_kwargs["tools"], input_kwargs["tool_choice"])
         messages, tools, choice = await window.prepare(agent, self.attempt, input_kwargs["messages"],
                                                        tools, choice)
@@ -50,6 +91,8 @@ class RunToolBinding(MiddlewareBase):
             if skills.sent_selected != candidates:
                 tools, choice = self.toolkit.model_input(tools, choice)
                 messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools)[0]
+        if self.attempt.knowledge:
+            messages = await window.include_knowledge(agent, self.attempt, messages, tools, choice)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
         return await next_handler(messages=messages, tools=tools, tool_choice=choice)
 
@@ -62,6 +105,8 @@ class RunToolBinding(MiddlewareBase):
         supplied = input_kwargs.get("structured_schema")
         if supplied is not None and supplied is not expected:
             raise RuntimeError("Business middleware cannot replace the selected structured schema")
+        if expected is not None and self.attempt.knowledge:
+            expected = KnowledgeOutput[expected]
         run = self.attempt.structured
         if run is None or run.schema is not expected:
             run = StructuredRun(expected) if expected is not None else None
@@ -117,7 +162,7 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
                 return kept, None
             attempt = active_attempt.get()
             invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_result.id)
-            if (tool_result.name in self.toolkit.private or
+            if (tool_result.name in self.toolkit.private or (invocation and invocation.source == "knowledge") or
                     attempt.tool_rules.for_invocation(self.toolkit.run, invocation) is not None):
                 raise ToolResultUnavailable()
             # Legacy tools keep their SDK prefix. Their unseen tail is not eligible for recall.
@@ -137,8 +182,8 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             attempt = active_attempt.get(None)
             invocation = self.toolkit.run.active_model_call(self.state.reply_id, tool_call.id)
             rules = getattr(attempt, "tool_rules", None) if attempt is not None else None
-            filtered = (rules is not None
-                        and rules.for_invocation(self.toolkit.run, invocation) is not None)
+            filtered = ((invocation is not None and invocation.source == "knowledge")
+                        or (rules is not None and rules.for_invocation(self.toolkit.run, invocation) is not None))
             if tool_call.name in self.toolkit.private:
                 message = '{"status":"unavailable"}'
             elif filtered or self.toolkit.approved_tool(tool_call.name) is not None:
