@@ -2,6 +2,7 @@ import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from inspect import isawaitable, iscoroutinefunction, signature
 
 from agentscope.app import create_app
@@ -36,6 +37,7 @@ from .skills.process import cancel_processes
 from .skills.resources import read_asset
 from .workspace import SessionWorkspaceManager
 from .tool_access import bind_remote_access, tool_available
+from .transactions import run_transaction
 
 
 def validate_run_hooks(hooks, output_type):
@@ -209,7 +211,7 @@ class AgentService(SessionStorage):
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets,
-                          observation=accepted.observation)
+                          observation=accepted.observation, operations=accepted.operations)
         attempt.policies = self.policies
         attempt.access = accepted.access
         if attempt.access is not None:
@@ -229,7 +231,7 @@ class AgentService(SessionStorage):
                           context=accepted.context, output_type=accepted.output_type,
                           principal=accepted.access.principal if accepted.access else None,
                           _authorize_data=accepted.access.require if accepted.access else None,
-                          _check_active=attempt.check_active, _transaction=self.transaction,
+                          _check_active=attempt.check_active, _transaction=partial(run_transaction, attempt, self.transaction),
                           _update_prompt=attempt.update_prompt, _search_knowledge=attempt.search_knowledge,
                           _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),

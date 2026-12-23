@@ -135,7 +135,97 @@ def upgrade():
         conn.run_sync.assert_not_awaited()
 
 
+class ReadonlyTransactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_postgres_sets_transaction_readonly_before_first_query(self):
+        from unittest.mock import AsyncMock, call
+        from sqlalchemy.dialects import postgresql
+        from app.framework.agentscope.transactions import readonly_connection
+
+        conn = AsyncMock()
+        conn.dialect = postgresql.dialect()
+        async with readonly_connection(conn):
+            await conn.exec_driver_sql("SELECT 1")
+        self.assertEqual(conn.exec_driver_sql.await_args_list,
+                         [call("SET TRANSACTION READ ONLY"), call("SELECT 1")])
+
+    async def test_connection_is_discarded_when_restoring_query_mode_fails(self):
+        from sqlalchemy import event
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from app.framework.agentscope.transactions import readonly_connection
+
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        with self.assertRaisesRegex(RuntimeError, "restore failed"):
+            async with engine.begin() as conn, readonly_connection(conn):
+                @event.listens_for(conn.sync_connection, "before_cursor_execute", once=True)
+                def fail_restore(*args):
+                    raise RuntimeError("restore failed")
+
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE TABLE reports(body TEXT)")
+
+    async def test_preexisting_readonly_mode_is_preserved_on_success(self):
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from app.framework.agentscope.transactions import readonly_connection
+
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("PRAGMA query_only=ON")
+            async with readonly_connection(conn):
+                await conn.exec_driver_sql("SELECT 1")
+            self.assertEqual((await conn.exec_driver_sql("PRAGMA query_only")).scalar_one(), 1)
+
+    async def test_database_blocks_writes_and_returns_clean_connection_after_error(self):
+        from sqlalchemy.exc import OperationalError
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from app.framework.agentscope.transactions import readonly_connection
+
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE TABLE reports(body TEXT)")
+            await conn.exec_driver_sql("INSERT INTO reports VALUES ('saved')")
+        with self.assertRaisesRegex(OperationalError, "readonly"):
+            async with engine.begin() as conn, readonly_connection(conn):
+                row = await conn.exec_driver_sql("SELECT body FROM reports")
+                self.assertEqual(row.scalar_one(), "saved")
+                await conn.exec_driver_sql("DELETE FROM reports")
+        async with engine.begin() as conn:
+            count = await conn.exec_driver_sql("DELETE FROM reports")
+            self.assertEqual(count.rowcount, 1)
+
+
 class TransactionTests(unittest.TestCase):
+    def test_run_readonly_transaction_guards_writes_and_nested_transactions(self):
+        from dataclasses import replace
+        from sqlalchemy.exc import OperationalError
+        from app.bootstrap import application
+        from app.extensions import OperationNotExecuted, RunHooks
+        from support.runs import model_stream, wait_run, with_model
+
+        attempts = []
+
+        def bind(run):
+            async def archive(answer):
+                async with run.transaction() as conn:
+                    await conn.exec_driver_sql("CREATE TABLE reports(body TEXT)")
+                async with run.transaction(readonly=True) as conn:
+                    with self.assertRaises(OperationNotExecuted) as error:
+                        async with run.transaction():
+                            self.fail("nested write started")
+                    attempts.append(error.exception.kind)
+                    with self.assertRaisesRegex(OperationalError, "readonly"):
+                        await conn.exec_driver_sql("DELETE FROM reports")
+
+            return RunHooks(after_saved=archive)
+
+        app = replace(application, bind=bind)
+        with with_model(lambda _: model_stream({"content": "ok"}, "stop"), business=app) as client:
+            rid = client.post("/api/runs", json={"input": "archive"}).json()["run_id"]
+            self.assertEqual(wait_run(client, rid)["status"], "completed")
+            self.assertEqual(attempts, ["nested"])
+
     def test_route_can_open_an_injected_transaction_without_run_storage(self):
         import asyncio
         from contextlib import nullcontext

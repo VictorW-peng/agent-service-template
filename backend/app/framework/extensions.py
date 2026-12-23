@@ -420,7 +420,7 @@ class Run[C]:
     original_run_id: str
     context: C | None
     _check_active: Callable[[], None] = field(repr=False, compare=False)
-    _transaction: Callable[[], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
+    _transaction: Callable[[bool], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
@@ -491,9 +491,10 @@ class Run[C]:
         return await self._call_mcp(service, name, arguments, summarize)
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[AsyncConnection]:
+    async def transaction(self, *, readonly: bool = False) -> AsyncIterator[AsyncConnection]:
+        """Open a short business transaction. Read-only queries remain available after a refusal."""
         self._check_active()
-        async with self._transaction() as conn:
+        async with self._transaction(readonly) as conn:
             self._check_active()
             yield conn
 
