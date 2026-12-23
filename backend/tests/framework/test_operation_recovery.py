@@ -48,7 +48,8 @@ async def prepare(app):
     await store.append(ids["run_id"], "run.started", {})
     audit = AuditRecord(**ids, app_name="test", app_version=None, agent_id=app.app_id,
                         invocation_id=uuid4().hex, initiator="business", source="local",
-                        authorization="allowed", basis="ok", dispatch="uncertain", outcome="pending")
+                        effect="write", confirmation_mode="confirm", authorization="allowed", basis="ok",
+                        dispatch="uncertain", outcome="pending")
     await store.prepare_audit(audit)
     write = await store.reserve_write(audit.run_id, audit.invocation_id, key_digest="alarm",
                                       source_ref="local", rule_ref="report")
@@ -87,16 +88,19 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.rid = self.audit.run_id
 
     async def test_restart_closes_unsent_audit_without_guessing_legacy_dispatch(self):
-        legacy = replace(self.audit, invocation_id="legacy")
+        legacy = replace(self.audit, invocation_id="legacy", effect=None, confirmation_mode=None)
+        direct = replace(self.audit, invocation_id="read", effect="read", confirmation_mode="direct")
         await self.store.prepare_audit(legacy)
+        await self.store.prepare_audit(direct)
         await self.store.finish(self.rid, "failed")
         await Store(self.app.engine, "another-" + uuid4().hex).recover()
         self.assertEqual((await restricted(self.app, audits, self.audit)).outcome, "pending")
         await self.app.recover()
         row = await restricted(self.app, audits, self.audit)
         self.assertEqual((row.dispatch, row.outcome), ("not_sent", "not_executed"))
-        row = await restricted(self.app, audits, legacy)
-        self.assertEqual((row.dispatch, row.outcome), ("uncertain", "pending"))
+        for untouched in (legacy, direct):
+            row = await restricted(self.app, audits, untouched)
+            self.assertEqual((row.dispatch, row.outcome), ("uncertain", "pending"))
 
     async def test_armed_write_on_terminal_run_requires_verification_after_restart(self):
         cid = await request(self.store, self.audit, self.op)
@@ -118,3 +122,67 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((found["operation_id"], found["state"]), (self.op, "unknown"))
         with self.assertRaises(StorageError):
             await self.store.arm_dispatch(retry, "retry", operation_id=self.op, bound_digest="content")
+
+    async def test_concurrent_matching_decisions_consume_one_permit(self):
+        await self.race("approve")
+
+    async def test_concurrent_opposite_decisions_preserve_the_winner(self):
+        await self.race("reject")
+
+    async def race(self, other):
+        cid = await request(self.store, self.audit, self.op)
+        entries = [self.store, owner(self.app)]
+        with self.assertRaises(Missing):
+            await owner(self.app, "bob").resolve_confirmation(self.rid, cid, "approve")
+        writes_received = []
+
+        async def decide(store, decision):
+            result = await store.resolve_confirmation(self.rid, cid, decision)
+            try:
+                await arm(store, self.audit, self.op, cid)
+            except StorageError:
+                return result
+            writes_received.append(self.op)
+            await store.finish_audit(replace(self.audit, dispatch="dispatched", outcome="success",
+                                             upstream_state="completed"))
+            return result
+
+        first, second = await asyncio.gather(decide(entries[0], "approve"), decide(entries[1], other))
+        winner = first["resolution"]
+        self.assertEqual(second["resolution"], winner)
+        self.assertIn(winner, ("approved", "rejected") if other == "reject" else ("approved",))
+        run, history = await self.store.run_snapshot(self.rid)
+        self.assertEqual([item["resolution"] for item in run["confirmations"]], [winner])
+        self.assertEqual([event.event_type for event in history].count("confirmation.resolved"), 1)
+        row = await restricted(self.app, confirmation_audits, self.audit)
+        self.assertEqual((row.resolution, row.decider_id), (winner, "alice"))
+        self.assertEqual(row.consumed_at is not None, winner == "approved")
+        self.assertEqual(writes_received, [self.op] if winner == "approved" else [])
+
+    async def test_purge_racing_late_receipt_preserves_only_matching_audits(self):
+        cid = await request(self.store, self.audit, self.op)
+        await self.store.resolve_confirmation(self.rid, cid, "approve")
+        await arm(self.store, self.audit, self.op, cid)
+        await self.store.finish(self.rid, "failed")
+        sid = self.audit.session_id
+        await self.store.delete(sid)
+        with self.assertRaises(Missing):
+            await self.store.snapshot(sid)
+        final = replace(self.audit, dispatch="dispatched", outcome="success", upstream_state="completed")
+        with self.assertRaises(Missing):
+            await owner(self.app, "bob").finish_audit(final)
+        with self.assertRaises(Missing):
+            await self.store.finish_audit(replace(final, run_id="different"))
+        await asyncio.gather(self.app.purge(sid), self.store.finish_audit(final))
+        await self.store.finish_audit(replace(final, outcome="failed"))
+        with self.assertRaises(Missing):
+            await self.store.retry(self.rid)
+        async with self.app.engine.connect() as conn:
+            for table in (confirmations, writes, runs, sessions):
+                self.assertIsNone(await conn.scalar(sa.select(table.c.id).where(
+                    table.c.created_by == self.app.app_id)))
+        row = await restricted(self.app, audits, self.audit)
+        self.assertEqual((row.operation_id, row.outcome, row.upstream_state), (self.op, "success", "completed"))
+        log = await restricted(self.app, confirmation_audits, self.audit)
+        self.assertEqual((log.confirmation_id, log.decider_id, log.resolution), (cid, "alice", "approved"))
+        self.assertIsNotNone(log.consumed_at)
