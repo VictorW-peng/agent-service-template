@@ -9,7 +9,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from . import observation, operations
+from . import observation, operation_recovery, operations
 from .schema import observations, steps
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
@@ -110,6 +110,7 @@ class Store(_Database):
             )
 
         async with self._write() as conn:
+            await operation_recovery.recover(conn, self.app_id)
             await observation.recover(conn, self.app_id)
 
     @storage_operation
