@@ -185,7 +185,7 @@ E02 见 [09 中间件作用域](issues/09-application-memory-middleware.md#验�
 
 ### 真实服务联调
 
-[10 联调记录](issues/10-weknora-joint-verification.md)保留待验。本轮按要求不连接真实 WeKnora。后续可在获准实例上单独核对实际部署的检索协议、文档定位、两名用户的授权差异和原文撤权。记录实例版本与实际验证范围，离线模拟结果不作为真实联调证据。
+MVP 暂按关闭知识检索推进，`AGENT_KNOWLEDGE_CONFIG` 留空即可。[工单 10](issues/10-weknora-joint-verification.md) 列为后续待办，不阻塞关闭检索时的 MVP 交付。业务确定要启用知识检索时，再针对目标部署核对检索协议、文档定位、双用户授权和原文撤权。记录实例版本与实际验证范围，离线模拟结果不作为真实联调证据。
 
 ## Out of Scope
 
