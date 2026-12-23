@@ -286,7 +286,7 @@ class Probe(MCPTransport):
 
 
 def exercise(url, app, credentials):
-    probe = Probe(credentials, runpy.run_path(str(app / "tests/support/signing.py"))["signed_meta"])
+    probe = Probe(credentials, runpy.run_path(str(app / "backend/tests/support/signing.py"))["signed_meta"])
     business = replace(
         application, access=AccessPolicy(resolve=probe.resolve, decide=probe.decide), bind=probe.bind,
         tool_adapters=(ToolAdapterSet(operations={"query": ReadOnly()}),),

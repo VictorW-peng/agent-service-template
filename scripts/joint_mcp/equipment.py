@@ -22,21 +22,19 @@ def derive(template: Path, root: Path) -> None:
         raise ValueError("Equipment requires an empty temporary directory")
     archive = subprocess.check_output(
         [
-            "git", "archive", "HEAD", "--", "src", "scripts", "examples/equipment",
-            "pyproject.toml", "template.json", "tests/support/signing.py",
-            ".env.local", ".env.test", ".env.production",
+            "git", "archive", "HEAD", "--", "backend", "examples/equipment",
         ],
         cwd=template,
     )
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(root, filter="data")
-    os.chdir(root)
-    sys.path[:0] = [str(root), str(root / "src")]
+    os.chdir(root / "backend")
+    sys.path[:0] = [str(root), str(root / "backend/src")]
     from examples.equipment import verify
 
     # Keep stdout available for the template's JSON audit stream.
     with redirect_stdout(sys.stderr):
-        verify._enable_example(root)
+        verify._enable_example(root / "backend")
 
 
 def register_public(tools, context) -> None:
