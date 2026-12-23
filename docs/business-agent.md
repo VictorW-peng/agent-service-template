@@ -478,7 +478,9 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 ### 接入外部知识库
 
-未设置 `AGENT_KNOWLEDGE_CONFIG` 时检索关闭。启用时，按 [环境示例](../backend/.env.example) 在服务目录内放置私有 JSON，通过服务端环境提供 `key_env` 指定的密钥。每个环境只连一个 WeKnora 实例。业务代码使用逻辑名，切换实际库或停用某个库时更新部署配置并重启。
+未设置 `AGENT_KNOWLEDGE_CONFIG` 或留空时检索关闭，普通对话无需知识服务。首次启用前，按 [WeKnora 联调清单](../.scratch/knowledge-retrieval/issues/10-weknora-joint-verification.md)用目标部署和获准的测试身份核对连接、多库检索、文件范围、出处定位与原文撤权。记录实际版本和验证结果。
+
+按[环境示例](../backend/.env.example)在服务目录内放置私有 JSON，通过服务端环境提供 `key_env` 指定的密钥。每个环境只连一个 WeKnora 实例。业务代码使用逻辑名，切换实际库或停用某个库时更新部署配置并重启。
 
 例如使用 `knowledge.production.json`，在 `.env.production` 中配置 `AGENT_KNOWLEDGE_CONFIG=knowledge.production.json`。容器部署还需将该文件只读挂载到 `/service/backend/knowledge.production.json`，默认 Compose 没有挂载知识配置。不要将配置打进镜像。目录缺项、超时或拒绝访问不会自动停用绑定，确认库已删除后将对应的 `enabled` 设为 `false` 并重启。
 
@@ -511,7 +513,9 @@ async def lookup_alarm(run, alarm_code):
 
 `required` 指定必须成功查询的库，正常空结果也算查过。`evidence="required"` 要求核验依据后才显示结论，`fields` 按最终业务对象的 JSON Pointer 指定哪些字段必须有依据。缺少依据时普通回答只说明原因，无法生成合规对象时结构化运行失败。模板核对来源和编号，业务方仍需判断条款是否适用。
 
-收到 `run.ended` 后重读运行详情或会话快照。正文中的 `[n]` 对应本次运行 `citations` 的 `number`，字段关联见 `paths`。`after_result` 可通过 `RunResult.citations` 读取出处，原业务对象保持独立。追问可用历史回答和带原运行编号的公开出处解释当时的判断。核实最新规程时，在 `bind` 中指定必查库，按当前权限重新检索。重试从原问题之前的成功起点开始，引用重新编号。
+收到 `run.ended` 后重读运行详情或会话快照。正文中的 `[n]` 对应本次运行 `citations` 的 `number`，字段关联见 `paths`。普通正文中的 `values[0]` 会保留，正整数下标请用成对反引号标为代码。辅助模式下，反引号内可能是引用的编号会暂缓显示。若本次模型请求结束时反引号仍未闭合，框架按正文核验这些编号，保留有效出处并去掉无效编号。
+
+`after_result` 可通过 `RunResult.citations` 读取出处，原业务对象保持独立。必要的归档步骤可在本轮模型预算用完后按当前权限查询资料，查询仍需审计，不能补写已核验的出处。追问可用历史回答和带原运行编号的公开出处解释当时的判断。核实最新规程时，在 `bind` 中指定必查库，按当前权限重新检索。重试从原问题之前的成功起点开始，引用重新编号。
 
 需要打开原文时，在 `BusinessApp` 注册异步回调 `open_original(login: Login, source: KnowledgeSource) -> str | None`。按逻辑库、文档和片段标识解析受信文档系统的 HTTP(S) 地址，可带页面定位参数或前端路由片段。版本和位置可能为空。无法确认目标时返回 `None`。业务方负责限定可信站点、正确编码标识，并确保文档系统在每次打开时按当前登录身份重新授权，包括再次访问旧地址。禁止返回携带密钥、令牌、签名或自带授权的链接。
 
@@ -520,6 +524,8 @@ async def lookup_alarm(run, alarm_code):
 ### 注册长期记忆中间件
 
 在 `BusinessApp(memory=...)` 传入同步工厂，每次运行绑定时用可信的 `Owner` 创建一个 AgentScope 中间件。按 `scope.app_id`、`scope.kind` 和 `scope.user_id` 隔离业务数据。默认不注册工厂，会话保存和恢复照常工作。开启知识检索不会开启长期记忆，模板也不提供跨会话写回或召回服务。
+
+开启检索的轮次中，记忆中间件的 `on_model_call` 收到的消息会排除本轮内部检索、待核验正文和临时片段。普通工具的调用参数可能包含片段原文，因此在记忆输入和追问历史中都用 `{}` 代替，获准复用的工具结果仍保留。业务中间件是受信代码，其他原生钩子仍可访问 SDK 状态和流事件。需要保存最终回答和引用时，请使用 `after_result`，不要从原始事件写入记忆。
 
 ### 扩展原生执行过程
 

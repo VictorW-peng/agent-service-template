@@ -53,7 +53,7 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 | 变化 | 历史与后续操作 |
 | --- | --- |
 | 失去应用或 Agent 准入 | 不能再读取助手历史或发起执行，旧链接和重连也受限制。仅失去 Agent 准入时，已获准的业务页面仍能使用。 |
-| 仍能使用助手，失去某项数据权限 | 本人可回看当时交付的正文、结构化终稿和公开工具结果。可以解释旧结论，查询当前值或重试原问题须按当前权限检查。 |
+| 仍能使用助手，失去某项数据权限 | 本人可回看当时交付的正文、结构化终稿、公开工具结果和知识引用。可以解释旧结论，打开原文、查询当前值或重试原问题须按当前权限检查。 |
 | 正在使用的权限失效或核验异常 | 终止受影响的运行和订阅，丢弃迟到结果，不发布成功终稿或推进追问起点。恢复权限后由用户主动发起。 |
 
 查看已交付历史与复用模型上下文分别处理。配置授权策略后，成功快照连同[来源清单](../../backend/app/framework/runtime/manifest.py)一起提交。每次追问或重试从指定的成功起点逐项核对来源、发起方和原范围。仅供用户查看的工具明细不能自动送给模型。
@@ -95,6 +95,22 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 模型可用 [`read_context`](../../backend/app/framework/agentscope/context/readback.py) 按引用和范围回读已卸载内容。后端核对会话、成功起点、来源及当前权限，回读结果仍计入本步预算。仅供用户查看的工具明细不会因此开放给模型。接入见[复核历史来源和回读权限](../business-agent.md#复核历史来源和回读权限)。
 
+### 外部知识检索与引用
+
+知识检索默认关闭。`AGENT_KNOWLEDGE_CONFIG` 留空时，普通对话无需知识服务。启用后，每个应用在一个环境中连接一个 WeKnora 实例，可按逻辑名绑定多个库。WeKnora 负责文档、索引、召回和重排，模板负责授权、检索与引用交付。配置无效或缺少密钥会阻止启动，外部服务故障时普通对话仍可用。首次启用前按[联调清单](../../.scratch/knowledge-retrieval/issues/10-weknora-joint-verification.md)核对目标部署。
+
+首次推理前的自动预查、Agent 发现并调用的 `search_knowledge` 和业务代码调用的 `run.search_knowledge` 共用[本轮检索状态](../../backend/app/framework/knowledge/run.py)。只查询已启用、本次选用且本人可读的库。仅有文件权限时只发送获准的文件 ID。返回后逐条核对来源，同一片段在本轮沿用同一编号，实际交给模型的内容计入当前窗口。
+
+| 条件 | 正文和依据如何交付 |
+| --- | --- |
+| 指定必查库 | 每个必查库都要成功查询。正常空结果算查过并提示未命中。拒绝、超时、服务故障或矛盾响应不满足必查。必查未完成时保留进度和其他库的有效结果，暂不交付结论。 |
+| 辅助检索且必查已满足 | 普通文字实时显示。可能是引用的编号等本步核验后再交付，成对反引号内的代码保持原样。无效引用会被省略并提示。 |
+| 强制依据 | 核验前只展示进度。正文缺少有效依据时只说明原因或追问。结构化终稿按业务声明核对字段出处，无法交付合规对象时运行失败。 |
+
+正文中的 `[n]` 对应 `citations[].number`，结构化字段通过 `paths` 关联。仅交付本次回答实际采用且通过核验的来源。追问可以解释原回答及其公开出处，临时片段不进入后续摘要和历史回读。需要确认当前规定时重新授权并检索。
+
+[长期记忆中间件](../business-agent.md#注册长期记忆中间件)单独启用，默认关闭。每次运行按应用、身份类型和用户绑定。业务方提供记忆后端，开启检索不会自动写入长期记忆。
+
 ### 本地 Skill
 
 `AGENT_SKILLS_DIR` 留空时不启用本地 Skill。包和 `enabled.json` 在仓库外管理，目录须与 `AGENT_WORKSPACE_DIR` 分开。原生开发建议填写绝对路径，相对路径从后端服务根解析。容器部署填写[容器内挂载路径](../package-skill.md#首次挂载)。
@@ -117,7 +133,7 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 ### 工具调用审计
 
-模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用以及 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
+模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
 
 必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按调用号向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
 
@@ -151,7 +167,9 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 **正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。同一账号负责迁移、[权限校验](../../backend/app/framework/db/permissions.py)及应用读写。原先分设账号的部署升级前须核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
 
-从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。SQLite 使用格式 6，旧文件处理与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
+
+[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。SQLite 使用格式 7，未启用检索时也会拒绝旧格式文件。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 
@@ -162,7 +180,9 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 | 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
 | 应用信息 | `GET /api/app` 返回 `viewer_key`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标；运行记录包含 `output_type`、`answer`、`structured_output` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
+| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
+| 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |
+| 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 核对本人已交付的引用、当前实例和库绑定，在解析入口前后复核文档权限。未接入原文入口时返回 404，撤权返回 403，核验异常返回 503。 |
 | 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
 | 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
 | 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
@@ -195,7 +215,7 @@ MCP 和 HTTP／SDK 直连的单次调用时限默认为 20 秒。MCP 通过 [`MC
 
 1. [HTTP 接口](../../backend/app/framework/api/runs.py)校验后，[运行存储](../../backend/app/framework/db/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/framework/runtime/runs.py)交给 [Agent Service 适配层](../../backend/app/framework/agentscope/service.py)。
 2. SDK 保存消息和状态。模板用 `t_session`、`t_run` 和 `log_session_event` 记录会话、运行和事件。SQLite 将两组表保存在同一文件中，用短事务串行写入。使用 PostgreSQL 时，SDK 和模板分别写入 `agentscope` 和 `agent_app`。模板业务表使用同库独立的业务 schema，各域独立维护迁移历史。业务写入用短事务，已提交的写入由业务按原始运行、对象和操作类型查重。
-3. [运行输出](../../backend/app/framework/runtime/output.py)按运行、回复和内容块合并正文。首段到达后即可预览。当前批次从首段起满 100 毫秒、达到 4 KiB 或 64 段时封批，切换内容块、遇到工具事件或收尾也会提前封批。待保存内容达到上限时暂停接收，确认后继续。提交回执丢失时按来源核对原批次，避免重复追加。
+3. [运行输出](../../backend/app/framework/runtime/output.py)按运行、回复和内容块合并正文。普通正文到达后即可预览，涉及必查库和强制依据时先按[交付规则](#外部知识检索与引用)核验。当前批次从首段起满 100 毫秒、达到 4 KiB 或 64 段时封批，切换内容块、遇到工具事件或收尾也会提前封批。待保存内容达到上限时暂停接收，确认后继续。提交回执丢失时按来源核对原批次，避免重复追加。
 4. [订阅分发](../../backend/app/framework/runtime/events.py)先登记订阅并捕获待确认末段，复核通过后按已提交进度补读。追平后直接分发正文和工具事件的提交回执。会话快照与补读只包含已提交的数据。SQLite 使用显式读事务，PostgreSQL 使用可重复读的只读事务，读取快照时无需等待会话行锁。预览和在线订阅保存在进程内，部署仍使用[单实例、单工作进程](../../README.md#流式输出部署与回退)。
-5. [内容合并](../../backend/app/framework/runtime/content.py)对成功运行优先采用已持久化的回复块，缺失部分从事件恢复。受权限保护的运行失败、停止或中断后，[会话读取](../../backend/app/framework/runtime/sessions.py)只采用已保存的公开事件，避免从 SDK 补入迟到内容。优先用 `invocation_id` 配对同一次工具调用，旧事件按 `reply_id` 与 `tool_call_id` 配对。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
+5. [内容合并](../../backend/app/framework/runtime/content.py)对有知识交付记录的成功运行直接读取已核验正文和引用。其他成功运行优先采用已持久化的回复块，缺失部分从事件恢复。受权限保护的运行失败、停止或中断后，[会话读取](../../backend/app/framework/runtime/sessions.py)只采用已保存的公开事件，避免从 SDK 补入迟到内容。优先用 `invocation_id` 配对同一次工具调用，旧事件按 `reply_id` 与 `tool_call_id` 配对。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
 6. [网页](web-chat.md)与 API 根据同一会话快照继续追问。后端从成功起点恢复对话状态，调用方无需回传历史消息。[ADR 0008](../adr/0008-answer-replay-window.md) 的一小时回放窗口留待存储治理阶段实施，当前没有按时回收正文增量的任务。

@@ -1,6 +1,6 @@
 # MVP 任务 07 · 知识库接入与长期记忆扩展
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -129,7 +129,7 @@ WeKnora 的知识搜索接口对整库 ID 与文件 ID 取并集。某库仅授�
 
 ### 验收清单
 
-按下方编号汇总验收结果，方法和证据见各工单的验收记录。真实服务联调单独记录。
+2026-12-23 关闭。工单 01–09 已完成，以下 18 项验收全部通过，方法和证据见各工单的验收记录。[第四轮专项复验](review.md#L267)通过，无未解决的 P0、P1。MVP 默认关闭知识检索。[工单 10](issues/10-weknora-joint-verification.md) 的真实 WeKnora 联调留到启用前执行，未计入本次验收。
 
 #### A · 外部服务与管理
 
