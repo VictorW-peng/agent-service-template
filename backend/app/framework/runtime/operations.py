@@ -13,7 +13,7 @@ from uuid import uuid4
 from .access import access_timeout
 from .contracts import (
     BoundCall, Changed, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence, canonical_json,
-    operation_digest as digest,
+    operation_digest as digest, valid_write_evidence,
 )
 from .errors import AgentStopped, OperationNotExecuted, valid_public_text
 
@@ -96,8 +96,7 @@ class DispatchPermit:
         else:
             try:
                 evidence = receipt.classify(deepcopy(self.context), result)
-                if not isinstance(evidence, WriteEvidence) or evidence.state not in (
-                        "completed", "rejected", "not_sent", "unknown"):
+                if not valid_write_evidence(evidence):
                     raise ValueError
                 self.evidence = evidence
             except Exception:

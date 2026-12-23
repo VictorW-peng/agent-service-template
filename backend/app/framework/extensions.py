@@ -240,9 +240,12 @@ class WriteOperation:
         _check_operation(self)
         if self.receipt is not None:
             _check_callback(getattr(self.receipt, "classify", None), 2, "receipt.classify", synchronous=True)
-            for name in ("lookup", "restore"):
-                if (fn := getattr(self.receipt, name, None)) is not None:
-                    _check_callback(fn, 2, f"receipt.{name}")
+            if (lookup := getattr(self.receipt, "lookup", None)) is not None:
+                if not iscoroutinefunction(lookup) and not iscoroutinefunction(getattr(lookup, "__call__", None)):
+                    raise ValueError("receipt.lookup must be async")
+                _check_callback(lookup, 2, "receipt.lookup")
+            if (restore := getattr(self.receipt, "restore", None)) is not None:
+                _check_callback(restore, 2, "receipt.restore")
 
 
 def _check_operation(operation):

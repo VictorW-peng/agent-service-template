@@ -397,6 +397,10 @@ class WriteEvidence:
     resubmission_allowed: bool = False
 
 
+def valid_write_evidence(value):
+    return isinstance(value, WriteEvidence) and value.state in ("completed", "rejected", "not_sent", "unknown")
+
+
 @dataclass(frozen=True, kw_only=True)
 class OperationContext:
     principal: Principal

@@ -11,7 +11,7 @@ from inspect import iscoroutine, signature
 import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
-from ..runtime.contracts import ToolOutcome, ToolRef, WriteEvidence, canonical_json, operation_digest
+from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json, operation_digest, valid_write_evidence
 from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
@@ -323,8 +323,7 @@ async def lookup_receipt(attempt, invocation, policy, source, version, row):
             dispatch, outcome = "dispatched", "failed"
             evidence = await lookup(access.principal, operation_id)
         if evidence is not None:
-            if not isinstance(evidence, WriteEvidence) or evidence.state not in (
-                    "completed", "rejected", "not_sent", "unknown") or type(evidence.resubmission_allowed) is not bool:
+            if not valid_write_evidence(evidence) or type(evidence.resubmission_allowed) is not bool:
                 return None
             state = evidence.state
         outcome = "success"

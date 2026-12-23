@@ -67,9 +67,17 @@ class PolicyTests(TestCase):
         async def identify(ctx):
             return key(ctx)
 
+        class SyncReceipt:
+            def classify(self, ctx, result):
+                pass
+
+            def lookup(self, subject, operation_id):
+                return None
+
         for configure, field in [
             (lambda: WriteOperation(identify=key, confirmation="direct"), "low_risk"),
             (lambda: WriteOperation(identify=identify, describe=preview), "identify"),
+            (lambda: WriteOperation(identify=key, describe=preview, receipt=SyncReceipt()), "receipt.lookup"),
             (lambda: ReadOnly(confirmation="confirm"), "describe"),
             (lambda: ReadOnly(confirmation="auto"), "confirmation"),
             (lambda: ReadOnly(recheck=lambda ctx: True), "recheck"),
