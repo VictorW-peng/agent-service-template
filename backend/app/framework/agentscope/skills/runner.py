@@ -9,9 +9,12 @@ from agentscope.tool import ToolBase, ToolChunk
 
 from ...extensions import DirectCallError, ScriptReceipt
 from ...runtime.contracts import canonical_json
+from ...runtime.errors import OperationNotExecuted
+from ..operations import controlled
 from ..results import DEFAULT_SCRIPT_RULE, filtered_chunk, record_outcome
 from ..tool_access import authorize, check_result, finish_error, recheck
 from .catalog import joined
+from .files import inspect_path
 from .package import IncompatibleTarget, parse_object, script_validator, verify_package
 from .process import OutputLimitExceeded, run_process
 from .resources import resolve
@@ -65,27 +68,21 @@ class RunSkillScript(ToolBase):
             return ToolChunk(content=[TextBlock(text="无权调用该工具。")], state=ToolResultState.DENIED)
         except Exception as exc:
             message = "脚本执行失败。"
-            if isinstance(exc, OutputLimitExceeded):
+            if isinstance(exc, OperationNotExecuted):
+                message = str(exc)
+            elif isinstance(exc, OutputLimitExceeded):
                 message = "脚本输出超限。"
-                invocation.record("unknown", reason="output_limit")
             elif isinstance(exc, TimeoutError):
                 message = "脚本执行超时。"
             elif isinstance(exc, IncompatibleTarget):
                 message = "脚本环境不兼容，请核对镜像或重新制包。"
-                invocation.record("not_sent", reason="incompatible_target")
             elif isinstance(exc, InvalidPackage):
                 message = "脚本依赖或清单不完整，请重新制包。"
-                invocation.record("not_sent", reason="invalid_package")
             await finish_error(invocation, exc)
             attempt.check_active()
             record_outcome(attempt, invocation, receipt.status)
             attempt.script_receipts[invocation.invocation_id] = receipt
             return ToolChunk(content=[TextBlock(text=message)], state=ToolResultState.ERROR)
-        invocation.record("success")
-        try:
-            await check_result(attempt)
-        finally:
-            await invocation.finish()
         default = attempt.bound_scripts[skill, script].result or DEFAULT_SCRIPT_RULE
         rule = attempt.tool_rules.scripts.get(skill, default)
         receipt = replace(receipt, status="success")
@@ -99,42 +96,70 @@ async def execute(attempt, invocation, skill, script, path, arguments):
         raise DirectCallError("denied")
     tool = attempt.script_tool
     root = package.root
+    expected = inspect_path(path)
     source = ("skill", skill, script)
-    await authorize(attempt, invocation, source, arguments, delegated=False)
-    try:
-        await joined(asyncio.to_thread(verify_package, root, skill))
-    except IncompatibleTarget:
-        raise
-    except ValueError:
-        raise InvalidPackage from None
 
     async def check_binding():
-        await recheck(attempt, invocation, source, arguments, delegated=False)
+        current = await recheck(attempt, invocation, source, arguments, delegated=False)
         if (attempt.script_tool is not tool or invocation.name != tool.name
+                or attempt.bound_scripts.get((skill, script)) is not binding
                 or attempt.skills.packages.get(skill) is not package
-                or resolve(attempt.skills, skill, script, "script") != path):
-            raise DirectCallError("denied")
+                or resolve(attempt.skills, skill, script, "script") != path
+                or inspect_path(path) != expected):
+            raise OperationNotExecuted("changed")
         try:
             script_validator(path).validate(arguments)
         except Exception:
+            invocation.record("not_sent", reason="invalid_package")
             raise InvalidPackage from None
         attempt.check_active()
+        return current
 
+    async with controlled(
+        attempt, invocation, binding.operation, source, arguments,
+        authorize=lambda: authorize(attempt, invocation, source, arguments, delegated=False),
+        revalidate=check_binding, version=package.release,
+    ) as permit:
+        try:
+            await joined(asyncio.to_thread(verify_package, root, skill))
+        except IncompatibleTarget:
+            invocation.record("not_sent", reason="incompatible_target")
+            raise
+        except ValueError:
+            invocation.record("not_sent", reason="invalid_package")
+            raise InvalidPackage from None
+        await permit.revalidate()
+        try:
+            raw = await launch(attempt, invocation, permit, root, path, arguments)
+        except OutputLimitExceeded:
+            invocation.record("unknown", reason="output_limit")
+            raise
+        if permit.write:
+            invocation.upstream_state = permit.classify(raw)
+        invocation.record("success")
+        try:
+            await check_result(attempt)
+        finally:
+            await invocation.finish()
+        return raw
+
+
+async def launch(attempt, invocation, permit, root, path, arguments):
     @asynccontextmanager
     async def release_input():
-        await check_binding()
-        invocation.dispatch()
+        await permit.arm()
+        permit.claim(invocation.dispatch)
         with invocation.audit.script_input():
             yield
 
-    await check_binding()
     work = root.parent.parent / attempt.run_id / invocation.invocation_id
     work.mkdir(parents=True)
     deadline = attempt.loop.time() + SCRIPT_TIMEOUT
     if attempt.expires_at is not None:
         deadline = min(deadline, attempt.expires_at)
     async with asyncio.timeout_at(deadline):
-        task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode(), release_input))
+        task = asyncio.create_task(run_process(root, path, work, canonical_json(arguments).encode(), release_input,
+                                               operation_id=permit.operation_id))
         attempt.script_tasks.add(task)
         task.add_done_callback(attempt.script_tasks.discard)
         return parse_object(await task)
