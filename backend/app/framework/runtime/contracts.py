@@ -230,6 +230,11 @@ class ToolRef:
     skill_name: str | None = None
     skill_release: str | None = None
     script: str | None = None
+    operation_id: str | None = None
+    original_run_no: str | None = None
+    effect: str | None = None
+    confirmation_mode: str | None = None
+    related_invocation_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -242,6 +247,7 @@ class ToolOutcome:
     duration_ms: int | None = None
     request_id: str | None = None
     upstream_state: str | None = None
+    evidence_source: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
