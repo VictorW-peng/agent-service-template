@@ -303,6 +303,7 @@ class AcceptedRun:
         default=None, compare=False, repr=False)
     can_read: Callable[[], Awaitable[bool]] | None = field(default=None, compare=False, repr=False)
     access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
+    operations: object | None = field(default=None, kw_only=True, repr=False, compare=False)
     observation: "Observation | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
@@ -339,6 +340,77 @@ class ReplyReader(Protocol):
     async def title(self, sid: str) -> str | None: ...
     async def read_replies(self, sid: str, reply_ids: list[str]) -> list[dict]: ...
     async def delete_session(self, sid: str, *, legacy: bool = False) -> None: ...
+
+
+@dataclass(frozen=True)
+class OperationKey:
+    namespace: str
+    reference: str
+
+
+@dataclass(frozen=True)
+class Preview:
+    action: str
+    target: str
+    parameters: dict
+    impact: str
+    revision: str | None = None
+
+
+@dataclass(frozen=True)
+class Proceed:
+    pass
+
+
+@dataclass(frozen=True)
+class Changed:
+    new_preview: Preview
+
+
+@dataclass(frozen=True)
+class Denied:
+    pass
+
+
+@dataclass(frozen=True)
+class Unnecessary:
+    pass
+
+
+@dataclass(frozen=True)
+class WriteEvidence:
+    state: Literal["completed", "not_sent", "rejected", "unknown"]
+    source: str
+    business_reference: str | None = None
+    value: object | None = field(default=None, repr=False)
+    resubmission_allowed: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class OperationContext:
+    principal: Principal
+    app_id: str
+    original_run_id: str
+    run_id: str
+    invocation_id: str
+    initiator: str
+    source: tuple[str, ...]
+    arguments: dict = field(repr=False)
+    context: object | None = field(default=None, repr=False)
+    operation_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BoundCall:
+    invocation_id: str
+    initiator: str
+    source: tuple[str, ...]
+    arguments: dict = field(repr=False)
+    policy: object
+    authorize: Callable[[], Awaitable[object]]
+    revalidate: Callable[[], Awaitable[object]]
+    check_active: Callable[[], None]
+    version: str | None = None
 
 
 class RunStore(Protocol):

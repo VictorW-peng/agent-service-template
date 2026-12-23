@@ -1,6 +1,23 @@
 ERROR_CODE_LIMIT = 64
 
 
+class OperationNotExecuted(Exception):
+    def __init__(self, kind, receipt=None):
+        self.kind = kind
+        self.receipt = receipt
+        super().__init__({
+            "rejected": "用户已拒绝本次操作。",
+            "expired": "本次操作确认已过期。",
+            "changed": "操作条件已变化，请重新核对。",
+            "unnecessary": "目标已达成，无需再执行。",
+            "verification_failed": "无法核实本次操作，已阻止执行。",
+            "write_blocked": "本轮已禁止后续业务写入。",
+            "already_completed": "原操作已完成，本次未重复提交。",
+            "unknown": "写入结果尚不明确，请人工核实，勿重复提交。",
+            "nested": "业务事务或工具调用内不能嵌套发起该操作。",
+        }[kind])
+
+
 class ConfirmationConflict(Exception):
     pass
 

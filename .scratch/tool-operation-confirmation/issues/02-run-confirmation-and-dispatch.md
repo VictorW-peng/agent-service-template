@@ -31,3 +31,10 @@ Blocked by: 01 工具操作策略与结果规则统一声明
 ## 验证记录
 
 尚未实施，以上各项未执行。实施后逐项记录方法、实际结果和脱敏证据。向 03 交接已验证的迁移版本、决定竞争及派发前后故障场景。
+
+## 实施分工与共享接口
+
+- 主代理负责双库、HTTP、runtime 协调器、公开值对象及综合验收。适配器通过 `attempt.operations` 使用同一协调器，按 `runtime.contracts.BoundCall` 组装。原有 authorize 与 prepare 在 `call.authorize()` 一并执行，`call.revalidate()` 仅复核，返回当前 Permit。两者均为无参异步回调。
+- 本地工具实施者负责 `agentscope/operations.py`、`results.py`、`tool_access.py`、`policies.py`、`tools/audit.py` 的共享适配和模型原因传递。提供 `async with controlled(attempt, invocation, policy, source, arguments, *, authorize, revalidate, version=None) as permit`，内部创建 BoundCall 并调用 `async with attempt.operations.execute(call) as permit`。在 authorize 前入队，确保异常和取消都调用原有 finish_error，正常结束由渠道 finish，所有出口结算后再释放占位。给 Invocation 加 operation_id，进入后取自 permit.operation_id。ToolCallRef 与 ToolAuditView 支持 operation_id 关键字。各渠道从 runtime.errors 引入 OperationNotExecuted，模型只传固定安全原因，业务代码可捕获。
+- 直连实施者负责 `agentscope/direct.py`、HTTPX 扩展及 SDK 工作者交接。脚本与事务实施者负责 `agentscope/skills/`、`agentscope/service.py`、`agentscope/events.py`、Run.transaction，注入 attempt.operations = accepted.operations。事务用 `async with operations.transaction(readonly=readonly)` 包裹数据库工厂，在提交前 `await operations.before_commit()`。公共导出由主代理统一处理。
+- 渠道 `await permit.arm()` 返回最新 Permit，紧邻实际交接处 `permit.claim(lambda: invocation.dispatch(...))` 同步执行。HTTP 预查 `await permit.revalidate()` 不消费。写操作拿到原始结果后在 invocation.finish 前 `invocation.upstream_state = permit.classify(result)`，只读不赋值。取消、超时及无回执时保持未核实，03 接入查询。通过 `permit.context` 取 OperationContext。04 接入 MCP，02 期间 MCP 写入继续禁用。
