@@ -168,7 +168,8 @@ class InvocationAudit:
         # Revocation can cancel the SDK task during this write. Join the write
         # before propagating cancellation, without retrying an uncertain commit.
         fields = self.fields("finish", outcome, receipt)
-        pending = asyncio.create_task(self.observation().finish(record, fields))
+        confirmation = self.attempt.operations.confirmation_result(self.ref.invocation_id) if call.operation_id else None
+        pending = asyncio.create_task(self.observation().finish(record, fields, confirmation=confirmation))
         try:
             self.confirmed = await asyncio.shield(pending)
         except asyncio.CancelledError:

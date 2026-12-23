@@ -280,7 +280,7 @@ class _ToolAudit:
         self.state = "dispatched"
         self._log("tool.dispatched")
 
-    async def finish(self, outcome, fields=None):
+    async def finish(self, outcome, fields=None, *, confirmation=None):
         if self.state == "finished":
             return False
         self.state = "finished"
@@ -298,7 +298,9 @@ class _ToolAudit:
             resources={**resources, "dispatch": outcome.dispatch, "authorization": outcome.authorization},
         ))
         try:
-            await self.obs.store.finish_audit(self._record(outcome))
+            # Keep conversation-only fields separate from the independent audit.
+            options = {"confirmation": confirmation} if confirmation is not None else {}
+            await self.obs.store.finish_audit(self._record(outcome), **options)
         except Exception:
             # Never report a retryable execution error after handing off a business operation.
             self._log("audit.unconfirmed", level="ERROR")

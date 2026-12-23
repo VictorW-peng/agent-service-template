@@ -236,7 +236,7 @@ async def settle_receipt(conn, app_id, record, audit):
         ).values(execution=state, updated_at=sa.func.now()))
 
 
-async def settle(conn, app_id, record, audit):
+async def settle(conn, app_id, record, audit, *, confirmation=None):
     if not audit.effect:
         return
     if audit.related_invocation_id:
@@ -263,7 +263,10 @@ async def settle(conn, app_id, record, audit):
             writes.c.last_invocation_id == record.invocation_id, writes.c.state == "armed",
         ).values(**changes, updated_at=sa.func.now()))
     if audit.confirmation_mode == "confirm":
+        public_result = {}
+        if confirmation is not None and audit.effect == "write" and result == "completed":
+            public_result = dict(executed_at=confirmation.executed_at, result_summary=confirmation.result_summary)
         await conn.execute(requests.update().where(
             requests.c.created_by == app_id, requests.c.invocation_id == record.invocation_id,
             requests.c.resolution == "approved", requests.c.execution.in_(("pending", "unknown")),
-        ).values(execution=result, updated_at=sa.func.now()))
+        ).values(execution=result, updated_at=sa.func.now(), **public_result))

@@ -59,7 +59,8 @@ class Repairs:
     async def lookup(self, subject, operation_id):
         self.queries.append(operation_id)
         ticket = self.tickets[operation_id]
-        return WriteEvidence("completed", "repair", value={"ticket": ticket, "private": "current"})
+        return WriteEvidence("completed", "repair", value={"ticket": ticket, "private": "current"},
+                             result_summary="private-lookup")
 
     def restore(self, ctx, evidence):
         return evidence.value
@@ -150,6 +151,7 @@ def test_lost_direct_response_restores_authorized_result_once_and_preserves_tran
         decide(client, rid, "A")
         run = wait_run(client, rid)
         assert run["confirmations"][0]["execution"] == "completed"
+        assert run["confirmations"][0]["result_summary"] is None
         assert run["tools"][0]["output"] == "A"
         repeated = wait_run(client, retry(client, rid))
         assert repeated["tools"][0]["output"] == "A" and repeated["confirmations"] == []

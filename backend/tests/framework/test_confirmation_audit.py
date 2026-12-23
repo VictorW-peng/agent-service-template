@@ -1,5 +1,6 @@
 """Compare the business handoff, independent logs and user-facing snapshots."""
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -19,6 +20,46 @@ def decisions(client):
             rows = await conn.execute(confirmation_audits.select())
             return [dict(row) for row in rows.mappings()]
     return client.portal.call(read)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_confirmation_publishes_only_explicit_source_time_and_safe_summary(valid, caplog):
+    class Receipt:
+        def classify(self, ctx, result):
+            return WriteEvidence(
+                "completed", "service", value=result,
+                executed_at=datetime.fromisoformat("2026-01-02T16:30:00" + ("+08:00" if valid else "")),
+                result_summary="已提交，待审批" if valid else "invalid\x00summary",
+            )
+
+    @tool_policy(WriteOperation(
+        identify=lambda ctx: OperationKey("repair", "A08"),
+        describe=lambda ctx: Preview("repair", "A08", {}, "create ticket"),
+        receipt=Receipt(),
+    ))
+    async def submit():
+        return {"private": "internal-ticket-id"}
+
+    def bind(run):
+        async def after_result(result):
+            await run.call_local(submit)
+        return RunHooks(after_result=after_result)
+
+    business = replace(application, local_tools=(submit,), bind=bind)
+    with with_model(lambda req: model_stream({"content": "ok"}, "stop"), business=business) as client:
+        ids = client.post("/api/runs", json={"input": "repair"}).json()
+        rid = ids["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+        run = wait_run(client, rid)
+        item, = run["confirmations"]
+        assert run["status"] == "completed" and item["execution"] == "completed"
+        assert item["executed_at"] == ("2026-01-02T08:30:00+00:00" if valid else None)
+        assert item["result_summary"] == ("已提交，待审批" if valid else None)
+        assert client.get("/api/sessions/" + ids["session_id"]).json()["runs"][0]["confirmations"] == [item]
+        logs = str((audit_rows(client), decisions(client), caplog.text))
+        assert "internal-ticket-id" not in str((run, logs))
+        assert "已提交，待审批" not in logs and "2026-01-02" not in logs
 
 
 def test_same_subject_can_recover_an_owned_receipt_without_reusing_approval():

@@ -492,11 +492,11 @@ class _OwnerStore(_Database):
             await self._insert_audit(conn, record)
 
     @storage_operation
-    async def finish_audit(self, record):
+    async def finish_audit(self, record, *, confirmation=None):
         if record.outcome == "pending":
             raise ValueError("A terminal audit outcome is required")
         async with self._write() as conn:
-            if await observation.settle_audit(conn, self.app_id, self._owner, record):
+            if await observation.settle_audit(conn, self.app_id, self._owner, record, confirmation=confirmation):
                 return
             if (record.outcome, record.dispatch) != ("not_executed", "not_sent"):
                 raise Missing(record.invocation_id)

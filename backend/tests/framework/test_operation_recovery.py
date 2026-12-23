@@ -15,7 +15,7 @@ from app.framework.db.connection import create_engine
 from app.framework.db.schema import audits, confirmation_audits, confirmations, events, runs, sessions, writes
 from app.framework.db.sqlite import sqlite_database
 from app.framework.db.store import Store
-from app.framework.runtime.contracts import AuditRecord, Owner
+from app.framework.runtime.contracts import AuditRecord, ConfirmationResult, Owner
 from app.framework.runtime.errors import Missing, StorageError
 
 
@@ -122,6 +122,24 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((found["operation_id"], found["state"]), (self.op, "unknown"))
         with self.assertRaises(StorageError):
             await self.store.arm_dispatch(retry, "retry", operation_id=self.op, bound_digest="content")
+
+    async def test_late_settlement_updates_unknown_history_once(self):
+        cid = await request(self.store, self.audit, self.op)
+        await self.store.resolve_confirmation(self.rid, cid, "approve")
+        await arm(self.store, self.audit, self.op, cid)
+        await self.store.finish(self.rid, "stopped")
+        before, _ = await self.store.run_snapshot(self.rid)
+        self.assertEqual(before["confirmations"][0]["execution"], "unknown")
+
+        final = replace(self.audit, dispatch="dispatched", outcome="success", upstream_state="completed")
+        accepted = ConfirmationResult(executed_at=datetime(2026, 1, 2, 8, 30, tzinfo=UTC), result_summary="已提交，待审批")
+        await self.store.finish_audit(final, confirmation=accepted)
+        await self.store.finish_audit(final, confirmation=replace(accepted, result_summary="duplicate"))
+        run, _ = await self.store.run_snapshot(self.rid)
+        item, = run["confirmations"]
+        self.assertEqual((run["status"], item["execution"]), ("stopped", "completed"))
+        self.assertEqual(item["executed_at"], "2026-01-02T08:30:00+00:00")
+        self.assertEqual(item["result_summary"], "已提交，待审批")
 
     async def test_concurrent_matching_decisions_consume_one_permit(self):
         await self.race("approve")

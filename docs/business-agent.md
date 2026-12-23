@@ -661,6 +661,8 @@ async def acknowledge(alarm_ref: str):
 
 回执适配器用同步 `classify(ctx, result)` 返回 `WriteEvidence(state, source)`，状态可取 `completed`、`rejected`、`not_sent`、`unknown`。可选的 `async lookup(subject, operation_id)` 用当前主体查询原回执，查无记录返回 `None`。本地、直连和脚本的回执查询会单独申请 `data` 权限，名称为 `"receipt." + ".".join(原工具授权来源)`，参数只含 `operation_id`。业务还须核对源端归属、操作号和结果。回执可用 `value` 携带允许本次读取的内容，再用 `restore(ctx, evidence)` 还原原工具返回类型。缺少还原能力时，捕获 `OperationNotExecuted` 的 `already_completed` 分支，按需读取 `receipt`。
 
+要向用户展示源端受理时间和进度，可在 `classify` 中返回 `WriteEvidence("completed", "service", executed_at=accepted_at, result_summary="已提交，待审批")`。`executed_at` 须为源端提供的带时区 `datetime`，历史按 UTC 展示。`result_summary` 仅填写获准公开的单行可打印文本，最多 255 个字符。两个字段均可省略，格式无效的字段留空。它们只随原写入的完成结果保存到确认历史，不进入独立审计或日志。后续 `lookup` 只核实执行状态，不把回执时间、查询明细或原始返回值补入历史。
+
 重试不复用旧决定。源端明确拒绝后，仅在新尝试的回执查询明确允许 `resubmission_allowed=True` 时，才可按原操作号和当前策略重新办理。操作结果不明时应先人工核实。切换工具或更换业务键都不能解除同一问题下的写入限制。
 
 直连 HTTP 写工具对预查请求传入 `extensions=read_request_extensions()`，实际写请求传入 `extensions=write_request_extensions()`。每次调用只允许一次写请求，显式传递操作号，禁用客户端自动重发。脚本从专属环境变量 `AGENT_OPERATION_ID` 取操作号。运行内短事务默认按写入排队，查询使用 `async with run.transaction(readonly=True) as conn`。不要在事务内等待确认或递归发起另一笔写入。

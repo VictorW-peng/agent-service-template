@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from .access import access_timeout
 from .contracts import (
-    BoundCall, Changed, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence, canonical_json,
+    BoundCall, Changed, ConfirmationResult, OperationContext, OperationKey, Preview, Proceed, Unnecessary,
+    WriteEvidence, canonical_json,
     operation_digest as digest, valid_write_evidence,
 )
 from .errors import AgentStopped, OperationNotExecuted, valid_public_text
@@ -169,6 +170,25 @@ class RunOperations:
     def wake(self, cid):
         if event := self.waiting.get(cid):
             event.set()
+
+    def confirmation_result(self, invocation_id):
+        current = self.current.get()
+        if not current:
+            return None
+        _, permit = current
+        if (permit.call.invocation_id != invocation_id or not permit.confirmation_id
+                or permit.reconciling or not permit.evidence or permit.evidence.state != "completed"):
+            return None
+        evidence = permit.evidence
+        when, summary = evidence.executed_at, evidence.result_summary
+        try:
+            when = when.astimezone(UTC) if isinstance(when, datetime) and when.utcoffset() is not None else None
+        except Exception:
+            when = None
+        if type(summary) is not str or len(summary) > 255 or not valid_public_text(summary) or not summary.isprintable():
+            summary = None
+        if when is not None or summary is not None:
+            return ConfirmationResult(executed_at=when, result_summary=summary)
 
     def stop(self):
         with self.lock:

@@ -101,7 +101,7 @@ async def insert_audit(conn, audit, owner, record):
     await conn.execute(audits.insert().values(**audit, **owner, **values))
 
 
-async def settle_audit(conn, app_id, owner, record):
+async def settle_audit(conn, app_id, owner, record, *, confirmation=None):
     c = audits.c
     match = sa.and_(
         c.created_by == app_id, c.agent_id == record.agent_id,
@@ -118,6 +118,6 @@ async def settle_audit(conn, app_id, owner, record):
                                     c.effect, c.operation_id, c.dispatch_reserved_at, c.confirmation_mode,
                                     c.related_invocation_id))
     if audit := result.first():
-        await operations.settle(conn, app_id, record, audit)
+        await operations.settle(conn, app_id, record, audit, confirmation=confirmation)
         return True
     return await conn.scalar(sa.select(c.id).where(match)) is not None
