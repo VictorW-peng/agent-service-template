@@ -1,6 +1,10 @@
 ERROR_CODE_LIMIT = 64
 
 
+class ConfirmationConflict(Exception):
+    pass
+
+
 class Missing(LookupError):
     pass
 

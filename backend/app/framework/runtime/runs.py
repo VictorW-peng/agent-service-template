@@ -6,7 +6,7 @@ from functools import partial
 from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, DeliveredTurn, Executor, ReplyReader, RunStore, canonical_json
 from .errors import (
-    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, failure,
+    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, ConfirmationConflict, StorageError, failure,
 )
 from .rechecks import Rechecks
 from .run_access import BoundAccess, authorize_object, for_run
@@ -31,16 +31,18 @@ class Active:
     recheck_task: asyncio.Task | None = None
     executing: bool = False
     interrupt: asyncio.Task | None = None
+    operations: object | None = None
 
 
 class Runs:
     def __init__(self, store: ApplicationStore, service: Executor, reader: ReplyReader, *,
                  dump_context=None, timeout=600, app_name=None, app_version=None,
-                 template_version=None, token_limit=None):
+                 template_version=None, token_limit=None, confirmation_timeout=120):
         self.app_name = app_name
         self.app_version = app_version
         self.template_version = template_version
         self.token_limit = token_limit
+        self.confirmation_timeout = confirmation_timeout
         self.timeout = timeout
         self.store = store
         self.service = service
@@ -346,6 +348,22 @@ class UserRuns:
                 if active:
                     await active.observation.cancel()
                 self.events.notify(sid)
+
+    async def decide(self, rid, cid, decision):
+        try:
+            view = await self.store.resolve_confirmation(rid, cid, decision)
+        except StorageError:
+            # A lost commit acknowledgement must not issue a second command.
+            view = await self.store.resolve_confirmation(rid, cid)
+            if "resolution" not in view:
+                raise
+        if active := self.active.get(rid):
+            self.events.notify(active.sid)
+            if active.operations:
+                active.operations.wake(cid)
+        if view["resolution"] != {"approve": "approved", "reject": "rejected"}[decision]:
+            raise ConfirmationConflict()
+        return dict(run_id=rid, confirmation_id=cid, decision=decision, resolved_at=view["resolved_at"])
 
     async def stop(self, rid):
         status = await self.store.stop(rid)

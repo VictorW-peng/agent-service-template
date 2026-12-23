@@ -253,6 +253,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 store = Store(engine, service.agent_id)
                 runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                             token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
+                                            confirmation_timeout=runtime.timeouts.confirmation,
                                             app_name=PROJECT["name"],
                                             app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
                 await runs.restore()

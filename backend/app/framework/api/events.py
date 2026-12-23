@@ -6,6 +6,8 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
+from .schemas import public_confirmation
+
 api = APIRouter()
 
 
@@ -44,6 +46,8 @@ class EventStream(StreamingResponse):
 
 
 PUBLIC_FIELDS = {
+    "confirmation.requested": ("confirmation",),
+    "confirmation.resolved": ("confirmation",),
     "run.accepted": ("input",),
     "run.stopping": ("status",),
     "run.ended": ("status", "error"),
@@ -67,6 +71,8 @@ def encode_event(event, *, live=False):
     if live:
         fields += LIVE_FIELDS.get(kind, ())
     data = {k: event[k] for k in ("type", "session_id", "run_id", *fields) if k in event}
+    if "confirmation" in data:
+        data["confirmation"] = public_confirmation(data["confirmation"], resolved=kind == "confirmation.resolved")
     identity = "" if kind in {"stream.ready", "answer.preview"} else f"id: {event['session_id']}:{event['seq']}\n"
     return f"{identity}event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 

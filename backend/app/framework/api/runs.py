@@ -4,8 +4,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from ..runtime.access import access_timeout
-from ..runtime.errors import AccessUnavailable, ContextChanged, ObjectDenied, OutputTypeUnavailable
-from .schemas import RunRequest, public_run
+from ..runtime.errors import AccessUnavailable, ConfirmationConflict, ContextChanged, ObjectDenied, OutputTypeUnavailable
+from .schemas import Decision, RunRequest, public_run
 
 api = APIRouter()
 
@@ -87,6 +87,16 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
 @api.get("/runs/{rid}")
 async def read_run(request: Request, rid: str):
     return public_run(await request.app.state.runs.for_access(request.state.access).history.run(rid))
+
+
+@api.post("/runs/{rid}/confirmations/{cid}")
+async def decide(request: Request, rid: str, cid: str, body: Decision):
+    if request.query_params:
+        raise HTTPException(422, "确认决定不接受查询参数。")
+    try:
+        return await request.app.state.runs.for_access(request.state.access).decide(rid, cid, body.decision)
+    except ConfirmationConflict:
+        raise HTTPException(409, "确认请求已处理或已失效，请重新读取运行详情。") from None
 
 
 @api.post("/runs/{rid}/stop")

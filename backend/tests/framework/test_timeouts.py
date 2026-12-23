@@ -24,6 +24,7 @@ class TimeoutSettingsTests(unittest.TestCase):
             "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS": ("first_response", 60),
             "MODEL_STREAM_IDLE_TIMEOUT_SECONDS": ("stream_idle", 60),
             "MCP_CALL_TIMEOUT_SECONDS": ("mcp_call", 20),
+            "AGENT_CONFIRMATION_TIMEOUT_SECONDS": ("confirmation", 120),
             "RUN_TIMEOUT_SECONDS": ("run", 600),
         }
         for name, (attr, default) in limits.items():

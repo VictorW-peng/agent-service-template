@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
@@ -41,10 +41,24 @@ class RunRequest(BaseModel):
         return value
 
 
+class Decision(BaseModel, strict=True, extra="forbid"):
+    decision: Literal["approve", "reject"]
+
+
+def public_confirmation(view, *, resolved):
+    fields = ("confirmation_id", "action", "target", "parameters", "impact", "requested_at", "expires_at")
+    if resolved:
+        fields += ("resolution", "resolved_at", "reason", "execution", "executed_at", "result_summary")
+    return {field: view[field] for field in fields}
+
+
 def public_run(run):
     fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id",
               "original_run_id", "output_type", "structured_output", "citations")
     result = {field: run[field] for field in fields}
+    pending = run["pending_confirmation"]
+    result["pending_confirmation"] = public_confirmation(pending, resolved=False) if pending else None
+    result["confirmations"] = [public_confirmation(item, resolved=True) for item in run["confirmations"]]
     if run.get("error_code") in ("access_revoked", "access_unavailable"):
         result["error_code"] = run["error_code"]
     result["tools"] = [
