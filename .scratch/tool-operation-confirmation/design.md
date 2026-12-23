@@ -369,11 +369,11 @@ A08 的 `alarm_ref=A` 和 `alarm_ref=B` 都显示同一报警代码。业务键�
 
 以下为实施检查，服务于 §15 已列的验收项。新增用例按模块就近放置，已有用例按影响选择。日常验证通过后停止扩大范围，向 `main` 提交非纯文档 PR 前按仓库约定执行完整离线测试。
 
-- [ ] **I01 模块边界与迁移。** 执行 `fast/test_imports.py`、`test_store_migrations.py`、`test_run_context_migration.py`、`test_sqlite_storage.py`。查版本头、旧数据、新库、运行角色权限、部分索引和拒绝有损降级。只调整“当前版本”断言，保留历史迁移样本。
+- [x] **I01 模块边界与迁移。** 执行 `fast/test_imports.py`、`test_store_migrations.py`、`test_run_context_migration.py`、`test_sqlite_storage.py`。查版本头、旧数据、新库、运行角色权限、部分索引和拒绝有损降级。只调整“当前版本”断言，保留历史迁移样本。
 - [x] **I02 声明和隔离。** 扩展 `test_local_tools.py`、`test_local_skills.py`、`test_skill_scripts.py`、`test_tool_results.py`。复用函数对象交错绑定不同应用，轮换 MCP 策略或脚本版本，检查旧选择不能放行新内容，私有参数及签发材料不进入结果、日志和审计。见[工单 01 验证记录](issues/01-tool-policies-and-results.md#验证记录)，实际签发与跨端验证另见 I06。
 - [x] **I03 本人事务和事件。** 扩展 `test_runs.py`、`test_session_access.py`、`test_live_stream.py`、`test_committed_stream.py`。在决定落库前、提交后通知前和提交响应丢失时中断。检查回滚无事件、游标连续、一次决定仅一个处理事件、旧客户端无响应时能到期。
 - [x] **I04 派发竞争。** 扩展 `test_tool_access.py`、`test_tool_boundary.py`、`test_business_database.py`。控制同步线程、HTTP 预读和写请求、脚本输入、异步流关闭、事务获取与提交。验证停止先到时不能迟发、无重复消费、等待时不占连接、只读事务写入被数据库拒绝、嵌套调用不死锁。
-- [ ] **I05 证据与恢复。** 扩展 `test_store_observation.py`、`test_sqlite_concurrency.py`、`test_store_postgres.py`、`test_observation_postgres.py`。在审计预写、派发预留和结算处注入失败，核对 §11.3，覆盖恢复后再次恢复、删除与迟到回执竞争。先前未核实写入不能被新的未派发记录覆盖。
+- [x] **I05 证据与恢复。** 扩展 `test_store_observation.py`、`test_sqlite_concurrency.py`、`test_store_postgres.py`、`test_observation_postgres.py`。在审计预写、派发预留和结算处注入失败，核对 §11.3，覆盖恢复后再次恢复、删除与迟到回执竞争。先前未核实写入不能被新的未派发记录覆盖。
 - [ ] **I06 跨端契约。** 扩展 `test_mcp_transport.py`、`test_mcp_acceptance.py`，固定原始参数、服务和时间，在接收端 SDK 转换前核对 §12。模拟确认已消费、源端完成后丢答复、查询返回他人操作及签发失败。校验服务实收、回执关联与实际写入，另按 J01 留真实服务证据。
 
 ## 待确认问题
