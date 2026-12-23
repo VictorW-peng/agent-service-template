@@ -6,9 +6,12 @@ from unittest import TestCase
 import httpx
 
 from app.bootstrap import application
-from app.extensions import DirectCallError, ReadOnly, RunHooks, direct_tool
+from app.extensions import (
+    DirectCallError, OperationKey, ReadOnly, RunHooks, WriteEvidence, WriteOperation, current_tool_call,
+    direct_tool, read_request_extensions, write_request_extensions,
+)
 from support.tool_audit import audit_rows, tool_logs
-from support.runs import find_first, model_stream, replay, wait_run, with_model
+from support.runs import find_first, model_stream, replay, wait_confirmation, wait_run, with_model
 
 
 def finish(request):
@@ -20,15 +23,197 @@ def execute(client):
     return wait_run(client, rid)
 
 
+class Receipt:
+    def classify(self, context, result):
+        return WriteEvidence("completed", "return", business_reference=result["id"])
+
+
+write = WriteOperation(identify=lambda ctx: OperationKey("reserve", ctx.arguments["number"]),
+                       confirmation="direct", low_risk=True, receipt=Receipt())
+
+
 class DirectTests(TestCase):
     """The SDK doubles only report invocations and return synthetic receipts, including write_record."""
 
     def test_http_markers_require_a_live_tool_call(self):
-        from app.extensions import read_request_extensions, write_request_extensions
-
         for marker in (read_request_extensions, write_request_extensions):
             with self.assertRaises(RuntimeError):
                 marker()
+
+    def test_skipped_direct_operation_returns_only_the_safe_reason_to_the_model(self):
+        from app.extensions import Unnecessary
+
+        sent, messages = [], []
+
+        @direct_tool(operation=replace(write, recheck=lambda ctx, preview: Unnecessary()), public_result=str)
+        async def reserve(number: str):
+            """Reserve equipment."""
+            sent.append(number)
+
+        @find_first("reserve")
+        def respond(request):
+            messages.append(json.loads(request.content)["messages"])
+            if len(messages) > 1:
+                return finish(request)
+            call = {"index": 0, "id": "1", "type": "function",
+                    "function": {"name": "reserve", "arguments": '{"number":"A08"}'}}
+            return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+
+        with with_model(respond, business=replace(application, local_tools=(reserve,))) as client:
+            run = execute(client)
+        self.assertFalse(sent)
+        self.assertIn("目标已达成，无需再执行。", str(messages[-1]))
+        self.assertNotIn("OperationNotExecuted", str(messages[-1]))
+        self.assertEqual(run["status"], "completed", run)
+
+    def test_only_one_marked_write_can_follow_preflight_on_a_reused_client(self):
+        sent, blocked, stale = [], [], []
+
+        def factory():
+            async def transport(request):
+                sent.append(request.url.path)
+                if request.url.path == "/write":
+                    return httpx.Response(307, headers={"location": "/replay"})
+                return httpx.Response(200)
+            return httpx.AsyncClient(base_url="https://service.test", transport=httpx.MockTransport(transport),
+                                     follow_redirects=True)
+
+        @direct_tool(operation=write, http=factory)
+        async def reserve(client, /, number: str):
+            if not stale:
+                stale.append(write_request_extensions())
+            else:
+                with self.assertRaises(DirectCallError):
+                    await client.post("/stale", extensions=stale[0])
+                blocked.append("stale")
+            with self.assertRaises(DirectCallError):
+                await client.post("/unmarked")
+            await client.post("/check", extensions=read_request_extensions())
+            with self.assertRaises(DirectCallError):
+                await client.post("/write", extensions=write_request_extensions())
+            with self.assertRaises(DirectCallError):
+                await client.post("/again", extensions=write_request_extensions())
+            blocked.extend(("unmarked", "replay", "again"))
+            return {"id": number}
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_direct(reserve, number="first")
+                await run.call_direct(reserve, number="second")
+            return RunHooks(after_saved=saved)
+
+        with with_model(finish, business=replace(application, bind=bind)) as client:
+            run = execute(client)
+        self.assertEqual(sent, ["/check", "/write"] * 2)
+        self.assertEqual(blocked, ["unmarked", "replay", "again", "stale", "unmarked", "replay", "again"])
+        self.assertEqual(run["status"], "completed", run)
+
+    def test_preflight_only_cannot_return_a_successful_write_receipt(self):
+        sent, reasons = [], []
+
+        def factory():
+            async def transport(request):
+                sent.append(request.url.path)
+                return httpx.Response(200, json={"id": "preflight"})
+            return httpx.AsyncClient(base_url="https://service.test", transport=httpx.MockTransport(transport))
+
+        @direct_tool(operation=write, http=factory)
+        async def reserve(client, /, number: str):
+            return (await client.get("/check", extensions=read_request_extensions())).json()
+
+        def bind(run):
+            async def saved(answer):
+                try:
+                    await run.call_direct(reserve, number="first")
+                except DirectCallError as exc:
+                    reasons.append(exc.kind)
+            return RunHooks(after_saved=saved)
+
+        with with_model(finish, business=replace(application, bind=bind)) as client:
+            run = execute(client)
+            row, = audit_rows(client)
+        self.assertEqual(sent, ["/check"])
+        self.assertEqual(reasons, ["failed"])
+        self.assertEqual((row["dispatch"], row["outcome"]), ("not_sent", "not_executed"))
+        self.assertIsNone(row["upstream_state"])
+        self.assertEqual(run["status"], "completed")
+
+    def test_stop_after_approved_preflight_blocks_the_write_even_during_cleanup(self):
+        from threading import Event
+        from app.extensions import Preview
+
+        ready, attempted = Event(), Event()
+        sent, clients = [], []
+
+        def factory():
+            async def transport(request):
+                sent.append(request.url.path)
+                return httpx.Response(200)
+            client = httpx.AsyncClient(base_url="https://service.test", transport=httpx.MockTransport(transport))
+            clients.append(client)
+            return client
+
+        def describe(ctx):
+            return Preview("预约", ctx.arguments["number"], {}, "锁定设备")
+
+        @direct_tool(operation=replace(write, confirmation="confirm", describe=describe), http=factory)
+        async def reserve(client, /, number: str):
+            await client.get("/check", extensions=read_request_extensions())
+            marker = write_request_extensions()
+            ready.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                attempted.set()
+                await client.post("/write", extensions=marker)
+
+        def bind(run):
+            async def saved(answer):
+                await run.call_direct(reserve, number="A08")
+            return RunHooks(after_saved=saved)
+
+        with with_model(finish, business=replace(application, bind=bind)) as client:
+            rid = client.post("/api/runs", json={"input": "test"}).json()["run_id"]
+            cid = wait_confirmation(client, rid)["confirmation_id"]
+            self.assertFalse(clients)
+            client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+            self.assertTrue(ready.wait(4))
+            client.post(f"/api/runs/{rid}/stop").raise_for_status()
+            run = wait_run(client, rid)
+            row, = audit_rows(client)
+        self.assertTrue(attempted.is_set())
+        self.assertEqual(sent, ["/check"])
+        self.assertEqual(run["status"], "stopped")
+        self.assertEqual(run["confirmations"][0]["execution"], "not_sent")
+        self.assertEqual((row["dispatch"], row["outcome"]), ("not_sent", "not_executed"))
+
+    def test_sdk_writes_get_distinct_operation_ids_and_return_unfiltered_receipts(self):
+        sent, results = [], []
+
+        @direct_tool(operation=write)
+        def reserve(number: str):
+            sent.append(current_tool_call().operation_id)
+            return {"id": number, "private": "internal"}
+
+        @direct_tool(operation=write)
+        async def reserve_async(number: str):
+            return reserve(number)
+
+        def bind(run):
+            async def saved(answer):
+                results.append(await run.call_direct(reserve, number="first"))
+                results.append(await run.call_direct(reserve_async, number="second"))
+            return RunHooks(after_saved=saved)
+
+        with with_model(finish, business=replace(application, bind=bind)) as client:
+            run = execute(client)
+            rows = audit_rows(client)
+        self.assertEqual(run["status"], "completed", run)
+        self.assertEqual(results, [{"id": "first", "private": "internal"}, {"id": "second", "private": "internal"}])
+        self.assertTrue(all(sent))
+        self.assertEqual(len(set(sent)), 2)
+        self.assertEqual([row["upstream_state"] for row in rows], ["completed", "completed"])
+        self.assertEqual(run["tools"], [])
 
     def test_concurrent_callbacks_match_receipts_and_never_overwrite_prepared_fields(self):
         from app.extensions import AuditFields, current_tool_call
@@ -428,20 +613,27 @@ class DirectTests(TestCase):
     def test_sync_worker_cannot_resume_execution_after_timeout_or_stop(self):
         from threading import Event
         from unittest.mock import patch
-        from app.framework.tools.audit import Invocation
 
-        dispatch = Invocation.dispatch
-        for stop in (False, True):
+        to_thread = asyncio.to_thread
+        for operation, stop in ((ReadOnly(), False), (ReadOnly(), True), (write, False), (write, True)):
             entered, release = Event(), Event()
             calls = []
 
-            def block_worker(invocation, **kwargs):
-                entered.set()
-                release.wait(5)
-                dispatch(invocation, **kwargs)
+            async def queue_worker(fn, *args, **kwargs):
+                # Hold the worker before the atomic claim, outside the stop lock.
+                try:
+                    current_tool_call()
+                except RuntimeError:
+                    return await to_thread(fn, *args, **kwargs)
 
-            @direct_tool(operation=ReadOnly(), timeout=5 if stop else 0.1)
-            def submit():
+                def wait_for_release():
+                    entered.set()
+                    release.wait(5)
+                    return fn(*args, **kwargs)
+                return await to_thread(wait_for_release)
+
+            @direct_tool(operation=operation, timeout=5 if stop else 0.1)
+            def submit(number: str = "first"):
                 calls.append(1)
                 return "late-result"
 
@@ -454,8 +646,8 @@ class DirectTests(TestCase):
                 return RunHooks(after_saved=saved)
 
             with (
-                self.subTest(stop=stop),
-                patch.object(Invocation, "dispatch", block_worker),
+                self.subTest(operation=operation.kind, stop=stop),
+                patch("asyncio.to_thread", queue_worker),
                 self.assertLogs("app.framework.runtime.observation_log") as logs,
             ):
                 with with_model(finish, business=replace(application, bind=bind)) as client:
