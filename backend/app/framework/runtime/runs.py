@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from .access import access_timeout
@@ -14,6 +14,7 @@ from .events import Events
 from .manifest import decode, encode
 from .observation import RunObservation
 from .observation_log import emit as log_event
+from .operations import RunOperations
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
@@ -31,7 +32,7 @@ class Active:
     recheck_task: asyncio.Task | None = None
     executing: bool = False
     interrupt: asyncio.Task | None = None
-    operations: object | None = None
+    operations: RunOperations | None = None
 
 
 class Runs:
@@ -292,6 +293,13 @@ class UserRuns:
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:
+                        active.operations = RunOperations(
+                            self.store, access, rid, info["original_run_id"], saved, expires,
+                            self.manager.confirmation_timeout, self.access.timeout, self.access.recheck_seconds,
+                            lambda: stopping.is_set() or self.closing, partial(self.events.notify, sid),
+                            self.events.outputs[sid, rid].open_confirmation,
+                        )
+                        accepted = replace(accepted, operations=active.operations)
                         active.executing = True
                     try:
                         base_state = await self._starting_point(info, access)
@@ -366,6 +374,9 @@ class UserRuns:
         return dict(run_id=rid, confirmation_id=cid, decision=decision, resolved_at=view["resolved_at"])
 
     async def stop(self, rid):
+        active = self.active.get(rid)
+        if active and active.access.owner == self.access.owner and active.operations:
+            active.operations.stop()
         status = await self.store.stop(rid)
         if status == "stopping" and (active := self.active.get(rid)):
             sid = active.sid

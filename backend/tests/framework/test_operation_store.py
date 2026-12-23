@@ -90,3 +90,43 @@ class OperationStoreTests(unittest.IsolatedAsyncioTestCase):
         await store.prepare_audit(replace(self.audit, run_id=retry, invocation_id="again"))
         found = await store.reserve_write(retry, "again", key_digest="alarm", source_ref="local", rule_ref="report")
         self.assertEqual((found["operation_id"], found["state"]), (operation_id, "completed"))
+
+    async def test_wait_serializes_writes_but_does_not_hold_database_or_block_reads(self):
+        from types import SimpleNamespace
+        from app.framework.runtime.operations import RunOperations
+        from app.framework.runtime.contracts import BoundCall, OperationKey, Preview, Principal
+        from app.framework.runtime.errors import OperationNotExecuted
+
+        access = SimpleNamespace(owner=self.owner, principal=Principal(user_id="alice"),
+                                 check_active=lambda: None, recheck=self.noop)
+        requested = asyncio.Event()
+        ops = RunOperations(self.store, access, self.rid, self.rid, None,
+                            asyncio.get_running_loop().time() + 10, 5, 2, 1,
+                            lambda: False, lambda: requested.set(),
+                            lambda cid, **kw: self.store.open_confirmation(self.rid, cid, **kw))
+        write = SimpleNamespace(kind="write", confirmation="confirm", recheck=None, receipt=None,
+                                identify=lambda ctx: OperationKey("report", "A"),
+                                describe=lambda ctx: Preview("report", "A", {}, "ticket"))
+        call = BoundCall(invocation_id="inv", initiator="business", source=("local", "report"),
+                         arguments={}, policy=write, authorize=self.noop, revalidate=self.noop, check_active=lambda: None)
+
+        async def try_call(item):
+            async with ops.execute(item):
+                return "ready"
+
+        first = asyncio.create_task(try_call(call))
+        await asyncio.wait_for(requested.wait(), 2)
+        cid = (await self.store.run_snapshot(self.rid))[0]["pending_confirmation"]["confirmation_id"]
+        later = replace(call, invocation_id="another", policy=SimpleNamespace(kind="write", confirmation="direct"))
+        second = asyncio.create_task(try_call(later))
+        read = SimpleNamespace(kind="read", confirmation="direct", recheck=None)
+        self.assertEqual(await try_call(replace(call, policy=read)), "ready")
+        self.assertFalse(second.done())
+        await self.store.resolve_confirmation(self.rid, cid, "reject")
+        ops.wake(cid)
+        outcomes = await asyncio.gather(first, second, return_exceptions=True)
+        self.assertTrue(all(isinstance(exc, OperationNotExecuted) for exc in outcomes))
+        self.assertEqual([exc.kind for exc in outcomes], ["rejected", "write_blocked"])
+
+    async def noop(self):
+        pass
