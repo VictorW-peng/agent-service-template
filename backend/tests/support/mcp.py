@@ -11,10 +11,15 @@ from app.framework.runtime.observation import RunObservation
 from app.framework.runtime.run_access import BoundAccess
 
 from app.framework.tools.catalog import open_catalog
+from app.framework.tools.declarations import PolicyRef
 from app.framework.tools.nacos import Endpoint, RegistryError
 
 
 SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+
+
+def query_policies(*names):
+    return {name: PolicyRef(operation="query") for name in names}
 
 
 async def audited_run(catalog, run_id, records=None):

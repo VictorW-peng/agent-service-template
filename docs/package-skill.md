@@ -72,12 +72,12 @@ services:
 ```json
 {
   "skills": [
-    {"name": "metrology", "release": "r2", "allow_scripts": true}
+    {"name": "metrology", "release": "r2", "allow_scripts": true, "operation": "query"}
   ]
 }
 ```
 
-`name` 与主说明声明一致。不填 `release` 时直接使用 `skills/<name>/`。名称和版本各占单层目录，不含路径、空白或点段。名称不区分大小写判重。未列入清单的包不会启用。省略 `allow_scripts` 时只允许阅读，设为布尔值 `true` 会授权该包 `scripts/` 下全部 Python 入口。脚本和依赖共享后端容器，未经审查的代码不得启用。
+`name` 与主说明声明一致。不填 `release` 时直接使用 `skills/<name>/`。名称和版本各占单层目录，不含路径、空白或点段。名称不区分大小写判重。未列入清单的包不会启用。省略 `allow_scripts` 时只允许阅读，设为布尔值 `true` 后仍须由业务应用[注册操作规则](business-agent.md#声明本地和远程工具)，并通过脚本授权。仅在整包脚本都只读时使用示例的包级 `query`。混合包可用 `scripts` 为每个脚本分别指定 `operation` 和可选的 `result`，单项声明优先。脚本和依赖共享后端容器，未经审查的代码不得启用。
 
 首次增加挂载需要更新容器配置。确认无活动运行后，在部署目录执行
 

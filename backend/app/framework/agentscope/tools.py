@@ -104,7 +104,7 @@ def local_tool(function, attempt=None):
     return FunctionTool(function, permission=permission)
 
 
-def validate_local_tools(functions, tool_results=None):
+def validate_local_tools(functions, tool_results=None, *, policies=None):
     sources = set()
     for index, function in enumerate(functions):
         source = local_source(function)
@@ -112,7 +112,8 @@ def validate_local_tools(functions, tool_results=None):
             raise ValueError("Ambiguous local tool source")
         sources.add(source)
         rule = getattr(function, "__direct_tool__", None)
-        if (rule is not None and not callable(rule.public_result)
+        if (rule is not None and (policies is None or policies.for_local(function) is not None)
+                and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):
             raise ValueError(f"{function.__name__} requires a callable public_result")
         try:
@@ -299,7 +300,7 @@ class RunToolkit(Toolkit):
                 continue
             if self.script and name == RunSkillScript.name:
                 skills = self.attempt.skills
-                if any(skills.packages[s].allow_scripts for s in skills.selected):
+                if any(name in skills.selected for name, _ in self.attempt.bound_scripts):
                     tools.append(schema)
             elif name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
                 tools.append(schema)
@@ -538,10 +539,12 @@ class RunToolkit(Toolkit):
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
 
-async def public_tools(catalog, *, structured_enabled=False, skills_enabled=False):
+async def public_tools(catalog, *, policies=None, structured_enabled=False, skills_enabled=False):
     # Opening the chat and rechecking its viewer must not wait for remote
     # discovery. Actual runs still refresh policy and tools via for_run().
     run = catalog.snapshot("app-info")
+    if policies is not None:
+        policies.bind(run)
     toolkit = RunToolkit(run, structured_enabled=structured_enabled, skills_enabled=skills_enabled)
     return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
             for item in await toolkit.get_tool_schemas()]

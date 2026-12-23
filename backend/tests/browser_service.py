@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi.responses import StreamingResponse
 
 from app.bootstrap import application, create_app, postgres_database
-from app.extensions import BusinessFailure, Login, Principal, RunHooks
+from app.extensions import BusinessFailure, Login, Principal, ReadOnly, RunHooks, tool_policy
 from app.framework.config.settings import api_prefix
 from support.access import TestAccess
 from support.http_fixture import sqlite_database
@@ -37,6 +37,7 @@ async def browser_database():
             yield db
 
 
+@tool_policy(ReadOnly())
 async def lookup(key: str) -> str:
     """Return a test value for the supplied identifier."""
     if key == "amber":

@@ -86,13 +86,17 @@ class RunSkillScript(ToolBase):
             await check_result(attempt)
         finally:
             await invocation.finish()
-        rule = attempt.tool_rules.scripts.get(skill, DEFAULT_SCRIPT_RULE)
+        default = attempt.bound_scripts[skill, script].result or DEFAULT_SCRIPT_RULE
+        rule = attempt.tool_rules.scripts.get(skill, default)
         receipt = replace(receipt, status="success")
         return await filtered_chunk(rule, attempt, raw, invocation, receipt=receipt)
 
 
 async def execute(attempt, invocation, skill, script, path, arguments):
     package = attempt.skills.packages[skill]
+    binding = attempt.bound_scripts.get((skill, script))
+    if binding is None or binding.package is not package:
+        raise DirectCallError("denied")
     tool = attempt.script_tool
     root = package.root
     source = ("skill", skill, script)

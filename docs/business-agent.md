@@ -637,15 +637,31 @@ def bind(run):
 
 #### 声明本地和远程工具
 
+工具必须声明读写属性。未声明策略的工具不向模型开放，业务主动调用也会受阻。升级时逐项检查 `local_tools`、仅业务使用的直连函数、MCP 绑定和启用脚本。原有 `public_result` 和 `tool_results` 可以保留。
+
+静态 MCP、Nacos 和 Skill 示例使用业务应用注册的只读别名。将下面的 `adapters` 传给 `BusinessApp(tool_adapters=(adapters,), ...)`。配置文件中只写别名，不填写 Python 导入路径。
+
+```python
+from app.extensions import ReadOnly, ToolAdapterSet
+
+adapters = ToolAdapterSet(operations={"query": ReadOnly()})
+```
+
+MCP 的 `policies` 按工具原名分别指定 `operation`。启用脚本可在包或单脚本上声明。两种配置均可通过 `result` 引用 `ToolAdapterSet(results=...)` 中的规则。本地工具用装饰器的 `result` 参数声明默认规则。应用的 `tool_results` 对同一目标整项替换默认结果规则，只影响当前应用。
+
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
 
 ```python
+from app.extensions import ReadOnly, tool_policy
+
+
+@tool_policy(ReadOnly())
 def count_characters(text: str) -> str:
     """统计文本字符数，包含空格和标点。"""
     return str(len(text))
 ```
 
-在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
+同一模块有多个只读函数时可改用 `read_only_tools(fn1, fn2)` 批量声明。在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
 
 **HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。同一服务使用同步无参工厂，每次返回新客户端。装配权限策略时每次调用独立创建并关闭客户端，只有未装配策略的单人开发模式复用客户端至应用退出。不同认证分别定义工厂。请保留认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
 

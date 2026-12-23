@@ -9,8 +9,9 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import ANY, AsyncMock, patch
 
 from mcp.types import CallToolResult, Tool
-from support.mcp import audited_run
+from support.mcp import audited_run, query_policies
 
+from app.extensions import ReadOnly, tool_policy
 from app.framework.agentscope.tools import RunToolkit, public_tools
 from app.framework.runtime.observation_log import console_logging
 from app.framework.tools.catalog import open_catalog
@@ -23,6 +24,7 @@ SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}}, "required
 RESULT = CallToolResult(content=[], structured_content={"status": "ok"})
 
 
+@tool_policy(ReadOnly())
 def local_lookup() -> str:
     """Look up the local test value."""
     return "value"
@@ -30,7 +32,8 @@ def local_lookup() -> str:
 
 class CatalogTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.binding = Binding("equipment", "1.2", None, frozenset({"alarms"}), "设备查询")
+        self.binding = Binding("equipment", "1.2", None, frozenset({"alarms"}), "设备查询",
+                               policies=query_policies("alarms", "status", "local_lookup", "extra"))
         self.endpoint = Endpoint("https://example.test/mcp", "streamable_http", {},
                                  {"status": SCHEMA, "alarms": SCHEMA})
         self.registry = SimpleNamespace(configured=True, namespace="test",
@@ -63,7 +66,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
 
     def fixed(self, name="fixed"):
         names = frozenset({"status", "alarms", "local_lookup", "invalid"})
-        return {name: (Binding(name, None, names, names, name), replace(self.endpoint, schemas={}))}
+        binding = Binding(name, None, names, names, name, policies=query_policies(*names))
+        return {name: (binding, replace(self.endpoint, schemas={}))}
 
     async def test_app_info_uses_discovered_tools_without_refreshing_run_policy(self):
         async with self.catalog() as catalog:
@@ -81,7 +85,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_static_listing_omits_untrusted_and_unavailable_names(self):
         self.registry.configured = False
         names = frozenset({"status", "private-invalid\nforged", "private-missing", "private-broken"})
-        fixed = {"fixed": (Binding("fixed", None, names, names, "fixed"), self.endpoint)}
+        binding = Binding("fixed", None, names, names, "fixed", policies=query_policies("status"))
+        fixed = {"fixed": (binding, self.endpoint)}
         self.transport.list_tools.return_value.extend([
             Tool(name="private-unknown\nforged", input_schema=SCHEMA),
             Tool(name="private-invalid\nforged", input_schema=SCHEMA),
@@ -104,7 +109,7 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.transport.list_tools.return_value.append(Tool(name=tool, input_schema=SCHEMA))
         fixed = self.fixed("报警系统")
         static, endpoint = fixed["报警系统"]
-        fixed["报警系统"] = (replace(static, tools=frozenset({tool})), endpoint)
+        fixed["报警系统"] = (replace(static, tools=frozenset({tool}), policies=query_policies(tool)), endpoint)
         records = []
         with self.assertLogs("app.framework.runtime.observation_log") as logs:
             async with self.catalog(static_bindings=fixed) as catalog:
@@ -450,7 +455,8 @@ class CatalogTests(IsolatedAsyncioTestCase):
     async def test_catalog_changes_are_json_lines_under_server_logging(self):
         self.registry.configured = False
         tools = frozenset({"status"})
-        binding = Binding("equipment", None, tools, tools, "private-description")
+        binding = Binding("equipment", None, tools, tools, "private-description",
+                          policies=query_policies("status"))
         endpoint = replace(self.endpoint, headers={"Authorization": "private-secret"})
         self.transport.list_tools.return_value = [Tool(name="status", input_schema=SCHEMA)]
         stream = io.StringIO()

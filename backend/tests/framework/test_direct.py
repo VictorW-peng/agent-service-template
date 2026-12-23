@@ -6,7 +6,7 @@ from unittest import TestCase
 import httpx
 
 from app.bootstrap import application
-from app.extensions import DirectCallError, RunHooks, direct_tool
+from app.extensions import DirectCallError, ReadOnly, RunHooks, direct_tool
 from support.tool_audit import audit_rows, tool_logs
 from support.runs import find_first, model_stream, replay, wait_run, with_model
 
@@ -21,12 +21,14 @@ def execute(client):
 
 
 class DirectTests(TestCase):
+    """The SDK doubles only report invocations and return synthetic receipts, including write_record."""
+
     def test_concurrent_callbacks_match_receipts_and_never_overwrite_prepared_fields(self):
         from app.extensions import AuditFields, current_tool_call
 
         refs, finished = {}, []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def write_record(number: int):
             refs[number] = current_tool_call()
             if number == 1:
@@ -78,7 +80,7 @@ class DirectTests(TestCase):
 
         sent, results = [], []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def write_record():
             sent.append(phase)
             return "ok"
@@ -124,7 +126,7 @@ class DirectTests(TestCase):
     def test_business_only_after_saved(self):
         received, requests, calls = [], [], []
 
-        @direct_tool(public_result=lambda r: {"safe": r["id"]})
+        @direct_tool(operation=ReadOnly(), public_result=lambda r: {"safe": r["id"]})
         async def lookup(number: int):
             """Lookup records."""
             calls.append(number)
@@ -155,7 +157,7 @@ class DirectTests(TestCase):
     def test_business_errors_and_summaries(self):
         calls, outcomes = [], []
 
-        @direct_tool(timeout=0.05)
+        @direct_tool(operation=ReadOnly(), timeout=0.05)
         async def lookup(number: int):
             """Lookup records."""
             calls.append(number)
@@ -196,7 +198,7 @@ class DirectTests(TestCase):
             with self.assertRaises(ValueError):
                 direct_tool(timeout=value)
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         def private():
             """Business only."""
         with self.assertRaisesRegex(ValueError, "private.*public_result"):
@@ -215,7 +217,7 @@ class DirectTests(TestCase):
                 return {}
             return {"safe": record["id"]}
 
-        @direct_tool(public_result=public)
+        @direct_tool(operation=ReadOnly(), public_result=public)
         async def lookup(number: int):
             """Lookup records."""
             calls.append(number)
@@ -285,12 +287,12 @@ class DirectTests(TestCase):
                 clients.append(client)
                 return client
 
-        @direct_tool(http=Factory("first"), public_result=lambda r: r)
+        @direct_tool(operation=ReadOnly(), http=Factory("first"), public_result=lambda r: r)
         async def lookup(client: httpx.AsyncClient, /, number: int, path: str = "/lookup"):
             """Lookup records."""
             return (await client.get(path, params={"id": number})).json()
 
-        @direct_tool(http=Factory("second"))
+        @direct_tool(operation=ReadOnly(), http=Factory("second"))
         async def other(client: httpx.AsyncClient, /):
             """Other service."""
             return await lookup(client, 7)
@@ -354,7 +356,7 @@ class DirectTests(TestCase):
 
         sent = []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def write_record():
             sent.append(1)
             raise TimeoutError("receipt lost")
@@ -393,7 +395,7 @@ class DirectTests(TestCase):
                 return httpx.Response(500, text="internal-only")
             return httpx.AsyncClient(base_url="https://service.test", transport=httpx.MockTransport(transport))
 
-        @direct_tool(http=factory)
+        @direct_tool(operation=ReadOnly(), http=factory)
         async def lookup(client, /, path: str):
             """Lookup."""
             (await client.get(path)).raise_for_status()
@@ -431,7 +433,7 @@ class DirectTests(TestCase):
                 release.wait(5)
                 dispatch(invocation, **kwargs)
 
-            @direct_tool(timeout=5 if stop else 0.1)
+            @direct_tool(operation=ReadOnly(), timeout=5 if stop else 0.1)
             def submit():
                 calls.append(1)
                 return "late-result"
@@ -480,7 +482,7 @@ class DirectTests(TestCase):
                 notices.append((fields["invocation_id"], entered.wait(2)))
             emit(event, **fields)
 
-        @direct_tool(timeout=1)
+        @direct_tool(operation=ReadOnly(), timeout=1)
         def submit():
             calls.append(1)
             entered.set()
@@ -506,7 +508,7 @@ class DirectTests(TestCase):
             started, release, returned = Event(), Event(), Event()
             calls = []
 
-            @direct_tool()
+            @direct_tool(operation=ReadOnly())
             def blocking():
                 """Wait for SDK."""
                 calls.append(1)
@@ -547,7 +549,7 @@ class DirectTests(TestCase):
     def test_nonfinite_numbers_rejected_before_dispatch(self):
         seen, errors = [], []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def lookup(value: float):
             """Read a finite value."""
             seen.append(value)
@@ -569,7 +571,7 @@ class DirectTests(TestCase):
     def test_cleanup_error_preserves_timeout_for_both_callers(self):
         calls, errors, requests = [], [], []
 
-        @direct_tool(timeout=0.05, public_result=str)
+        @direct_tool(operation=ReadOnly(), timeout=0.05, public_result=str)
         async def lookup(number: int):
             """Read a record."""
             calls.append(number)
@@ -617,7 +619,7 @@ class DirectTests(TestCase):
         started = Event()
         outcomes = []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def lookup():
             """Wait until stopped."""
             started.set()
@@ -646,7 +648,7 @@ class DirectTests(TestCase):
     def test_late_async_sdk_result_after_timeout_is_ignored(self):
         outcomes = []
 
-        @direct_tool(timeout=0.02)
+        @direct_tool(operation=ReadOnly(), timeout=0.02)
         async def slow():
             """SDK suppressing cancellation."""
             try:
@@ -689,14 +691,14 @@ class DirectTests(TestCase):
             pass
 
         invalid = [
-            direct_tool(http=source, public_result=str)(fn)
+            direct_tool(operation=ReadOnly(), http=source, public_result=str)(fn)
             for fn, source in ((sync_http, factory), (named_client, factory),
                                (reserved, None), (positional, None))
         ]
         for source in (async_factory, lambda required: None):
             async def invalid_factory(client, /):
                 pass
-            invalid.append(direct_tool(http=source, public_result=str)(invalid_factory))
+            invalid.append(direct_tool(operation=ReadOnly(), http=source, public_result=str)(invalid_factory))
 
         errors = []
         for fn in invalid:

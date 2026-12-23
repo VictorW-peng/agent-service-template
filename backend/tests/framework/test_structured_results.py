@@ -10,7 +10,7 @@ import httpx2 as httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.bootstrap import application
-from app.extensions import OutputType, RunHooks
+from app.extensions import OutputType, ReadOnly, RunHooks, read_only_tools, tool_policy
 from app.framework.db.store import STATUS
 from support.store_fixture import development_store, instrument_development_runs
 from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
@@ -129,6 +129,7 @@ class AnswerShapeTests(TestCase):
         requests = []
         turn = [0]
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Return a JSON-looking marker."""
             return '{"device_id": "from-tool", "alarm_count": 7}'
@@ -472,6 +473,7 @@ class TrustedToolTests(TestCase):
 
         requests = []
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Read a marker."""
             return "marker"
@@ -904,6 +906,7 @@ class FollowUpTests(TestCase):
     def test_object_follow_up_uses_one_clean_result_and_keeps_tools_and_text(self):
         requests = []
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Read a visible business marker."""
             return "业务工具可见结果 MARKER"
@@ -1438,6 +1441,7 @@ class RequestSelectionTests(TestCase):
         namespace = {}
         exec("def GenerateStructuredOutput() -> str:\n    return 'x'", namespace)
         tool = namespace["GenerateStructuredOutput"]
+        read_only_tools(tool)
         with self.assertRaisesRegex(ValueError, r"local_tools\[0\].*reserved"):
             create_app(business=replace(application, output_types=(DEVICE,), local_tools=(tool,)))
         create_app(business=replace(application, local_tools=(tool,)))
@@ -1466,6 +1470,7 @@ class RequestSelectionTests(TestCase):
              "    executed.append(number)\n"
              "    return 'value'", namespace)
         tool = namespace["GenerateStructuredOutput"]
+        read_only_tools(tool)
 
         @find_first("GenerateStructuredOutput")
         def respond(request):

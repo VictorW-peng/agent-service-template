@@ -122,7 +122,8 @@ class Retention:
         if source[0] == "skill":
             from ..skills.resources import script_available
 
-            if script_available(self.attempt.skills, source[1], source[2]):
+            if ((source[1], source[2]) in self.attempt.bound_scripts
+                    and script_available(self.attempt.skills, source[1], source[2])):
                 return source
         return None
 

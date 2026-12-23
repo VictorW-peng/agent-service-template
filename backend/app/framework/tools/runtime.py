@@ -58,11 +58,15 @@ class RunTools:
             if state.endpoint is None:
                 continue
             for name, target in state.targets.items():
-                self.targets[service, name] = target
+                if catalog.allow_tool is None or catalog.allow_tool(target.binding, name):
+                    self.targets[service, name] = target
                 if target.model_allowed:
                     models[name].append(target)
         self.local_tools = catalog.local_tools
-        self.model_targets = model_targets(models, self.local_tools, self.unavailable)
+        # Policy restrictions must not resolve a name conflict in favour of a different service.
+        unique = model_targets(models, self.local_tools, self.unavailable)
+        self.model_targets = {name: target for name, target in unique.items()
+                              if (target.binding.name, name) in self.targets}
         self.remote_model_names = frozenset(self.model_targets)
 
         self.missing = {}

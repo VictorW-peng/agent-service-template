@@ -97,7 +97,7 @@ def worker(directory, window, phase):
     from app.main import create_app
     from app.framework.db.store import _OwnerStore as Store
     from app.bootstrap import application as default_app
-    from app.extensions import OutputType, RunHooks, ToolResultRule
+    from app.extensions import OutputType, ReadOnly, RunHooks, ToolResultRule, tool_policy
 
     reached = threading.Event()
     armed = threading.Event()
@@ -113,6 +113,7 @@ def worker(directory, window, phase):
         with (directory / "calls").open("a", encoding="utf-8") as stream:
             stream.write(value + "\n")
 
+    @tool_policy(ReadOnly())
     def lookup(key: str) -> str:
         """Look up a verification value."""
         log_call("tool:" + key)
@@ -126,6 +127,7 @@ def worker(directory, window, phase):
 
     REPORT = OutputType(name="report", description="重启报告", schema=Report)
 
+    @tool_policy(ReadOnly())
     async def records():
         """Return all approved records."""
         log_call("tool:records")

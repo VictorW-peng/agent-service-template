@@ -11,7 +11,7 @@ from unittest.mock import patch
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, OutputType, RunHooks
+from app.extensions import ContextPolicy, OutputType, ReadOnly, RunHooks, tool_policy
 from support.access import TestAccess
 from support.runs import find_response, model_stream, replay, structured_call, wait_run, with_model
 
@@ -101,6 +101,7 @@ class SessionAccessTests(unittest.TestCase):
             hooks.append((run.principal.user_id, run.session_id, run.run_id))
             return RunHooks()
 
+        @tool_policy(ReadOnly())
         def lookup(label: str) -> str:
             """Read the selected label."""
             delegated.append((label, current_tool_principal().user_id, current_delegation()))

@@ -2,6 +2,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 
+from app.extensions import ReadOnly, tool_policy
 from app.framework.agentscope.tools import RunToolkit
 from app.framework.tools.catalog import open_catalog
 
@@ -11,6 +12,7 @@ class LocalToolsTests(IsolatedAsyncioTestCase):
         from dataclasses import replace
         from app.bootstrap import application
 
+        @tool_policy(ReadOnly())
         def lookup():
             return "ok"
 
@@ -32,6 +34,7 @@ class LocalToolsTests(IsolatedAsyncioTestCase):
             self.assertEqual(await RunToolkit(run).get_tool_schemas(), [])
 
     async def test_run_exposes_registered_function_for_model_adapter(self):
+        @tool_policy(ReadOnly())
         def lookup():
             """Read a marker."""
             return "ok"

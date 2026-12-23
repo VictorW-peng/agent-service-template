@@ -17,11 +17,11 @@ from app.framework.tools.mcp_transport import DiscoveryTiming, MCPTransport, Too
 
 def test_malformed_tool_response_stays_out_of_logs_and_public_history(caplog):
     from app.framework.tools.nacos import Binding
-    from support.mcp import Registry, catalog_factory, endpoint
+    from support.mcp import Registry, catalog_factory, endpoint, query_policies
     from support.runs import find_first, model_stream, replay, wait_run, with_model
 
     remote = endpoint("alarm/1", "status")
-    binding = Binding("alarm", "1", None, None, "Alarm")
+    binding = Binding("alarm", "1", None, None, "Alarm", policies=query_policies("status"))
     registry = Registry("general", {"general": {"alarm": binding}}, {"alarm/1": [remote]})
     requests, sent = [], []
 
@@ -77,12 +77,12 @@ def test_mcp_metadata_is_per_invocation_even_on_shared_http_clients():
     from app.extensions import AccessPolicy, AuditFields, Permit, RunHooks
     from app.framework.tools.nacos import Binding
     from support.access import TestAccess
-    from support.mcp import Registry, catalog_factory, endpoint
+    from support.mcp import Registry, catalog_factory, endpoint, query_policies
     from support.runs import model_stream, wait_run, with_model
     from support.tool_audit import audit_rows
 
     remote = endpoint("alarm/1", "status")
-    binding = Binding("alarm", "1", None, None, "Alarm")
+    binding = Binding("alarm", "1", None, None, "Alarm", policies=query_policies("status"))
     registry = Registry("general", {"general": {"alarm": binding}}, {"alarm/1": [remote]})
     first, second = asyncio.Event(), asyncio.Event()
     frames, connections, finished = [], [], []

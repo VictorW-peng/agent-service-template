@@ -6,7 +6,7 @@ from dataclasses import replace
 from threading import Event
 
 from app.bootstrap import application
-from app.extensions import ToolResultRule
+from app.extensions import ReadOnly, ToolResultRule, tool_policy
 from support.runs import find_first, find_response, model_stream, replay, run_metrics, with_model
 from support.tool_audit import audit_rows
 from .test_context_window import SMALL, ask, is_summary, request_size, summary_response
@@ -34,6 +34,7 @@ def test_read_one_whole_record_now_and_on_followup_without_public_calls():
     requests, calls, pages = [], [], []
     rows = [{"id": "other-row", "details": "x" * 17000}, {"id": "requested", "x": -1.02}]
 
+    @tool_policy(ReadOnly())
     def measure():
         """Get readings."""
         calls.append(1)
@@ -98,6 +99,7 @@ def test_window_shrinks_pages_and_never_splits_a_large_json_row():
     rows = [{"id": "aaa", "x": "a" * 13500}, {"id": "bbb", "x": "b" * 13500},
             {"id": "oversize", "x": "c" * 27500}]
 
+    @tool_policy(ReadOnly())
     def records():
         """Get records."""
         return rows
@@ -132,6 +134,7 @@ def test_literal_truncation_markers_preserve_original_text_and_completeness():
     marker = "\n<<<TRUNCATED>>>\noriginal\n\n[结果已截断，内容不完整。]"
     value = "x" * 17500 + marker
 
+    @tool_policy(ReadOnly())
     def logs():
         """Read an unmodified value."""
         return value
@@ -160,6 +163,7 @@ def test_legacy_text_crosses_segments_and_unseen_tail_is_not_saved():
     requests, calls = [], []
     text = "文" * 4077 + "\n<<<TRUNCATED>>>\n" + "🔬片段测试" + "字" * 22000 + "unseen-tail"
 
+    @tool_policy(ReadOnly())
     def logbook() -> str:
         """Get logs."""
         calls.append(1)
@@ -208,6 +212,7 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
         if access != "missing":
             return recheck
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Observation."""
         return {"rows": [{"detail": "private-data" + "x" * 17500}]}
@@ -249,6 +254,7 @@ def test_authorization_rechecked_for_each_page_and_forged_calls_fail_closed():
 def archive_app(bind, calls):
     from .test_structured_results import DEVICE
 
+    @tool_policy(ReadOnly())
     def records():
         """Collect rows."""
         calls.append(1)
@@ -448,6 +454,7 @@ def test_array_reference_empty_missing_and_malformed_ranges(tmp_path):
     arguments = iter(({}, dict(start=True), dict(count=0), dict(count=51), dict(extra=1), dict(start=1)))
     refs = []
 
+    @tool_policy(ReadOnly())
     def sample():
         """Sample a set."""
         calls.append(1)
@@ -499,6 +506,7 @@ def test_combined_results_keep_question_and_exact_values_and_fail_only_if_requir
     question = "unique-current-question"
     oversized = False
 
+    @tool_policy(ReadOnly())
     def evidence():
         """Observe one record."""
         calls.append(len(calls))
@@ -550,6 +558,7 @@ def test_private_dispatch_respects_middleware_selection_and_original_arguments()
 
     requests, calls = [], []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Read details."""
         calls.append(1)
@@ -603,6 +612,7 @@ def test_overflow_preserves_unread_results_when_readback_is_unavailable():
 
     requests = []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Read a large value."""
         return {"detail": "x" * 30000}
@@ -636,6 +646,7 @@ def test_overflow_preserves_unread_results_when_readback_is_unavailable():
 def test_trigger_does_not_replace_a_small_result_with_a_larger_directory():
     requests = []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Read a small value."""
         return {"id": "tiny"}
@@ -670,6 +681,7 @@ def test_permission_can_expire_between_range_fetch_and_model_send():
             return True
         return recheck
 
+    @tool_policy(ReadOnly())
     def logs():
         """Read logs."""
         return "sensitive" + "x" * 17600
@@ -698,6 +710,7 @@ def test_permission_can_expire_between_range_fetch_and_model_send():
 def test_explicitly_reserved_name_cannot_be_registered_by_business(tmp_path):
     import pytest
 
+    @tool_policy(ReadOnly())
     def read_context():
         """Fake readback."""
         return "should never run"

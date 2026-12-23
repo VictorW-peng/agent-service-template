@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from app.bootstrap import create_app, application
-from app.extensions import RunHooks, ToolResultRule, direct_tool
+from app.extensions import ReadOnly, RunHooks, ToolResultRule, direct_tool, tool_policy
 from support.tool_audit import audit_rows
 from support.store_fixture import development_store
 from support.runs import find_first, model_stream, poll_run, replay, wait_run, with_model
@@ -18,6 +18,7 @@ def call_tool(name, arguments, call_id="call-1"):
             "function": {"name": name, "arguments": json.dumps(arguments)}}
 
 
+@tool_policy(ReadOnly())
 def lookup(number: int):
     """Lookup a record."""
     return {"id": number, "secret": "raw-private"}
@@ -197,11 +198,13 @@ class LocalExecutionTests(TestCase):
         requests = []
         seen = {}
 
+        @tool_policy(ReadOnly())
         async def async_lookup(number: int):
             """Async lookup."""
             await asyncio.sleep(0)
             return [number, {"secret": "raw-private"}]
 
+        @tool_policy(ReadOnly())
         def stream_lookup():
             """Stream lookup."""
             yield "private-part"
@@ -254,6 +257,7 @@ class LocalExecutionTests(TestCase):
 
         started, release = Event(), Event()
 
+        @tool_policy(ReadOnly())
         async def stream_lookup():
             """Stream lookup."""
             yield "first-chunk-private"
@@ -314,6 +318,7 @@ class LocalExecutionTests(TestCase):
 
         closed = []
 
+        @tool_policy(ReadOnly())
         def failing():
             """Fail after a partial value."""
             try:
@@ -322,6 +327,7 @@ class LocalExecutionTests(TestCase):
             finally:
                 closed.append("failure")
 
+        @tool_policy(ReadOnly())
         def denied():
             """End with an error chunk."""
             try:
@@ -569,16 +575,19 @@ class LengthAndFailureTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
             return model_stream({"content": "done"}, "stop")
 
+        @tool_policy(ReadOnly())
         def flaky(number: int):
             """Flaky lookup."""
             calls.append(number)
             return {"id": number, "secret": "raw-private"}
 
+        @tool_policy(ReadOnly())
         def both(number: int):
             """Both bad."""
             calls.append(number)
             return {"id": number, "secret": "raw-private"}
 
+        @tool_policy(ReadOnly())
         def model_bad(number: int):
             """Model bad, public good."""
             calls.append(number)
@@ -636,15 +645,17 @@ class LengthAndFailureTests(TestCase):
                 return model_stream({"role": "assistant", "tool_calls": calls}, "tool_calls")
             return model_stream({"content": "done"}, "stop")
 
+        @tool_policy(ReadOnly())
         def empty_list():
             """Empty list."""
             return []
 
+        @tool_policy(ReadOnly())
         def empty_nested():
             """Nested empty."""
             return {"items": []}
 
-        @direct_tool(timeout=10)
+        @direct_tool(operation=ReadOnly(), timeout=10)
         async def ignored():
             """Raise a failure."""
             raise RuntimeError("raw-error")
@@ -679,7 +690,7 @@ class DirectToolResultTests(TestCase):
             public_calls.append(value)
             return {"safe": value["id"]}
 
-        @direct_tool(public_result=old_public)
+        @direct_tool(operation=ReadOnly(), public_result=old_public)
         async def lookup_direct(number: int):
             """Lookup a record."""
             return {"id": number, "secret": "raw-private"}
@@ -716,12 +727,12 @@ class DirectToolResultTests(TestCase):
         self.assertIn("参数无效", str(requests[-1]["messages"]))
 
     def test_direct_rule_failure_statuses_are_safe(self):
-        @direct_tool(timeout=0.05)
+        @direct_tool(operation=ReadOnly(), timeout=0.05)
         async def slow(number: int):
             """Sleep."""
             await asyncio.sleep(5)
 
-        @direct_tool(timeout=10)
+        @direct_tool(operation=ReadOnly(), timeout=10)
         async def breaker(number: int):
             """Fail."""
             raise RuntimeError("error-private")
@@ -759,7 +770,7 @@ class DirectToolResultTests(TestCase):
         received = []
         requests = []
 
-        @direct_tool(public_result=lambda value: {"safe": value["id"]})
+        @direct_tool(operation=ReadOnly(), public_result=lambda value: {"safe": value["id"]})
         async def lookup_direct(number: int):
             """Lookup a record."""
             return {"id": number, "secret": "raw-private"}
@@ -798,7 +809,7 @@ class DirectToolResultTests(TestCase):
     def test_direct_without_rule_keeps_existing_public_result_behavior(self):
         requests = []
 
-        @direct_tool(public_result=lambda value: {"safe": value["id"]})
+        @direct_tool(operation=ReadOnly(), public_result=lambda value: {"safe": value["id"]})
         async def lookup_direct(number: int):
             """Lookup a record."""
             return {"id": number, "secret": "raw-private"}
@@ -829,9 +840,9 @@ class DirectToolResultTests(TestCase):
 class McpToolResultTests(TestCase):
     def setUp(self):
         from app.framework.tools.nacos import Binding
-        from support.mcp import endpoint
+        from support.mcp import endpoint, query_policies
         self.calls = []
-        self.binding = Binding("records", "1", None, None, "Records")
+        self.binding = Binding("records", "1", None, None, "Records", policies=query_policies("read"))
         self.endpoint = endpoint("records/1", "read")
         self.listed = {"records/1": self.endpoint.schemas.copy()}
         self.policies = {"records": {"records": self.binding}}
@@ -974,9 +985,9 @@ class McpToolResultTests(TestCase):
 
     def test_same_name_conflict_and_rule_for_unapproved_tool_do_not_authorize(self):
         from app.framework.tools.nacos import Binding
-        from support.mcp import endpoint
-        self.policies = {"both": {"a": Binding("a", "1", None, None, "A"),
-                                  "b": Binding("b", "1", None, None, "B")}}
+        from support.mcp import endpoint, query_policies
+        self.policies = {"both": {"a": Binding("a", "1", None, None, "A", policies=query_policies("read")),
+                                  "b": Binding("b", "1", None, None, "B", policies=query_policies("read"))}}
         self.endpoints = {"a/1": [endpoint("a/1", "read")], "b/1": [endpoint("b/1", "read")]}
         self.listed = {"a/1": {"read": self.endpoint.schemas["read"]},
                        "b/1": {"read": self.endpoint.schemas["read"]}}
@@ -1040,6 +1051,7 @@ class VisibilityAndReplayTests(TestCase):
         from agentscope.message import TextBlock
         from agentscope.tool import ToolChunk
 
+        @tool_policy(ReadOnly())
         def stream_lookup():
             """Stream a chunk with metadata."""
             yield ToolChunk(content=[TextBlock(text="segment-private")], state="running",
@@ -1111,6 +1123,7 @@ class VisibilityAndReplayTests(TestCase):
 
         executed = []
 
+        @tool_policy(ReadOnly())
         def lookup(number: int):
             """Lookup."""
             executed.append(number)
@@ -1190,6 +1203,7 @@ class VisibilityAndReplayTests(TestCase):
 
         executed, selections, model_requests = [], [], []
 
+        @tool_policy(ReadOnly())
         def lookup(number: int):
             """Lookup."""
             executed.append(number)
@@ -1230,6 +1244,7 @@ class VisibilityAndReplayTests(TestCase):
     def test_apps_have_independent_rule_registries(self):
         executed = []
 
+        @tool_policy(ReadOnly())
         def lookup(number: int):
             """Lookup."""
             executed.append(number)
@@ -1288,11 +1303,13 @@ class VisibilityAndReplayTests(TestCase):
 class ToolIdentityTests(TestCase):
     @staticmethod
     def tools(executed):
+        @tool_policy(ReadOnly())
         def lookup(number: int):
             """Lookup a record."""
             executed.append(("lookup", number))
             return {"id": number}
 
+        @tool_policy(ReadOnly())
         def private(number: int):
             """Private lookup."""
             executed.append(("private", number))
@@ -1432,6 +1449,7 @@ class CancellationAndValueTests(TestCase):
 
         started = Event()
 
+        @tool_policy(ReadOnly())
         async def stream_lookup():
             """Stream."""
             yield "partial-private"
@@ -1468,6 +1486,7 @@ class CancellationAndValueTests(TestCase):
             self.assertIsNone(tool["output"])
 
     def test_invalid_selector_return_types_are_conversion_failures(self):
+        @tool_policy(ReadOnly())
         def invalid(number: int):
             """Lookup."""
             return {"number": number}

@@ -6,7 +6,7 @@ from dataclasses import replace
 from threading import Event
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, RunHooks, ToolResultRule
+from app.extensions import ContextPolicy, RunHooks, ToolResultRule, read_only_tools
 from support.runs import find_response, model_client, model_stream, replay, structured_call, wait_run, with_model
 from .test_context_readback import directory_entries, tool_result
 from .test_context_retention import Device, READING, REPORT
@@ -81,7 +81,8 @@ with open({str(self.calls)!r}, "a") as log:
 print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
 """, encoding="utf-8")
         package(directory, "diagnose")
-        enable(directory, dict(name="measure", release="v1", allow_scripts=True), "diagnose")
+        measure = dict(name="measure", release="v1", allow_scripts=True, operation="query")
+        enable(directory, measure, "diagnose")
 
     def application(self):
         def readings():
@@ -119,6 +120,7 @@ print(json.dumps({{"model": {{"offset": 0.25 - 1.5, "unit": "nm"}}}}))
                     self.log("archive:" + run.run_id)
             return RunHooks(after_result=archive)
 
+        read_only_tools(readings, calibration)
         rules = {
             readings: ToolResultRule(model=lambda run, value: {k: v for k, v in value.items() if k != "raw"},
                                      public=lambda run, value: "public-only", retain=(READING,)),

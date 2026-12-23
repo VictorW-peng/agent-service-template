@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx2
 from aiohttp import web
 
+from app.extensions import ReadOnly, tool_policy
 from app.bootstrap import application
 from app.framework.config.settings import TimeoutSettings
 from support.store_fixture import instrument_development_runs
@@ -111,6 +112,7 @@ class TimeoutTests(unittest.TestCase):
         calls = []
         requests = []
 
+        @tool_policy(ReadOnly())
         def lookup() -> str:
             """Read a marker."""
             calls.append("lookup")
@@ -350,6 +352,7 @@ class TimeoutTests(unittest.TestCase):
     def test_tool_deltas_reset_idle_and_execution_does_not_use_next_models_budget(self):
         calls = []
 
+        @tool_policy(ReadOnly())
         async def lookup() -> str:
             """Get the value."""
             calls.append("lookup")
@@ -423,6 +426,7 @@ class TimeoutTests(unittest.TestCase):
     def test_run_limit_interrupts_continuous_progress_after_tool_without_replay(self):
         calls = []
 
+        @tool_policy(ReadOnly())
         async def lookup() -> str:
             """Look up a result."""
             calls.append("sent")

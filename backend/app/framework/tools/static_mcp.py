@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from .declarations import POLICY_FIELDS, service_policies
 from .nacos import Binding, Endpoint, RegistryError, credentials, endpoint_headers, http_url, tool_names
 
 
@@ -17,7 +18,7 @@ def _unique(pairs):
 def _entry(name, value):
     if not name.strip() or not isinstance(value, dict):
         raise RegistryError("invalid service name or binding")
-    if value.keys() - {"url", "transport", "tools", "modelTools", "headersFromEnv", "credentialOrigin"}:
+    if value.keys() - POLICY_FIELDS - {"url", "transport", "tools", "modelTools", "headersFromEnv", "credentialOrigin"}:
         raise RegistryError("unknown field")
     field = "url"
     try:
@@ -38,7 +39,7 @@ def _entry(name, value):
         origin, refs = credentials(value)
         if not refs and ("headersFromEnv" in value or "credentialOrigin" in value):
             raise RegistryError("omit both fields without credentials")
-        binding = Binding(name, None, tools, model, name, origin, refs)
+        binding = Binding(name, None, tools, model, name, origin, refs, *service_policies(value, tools))
         return binding, Endpoint(url, transport, endpoint_headers(binding, url), {})
     except RegistryError as exc:
         raise RegistryError(f"{field}: {exc}") from None
@@ -59,6 +60,6 @@ def load_static(path: Path | None) -> dict[str, tuple[Binding, Endpoint]]:
     for position, (name, value) in enumerate(raw.items(), 1):
         try:
             result[name] = _entry(name, value)
-        except RegistryError as exc:
+        except (RegistryError, ValueError) as exc:
             raise ValueError(f"AGENT_STATIC_MCP_FILE service entry {position}: {exc}") from None
     return result

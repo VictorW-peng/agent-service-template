@@ -25,12 +25,13 @@ from .agent import KnowledgeMemory, RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
 from .history_access import RebuiltState
 from .model import EnvironmentCredential, raise_model_error
-from .results import bind_tool_results, call_local
+from .results import bind_tool_results, call_local, compile_tool_results
+from .policies import compile_policies
 from .storage import SessionStorage
 from .structured import delivered_text, same_json, snapshot
 from .context.retention import Retention
 from .context.readback import RunOffloader, knowledge_turn_tools
-from .skills.catalog import open_skills, recover_skills
+from .skills.catalog import joined, open_skills, recover_skills
 from .skills.process import cancel_processes
 from .skills.resources import read_asset
 from .workspace import SessionWorkspaceManager
@@ -161,7 +162,7 @@ class AgentService(SessionStorage):
         active_attempt.set(attempt)
         if attempt.tool_rules is None:
             try:
-                attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools)
+                attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools, attempt.policies)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
                 if self.knowledge is not None:
@@ -209,6 +210,7 @@ class AgentService(SessionStorage):
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets,
                           observation=accepted.observation)
+        attempt.policies = self.policies
         attempt.access = accepted.access
         if attempt.access is not None:
             attempt.access.check_active()
@@ -242,10 +244,13 @@ class AgentService(SessionStorage):
             index = (attempt.observation.start_step("skill_index")
                      if self.skills_dir is not None and attempt.observation is not None else None)
             attempt.skills = await attempt.exit_stack.enter_async_context(
-                open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace))
+                open_skills(self.skills_dir, run_id, app_id=self.agent_id, private=self.skill_workspace,
+                            validate_policy=self.policies.validate_script))
             if index is not None:
                 releases = {name: package.release for name, package in attempt.skills.packages.items()}
                 await index.close("success", resources={"skills": releases})
+            attempt.bound_scripts = (await joined(asyncio.to_thread(attempt.policies.bind_scripts, attempt.skills))
+                                     if attempt.skills.packages else {})
             attempt.script_tasks = set()
             attempt.exit_stack.push_async_callback(cancel_processes, attempt.script_tasks)
             existing = await self.session_record(session_id)
@@ -255,6 +260,7 @@ class AgentService(SessionStorage):
                                                                     parameters={}, credential_id=self.credential_id))
             config.naming.auto = False
             attempt.tools = await self.catalog.for_run(attempt.run_id)
+            attempt.policies.bind(attempt.tools)
             bind_remote_access(attempt, self.business)
             attempt.retention = Retention(attempt, accepted, self.output_types)
             attempt.offloader = RunOffloader(attempt, accepted, self.business.context is not None)
@@ -458,13 +464,17 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None, window=None, skills_dir=None, knowledge=None):
+                             tool_results=None, window=None, skills_dir=None, knowledge=None, policies=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
+    if tool_results is None:
+        tool_results = compile_tool_results(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
                            tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge)
+    service.policies = policies if policies is not None else compile_policies(business)
+    service.policies.install(catalog)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,

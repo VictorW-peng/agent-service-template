@@ -3,7 +3,7 @@ from dataclasses import replace
 from unittest import TestCase
 
 from app.bootstrap import application
-from app.extensions import AccessPolicy, BusinessFailure, Permit, RunHooks
+from app.extensions import AccessPolicy, BusinessFailure, Permit, ReadOnly, RunHooks, tool_policy
 from support.access import TestAccess
 from support.tool_audit import audit_rows, tool_logs
 from support.runs import find_first, model_stream, wait_run, with_model
@@ -44,6 +44,7 @@ class ToolAccessTests(TestCase):
 
         calls, phases = [], []
 
+        @tool_policy(ReadOnly())
         async def lookup(user_id: str):
             """Look up rows."""
             calls.append(current_tool_call())
@@ -129,6 +130,7 @@ class ToolAccessTests(TestCase):
 
         sent, decisions, results = [], [], []
 
+        @tool_policy(ReadOnly())
         def lookup(user: str, field: str = "public"):
             """Query equipment."""
             sent.append((current_tool_principal().user_id, current_delegation(), user, field))
@@ -184,11 +186,13 @@ class ToolAccessTests(TestCase):
                 input_kwargs["tool_choice"] = ToolChoice(mode="auto", tools=["stream"])
                 return await next_handler(**input_kwargs)
 
+        @tool_policy(ReadOnly())
         def hidden():
             """Excluded from this model request."""
             sent.append("unoffered")
             return "unexpected"
 
+        @tool_policy(ReadOnly())
         async def stream():
             """Stream rows."""
             for index in range(2):
@@ -217,7 +221,7 @@ class ToolAccessTests(TestCase):
 
             return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(transport))
 
-        @direct_tool(http=factory, timeout=0.08, public_result=str)
+        @direct_tool(operation=ReadOnly(), http=factory, timeout=0.08, public_result=str)
         async def lookup(client, /, field: str):
             """Look up a device."""
             prepared.append(field)
@@ -254,6 +258,7 @@ class ToolAccessTests(TestCase):
         from app.framework.db.store import _OwnerStore
 
         sent = []
+        @tool_policy(ReadOnly())
         def lookup():
             """Read rows."""
             sent.append(1)
@@ -294,6 +299,7 @@ class ToolAccessTests(TestCase):
         entered = Event()
         sent = []
 
+        @tool_policy(ReadOnly())
         def lookup():
             """Read rows."""
             sent.append(1)
@@ -328,11 +334,11 @@ class ToolAccessTests(TestCase):
         received, denied = [], []
         grant = "first"
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         def sync_sdk():
             received.append((current_tool_call(), current_delegation()))
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def async_sdk():
             received.append((current_tool_call(), current_delegation()))
 
@@ -390,7 +396,7 @@ class ToolAccessTests(TestCase):
 
             return httpx.AsyncClient(base_url="https://equipment.test", transport=httpx.MockTransport(transport))
 
-        @direct_tool(http=factory, public_result=str)
+        @direct_tool(operation=ReadOnly(), http=factory, public_result=str)
         async def lookup(client, /, field: str):
             """Look up equipment."""
             grant = current_delegation()
@@ -429,14 +435,14 @@ class ToolAccessTests(TestCase):
             clients.append(client)
             return client
 
-        @direct_tool(http=factory, public_result=str)
+        @direct_tool(operation=ReadOnly(), http=factory, public_result=str)
         async def lookup(client, /, field: str = "private"):
             """Lookup equipment."""
             grant = current_delegation()
             await client.get(f"/{field}", headers={"X-Delegate": grant} if grant else {})
             return "ok"
 
-        @direct_tool(public_result=str)
+        @direct_tool(operation=ReadOnly(), public_result=str)
         def sdk(field: str = "private"):
             """Read SDK."""
             sent.append((current_tool_principal().user_id, current_delegation(), field))
@@ -481,6 +487,7 @@ class ToolAccessTests(TestCase):
 
         sent, outcomes = [], []
 
+        @tool_policy(ReadOnly())
         def GenerateStructuredOutput():
             """Ordinary registered business tool."""
             sent.append("called")
@@ -510,6 +517,7 @@ class ToolAccessTests(TestCase):
 
         sent, projected = [], []
 
+        @tool_policy(ReadOnly())
         def lookup():
             """Query equipment."""
             sent.append(1)
@@ -543,7 +551,7 @@ class ToolAccessTests(TestCase):
         entered, release, late = Event(), Event(), Event()
         received, summaries, refs = [], [], []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         def blocking():
             """Wait for revocation."""
             received.append((current_tool_principal().user_id, current_delegation()))
@@ -556,6 +564,7 @@ class ToolAccessTests(TestCase):
                 late.set()
             return "never-visible"
 
+        @tool_policy(ReadOnly())
         async def stream():
             """Read an async stream."""
             refs.append(current_tool_call())
@@ -616,14 +625,16 @@ class ToolAccessTests(TestCase):
 
         sent = []
 
+        @tool_policy(ReadOnly())
         async def stream():
             """Stream results."""
             sent.append("stream")
             yield "first"
             raise ConnectionResetError("private-stream")
 
+        @tool_policy(ReadOnly())
         async def submit():
-            """Submit request."""
+            """Simulate a failed request without changing business data."""
             sent.append("submit")
             raise ConnectionResetError("private-submit")
 
@@ -652,8 +663,9 @@ class ToolAccessTests(TestCase):
             def __str__(self):
                 raise ValueError("private-conversion")
 
+        @tool_policy(ReadOnly())
         def submit(case: str):
-            """Submit a request."""
+            """Return a simulated response for this conversion case."""
             calls.append(case)
             if case == "exception":
                 raise ValueError("private-function")
@@ -672,6 +684,7 @@ class ToolAccessTests(TestCase):
                          [("dispatched", state) for state in ("success", "failed", "failed", "success")])
 
     def test_unfiltered_local_preflight_never_exposes_bad_input_or_exception_details(self):
+        @tool_policy(ReadOnly())
         def lookup(number: int):
             """Query equipment."""
             raise RuntimeError("private-raw")
@@ -691,7 +704,7 @@ class ToolAccessTests(TestCase):
         fields = ["safe"]
         sent, observed = [], []
 
-        @direct_tool()
+        @direct_tool(operation=ReadOnly())
         async def read(fields: list[str], device: str = "A08"):
             """Read selected fields."""
             sent.append((fields, device))
@@ -717,11 +730,13 @@ class ToolAccessTests(TestCase):
     def test_local_tool_variadics_do_not_become_keyword_arguments(self):
         sent, decisions = [], []
 
+        @tool_policy(ReadOnly())
         def readings(device: str, *values, unit: str = "C"):
             """Read device measurements."""
             sent.append((device, values, unit))
             return "ok"
 
+        @tool_policy(ReadOnly())
         def details(device: str, field: str = "status", **fields):
             """Read device details."""
             sent.append((device, field, fields))
