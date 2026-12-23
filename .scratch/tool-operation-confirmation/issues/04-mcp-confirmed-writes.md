@@ -57,3 +57,9 @@ J01 通过。下表只列标识前 8 位，脚本按完整标识逐条核对 Age
 | W 同意，丢响应 | 6edea2a5 | 697d9011 | c37a311b | ed1f6b74 | 964fe52b | unknown | 1 |
 | R 无查询权限 | 6edea2a5 | — | 4098be7f | ed1f6b74 | — | 拒绝，未派发 | 0 |
 | W 后续写入 | 6edea2a5 | — | 0fa4ce5a | — | — | write_blocked，未派发 | 0 |
+
+跨平台配置补验通过。沿用 [02](02-run-confirmation-and-dispatch.md#验证记录) 的 Linux 环境与同一次加载，`MCP_DELEGATION_SECRET` 已列入 CONFIG_KEYS，示例值为空且标记敏感，临时 .env.test 中的随机密钥可加载，进程中显式空值仍优先。实际签发及接收端验签见上述 Windows 测试。
+
+开发自审补验。`be37582` 的 `test_mcp_operations.py` 和 `test_mcp_acceptance.py` 中 `test_selected_tool_obeys_model_then_business_revocation`、`test_unreadable_policy_never_dispatches` 共 17 项通过。Nacos 写入在动态注册检查前入队，后发的直写不能越过已拒绝的操作。
+
+自审修复后重新运行 J01 写入端到端脚本通过。14 条审计逐条对齐，4 笔独立设备操作各写一次。丢响应的操作 `0b7d9bde` 先经请求 `4c39b2b8` 核实，重试时仅发送查询 `17ab90d2`，两次均确认 completed。

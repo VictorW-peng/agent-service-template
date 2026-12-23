@@ -41,3 +41,9 @@ Windows、Python 3.13。复用 02 的迁移与权限结果，以下路径相对 
 | E01、E02 | SQLite 3.51.0 格式 8 和授权 PostgreSQL 17.12、`0009_tool_confirmation`，分别运行 `tests/framework/test_operation_recovery.py` 及 `python tests/check_operation_restart.py`。PostgreSQL 在专项进程中设置 `STORE_TEST_POSTGRESQL_URL` 和 `PYTHONPATH=tests`，存储测试使用 `python -m unittest -v framework.test_operation_recovery`。两库各 5 项通过，包括决定竞争、原终态、删除和迟到回执。 |
 
 两库各 8 个 Store 进程强退窗口通过，独立计数文件模拟下游，两次重启后事件、游标和审计一致。prepared、waiting、approved、arming 均为 0 次写入、unsent。armed 为 0 次、unknown。received 与 settling 为 1 次、unknown。settled 为 1 次、completed。补充改用直写也不能取得第二次预留的断言后，两库分别复验 armed、settling、settled 通过。强退专项不启动 SDK 和 HTTP，接口另见上表。
+
+开发自审补验。`9ef2c86` 在声明时拒绝同步 `receipt.lookup`，统一回执状态校验。用新增反例验证修复前失败，修复后策略选例、`test_write_reconciliation.py`、`test_operation_retries.py` 合计 31 项及 11 子项通过。PostgreSQL 17.12 补跑 `OperationRecoveryTests` 的终态重启、删除与迟到回执竞争、并发相反决定三个用例，加两项同夹具临时检查，共 5 项通过。临时检查分别在 arm 后不结算直接 finish，确认重启前已为 approved、unknown，以及在确认到期后单独取消调用，再提交同意，结果保持 expired。测试按随机应用号清理数据。
+
+`7ca2a37` 补验 `test_confirmation_audit.py`、`test_write_reconciliation.py` 中的 `uncommitted_settlement` 与 `test_retry_after_lookup_timeout`，合计 3 项通过。确认写入结算回滚时，终态历史明确显示待核实，重试不能重复执行。
+
+B05、E02 在 PostgreSQL 17.12 上用 `OperationRecoveryTests.test_late_settlement_updates_unknown_history_once` 通过。已停止运行的原写入迟到结算后，从 unknown 更新为 completed，停止状态保持。UTC 受理时间和公开摘要可回读，重复结算未覆盖原值。
