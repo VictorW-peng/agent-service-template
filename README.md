@@ -88,7 +88,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到服务根目录的 `static-mcp.json`，按实际服务修改，在服务的私有环境文件设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从服务根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
 
-- 每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
+- 静态和 Nacos 示例都需要先在业务应用中[注册操作规则](docs/business-agent.md#声明本地和远程工具) `query`。每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
 - 在服务端环境中设置 `MCP_SERVICE_AUTH_VALUE` 为完整认证头值。仅允许引用 `MCP_*` 变量，`credentialOrigin` 必须匹配地址的协议、主机和端口。无认证时删除 `headersFromEnv` 和 `credentialOrigin` 两项。配置或凭据错误会阻止启动。
 - 用 `GET /api/app` 检查模型工具。示例只开放 `sample_status`，业务代码还可用 `await run.call_mcp("samples", "read_internal", arguments)`。端点离线后后台重试发现，不重放调用。输入定义以进程首次核验通过的版本为准。变更后暂停该工具，恢复原定义可重新启用，接受新定义需重启并重新核验。
 - 可同时启用 Nacos。首次读到 Nacos 配置前无法核实同名冲突。发现同名服务后，两边都停用该服务，修正后重启。其他服务不受影响。
@@ -109,10 +109,10 @@ services:
 每个 Agent 在每个环境维护一份 Nacos 配置。后端用 `nacos-sdk-python==3.2.0` 监听配置，订阅指定版本，并通过 MCP 客户端核对实际工具。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)
 
 1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。新建或编辑 JSON 配置，本次联调使用 `public / AGENT_GROUP / agent-service-template`（命名空间 / Group / Data ID）。其他部署按实际配置填写这三项。
-2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
+2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例只开放文档搜索。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
 3. 在服务的私有环境文件填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
 
-简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。两条路径都只能使用登记启用、实际列出且输入契约一致的工具。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
+简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。简写没有操作策略，不能直接执行工具。两条路径都需要在可信配置的 `policies` 中按原名声明操作规则，并核对登记状态、实际工具和输入契约。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
 
 在页面修改版本并发布即可升级或回滚。Agent 仅订阅指定版本，收到变更后重新核对。发布 `{}` 或删除配置会撤销全部 Nacos 绑定，重新发布即可恢复。撤权生效后，旧对话也会在发送前检查权限，已发出的调用可完成。临时断连期间，各进程可沿用本进程上次验证通过的授权，重连后重新核对。冷启动取不到可信配置时仍可用本地和静态工具。
 
