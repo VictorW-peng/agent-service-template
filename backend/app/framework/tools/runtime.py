@@ -208,7 +208,17 @@ class RunTools:
             nonlocal status
             if not available():
                 status = "denied"
+                if not invocation.dispatched:
+                    invocation.record(status)
                 raise ToolCallError(f"{service}/{name} 无法核实结果：工具不可用。", kind="denied")
+
+        async def check_registration():
+            if state.static_endpoint is None:
+                await self.catalog.verify_policy()
+                check_access()
+                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
+                    state.log("retained", "registration_timeout")
+                check_access()
 
         async def transport(send, evidence):
             nonlocal status, tracked
@@ -280,14 +290,8 @@ class RunTools:
                 status = "access_unavailable"
                 raise ToolCallError("无法核验工具调用。", kind="denied")
             status = "failed"
-            if state.static_endpoint is None:
-                await self.catalog.verify_policy()
-                check_access()
-                if not await self.catalog.wait_for_check(self.catalog.recheck(state)):
-                    state.log("retained", "registration_timeout")
-                check_access()
             result = await self.execute_remote(invocation, target, arguments, check_access, binding_valid,
-                                               dispatch, receipt_state)
+                                               dispatch, receipt_state, check_registration)
             check_access()
             status = "success"
             return result, invocation

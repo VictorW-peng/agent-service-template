@@ -1,13 +1,46 @@
+import asyncio
 import json
 
 import pytest
 from mcp.types import CallToolResult
 
-from app.extensions import OperationNotExecuted, Permit, RunHooks, WriteOperation
+from app.extensions import OperationNotExecuted, Permit, RunHooks, WriteEvidence, WriteOperation, direct_tool
 from app.framework.tools.mcp_transport import ToolCallError
 from support.mcp_writes import delegate, identify, write_agent
 from support.runs import find_first, model_stream, wait_confirmation, wait_run
 from support.tool_audit import audit_rows
+
+
+def test_nacos_write_queues_before_a_later_direct_write_while_checking_registration():
+    sent, outcomes = [], []
+
+    class Receipt:
+        def classify(self, ctx, result):
+            return WriteEvidence("completed", "return")
+
+    @direct_tool(operation=WriteOperation(identify=identify, confirmation="direct", low_risk=True, receipt=Receipt()))
+    async def archive(id: int):
+        sent.append(id)
+
+    async def call_tool(name, arguments, *, meta):
+        sent.append(name)
+        return CallToolResult(content=[])
+
+    def bind(run):
+        async def saved(result):
+            results = await asyncio.gather(
+                run.call_mcp("equipment", "ack", {"id": 7}), run.call_direct(archive, id=8),
+                return_exceptions=True,
+            )
+            outcomes.extend(item.kind for item in results if isinstance(item, OperationNotExecuted))
+        return RunHooks(after_result=saved)
+
+    with write_agent(bind, call_tool, source="nacos") as client:
+        rid = client.post("/api/runs", json={"input": "investigate"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "reject"}).raise_for_status()
+        assert wait_run(client, rid)["status"] == "completed"
+        assert sent == [] and outcomes == ["rejected", "write_blocked"]
 
 
 @pytest.mark.parametrize("source", ["static", "nacos"])

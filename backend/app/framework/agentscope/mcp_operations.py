@@ -24,7 +24,8 @@ def remote_version(target):
                             asdict(binding.policies[ref.receipt_tool]) if ref.receipt_tool else None)
 
 
-async def execute_remote(attempt, invocation, target, arguments, check_access, binding_valid, dispatch, receipt_state):
+async def execute_remote(attempt, invocation, target, arguments, check_access, binding_valid, dispatch, receipt_state,
+                         check_registration):
     source = remote_source(target)
     binding, name = target.binding, target.definition.name
     policy = attempt.policies.validate_remote(binding, name, binding.policies[name])
@@ -41,6 +42,11 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
             raise ToolCallError("无权调用该工具。", kind="denied") from None
         check_access()
         return current
+
+    async def authorize_binding():
+        # Enter the run queue before the first registry round trip.
+        await check_registration()
+        return await validate(authorize)
 
     async def send():
         current = await permit.arm()
@@ -77,7 +83,7 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
             permit.evidence = WriteEvidence(invocation.upstream_state or "unknown", "response")
 
     async with controlled(attempt, invocation, policy, source, arguments,
-                          authorize=lambda: validate(authorize), revalidate=lambda: validate(recheck),
+                          authorize=authorize_binding, revalidate=lambda: validate(recheck),
                           version=remote_version(target)) as permit:
         if permit.write and not permit.restored:
             receipt = attempt.tools.targets.get((binding.name, target.endpoint.receipt_tool))
