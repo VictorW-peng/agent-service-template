@@ -212,6 +212,8 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
 
 
 async def authorize_function(attempt, invocation, fn, arguments, *, delegated=False):
+    if not attempt.policies.local_allowed(fn):
+        raise DirectCallError("denied")
     source = local_source(fn)
     permit = await authorize(attempt, invocation, source, arguments, delegated=delegated)
     if (local_source(fn) != source or invocation.name != fn.__name__

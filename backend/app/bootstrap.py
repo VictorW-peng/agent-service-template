@@ -32,6 +32,7 @@ from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
 from .framework.knowledge.weknora import open_knowledge
 from .framework.agentscope.results import compile_tool_results
+from .framework.agentscope.policies import compile_policies
 
 
 def postgres_database(business=None):
@@ -139,6 +140,7 @@ class _RuntimeSettings:
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.tools import validate_internal_names
+    from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
 
     token_limit = settings.run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
@@ -160,6 +162,10 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     static = {} if catalog_factory else load_static(static_mcp_file())
     skills_dir = skills_directory()
     validate_internal_names(business.local_tools, static, skills_enabled=skills_dir is not None)
+    policies = app.state.tool_policies
+    policies.validate_bindings(binding for binding, _ in static.values())
+    packages = validate_skill_policies(skills_dir, policies.validate_script)
+    policies.validate_script_requirements(packages)
     knowledge = load_config()
     knowledge_plan(knowledge, business.knowledge)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
@@ -213,6 +219,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     prefix = configured_api_prefix(api_prefix)
     validate_business(business)
     output_types = compile_output_types(business.output_types)
+    policies = compile_policies(business)
     tool_results = compile_tool_results(business)
     if output_types:
         from .framework.agentscope.structured import INTERNAL_TOOL_NAME
@@ -221,7 +228,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 raise ValueError(
                     f"app.business.application.local_tools[{index}] ({tool.__name__}): "
                     "name is reserved for structured output")
-    validate_local_tools(business.local_tools, tool_results)
+    validate_local_tools(business.local_tools, tool_results, policies=policies)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -230,7 +237,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         tools = catalog_factory() if catalog_factory else open_catalog(
             local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
-            static_bindings=runtime.static_bindings)
+            static_bindings=runtime.static_bindings, allow_tool=policies.allow_tool,
+            validate_policy=policies.validate_remote)
         db = database() if database else runtime_database(sdk_schema(), business.database)
         async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
                     db as (engine, url), tools as catalog):
@@ -238,13 +246,13 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.state.open_original = business.open_original
             app.state.business_transaction = engine.begin
             app.state.catalog = catalog
-            app.state.public_tools = lambda: public_tools(catalog, structured_enabled=bool(output_types),
+            app.state.public_tools = lambda: public_tools(catalog, policies=policies, structured_enabled=bool(output_types),
                                                          skills_enabled=runtime.skills_dir is not None)
             async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                           timeouts=runtime.timeouts, generation=runtime.generation,
                                           window=runtime.window, knowledge=knowledge,
                                           debug_model_requests=debug_model_requests,
-                                          output_types=output_types, tool_results=tool_results,
+                                          output_types=output_types, tool_results=tool_results, policies=policies,
                                           skills_dir=runtime.skills_dir) as service:
                 app.state.app_id = service.agent_id
                 app.state.auth_mode = runtime.auth_mode
@@ -266,6 +274,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))
+    app.state.tool_policies = policies
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app

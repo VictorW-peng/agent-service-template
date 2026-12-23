@@ -2,11 +2,12 @@ from pathlib import Path
 
 from agentscope.app.storage import AgentData
 
-from app.extensions import Branding, BusinessApp
+from app.extensions import Branding, BusinessApp, ReadOnly, ToolAdapterSet
 
 
 prompt = Path(__file__).with_name("prompts").joinpath("system.md").read_text(encoding="utf-8").strip()
 application = BusinessApp(
+    tool_adapters=(ToolAdapterSet(operations={"query": ReadOnly()}),),
     agent=AgentData(name="assistant", system_prompt=prompt),
     branding=Branding(
         welcome="有什么可以帮你？",

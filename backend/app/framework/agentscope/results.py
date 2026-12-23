@@ -6,14 +6,15 @@ import math
 from collections.abc import AsyncGenerator, Generator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction, isfunction, signature
+from inspect import isawaitable, isfunction
+from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from agentscope.exception import DeveloperOrientedException
 from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError, SkillScripts, ToolResultRule
+from ..extensions import DirectCallError, SkillScripts, ToolResultRule, validate_result_rule
 from ..runtime.errors import AuditUnavailable
 from ..tools.audit import publish_summary
 from .skills.package import valid_segment
@@ -85,6 +86,10 @@ class ToolResultIndex:
     remote: Mapping[tuple[str, str], ToolResultRule]
     scripts: Mapping[str, ToolResultRule] = field(default_factory=dict)
 
+    def __post_init__(self):
+        for key in ("local", "remote", "scripts"):
+            object.__setattr__(self, key, MappingProxyType(dict(getattr(self, key))))
+
     def has_local(self, function) -> bool:
         return id(function) in self.local
 
@@ -109,23 +114,6 @@ class ToolResultIndex:
         return None
 
 
-def _is_async_callable(selector) -> bool:
-    return (iscoroutinefunction(selector) or isasyncgenfunction(selector)
-            or iscoroutinefunction(getattr(selector, "__call__", None))
-            or isasyncgenfunction(getattr(selector, "__call__", None)))
-
-
-def _validate_selector(selector, where: str) -> None:
-    if not callable(selector):
-        raise ValueError(f"{where} must be a callable selector")
-    if _is_async_callable(selector):
-        raise ValueError(f"{where} must be synchronous")
-    try:
-        signature(selector).bind(None, None)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{where} must accept run and value") from exc
-
-
 def _key_label(key) -> str:
     if isfunction(key):
         return getattr(key, "__name__", "-")
@@ -143,6 +131,12 @@ def compile_tool_results(business) -> ToolResultIndex:
     local: dict[int, ToolResultRule] = {}
     remote: dict[tuple[str, str], ToolResultRule] = {}
     scripts = {}
+    defaults = {}
+    for index, function in enumerate(business.local_tools):
+        declaration = getattr(function, "__tool_policy__", None)
+        if declaration and declaration.function is function and declaration.result is not None:
+            validate_result_rule(declaration.result, f"local_tools[{index}].result")
+            defaults[id(function)] = declaration.result
     for position, (key, rule) in enumerate(table.items()):
         where = f"app.business.application.tool_results[{position}] ({_key_label(key)})"
         if isinstance(key, tuple):
@@ -150,37 +144,21 @@ def compile_tool_results(business) -> ToolResultIndex:
                 raise ValueError(f"{where}: tool key must be a (service, tool) pair of non-empty strings")
             slot, lookup = remote, key
         elif isinstance(key, SkillScripts):
-            if not valid_segment(key.name):
+            if not valid_segment(key.name) or key.script is not None:
                 raise ValueError(f"{where}: invalid Skill name")
             slot, lookup = scripts, key.name
         elif isfunction(key) and id(key) in local_ids:
             slot, lookup = local, id(key)
         else:
             raise ValueError(f"{where}: tool key must be a function from local_tools, a (service, tool) pair or SkillScripts")
-        if not isinstance(rule, ToolResultRule):
-            raise ValueError(f"{where} must be a ToolResultRule")
-        if rule.model is None:
-            raise ValueError(f"{where}.model: model selector is required")
-        _validate_selector(rule.model, f"{where}.model")
-        if rule.public is None:
-            pass
-        elif rule.public == "same":
-            pass
-        elif callable(rule.public):
-            _validate_selector(rule.public, f"{where}.public")
-        else:
-            raise ValueError(f"{where}.public must be a selector, 'same' or None")
-        for field in ("model_max_chars", "public_max_chars"):
-            value = getattr(rule, field)
-            if value is not None and (type(value) is not int or value <= 0):
-                raise ValueError(f"{where}.{field} must be a positive integer or None")
+        validate_result_rule(rule, where)
         if lookup in slot:
             raise ValueError(f"{where}: duplicate tool result rule")
         slot[lookup] = rule
-    return ToolResultIndex(local, remote, scripts)
+    return ToolResultIndex(defaults | local, remote, scripts)
 
 
-def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultIndex:
+def bind_tool_results(compiled: ToolResultIndex | None, tools, policies=None) -> ToolResultIndex:
     """Keep only rules for the local functions and approved targets of this run."""
     if compiled is None:
         return ToolResultIndex({}, {})
@@ -192,6 +170,8 @@ def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultInde
     remote = {}
     for target in tools.model_targets.values():
         rule = compiled.for_target(target)
+        if rule is None and policies is not None:
+            rule = policies.result_for_target(target)
         if rule is not None:
             remote[(target.binding.name, target.definition.name)] = rule
     return ToolResultIndex(local, remote, compiled.scripts)
