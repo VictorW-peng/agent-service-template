@@ -375,6 +375,8 @@ class _ToolBinding:
     check_active: Callable[[], None]
     call: ToolCallRef
     active: bool = True
+    http_read: object = field(default_factory=object)
+    http_write: object = field(default_factory=object)
 
 
 def _identity() -> _ToolBinding:
@@ -395,6 +397,28 @@ def current_tool_call() -> ToolCallRef:
 
 def current_delegation() -> str | None:
     return _identity().delegation
+
+
+def read_request_extensions() -> dict[str, object]:
+    """Mark a read-only HTTPX request within the current operation."""
+    return {"agent.operation": _identity().http_read}
+
+
+def write_request_extensions() -> dict[str, object]:
+    """Mark the single write request for the current HTTP operation."""
+    return {"agent.operation": _identity().http_write}
+
+
+def http_request_kind(extensions):
+    binding = _identity()
+    marker = extensions.get("agent.operation")
+    if marker is binding.http_write:
+        return "write"
+    if marker is binding.http_read:
+        return "read"
+    if "agent.operation" in extensions:
+        raise DirectCallError("denied")
+    return None
 
 
 class DirectCallError(Exception):

@@ -23,6 +23,13 @@ def execute(client):
 class DirectTests(TestCase):
     """The SDK doubles only report invocations and return synthetic receipts, including write_record."""
 
+    def test_http_markers_require_a_live_tool_call(self):
+        from app.extensions import read_request_extensions, write_request_extensions
+
+        for marker in (read_request_extensions, write_request_extensions):
+            with self.assertRaises(RuntimeError):
+                marker()
+
     def test_concurrent_callbacks_match_receipts_and_never_overwrite_prepared_fields(self):
         from app.extensions import AuditFields, current_tool_call
 
