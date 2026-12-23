@@ -224,3 +224,107 @@ def test_approval_does_not_skip_final_review(failure):
             assert reasons == ["verification_failed"]
         else:
             assert run["status"] == "failed"
+
+
+def test_two_independent_reads_overlap_while_confirmed_and_direct_writes_stay_ordered():
+    released, both_reading, writing = Event(), Event(), Event()
+    order = []
+
+    @tool_policy(ReadOnly())
+    async def independent():
+        order.append("read")
+        if order.count("read") == 2:
+            both_reading.set()
+        while not both_reading.is_set():
+            await asyncio.sleep(0.01)
+
+    @tool_policy(WriteOperation(identify=identify, describe=describe))
+    async def acknowledge(alarm: str):
+        order.append(alarm)
+        writing.set()
+        while not released.is_set():
+            await asyncio.sleep(0.01)
+
+    @tool_policy(WriteOperation(identify=identify, confirmation="direct", low_risk=True))
+    async def archive(alarm: str):
+        order.append(alarm)
+
+    def bind(run):
+        async def after_result(result):
+            await asyncio.gather(
+                run.call_local(acknowledge, alarm="A08-1"), run.call_local(archive, alarm="archive"),
+                run.call_local(acknowledge, alarm="A08-2"), run.call_local(independent), run.call_local(independent),
+            )
+        return RunHooks(after_result=after_result)
+
+    business = replace(application, local_tools=(acknowledge, archive, independent), bind=bind)
+    with with_model(lambda request: model_stream({"content": "ok"}, "stop"), business=business) as client:
+        rid = client.post("/api/runs", json={"input": "alarms"}).json()["run_id"]
+        path = f"/api/runs/{rid}/confirmations/"
+        first = wait_confirmation(client, rid)
+        assert first["target"] == "A08-1" and both_reading.wait(2) and order == ["read", "read"]
+        client.post(path + first["confirmation_id"], json={"decision": "approve"}).raise_for_status()
+        assert writing.wait(3)
+        try:
+            assert client.get(f"/api/runs/{rid}").json()["pending_confirmation"] is None
+            assert order == ["read", "read", "A08-1"]
+        finally:
+            released.set()
+        second = wait_confirmation(client, rid, previous=first["confirmation_id"])
+        assert second["target"] == "A08-2"
+        assert order[-1] == "archive"
+        client.post(path + second["confirmation_id"], json={"decision": "approve"}).raise_for_status()
+        run = wait_run(client, rid)
+        assert run["status"] == "completed" and order[-3:] == ["A08-1", "archive", "A08-2"]
+        assert [item["execution"] for item in run["confirmations"]] == ["completed", "completed"]
+
+
+def test_lost_wakeup_is_recovered_without_using_the_sdk_timeout(monkeypatch):
+    from app.extensions import direct_tool
+    import time
+
+    calls = []
+
+    @direct_tool(operation=ReadOnly(confirmation="confirm", describe=describe), timeout=0.2)
+    async def inspect_alarm(alarm: str):
+        calls.append(alarm)
+        return "ok"
+
+    def bind(run):
+        async def after_result(result):
+            await run.call_direct(inspect_alarm, alarm="A08-1")
+        return RunHooks(after_result=after_result)
+
+    app = replace(application, bind=bind)
+    with with_model(lambda request: model_stream({"content": "ok"}, "stop"), business=app,
+                    AGENT_ACCESS_RECHECK_SECONDS="0.1") as client:
+        rid = client.post("/api/runs", json={"input": "read"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        monkeypatch.setattr(client.app.state.runs.active[rid].operations, "wake", lambda cid: None)
+        time.sleep(0.3)
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+        assert wait_run(client, rid)["status"] == "completed" and calls == ["A08-1"]
+
+
+def test_authorization_denial_precedes_request():
+    access, calls = TestAccess(), []
+    access.denied.add(("alice", "tool"))
+
+    @tool_policy(WriteOperation(identify=identify, describe=describe))
+    async def acknowledge(alarm: str):
+        calls.append(alarm)
+
+    def bind(run):
+        async def after_result(result):
+            await run.call_local(acknowledge, alarm="A08-1")
+        return RunHooks(after_result=after_result)
+
+    app = replace(application, access=access.policy, local_tools=(acknowledge,), bind=bind)
+    with with_model(lambda request: model_stream({"content": "ok"}, "stop"), business=app,
+                    AGENT_AUTH_MODE="required") as client:
+        client.headers.update(access.headers("alice"))
+        ids = client.post("/api/runs", json={"input": "check"}).json()
+        run = wait_run(client, ids["run_id"])
+        assert not calls and run["status"] == "failed" and not run["confirmations"]
+        events = replay(client, ids["session_id"], headers=access.headers("alice"))
+        assert not any(e["type"].startswith("confirmation.") for e in events)
