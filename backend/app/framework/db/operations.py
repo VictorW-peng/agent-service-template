@@ -125,6 +125,12 @@ class OperationTransaction:
             self.current, requests.c.resolution == "approved", requests.c.execution == "pending",
             requests.c.consumed_at.is_(None),
         ).values(execution="not_sent", invalid_reason=reason, updated_at=sa.func.now()))
+        # A consumed approval can outlive a rolled-back settlement. Keep the
+        # reservation intact for a late settlement or an authorized receipt.
+        await self.conn.execute(requests.update().where(
+            self.current, requests.c.resolution == "approved", requests.c.execution == "pending",
+            requests.c.consumed_at.is_not(None), requests.c.operation_id.is_not(None),
+        ).values(execution="unknown", updated_at=sa.func.now()))
         return self.session
 
     async def unverified(self):
@@ -259,5 +265,5 @@ async def settle(conn, app_id, record, audit):
     if audit.confirmation_mode == "confirm":
         await conn.execute(requests.update().where(
             requests.c.created_by == app_id, requests.c.invocation_id == record.invocation_id,
-            requests.c.resolution == "approved", requests.c.execution == "pending",
+            requests.c.resolution == "approved", requests.c.execution.in_(("pending", "unknown")),
         ).values(execution=result, updated_at=sa.func.now()))

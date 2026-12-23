@@ -1,6 +1,8 @@
 """Compare the business handoff, independent logs and user-facing snapshots."""
 from dataclasses import replace
 
+import pytest
+
 from app.bootstrap import application
 from app.extensions import (
     OperationKey, Preview, RunHooks, WriteEvidence, WriteOperation, current_tool_call, tool_policy,
@@ -127,13 +129,16 @@ def test_failed_dispatch_reservation_rolls_back_consumption_and_blocks_execution
         assert audit["dispatch_reserved_at"] is None and audit["dispatch"] == "not_sent"
 
 
-def test_uncommitted_settlement_never_allows_a_second_write():
+@pytest.mark.parametrize("confirm", [False, True])
+def test_uncommitted_settlement_never_allows_a_second_write(confirm):
     from sqlalchemy import event
     from app.framework.runtime.errors import StorageError
 
     effects, failures = [], []
 
-    @tool_policy(WriteOperation(identify=lambda ctx: OperationKey("ack", "A"), low_risk=True, confirmation="direct"))
+    @tool_policy(WriteOperation(identify=lambda ctx: OperationKey("ack", "A"), low_risk=True,
+                                confirmation="confirm" if confirm else "direct",
+                                describe=lambda ctx: Preview("ack", "A", {}, "change state")))
     async def ack():
         effects.append(current_tool_call().operation_id)
         return "done"
@@ -155,7 +160,13 @@ def test_uncommitted_settlement_never_allows_a_second_write():
         event.listen(engine, "before_cursor_execute", fail_settlement)
         try:
             rid = client.post("/api/runs", json={"input": "ack"}).json()["run_id"]
-            wait_run(client, rid)
+            if confirm:
+                cid = wait_confirmation(client, rid)["confirmation_id"]
+                client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+            run = wait_run(client, rid)
+            if confirm:
+                item, = run["confirmations"]
+                assert (item["resolution"], item["execution"]) == ("approved", "unknown")
         finally:
             event.remove(engine, "before_cursor_execute", fail_settlement)
         assert len(effects) == 1 and failures == ["settle"]
@@ -164,4 +175,4 @@ def test_uncommitted_settlement_never_allows_a_second_write():
         assert first["outcome"] == "pending" and first["dispatch"] == "uncertain"
         retry = client.post(f"/api/runs/{rid}/retry").json()["run_id"]
         assert wait_run(client, retry)["status"] == "failed"
-        assert len(effects) == 1 and decisions(client) == []
+        assert len(effects) == 1 and len(decisions(client)) == int(confirm)
