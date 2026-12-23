@@ -125,3 +125,43 @@ def test_failed_dispatch_reservation_rolls_back_consumption_and_blocks_execution
         assert decision["resolution"] == "approved" and decision["consumed_at"] is None
         audit, = audit_rows(client)
         assert audit["dispatch_reserved_at"] is None and audit["dispatch"] == "not_sent"
+
+
+def test_uncommitted_settlement_never_allows_a_second_write():
+    from sqlalchemy import event
+    from app.framework.runtime.errors import StorageError
+
+    effects, failures = [], []
+
+    @tool_policy(WriteOperation(identify=lambda ctx: OperationKey("ack", "A"), low_risk=True, confirmation="direct"))
+    async def ack():
+        effects.append(current_tool_call().operation_id)
+        return "done"
+
+    def bind(run):
+        async def after_result(result):
+            await run.call_local(ack)
+        return RunHooks(after_result=after_result)
+
+    business = replace(application, local_tools=(ack,), bind=bind)
+    with with_model(lambda req: model_stream({"content": "ok"}, "stop"), business=business) as client:
+        engine = client.app.state.runs.store.engine.sync_engine
+
+        def fail_settlement(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("UPDATE") and "t_write_operation" in statement and "evidence_at=" in statement:
+                failures.append("settle")
+                raise StorageError()
+
+        event.listen(engine, "before_cursor_execute", fail_settlement)
+        try:
+            rid = client.post("/api/runs", json={"input": "ack"}).json()["run_id"]
+            wait_run(client, rid)
+        finally:
+            event.remove(engine, "before_cursor_execute", fail_settlement)
+        assert len(effects) == 1 and failures == ["settle"]
+        first, = audit_rows(client)
+        assert first["dispatch_reserved_at"] and first["operation_id"] == effects[0]
+        assert first["outcome"] == "pending" and first["dispatch"] == "uncertain"
+        retry = client.post(f"/api/runs/{rid}/retry").json()["run_id"]
+        assert wait_run(client, retry)["status"] == "failed"
+        assert len(effects) == 1 and decisions(client) == []
