@@ -98,6 +98,39 @@ def observe_source(root: Path) -> None:
     resources.build_mock_transport = lambda: httpx.MockTransport(handle)
 
 
+def observe_writes(root: Path, application_id: str) -> None:
+    """Count effects inside the disposable example, never infer writes from client replies."""
+    from app.extensions import current_call_context
+    from app.modules.equipment import resources
+
+    class Source(resources.Operations):
+        def __init__(self):
+            super().__init__()
+            # Grant the disposable Agent's actual application ID the example user's test scope.
+            for table in (self.grants, self.actions):
+                for (app, kind, uid), grants in list(table.items()):
+                    if app == "agent":
+                        table[application_id, kind, uid] = grants.copy()
+
+        async def acknowledge(self, context):
+            call = current_call_context()
+            mode = (root / "mode").read_text("utf-8")
+            self.lose_response = mode in ("lost", "unverified")
+            before = self.effects
+            try:
+                result = await super().acknowledge(context)
+            finally:
+                event = dict(run_id=call.run_id, invocation_id=call.invocation_id, request_id=call.request_id,
+                             operation_id=context.operation_id, count=self.effects - before, total=self.effects)
+                with (root / "source.jsonl").open("a", encoding="utf-8") as log:
+                    print(json.dumps(event), file=log)
+            if mode == "stop_after":
+                await asyncio.sleep(0.8)
+            return result
+
+    resources.Operations = Source
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("template", type=Path)
@@ -119,7 +152,10 @@ def main() -> None:
     from app.extensions import BusinessApp, ModuleDefinition
     from app.modules import application
 
-    observe_source(root)
+    if application_id := os.getenv("JOINT_WRITE_APP"):
+        observe_writes(root, application_id)
+    else:
+        observe_source(root)
     public = ModuleDefinition("joint", register_public)
     app = create_app(business=BusinessApp((*application.modules, public)))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="error", access_log=False)

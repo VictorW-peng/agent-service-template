@@ -197,7 +197,8 @@ backend/
 │                   ├── 0005_session_access.py
 │                   ├── 0006_context_fragments.py
 │                   ├── 0007_run_observation.py
-│                   └── 0008_knowledge_delivery.py
+│                   ├── 0008_knowledge_delivery.py
+│                   └── 0009_tool_confirmation.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -321,7 +322,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计、`t_tool_confirmation` 确认历史、`log_tool_confirmation` 独立决定审计、`t_write_operation` 逻辑写入 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent
@@ -681,6 +682,28 @@ adapters = ToolAdapterSet(operations={"query": ReadOnly()})
 ```
 
 MCP 的 `policies` 按工具原名分别指定 `operation`。启用脚本可在包或单脚本上声明。两种配置均可通过 `result` 引用 `ToolAdapterSet(results=...)` 中的规则。本地工具用装饰器的 `result` 参数声明默认规则。应用的 `tool_results` 对同一目标整项替换默认结果规则，只影响当前应用。
+
+**MCP 写入**需要先与接收方核实操作号去重、本人批准凭证校验及按主体和应用隔离的回执查询。确认服务具备这些能力后，在静态配置或 Nacos 的服务条目中声明契约。以下片段假设应用注册了 `ack`（`WriteOperation`）和 `query`（`ReadOnly()`），两项均供业务调用。
+
+```json
+{
+  "tools": ["acknowledge_alarm", "get_operation_receipt"],
+  "modelTools": [],
+  "issuer": "agent-service-template",
+  "ttlSeconds": 300,
+  "policies": {
+    "acknowledge_alarm": {
+      "operation": "ack", "writeContract": "mcp-05",
+      "audience": "equipment", "receiptTool": "get_operation_receipt"
+    },
+    "get_operation_receipt": {"operation": "query"}
+  }
+}
+```
+
+- `audience` 与接收方约定。回执工具须在同一服务中直接只读，接受字符串 `operation_id`，不附加确认或 `recheck`。查询时仍单独申请当前用户的权限和委托。服务账号只负责连接。
+- 在两端安全注入 `MCP_DELEGATION_SECRET`（至少 32 个字符），标准签发器使用 HS256。也可以给 `BusinessApp(confirmation_signer=...)` 提供实现 `async sign(grant: ConfirmationGrant) -> str` 的对象。签发方应遵守接收端协议，使用每次独立的凭证标识和短有效期。密钥和凭证均不得写入绑定、提示词或日志。
+- 用户委托中的应用标识要与运行归属一致。运行采用框架从 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 派生的应用标识。批准后的凭证绑定原始参数，省略字段、传默认值和传空值有不同含义。回执不可核实时先对账，不能换操作号重发。参见[设备联调示例](../scripts/joint_mcp/write_probe.py)。
 
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
 
