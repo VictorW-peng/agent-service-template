@@ -3,6 +3,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from hashlib import sha256
 from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
@@ -129,6 +130,10 @@ def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def operation_digest(*parts):
+    return sha256(canonical_json(parts).encode()).hexdigest()
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReadTarget:
     session_id: str
@@ -230,6 +235,11 @@ class ToolRef:
     skill_name: str | None = None
     skill_release: str | None = None
     script: str | None = None
+    operation_id: str | None = None
+    original_run_no: str | None = None
+    effect: str | None = None
+    confirmation_mode: str | None = None
+    related_invocation_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -242,6 +252,7 @@ class ToolOutcome:
     duration_ms: int | None = None
     request_id: str | None = None
     upstream_state: str | None = None
+    evidence_source: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -266,7 +277,7 @@ class ModelCall(Protocol):
 class ToolAudit(Protocol):
     async def prepare(self, basis: str, fields: AuditFields | None = None) -> None: ...
     def dispatched(self) -> None: ...
-    async def finish(self, outcome: ToolOutcome, fields: AuditFields | None = None) -> None: ...
+    async def finish(self, outcome: ToolOutcome, fields: AuditFields | None = None) -> bool: ...
 
 
 class Step(Protocol):
@@ -412,6 +423,7 @@ class BoundCall:
     check_active: Callable[[], None]
     version: str | None = None
     on_error: Callable[[BaseException], Awaitable[None]] | None = None
+    lookup: Callable[[dict], Awaitable[WriteEvidence | None]] | None = None
 
 
 class RunStore(Protocol):
@@ -420,8 +432,9 @@ class RunStore(Protocol):
     async def resolve_confirmation(self, rid, cid, decision=None, *, reason=None) -> dict: ...
     async def abandon_confirmation(self, rid, invocation_id, cid, reason): ...
     async def reserve_write(self, rid, invocation_id, *, key_digest, source_ref, rule_ref) -> dict: ...
+    async def unverified_writes(self, rid) -> list[dict]: ...
     async def arm_dispatch(self, rid, invocation_id, *, confirmation_id=None, binding_digest=None,
-                           operation_id=None, bound_digest=None): ...
+                           operation_id=None, bound_digest=None, retry_rejected=None): ...
     async def save_observation(self, snapshot: ObservationSnapshot, step: ObservationStep | None = None): ...
     async def prepare_audit(self, record: AuditRecord): ...
     async def finish_audit(self, record: AuditRecord): ...

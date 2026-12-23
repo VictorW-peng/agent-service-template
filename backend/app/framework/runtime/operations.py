@@ -5,7 +5,6 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from inspect import isawaitable
 from threading import Lock
 from time import monotonic
@@ -14,12 +13,9 @@ from uuid import uuid4
 from .access import access_timeout
 from .contracts import (
     BoundCall, Changed, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence, canonical_json,
+    operation_digest as digest,
 )
 from .errors import AgentStopped, OperationNotExecuted, valid_public_text
-
-
-def digest(*parts):
-    return sha256(canonical_json(parts).encode()).hexdigest()
 
 
 def checked_json(value):
@@ -51,8 +47,12 @@ class DispatchPermit:
         self.write = call.policy.kind == "write"
         self.bound_digest = digest(call.source, call.version, context.arguments)
         self.operation_id = self.confirmation_id = self.binding_digest = None
+        self.retry_rejected = None
         self.claimed = self.armed = self.closed = False
         self.evidence = None
+        self.reconciling = False
+        self.restored = False
+        self.result = None
 
     def check(self):
         self.ops.check(self.write)
@@ -67,13 +67,14 @@ class DispatchPermit:
         return value
 
     async def arm(self):
-        if self.armed:
+        if self.armed or self.restored:
             raise OperationNotExecuted("verification_failed")
         current = await self.revalidate()
         if self.write or self.confirmation_id:
             await self.ops.store.arm_dispatch(
                 self.context.run_id, self.call.invocation_id, confirmation_id=self.confirmation_id,
                 binding_digest=self.binding_digest, operation_id=self.operation_id, bound_digest=self.bound_digest,
+                retry_rejected=self.retry_rejected,
             )
             current = await self.revalidate()
         self.armed = True
@@ -102,6 +103,46 @@ class DispatchPermit:
             except Exception:
                 self.evidence = WriteEvidence("unknown", "classification")
         return self.evidence.state
+
+    async def restore(self, evidence):
+        restore = getattr(self.call.policy.receipt, "restore", None)
+        if evidence is not None and evidence.state == "completed" and restore:
+            try:
+                self.result = await self.ops.hook(restore, self.context, evidence)
+            except OperationNotExecuted:
+                pass
+            else:
+                self.restored = True
+                return
+        raise OperationNotExecuted("already_completed", evidence)
+
+    async def reconcile(self):
+        """The adapter has released the client and settled the original transport audit."""
+        if not self.write or not self.claimed or (self.evidence and self.evidence.state != "unknown"):
+            return
+        self.reconciling = True
+        verified = await self.ops.verify_pending(self)
+        self.evidence = verified.get(self.operation_id)
+        if not self.evidence or self.evidence.state == "unknown":
+            raise OperationNotExecuted("unknown")
+        if self.evidence.state == "rejected":
+            raise OperationNotExecuted("upstream_rejected", self.evidence)
+        if self.evidence.state == "not_sent":
+            raise OperationNotExecuted("not_sent", self.evidence)
+        return await self.restore(self.evidence)
+
+    async def lookup(self, row):
+        self.check()
+        if self.call.lookup is None:
+            return None
+        try:
+            async with access_timeout(min(self.ops.access_limit, self.ops.deadline - monotonic())):
+                evidence = await self.call.lookup(row)
+        except Exception:
+            self.check()
+            return None
+        self.check()
+        return evidence
 
 
 class RunOperations:
@@ -194,26 +235,50 @@ class RunOperations:
         finally:
             self.waiting.pop(cid, None)
 
+    async def verify_pending(self, permit):
+        permit.check()
+        verified = {}
+        for previous in await self.store.unverified_writes(self.rid):
+            verified[previous["operation_id"]] = await permit.lookup(previous)
+        if verified and await self.store.unverified_writes(self.rid):
+            self.blocked = True
+            raise OperationNotExecuted("unknown")
+        return verified
+
     async def reserve(self, permit):
         ctx = permit.context
+        verified = await self.verify_pending(permit)
         key = await self.hook(permit.call.policy.identify, ctx)
         if not isinstance(key, OperationKey) or not all(valid_public_text(k) for k in (key.namespace, key.reference)):
             raise OperationNotExecuted("verification_failed")
         key_digest = digest(ctx.app_id, self.access.owner.kind, ctx.principal.user_id, key.namespace, key.reference)
         row = await self.store.reserve_write(self.rid, ctx.invocation_id, key_digest=key_digest,
-                                             source_ref=digest(ctx.source), rule_ref=digest(key.namespace, permit.call.version))
+                                             source_ref=digest(ctx.source), rule_ref=digest(ctx.source, permit.call.version))
         permit.operation_id = row["operation_id"]
         permit.context = replace(ctx, operation_id=permit.operation_id)
-        if row["state"] != "unsent":
-            self.blocked = True
-            raise OperationNotExecuted("unknown")
         if row["bound_digest"] not in (None, permit.bound_digest):
             raise OperationNotExecuted("changed")
+        if row["state"] == "unsent":
+            return
+        if row["state"] in ("armed", "unknown"):
+            self.blocked = True
+            raise OperationNotExecuted("unknown")
+        evidence = (verified[permit.operation_id] if permit.operation_id in verified
+                    else await permit.lookup(row))
+        if row["state"] == "completed":
+            return await permit.restore(evidence)
+        if (row["same_attempt"] or not evidence or evidence.state != "rejected"
+                or evidence.resubmission_allowed is not True):
+            raise OperationNotExecuted("upstream_rejected", evidence)
+        await permit.revalidate()
+        permit.retry_rejected = row["last_invocation_id"]
 
     async def prepare(self, permit):
         policy = permit.call.policy
         if permit.write:
             await self.reserve(permit)
+            if permit.restored:
+                return
         item = None
         if policy.confirmation == "confirm":
             item = await self.hook(policy.describe, permit.context)
@@ -273,10 +338,14 @@ class RunOperations:
             raise OperationNotExecuted("nested")
         if current and not readonly:
             owner, permit = current
-            if owner != asyncio.current_task() or not permit.write or not permit.claimed or permit.closed:
+            if (owner != asyncio.current_task() or not permit.write or not permit.claimed
+                    or permit.reconciling or permit.closed):
                 raise OperationNotExecuted("nested")
         async with self.queue if not readonly and not current else nullcontext():
             self.check(not readonly)
+            if not readonly and not current and await self.store.unverified_writes(self.rid):
+                self.blocked = True
+                raise OperationNotExecuted("unknown")
             token = self.in_transaction.set("open")
             try:
                 yield

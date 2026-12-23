@@ -5,12 +5,13 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
+from uuid import uuid4
 from inspect import iscoroutine, signature
 
 import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
-from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
+from ..runtime.contracts import ToolOutcome, ToolRef, WriteEvidence, canonical_json, operation_digest
 from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.mcp_transport import ToolCallError
 from ..tools.policy import authorized, checked_validator
@@ -69,6 +70,7 @@ class InvocationAudit:
 
     def __init__(self, attempt, versions, invocation, function):
         self.attempt = attempt
+        self.versions = versions
         self.call = invocation
         self.audit = None
         self.input_uncertain = False
@@ -90,6 +92,10 @@ class InvocationAudit:
             service_name=service_name, service_version=service_version,
             tool_version=versions.get(function) if function is not None else None,
         )
+
+    def bind_operation(self, policy):
+        self.ref = replace(self.ref, effect=policy.kind, confirmation_mode=policy.confirmation,
+                           original_run_no=self.attempt.run.original_run_id)
 
     def bind_script(self, skill, script, release):
         self.ref = replace(self.ref, skill_name=skill, script=script, skill_release=release)
@@ -154,7 +160,8 @@ class InvocationAudit:
         record = ToolOutcome(authorization=call.authorization, basis=call.basis,
                              dispatch=self.dispatch,
                              outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
-                             request_id=call.request_id, upstream_state=call.upstream_state)
+                             request_id=call.request_id, upstream_state=call.upstream_state,
+                             evidence_source="response" if call.upstream_state and self.ref.effect == "write" else None)
         # Revocation can cancel the SDK task during this write. Join the write
         # before propagating cancellation, without retrying an uncertain commit.
         fields = self.fields("finish", outcome, receipt)
@@ -257,3 +264,72 @@ def bind_remote_access(attempt, business):
 
     attempt.tools.authorize = before_send
     attempt.tools.check_result = partial(check_result, attempt)
+
+
+def receipt_binding(attempt, invocation, policy, source, version, row):
+    """Only the original, currently bound rule may look up this operation."""
+    def matches(candidate, revision):
+        return (operation_digest(candidate) == row["source_ref"]
+                and operation_digest(candidate, revision) == row["rule_ref"])
+
+    if matches(source, version):
+        return source, policy
+    candidates = []
+    for fn in attempt.policies.local:
+        origin = local_source(fn)
+        if matches(origin, invocation.audit.versions.get(fn)):
+            candidates.append((origin, attempt.policies.for_local(fn)))
+    for (name, script), binding in attempt.bound_scripts.items():
+        origin = ("skill", name, script)
+        if matches(origin, binding.package.release):
+            candidates.append((origin, binding.operation))
+    return candidates[0] if len(candidates) == 1 else (None, None)
+
+
+async def lookup_receipt(attempt, invocation, policy, source, version, row):
+    """A receipt is an independent read, even on a retry of an approved write."""
+    origin, rule = receipt_binding(attempt, invocation, policy, source, version, row)
+    lookup = getattr(getattr(rule, "receipt", None), "lookup", None)
+    if not lookup or not row["last_invocation_id"]:
+        return None
+    operation_id = row["operation_id"]
+    ref = ToolRef(
+        invocation_id=uuid4().hex, initiator="business", source=origin[0], tool_name="lookup_receipt",
+        original_run_no=attempt.run.original_run_id, operation_id=operation_id, effect="read",
+        confirmation_mode="direct", related_invocation_id=row["last_invocation_id"],
+    )
+    audit = attempt.observation.tool(ref)
+    authorization, basis, dispatch, outcome = "not_checked", None, "not_sent", "not_executed"
+    state = None
+    try:
+        attempt.check_active()
+        attempt.check_budget()
+        access = attempt.access
+        grant = await access.require("data", ("receipt." + ".".join(origin),), initiator="business",
+                                     arguments={"operation_id": operation_id})
+        authorization = "allowed"
+        basis = "public" if grant.public else "restricted"
+        await audit.prepare(basis)
+        await access.recheck()
+        attempt.check_active()
+        call = ToolCallRef(run_id=attempt.run_id, invocation_id=ref.invocation_id, operation_id=operation_id)
+        with tool_identity(access.principal, None, attempt.check_active, call):
+            audit.dispatched()
+            dispatch, outcome = "dispatched", "failed"
+            evidence = await lookup(access.principal, operation_id)
+        if evidence is not None:
+            if not isinstance(evidence, WriteEvidence) or evidence.state not in (
+                    "completed", "rejected", "not_sent", "unknown") or type(evidence.resubmission_allowed) is not bool:
+                return None
+            state = evidence.state
+        outcome = "success"
+        await check_result(attempt)
+    except (AccessDenied, AccessUnavailable) as exc:
+        authorization = "denied" if isinstance(exc, AccessDenied) else "unavailable"
+        raise
+    finally:
+        confirmed = await audit.finish(ToolOutcome(
+            authorization=authorization, basis=basis, dispatch=dispatch, outcome=outcome,
+            upstream_state=state, evidence_source="receipt",
+        ))
+    return evidence if confirmed else None

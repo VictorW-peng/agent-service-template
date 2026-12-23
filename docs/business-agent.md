@@ -658,6 +658,10 @@ async def acknowledge(alarm_ref: str):
 
 示例中的 `equipment` 由业务提供，源端须按操作号去重并做最终授权。每次调用只处理一笔业务写入。业务键使用稳定的动作域与对象引用，不使用调用顺序、展示文案或个人信息。本地写入未配回执适配器时，正常返回即承诺完成。涉及远端系统时请显式提供 `receipt`，以免把传输成功误认成业务成功。公开摘要只放可展示字段。业务条件可能改变时提供 `recheck(ctx, preview)`，返回 `Proceed()`、`Changed(new_preview)`、`Unnecessary()` 或 `Denied()`。更换真实参数时重新发起调用。
 
+回执适配器用同步 `classify(ctx, result)` 返回 `WriteEvidence(state, source)`，状态可取 `completed`、`rejected`、`not_sent`、`unknown`。可选的 `async lookup(subject, operation_id)` 用当前主体查询原回执，查无记录返回 `None`。本地、直连和脚本的回执查询会单独申请 `data` 权限，名称为 `"receipt." + ".".join(原工具授权来源)`，参数只含 `operation_id`。业务还须核对源端归属、操作号和结果。回执可用 `value` 携带允许本次读取的内容，再用 `restore(ctx, evidence)` 还原原工具返回类型。缺少还原能力时，捕获 `OperationNotExecuted` 的 `already_completed` 分支，按需读取 `receipt`。
+
+重试不复用旧决定。源端明确拒绝后，仅在新尝试的回执查询明确允许 `resubmission_allowed=True` 时，才可按原操作号和当前策略重新办理。操作结果不明时应先人工核实。切换工具或更换业务键都不能解除同一问题下的写入限制。
+
 直连 HTTP 写工具对预查请求传入 `extensions=read_request_extensions()`，实际写请求传入 `extensions=write_request_extensions()`。每次调用只允许一次写请求，显式传递操作号，禁用客户端自动重发。脚本从专属环境变量 `AGENT_OPERATION_ID` 取操作号。运行内短事务默认按写入排队，查询使用 `async with run.transaction(readonly=True) as conn`。不要在事务内等待确认或递归发起另一笔写入。
 
 运行中通过 `GET /api/runs/{rid}` 或 `GET /api/sessions/{sid}` 读取 `pending_confirmation`。核对动作、对象、参数、影响和截止时间，再向 `POST /api/runs/{rid}/confirmations/{confirmation_id}` 提交 `{"decision":"approve"}` 或 `{"decision":"reject"}`。按实际前缀替换 `/api`。本人从其他入口提交同一决定仍返回 200，相反决定或失效返回 409，归属或标识错误返回 404，非法输入返回 422。响应丢失或 503 时重新查询。SSE 以 `confirmation.requested` 和 `confirmation.resolved` 通知变化，重连先取快照，再按游标补读。决定与实际执行分别见 `confirmations[].resolution` 和 `execution`。

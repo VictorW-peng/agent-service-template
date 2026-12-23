@@ -5,7 +5,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 
 from ..runtime.errors import AgentStopped, Missing, StorageError
-from .schema import audits, confirmation_audits as log, confirmations as requests, writes
+from .schema import audits, confirmation_audits as log, confirmations as requests, runs, writes
 
 
 def iso(value):
@@ -125,6 +125,12 @@ class OperationTransaction:
         ).values(execution="not_sent", invalid_reason=reason, updated_at=sa.func.now()))
         return self.session
 
+    async def unverified(self):
+        if self.run["status"] != 2:
+            raise AgentStopped()
+        query = sa.select(writes).where(self.scope, writes.c.state.in_(("armed", "unknown")))
+        return [dict(row) for row in (await self.conn.execute(query.order_by(writes.c.id))).mappings()]
+
     async def reserve(self, invocation_id, *, key_digest, source_ref, rule_ref):
         if self.run["status"] != 2:
             raise AgentStopped()
@@ -136,13 +142,15 @@ class OperationTransaction:
                 key_digest=key_digest, operation_id=uuid4().hex, state="unsent",
                 source_ref=source_ref, rule_ref=rule_ref,
             ).returning(writes))).mappings().one()
+        elif found["state"] == "unsent" and found["bound_digest"] is None:
+            await update_one(self.conn, writes, writes.c.id == found["id"],
+                             source_ref=source_ref, rule_ref=rule_ref)
+            found = dict(found, source_ref=source_ref, rule_ref=rule_ref)
         await update_one(self.conn, audits, self.pending_audit(invocation_id), effect="write",
                          original_run_no=await self.original_run_no(), operation_id=found["operation_id"])
-        return dict(found)
+        return dict(found, same_attempt=found["last_run_id"] == self.run["id"])
 
     async def original_run_no(self):
-        from .schema import runs
-
         if self.run["id"] == self.original:
             return self.run["run_no"]
         return await self.conn.scalar(sa.select(runs.c.run_no).where(
@@ -157,7 +165,7 @@ class OperationTransaction:
                          invalid_reason=reason)
 
     async def arm(self, invocation_id, *, confirmation_id=None, binding_digest=None, operation_id=None,
-                  bound_digest=None):
+                  bound_digest=None, retry_rejected=None):
         if self.run["status"] != 2:
             raise AgentStopped()
         now = datetime.now(UTC)
@@ -165,6 +173,13 @@ class OperationTransaction:
             if not bound_digest or await self.conn.scalar(sa.select(writes.c.id).where(
                     self.scope, writes.c.state.in_(("unknown", "armed"))).limit(1)):
                 raise StorageError("Unverified operation")
+            if retry_rejected:
+                # Reopen only at dispatch. A declined or abandoned confirmation
+                # must not leave a reusable permission on the old operation.
+                await update_one(self.conn, writes, sa.and_(
+                    self.scope, writes.c.operation_id == operation_id, writes.c.state == "rejected",
+                    writes.c.bound_digest == bound_digest, writes.c.last_invocation_id == retry_rejected,
+                    writes.c.last_run_id != self.run["id"]), state="unsent")
             await update_one(self.conn, writes, sa.and_(
                 self.scope, writes.c.operation_id == operation_id, writes.c.state == "unsent",
                 sa.or_(writes.c.bound_digest.is_(None), writes.c.bound_digest == bound_digest)),
@@ -187,9 +202,37 @@ class OperationTransaction:
             confirmation_mode=mode, original_run_no=await self.original_run_no())
 
 
+async def settle_receipt(conn, app_id, record, audit):
+    state = record.upstream_state
+    if (audit.effect != "read" or not audit.operation_id or record.authorization != "allowed"
+            or record.dispatch != "dispatched" or record.outcome != "success"
+            or state not in ("completed", "not_sent", "rejected")):
+        return
+    # The query audit names a verified owner's run. Match its original
+    # question as well as the actual handoff, never just an operation UUID.
+    same_question = sa.select(runs.c.id).where(
+        runs.c.created_by == app_id, runs.c.run_no == record.run_id,
+        runs.c.session_id == writes.c.session_id,
+        sa.func.coalesce(runs.c.original_run_id, runs.c.id) == writes.c.original_run_id,
+    ).exists()
+    updated = await conn.execute(writes.update().where(
+        same_question, writes.c.created_by == app_id, writes.c.operation_id == audit.operation_id,
+        writes.c.last_invocation_id == audit.related_invocation_id, writes.c.state.in_(("armed", "unknown")),
+    ).values(state="unsent" if state == "not_sent" else state, upstream_state=state,
+             evidence_at=datetime.now(UTC), updated_at=sa.func.now()))
+    if updated.rowcount == 1:
+        await conn.execute(requests.update().where(
+            requests.c.created_by == app_id, requests.c.invocation_id == audit.related_invocation_id,
+            requests.c.operation_id == audit.operation_id, requests.c.resolution == "approved",
+            requests.c.execution.in_(("pending", "unknown")), requests.c.consumed_at.is_not(None),
+        ).values(execution=state, updated_at=sa.func.now()))
+
+
 async def settle(conn, app_id, record, audit):
     if not audit.effect:
         return
+    if audit.related_invocation_id:
+        return await settle_receipt(conn, app_id, record, audit)
     result = "not_sent"
     if record.dispatch != "not_sent":
         if audit.effect == "write":
@@ -200,7 +243,13 @@ async def settle(conn, app_id, record, audit):
         changes = dict(state="unsent" if result == "not_sent" else result,
                        evidence_at=datetime.now(UTC), upstream_state=record.upstream_state)
         if record.dispatch == "not_sent":
-            changes["bound_digest"] = None
+            # No new handoff. An earlier source response still binds these
+            # contents, even when that response explicitly said not_sent.
+            previous = writes.c.upstream_state
+            changes = dict(
+                state=sa.case((previous == "rejected", "rejected"), else_="unsent"),
+                bound_digest=sa.case((previous.is_not(None), writes.c.bound_digest), else_=None),
+            )
         await conn.execute(writes.update().where(
             writes.c.created_by == app_id, writes.c.operation_id == audit.operation_id,
             writes.c.last_invocation_id == record.invocation_id, writes.c.state == "armed",
