@@ -1,6 +1,7 @@
 """Public business extension API."""
 
 from .framework.extensions import (
+    Changed, Denied, OperationContext, OperationNotExecuted, Proceed, Unnecessary, WriteEvidence,
     OperationKey, Preview, ReadOnly, RequireConfirmation, WriteOperation, read_only_tools, tool_policy,
     ToolAdapterSet,
     AccessPolicy, AccessTarget, Login, Owner, Permit, Principal, principal_for,
@@ -13,6 +14,7 @@ from .framework.extensions import (
 )
 
 __all__ = [
+    "Changed", "Denied", "OperationContext", "OperationNotExecuted", "Proceed", "Unnecessary", "WriteEvidence",
     "OperationKey", "Preview", "ReadOnly", "RequireConfirmation", "WriteOperation", "read_only_tools", "tool_policy",
     "ToolAdapterSet",
     "AccessPolicy", "AccessTarget", "Login", "Owner", "Permit", "Principal", "principal_for",

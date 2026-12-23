@@ -18,8 +18,9 @@ from mcp.types import CallToolResult
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from .runtime.errors import BusinessFailure, valid_public_text
+from .runtime.errors import BusinessFailure, OperationNotExecuted, valid_public_text
 from .runtime.contracts import (
+    Changed, Denied, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence,
     AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
@@ -193,21 +194,6 @@ class RunResult:
         return None if self._snapshot is None else json.loads(self._snapshot)
 
 
-@dataclass(frozen=True)
-class OperationKey:
-    namespace: str
-    reference: str
-
-
-@dataclass(frozen=True)
-class Preview:
-    action: str
-    target: str
-    parameters: dict
-    impact: str
-    revision: str | None = None
-
-
 @dataclass(frozen=True, kw_only=True)
 class ReadOnly:
     confirmation: Literal["direct", "confirm"] = "direct"
@@ -348,6 +334,7 @@ def direct_tool(*, http=None, timeout=20, public_result=None, operation=None, re
 class ToolCallRef:
     run_id: str
     invocation_id: str
+    operation_id: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
