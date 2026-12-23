@@ -292,4 +292,3 @@ class RunOperations:
         with self.lock:
             self.check(True)
             self.in_transaction.set("committing")
-
