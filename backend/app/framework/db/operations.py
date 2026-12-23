@@ -95,10 +95,12 @@ class OperationTransaction:
             return public(row)
         now = datetime.now(UTC)
         decider = {}
-        if reason or self.run["status"] != 2:
+        if self.run["status"] != 2 or reason not in (None, "cancelled"):
             state, reason = "invalidated", reason or "stopped"
         elif now >= row["expires_at"].replace(tzinfo=UTC):
-            state = "expired"
+            state, reason = "expired", None
+        elif reason:
+            state = "invalidated"
         elif decision is None:
             return public(row)
         else:

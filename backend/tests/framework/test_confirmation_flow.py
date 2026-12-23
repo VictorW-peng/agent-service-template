@@ -121,6 +121,56 @@ def test_refusal_blocks_other_writes_and_preserves_analysis(required, expire):
         assert client.get("/api/sessions/" + sid).json()["context_head_run_id"] == (None if required else rid)
 
 
+@pytest.mark.parametrize("rejected", [False, True])
+def test_cancelled_wait_closes_request_and_honors_a_committed_refusal(monkeypatch, rejected):
+    attempts, outcomes = [], []
+    cancelled, resume = Event(), asyncio.Event()
+
+    @tool_policy(WriteOperation(identify=identify, describe=describe))
+    async def acknowledge(alarm: str):
+        outcomes.append(alarm)
+
+    @tool_policy(WriteOperation(identify=identify, low_risk=True, confirmation="direct"))
+    async def archive(alarm: str):
+        outcomes.append(alarm)
+
+    def bind(run):
+        async def after_result(result):
+            task = asyncio.create_task(run.call_local(acknowledge, alarm="A08"))
+            attempts.append(task)
+            try:
+                await task
+            except asyncio.CancelledError:
+                cancelled.set()
+            await resume.wait()
+            try:
+                await run.call_local(archive, alarm="A09")
+            except OperationNotExecuted as exc:
+                outcomes.append(exc.kind)
+        return RunHooks(after_result=after_result)
+
+    app = replace(application, local_tools=(acknowledge, archive), bind=bind)
+    with with_model(lambda request: model_stream({"content": "ok"}, "stop"), business=app) as client:
+        rid = client.post("/api/runs", json={"input": "ack"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        path = f"/api/runs/{rid}/confirmations/{cid}"
+        try:
+            if rejected:
+                # Lose the wakeup so the caller is cancelled before it can poll the stored refusal.
+                monkeypatch.setattr(client.app.state.runs.active[rid].operations, "wake", lambda cid: None)
+                client.post(path, json={"decision": "reject"}).raise_for_status()
+            client.portal.call(attempts[0].cancel)
+            assert cancelled.wait(3)
+            assert client.post(path, json={"decision": "approve"}).status_code == 409
+            view = client.get(f"/api/runs/{rid}").json()
+            assert view["status"] == "running" and view["pending_confirmation"] is None
+            assert view["confirmations"][0]["resolution"] == ("rejected" if rejected else "invalidated")
+        finally:
+            client.portal.call(resume.set)
+        assert wait_run(client, rid)["status"] == "completed"
+        assert outcomes == (["write_blocked"] if rejected else ["A09"])
+
+
 def test_new_condition_requires_a_new_decision_and_can_become_unnecessary():
     def check(ctx, preview):
         if preview.parameters["before"] == 80:

@@ -203,6 +203,7 @@ class RunOperations:
                          cid, permit.operation_id, permit.bound_digest, fields, item.revision)
         event = self.waiting[cid] = asyncio.Event()
         end = min(monotonic() + self.timeout, self.deadline)
+        state = None
         try:
             expires_at = datetime.now(UTC) + timedelta(seconds=end - monotonic())
             try:
@@ -233,6 +234,20 @@ class RunOperations:
             permit.confirmation_id, permit.binding_digest = cid, binding
         finally:
             self.waiting.pop(cid, None)
+            if not state:
+                # A caller can cancel just this tool while the run continues. Resolve
+                # under the queue lock before a later write can pass its check.
+                try:
+                    self.check(False)  # Run termination owns its own invalidation reason.
+                    view = await self.store.resolve_confirmation(self.rid, cid, reason="cancelled")
+                    if view["resolution"] not in ("approved", "invalidated"):
+                        self.blocked = True
+                    self.notify()
+                except asyncio.CancelledError:
+                    self.blocked = True
+                    raise
+                except Exception:
+                    self.blocked = True
 
     async def verify_pending(self, permit):
         permit.check()
