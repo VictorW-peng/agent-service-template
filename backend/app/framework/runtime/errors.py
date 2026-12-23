@@ -13,6 +13,8 @@ class OperationNotExecuted(Exception):
             "verification_failed": "无法核实本次操作，已阻止执行。",
             "write_blocked": "本轮已禁止后续业务写入。",
             "already_completed": "原操作已完成，本次未重复提交。",
+            "upstream_rejected": "业务系统已拒绝本次写入。",
+            "not_sent": "已核实本次写入未发出。",
             "unknown": "写入结果尚不明确，请人工核实，勿重复提交。",
             "nested": "业务事务或工具调用内不能嵌套发起该操作。",
         }[kind])

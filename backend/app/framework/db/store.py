@@ -446,6 +446,12 @@ class _OwnerStore(_Database):
             return await self._operations(conn, session, run).reserve(invocation_id, **kwargs)
 
     @storage_operation
+    async def unverified_writes(self, rid):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            return await self._operations(conn, session, run).unverified()
+
+    @storage_operation
     async def arm_dispatch(self, rid, invocation_id, **kwargs):
         async with self._write() as conn:
             session, run = await self._locked_run(conn, rid)
