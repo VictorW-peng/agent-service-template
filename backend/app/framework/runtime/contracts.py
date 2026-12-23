@@ -411,6 +411,7 @@ class BoundCall:
     revalidate: Callable[[], Awaitable[object]]
     check_active: Callable[[], None]
     version: str | None = None
+    on_error: Callable[[BaseException], Awaitable[None]] | None = None
 
 
 class RunStore(Protocol):

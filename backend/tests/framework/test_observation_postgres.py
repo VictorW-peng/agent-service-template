@@ -79,6 +79,33 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             await conn.rollback()
             self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
 
+    async def test_confirmation_downgrade_guard(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_confirmation_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            await conn.run_sync(self.confirmation_path, name)
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    def confirmation_path(self, conn, name):
+        config = self.isolated_config(conn, name)
+        command.upgrade(config, "0008_knowledge_delivery")
+        command.upgrade(config, "head")
+        command.downgrade(config, "0008_knowledge_delivery")
+        command.upgrade(config, "head")
+        sql = conn.exec_driver_sql
+        sql(f"""INSERT INTO {name}.t_write_operation
+                (created_by, updated_by, session_id, original_run_id, key_digest, operation_id,
+                 source_ref, rule_ref, state)
+                VALUES ('test','test',1,1,'key','op','local','test','unsent')""")
+        with self.assertRaisesRegex(sa.exc.DBAPIError, "tool confirmation data"):
+            with conn.begin_nested():
+                command.downgrade(config, "0008_knowledge_delivery")
+        self.assertEqual(sql(f"SELECT operation_id FROM {name}.t_write_operation").scalar_one(), "op")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+
     def knowledge_path(self, conn, name):
         config = self.isolated_config(conn, name)
         sql = conn.exec_driver_sql

@@ -221,3 +221,20 @@ def read_marker() -> str:
 def structured_call(arguments, call_id="structured-1"):
     return {"index": 0, "id": call_id, "type": "function",
             "function": {"name": "GenerateStructuredOutput", "arguments": json.dumps(arguments)}}
+
+
+def wait_confirmation(client, rid, *, previous=None, timeout=10):
+    """Follow the public snapshot, even when no SSE subscriber is online."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/runs/{rid}")
+        response.raise_for_status()
+        view = response.json()
+        if pending := view["pending_confirmation"]:
+            if pending["confirmation_id"] != previous:
+                assert view["status"] == "running"
+                return pending
+        if view["status"] not in ("accepted", "running"):
+            raise AssertionError(f"Run ended before requesting confirmation: {view['status']}")
+        time.sleep(0.02)
+    raise AssertionError("No new confirmation")

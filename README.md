@@ -62,7 +62,7 @@ POSTGRESQL_DATABASE_URL=
 - **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
 - **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
 
-SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 7，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
+SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 8，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
 
 启动时若提示文件损坏或格式不兼容，先停服并备份工作区下整个 `.storage` 目录。确认要重建空库后，移开原目录再启动。
 
@@ -78,6 +78,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 | `AGENT_ACCESS_TIMEOUT_SECONDS` | 5 | 每批权限核验共用的时限。受理时覆盖登录、准入和对象校验。执行期间核验超时会停止受影响的运行和订阅 |
 | `AGENT_ACCESS_RECHECK_SECONDS` | 15 | 活动运行和 SSE 订阅各自复核权限的间隔。调用前仍须检查，与 SSE 心跳独立 |
 | `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用独立计时，扣除发送前的权限核验时间。工具超时后不会自动重放已发出的请求 |
+| `AGENT_CONFIRMATION_TIMEOUT_SECONDS` | 120 | 每项确认的最长等待秒数。等待计入整轮时限，超时阻止本轮后续业务写入 |
 | `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
 
 非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。

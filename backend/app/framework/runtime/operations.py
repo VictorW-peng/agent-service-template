@@ -255,6 +255,10 @@ class RunOperations:
                 await self.prepare(permit)
                 permit.check()
                 yield permit
+            except BaseException as exc:
+                if call.on_error:
+                    await call.on_error(exc)
+                raise
             finally:
                 self.current.reset(token)
                 with self.lock:
@@ -285,6 +289,7 @@ class RunOperations:
 
     async def before_commit(self):
         await self.access.recheck()
-        self.check(True)
-        self.in_transaction.set("committing")
+        with self.lock:
+            self.check(True)
+            self.in_transaction.set("committing")
 

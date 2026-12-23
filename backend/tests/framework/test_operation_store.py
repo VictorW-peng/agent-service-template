@@ -130,3 +130,41 @@ class OperationStoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def noop(self):
         pass
+
+    async def test_failed_resolution_rolls_back_and_lost_commit_ack_is_read_back(self):
+        from sqlalchemy import event
+        from app.framework.runtime.access import Access
+        from app.framework.runtime.contracts import Login, Principal
+        from app.framework.runtime.errors import DatabaseUnavailable, StorageError
+        from app.framework.runtime.runs import Runs
+
+        await self.request()
+        engine = self.app.engine.sync_engine
+        def fail_event(conn, cursor, statement, parameters, context, executemany):
+            if "INSERT INTO" in statement and "log_session_event" in statement:
+                raise StorageError()
+        event.listen(engine, "before_cursor_execute", fail_event)
+        try:
+            with self.assertRaises(StorageError):
+                await self.store.resolve_confirmation(self.rid, "cid", "approve")
+        finally:
+            event.remove(engine, "before_cursor_execute", fail_event)
+        snapshot, _ = await self.store.snapshot(self.sid)
+        self.assertEqual(snapshot["cursor"], 3)
+        self.assertTrue(snapshot["runs"][0]["pending_confirmation"])
+        manager = Runs(self.app, None, type("Reader", (), {"read_replies": None, "title": None})())
+        access = Access(owner=self.owner, login=Login(principal=Principal(user_id="alice")), decide=None,
+                        timeout=5, recheck_seconds=15)
+        user = manager.for_access(access)
+        resolve = user.store.resolve_confirmation
+
+        async def lose_response(rid, cid, decision=None):
+            view = await resolve(rid, cid, decision)
+            if decision:
+                raise DatabaseUnavailable()
+            return view
+
+        user.store.resolve_confirmation = lose_response
+        answer = await user.decide(self.rid, "cid", "approve")
+        self.assertEqual(answer["decision"], "approve")
+        self.assertEqual((await self.store.snapshot(self.sid))[0]["cursor"], 4)

@@ -635,11 +635,40 @@ def bind(run):
 - 必要审计预写未确认时不会派发。预写后复核权限及委托，构造 HTTP 请求后委托再轮换时拒绝发送。超时可同时表示结果未知。结果更新失败时保留待核实记录，先按运行号和调用号向源端核对，避免重复操作。
 - 审计与会话独立保留，删除会话后仍可由有权限的运维人员核对。接入时用两个身份交错调用同一工具，检查下游收到的调用号、授权、受限记录和公开摘要，确认普通日志没有原始用户编号或敏感字段。
 
+#### 确认业务操作
+
+普通查询可用 `ReadOnly()`。高成本查询可指定 `ReadOnly(confirmation="confirm", describe=...)`。应用用 `require_confirmation=(RequireConfirmation(fn, describe),)` 收紧默认规则。写入须用 `WriteOperation`，默认逐项确认，只有明确的低风险操作才能指定 `confirmation="direct", low_risk=True`。
+
+```python
+from app.extensions import OperationKey, Preview, WriteOperation, current_tool_call, tool_policy
+
+
+def describe(ctx):
+    return Preview("确认报警", ctx.arguments["alarm_ref"], {"状态": "已确认"}, "更新该报警的处理状态")
+
+
+@tool_policy(WriteOperation(
+    identify=lambda ctx: OperationKey("alarm.ack", ctx.arguments["alarm_ref"]),
+    describe=describe,
+))
+async def acknowledge(alarm_ref: str):
+    """确认单条报警记录。"""
+    return await equipment.acknowledge(alarm_ref, operation_id=current_tool_call().operation_id)
+```
+
+示例中的 `equipment` 由业务提供，源端须按操作号去重并做最终授权。每次调用只处理一笔业务写入。业务键使用稳定的动作域与对象引用，不使用调用顺序、展示文案或个人信息。本地写入未配回执适配器时，正常返回即承诺完成。涉及远端系统时请显式提供 `receipt`，以免把传输成功误认成业务成功。公开摘要只放可展示字段。业务条件可能改变时提供 `recheck(ctx, preview)`，返回 `Proceed()`、`Changed(new_preview)`、`Unnecessary()` 或 `Denied()`。更换真实参数时重新发起调用。
+
+直连 HTTP 写工具对预查请求传入 `extensions=read_request_extensions()`，实际写请求传入 `extensions=write_request_extensions()`。每次调用只允许一次写请求，显式传递操作号，禁用客户端自动重发。脚本从专属环境变量 `AGENT_OPERATION_ID` 取操作号。运行内短事务默认按写入排队，查询使用 `async with run.transaction(readonly=True) as conn`。不要在事务内等待确认或递归发起另一笔写入。
+
+运行中通过 `GET /api/runs/{rid}` 或 `GET /api/sessions/{sid}` 读取 `pending_confirmation`。核对动作、对象、参数、影响和截止时间，再向 `POST /api/runs/{rid}/confirmations/{confirmation_id}` 提交 `{"decision":"approve"}` 或 `{"decision":"reject"}`。按实际前缀替换 `/api`。本人从其他入口提交同一决定仍返回 200，相反决定或失效返回 409，归属或标识错误返回 404，非法输入返回 422。响应丢失或 503 时重新查询。SSE 以 `confirmation.requested` 和 `confirmation.resolved` 通知变化，重连先取快照，再按游标补读。决定与实际执行分别见 `confirmations[].resolution` 和 `execution`。
+
+拒绝、单项到期或写入结果不明时，后续写入受阻。可选步骤捕获 `OperationNotExecuted` 后按 `kind` 说明原因并继续查询。必要步骤应向上传播失败，避免误报归档成功。运行停止不撤销已经发出的写入。
+
 #### 声明本地和远程工具
 
 工具必须声明读写属性。未声明策略的工具不向模型开放，业务主动调用也会受阻。升级时逐项检查 `local_tools`、仅业务使用的直连函数、MCP 绑定和启用脚本。原有 `public_result` 和 `tool_results` 可以保留。
 
-静态 MCP、Nacos 和 Skill 示例使用业务应用注册的只读别名。将下面的 `adapters` 传给 `BusinessApp(tool_adapters=(adapters,), ...)`。配置文件中只写别名，不填写 Python 导入路径。
+静态 MCP、Nacos 和 Skill 示例使用业务应用注册的只读别名。默认助手已注册 `query`，自建应用可将下面的 `adapters` 传给 `BusinessApp(tool_adapters=(adapters,), ...)`。配置文件中只写别名，不填写 Python 导入路径。
 
 ```python
 from app.extensions import ReadOnly, ToolAdapterSet
