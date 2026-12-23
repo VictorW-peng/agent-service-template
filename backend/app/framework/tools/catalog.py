@@ -8,7 +8,7 @@ from ..config.settings import timeout_seconds
 from .audit import audit_logger
 from .diagnostics import catalog_log
 from .mcp_transport import DiscoveryTiming, MCPTransport, transient_transport_error, transport_timeout
-from .nacos import Binding, Endpoint, NacosRegistry, RegistryError
+from .nacos import Binding, Endpoint, InvalidBindingConfig, NacosRegistry, RegistryError
 from .policy import Target, authorized, match
 from .runtime import RunTools
 
@@ -58,6 +58,9 @@ class Catalog:
     def __init__(self, registry, transport, discovery_timeout, call_timeout, registry_timeout=5):
         self.registry = registry
         self.transport = transport
+        self.allow_tool = None
+        self.validate_policy = None
+        self.starting = False
         self.static_names = frozenset()
         self.services: dict[str, Service] = {}
         self.discovery_timeout = discovery_timeout
@@ -131,6 +134,23 @@ class Catalog:
             self.resync = True
             catalog_log(logger, "nacos", "policy_timeout", status="retained")
 
+    def checked_binding(self, binding, position):
+        invalid = set()
+        if self.validate_policy is not None:
+            for index, (name, ref) in enumerate(binding.policies.items(), 1):
+                try:
+                    self.validate_policy(binding, name, ref)
+                except ValueError as exc:
+                    if self.starting:
+                        message = f"{binding.source} service entry {position}: policies entry {index}"
+                        raise ValueError(f"{message}: {exc}") from None
+                    invalid.add(name)
+        if invalid:
+            catalog_log(logger, binding.source, "invalid_policy", binding=binding, status="disabled")
+            return replace(binding, policies={k: v for k, v in binding.policies.items() if k not in invalid},
+                           invalid_policies=binding.invalid_policies.union(invalid))
+        return binding
+
     async def read_policy(self):
         timing = DiscoveryTiming("nacos_config")
         try:
@@ -148,6 +168,8 @@ class Catalog:
                     if revision == self.revision:
                         break
         except Exception as exc:
+            if self.starting and isinstance(exc, InvalidBindingConfig):
+                raise ValueError(f"nacos: {exc}") from None
             if not _transient(exc):
                 self.apply_bindings({})
             self.policy_failed = not self.registry_bindings()
@@ -156,11 +178,14 @@ class Catalog:
             catalog_log(logger, "nacos", _reason(exc), status="failed", timing=timing)
             return
         self.policy_failed = self.retry_policy = False
+        if self.starting and getattr(bindings, "errors", None):
+            raise ValueError(bindings.errors[0])
         for name in self.static_names.intersection(getattr(bindings, "declared", bindings)):
             if name in self.services:
                 self.remove_service(name)
                 catalog_log(logger, "nacos", "conflicting_sources", status="disabled")
-        bindings = {name: binding for name, binding in bindings.items() if name not in self.static_names}
+        bindings = {name: self.checked_binding(binding, position)
+                    for position, (name, binding) in enumerate(bindings.items(), 1) if name not in self.static_names}
         if self.applied_revision == self.revision and not self.resync:
             # Routine checks must not retry unrelated offline or denied services.
             if bindings == self.registry_bindings():
@@ -223,7 +248,8 @@ class Catalog:
         # New permissions become visible only after both registration and listing succeed.
         retained = {}
         for name, target in state.targets.items():
-            if binding.tools is not None and name not in binding.tools:
+            if (binding.tools is not None and name not in binding.tools
+                    or name in binding.invalid_policies or previous.policy_version(name) != binding.policy_version(name)):
                 continue
             if binding.model_tools is not None and name not in binding.model_tools:
                 target = replace(target, binding=binding)
@@ -416,6 +442,10 @@ class Catalog:
                     if name not in state.static_endpoint.schemas:
                         state.static_endpoint.schemas[name] = deepcopy(endpoint.schemas[name])
             if state.static_endpoint is not None or (state.verified and not self.resync):
+                # Routine rediscovery keeps a live choice. A removed choice must not revive on rollback.
+                for name, target in targets.items():
+                    if name in previous and previous[name].matches(binding, endpoint):
+                        target.generation = previous[name].generation
                 state.targets = targets
                 state.retry = state.static_endpoint is not None and targets.keys() != binding.tools
             else:
@@ -472,7 +502,7 @@ class Catalog:
 @asynccontextmanager
 async def open_catalog(settings=None, *, registry=None, transport=None, recovery_interval=30,
                        registry_timeout=None, discovery_timeout=None, call_timeout=20, local_tools=(),
-                       static_bindings=None):
+                       static_bindings=None, allow_tool=None, validate_policy=None):
     if registry_timeout is None:
         registry_timeout = timeout_seconds("NACOS_QUERY_TIMEOUT_SECONDS", 5)
     if discovery_timeout is None:
@@ -481,6 +511,8 @@ async def open_catalog(settings=None, *, registry=None, transport=None, recovery
         registry = NacosRegistry(settings)
     async with registry as client:
         catalog = Catalog(client, transport or MCPTransport(), discovery_timeout, call_timeout, registry_timeout)
+        catalog.allow_tool = allow_tool
+        catalog.validate_policy = validate_policy
         catalog.local_tools = {}
         for function in local_tools:
             if function.__name__ in catalog.local_tools:
@@ -489,12 +521,15 @@ async def open_catalog(settings=None, *, registry=None, transport=None, recovery
 
         try:
             catalog.static_names = frozenset(static_bindings or ())
-            for name, (binding, endpoint) in (static_bindings or {}).items():
+            catalog.starting = True
+            for position, (name, (binding, endpoint)) in enumerate((static_bindings or {}).items(), 1):
+                catalog.checked_binding(binding, position)
                 state = catalog.services[name] = Service(binding, static_endpoint=replace(endpoint, schemas={}))
                 catalog.refresh(state)
             if client.configured:
                 await catalog.policy_changed("startup")
-                await asyncio.wait([catalog.policy_task], timeout=registry_timeout)
+                await catalog.wait_for_check(catalog.policy_task)
+            catalog.starting = False
             if client.configured or static_bindings:
                 initial = [state.pending for state in catalog.services.values()]
                 if initial:

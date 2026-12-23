@@ -2,7 +2,7 @@ import json
 import logging
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mcp.types import Tool
 from jsonschema.protocols import Validator
@@ -24,10 +24,12 @@ class Target:
     definition: Tool
     validator: Validator
     watch: object
+    generation: object = field(default_factory=object, repr=False)
 
     def matches(self, binding, endpoint):
         schema = endpoint.schemas.get(self.definition.name)
         return (self.binding.version == binding.version
+                and self.binding.policy_version(self.definition.name) == binding.policy_version(self.definition.name)
                 and self.binding.same_credentials(binding)
                 and self.endpoint.url == endpoint.url
                 and self.endpoint.transport == endpoint.transport
@@ -49,7 +51,7 @@ def match(state, endpoint, listed):
         if schema is None:
             warnings.add("unregistered_tool")
             continue
-        if binding.tools is not None and tool.name not in binding.tools:
+        if tool.name in binding.invalid_policies or binding.tools is not None and tool.name not in binding.tools:
             continue
         try:
             if counts[tool.name] != 1:
@@ -73,7 +75,9 @@ def authorized(catalog, target, source):
     state = catalog.services.get(target.binding.name)
     current = state.targets.get(name) if state else None
     if (catalog.closed or current is None or state.endpoint is None or current.watch is not target.watch
-            or not target.matches(state.binding, current.endpoint)):
+            or current.generation is not target.generation
+            or not target.matches(state.binding, current.endpoint)
+            or catalog.allow_tool is not None and not catalog.allow_tool(state.binding, name)):
         return False
     if source == "business":
         return True
