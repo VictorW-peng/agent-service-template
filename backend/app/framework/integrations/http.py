@@ -6,6 +6,7 @@ import re
 import urllib.parse
 import zlib
 from collections.abc import Mapping
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -59,6 +60,7 @@ ALLOWED_CALL_HEADERS = frozenset({
 
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _HTTP_METHOD_RE = re.compile(r"^[A-Z]+$")
+_current_wire_flag: ContextVar[list[bool] | None] = ContextVar("integration_http_wire_flag", default=None)
 
 
 class _NoopCookies(httpx.Cookies):
@@ -256,8 +258,12 @@ class _IncrementalDecompressor:
         exceeded = bool(self._decompressor.unconsumed_tail)
         return out, exceeded
 
-    def flush(self, max_length: int) -> bytes:
-        return self._decompressor.flush(max(1, max_length))
+    @property
+    def eof(self) -> bool:
+        return self._decompressor.eof
+
+    def flush(self) -> bytes:
+        return self._decompressor.flush()
 
 
 class HttpClient:
@@ -290,7 +296,8 @@ class HttpClient:
 
         parsed_url, fixed_origin, base_path = _validate_base_url(base_url)
         static_headers = _validate_static_headers(headers)
-        static_headers.setdefault("Accept-Encoding", "gzip, deflate")
+        if not any(key.lower() == "accept-encoding" for key in static_headers):
+            static_headers["Accept-Encoding"] = "gzip, deflate"
 
         self._base_url = parsed_url
         self._origin = fixed_origin
@@ -353,15 +360,10 @@ class HttpClient:
         if _origin(request.url) != self._origin:
             raise ValueError("HTTP request URL escaped fixed Origin")
 
-        # 2. Enforce active IntegrationCallContext & run before_http guard if present.
+        # 2. Enforce active IntegrationCallContext right before wire send.
         ctx = current_integration_context()
-        if ctx is not None:
-            if not ctx.active:
-                raise RuntimeError("Integration call context is no longer active")
-            if ctx.before_http is not None:
-                await ctx.before_http(self, request)
-                if _origin(request.url) != self._origin:
-                    raise ValueError("HTTP request URL escaped fixed Origin")
+        if ctx is not None and not ctx.active:
+            raise RuntimeError("Integration call context is no longer active")
 
         # 3. Strip any existing/spoofed correlation headers; attach only if explicitly allowed & safe.
         request.headers.pop(CORRELATION_RUN_ID_HEADER, None)
@@ -376,6 +378,11 @@ class HttpClient:
                 request.headers[CORRELATION_RUN_ID_HEADER] = ctx.run_id.strip()
             if isinstance(ctx.invocation_id, str) and ctx.invocation_id.strip():
                 request.headers[CORRELATION_INVOCATION_ID_HEADER] = ctx.invocation_id.strip()
+
+        # 4. Mark wire transmission as started right before httpx invokes the transport.
+        wire_flag = _current_wire_flag.get()
+        if wire_flag is not None:
+            wire_flag[0] = True
 
     async def start(self) -> None:
         if self._closed:
@@ -496,7 +503,7 @@ class HttpClient:
                 if decompressor is not None:
                     remaining_allowed = max_bytes - total_bytes
                     try:
-                        tail = decompressor.flush(remaining_allowed + 1)
+                        tail = decompressor.flush()
                     except zlib.error:
                         raise DependencyError(
                             DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE,
@@ -508,6 +515,12 @@ class HttpClient:
                             DependencyErrorCode.RESPONSE_TOO_LARGE,
                             UpstreamExecutionState.UNKNOWN,
                             "上游解压后响应体超过允许的最大字节限制。",
+                        )
+                    if not decompressor.eof:
+                        raise DependencyError(
+                            DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE,
+                            UpstreamExecutionState.UNKNOWN,
+                            "上游压缩响应体不完整，无法解压。",
                         )
                     if tail:
                         chunks.append(tail)
@@ -564,7 +577,8 @@ class HttpClient:
         if ctx is not None and not ctx.active:
             raise RuntimeError("Integration call context is no longer active")
 
-        if self._client is None:
+        client = self._client
+        if client is None:
             if self._closed:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_UNAVAILABLE,
@@ -573,24 +587,47 @@ class HttpClient:
                 )
             raise CapabilityNotReadyError(self._name)
 
+        # Reject shutting-down or already-expired budgets BEFORE running before_http / claiming write permits.
+        self._runner._check_admission()
+        if self._runner.remaining_budget() <= 0:
+            raise DependencyError(
+                DependencyErrorCode.DEPENDENCY_TIMEOUT,
+                UpstreamExecutionState.NOT_SENT,
+                "调用执行预算已耗尽，请求未发出。",
+            )
+
+        req = client.build_request(
+            normalized_method,
+            target_url,
+            params=validated_params,
+            json=json,
+            headers=validated_headers,
+            extensions=request_extensions,
+        )
+        if _origin(req.url) != self._origin:
+            raise ValueError("HTTP request URL escaped fixed Origin")
+
+        # Run before_http guard BEFORE acquiring HTTP concurrency slot or starting HTTP transport timeout.
+        if ctx is not None and ctx.before_http is not None:
+            await ctx.before_http(self, req)
+            if not ctx.active:
+                raise RuntimeError("Integration call context is no longer active")
+            if _origin(req.url) != self._origin:
+                raise ValueError("HTTP request URL escaped fixed Origin")
+
+        wire_flag = [False]
+
         async def _execute() -> httpx.Response:
-            client = self._client
-            if client is None:
+            active_client = self._client
+            if active_client is None:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_UNAVAILABLE,
                     UpstreamExecutionState.NOT_SENT,
                     "外部 HTTP 客户端未就绪，请求未发出。",
                 )
-            req = client.build_request(
-                normalized_method,
-                target_url,
-                params=validated_params,
-                json=json,
-                headers=validated_headers,
-                extensions=request_extensions,
-            )
+            token = _current_wire_flag.set(wire_flag)
             try:
-                response = await client.send(req, stream=True)
+                response = await active_client.send(req, stream=True)
             except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_TIMEOUT,
@@ -606,21 +643,36 @@ class HttpClient:
             except httpx.TimeoutException as exc:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_TIMEOUT,
-                    UpstreamExecutionState.UNKNOWN,
-                    "上游 HTTP 请求超时，执行结果未知。",
+                    UpstreamExecutionState.UNKNOWN if wire_flag[0] else UpstreamExecutionState.NOT_SENT,
+                    "上游 HTTP 请求超时，执行结果未知。" if wire_flag[0] else "请求尚未发出前已超时。",
                 ) from exc
             except httpx.HTTPError as exc:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_UNAVAILABLE,
-                    UpstreamExecutionState.UNKNOWN,
-                    "上游 HTTP 通信异常，执行结果未知。",
+                    UpstreamExecutionState.UNKNOWN if wire_flag[0] else UpstreamExecutionState.NOT_SENT,
+                    "上游 HTTP 通信异常，执行结果未知。" if wire_flag[0] else "请求尚未发出前通信异常。",
                 ) from exc
+            finally:
+                _current_wire_flag.reset(token)
             try:
                 return await self._read_bounded_response(response)
             finally:
                 await response.aclose()
 
-        return await self._runner.run_async(_execute)
+        try:
+            return await self._runner.run_async(_execute)
+        except DependencyError as exc:
+            if (
+                exc.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
+                and exc.execution_state is UpstreamExecutionState.UNKNOWN
+                and not wire_flag[0]
+            ):
+                raise DependencyError(
+                    DependencyErrorCode.DEPENDENCY_TIMEOUT,
+                    UpstreamExecutionState.NOT_SENT,
+                    "请求尚未发出前已超时。",
+                ) from None
+            raise
 
     async def get(
         self,

@@ -107,15 +107,16 @@ def test_resolve_shutdown_timeout_validates_bounds_without_echoing_input():
     assert reexported is resolve_shutdown_timeout
     assert resolve_shutdown_timeout({}) == 10.0
     assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "   "}) == 10.0
-    assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "0.5"}) == 0.5
+    assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "1"}) == 1.0
+    assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "1.5"}) == 1.5
     assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": " 60 "}) == 60.0
 
-    for bad in ("0", "-1", "60.01", "61", "nan", "inf", "-inf", "1_0", "True", "１０", "secret-val"):
+    for bad in ("0", "0.5", "0.999", "-1", "60.01", "61", "nan", "inf", "-inf", "1_0", "True", "１０", "secret-val"):
         with pytest.raises(ValueError) as exc_info:
             resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": bad})
         msg = str(exc_info.value)
         assert msg.startswith("AGENT_SHUTDOWN_TIMEOUT_SECONDS ")
-        if bad not in {"0"}:
+        if bad not in {"0", "1"}:
             assert bad not in msg
 
 
@@ -953,6 +954,61 @@ def test_direct_tool_resource_declaration_and_direct_call_error_compatibility():
 
     assert fetch.__direct_tool__.resource == "mes.http"
     assert fetch.__direct_tool__.http is None
+
+
+def test_query_limits_collect_supports_one_arg_two_arg_and_optional_limit_callbacks():
+    import asyncio
+    from app.framework.integrations.query import QueryLimits, QueryPage, QueryWindow
+
+    async def run():
+        all_items = [1, 2, 3, 4, 5]
+
+        # 1. Single-argument callback: fetch(cursor)
+        seen_one: list[str | None] = []
+
+        def fetch_one(cursor: str | None) -> QueryPage[int]:
+            seen_one.append(cursor)
+            offset = int(cursor) if cursor else 0
+            chunk = all_items[offset : offset + 2]
+            next_offset = offset + len(chunk)
+            has_more = next_offset < len(all_items)
+            return QueryPage(items=chunk, has_more=has_more, next_cursor=str(next_offset) if has_more else None, total=5)
+
+        w1 = await QueryLimits(max_rows=5).collect(fetch_one)
+        assert w1 == QueryWindow(items=(1, 2, 3, 4, 5), truncated=False, total=5)
+        assert seen_one == [None, "2", "4"]
+
+        # 2. Required two-argument callback: fetch(cursor, limit)
+        seen_two_req: list[tuple[str | None, int]] = []
+
+        async def fetch_two_required(cursor: str | None, limit: int) -> QueryPage[int]:
+            seen_two_req.append((cursor, limit))
+            offset = int(cursor) if cursor else 0
+            chunk = all_items[offset : offset + min(2, limit)]
+            next_offset = offset + len(chunk)
+            has_more = next_offset < len(all_items)
+            return QueryPage(items=chunk, has_more=has_more, next_cursor=str(next_offset) if has_more else None, total=5)
+
+        w2 = await QueryLimits(max_rows=3, overflow_mode="truncate").collect(fetch_two_required)
+        assert w2 == QueryWindow(items=(1, 2, 3), truncated=True, total=5)
+        assert seen_two_req == [(None, 3), ("2", 1)]
+
+        # 3. Optional-default two-argument callback: fetch(cursor, limit=20)
+        seen_two_opt: list[tuple[str | None, int]] = []
+
+        async def fetch_two_optional(cursor: str | None, limit: int = 20) -> QueryPage[int]:
+            seen_two_opt.append((cursor, limit))
+            offset = int(cursor) if cursor else 0
+            chunk = all_items[offset : offset + min(2, limit)]
+            next_offset = offset + len(chunk)
+            has_more = next_offset < len(all_items)
+            return QueryPage(items=chunk, has_more=has_more, next_cursor=str(next_offset) if has_more else None, total=5)
+
+        w3 = await QueryLimits(max_rows=3, overflow_mode="truncate").collect(fetch_two_optional)
+        assert w3 == QueryWindow(items=(1, 2, 3), truncated=True, total=5)
+        assert seen_two_opt == [(None, 3), ("2", 1)]
+
+    asyncio.run(run())
 
 
 

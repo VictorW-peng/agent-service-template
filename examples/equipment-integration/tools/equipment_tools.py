@@ -1,8 +1,6 @@
 """In-process read-only and confirmed-write Agent tools over EquipmentGateway."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from app.extensions import (
     HttpClient,
     OperationContext,
@@ -137,6 +135,11 @@ class AckAlarmReceipt:
         receipt = await adapter.lookup_ack_receipt(operation_id=operation_id)
         if receipt is None:
             return None
+        meta = build_result_meta(
+            sources=[ResultSource(code=receipt.source_code, name=receipt.source_name)],
+            data_time=receipt.acknowledged_at,
+            source_ref=f"GET /receipts/{receipt.operation_id}",
+        )
         return WriteEvidence(
             state="completed",
             source="lookup",
@@ -150,13 +153,7 @@ class AckAlarmReceipt:
                 "acknowledged_by": receipt.acknowledged_by,
                 "acknowledged_at": receipt.acknowledged_at.isoformat(),
                 "reconciled": True,
-                "meta": {
-                    "sources": [{"code": receipt.source_code, "name": receipt.source_name}],
-                    "data_time": receipt.acknowledged_at.isoformat(),
-                    "generated_at": datetime.now(UTC).isoformat(),
-                    "request_id": current_tool_call().invocation_id,
-                    "source_ref": f"GET /receipts/{receipt.operation_id}",
-                },
+                "meta": meta.model_dump(mode="json"),
             },
         )
 

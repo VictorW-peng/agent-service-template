@@ -53,7 +53,7 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
             if ($details.Count -eq 4) {
                 $parsed = 0.0
                 if (-not [double]::TryParse($details[3], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or
-                    [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -le 0 -or $parsed -gt 60) {
+                    [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -lt 1 -or $parsed -gt 60) {
                     throw 'Invalid listener configuration.'
                 }
                 $shutdownSeconds = $parsed

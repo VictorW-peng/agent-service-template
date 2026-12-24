@@ -32,17 +32,22 @@ Assert-Equal $fractional.GraceSeconds 3 'Fractional 2.5 GraceSeconds'
 Assert-Equal $fractional.InnerWaitMs 10500 'Fractional 2.5 InnerWaitMs'
 Assert-Equal $fractional.OuterWaitSeconds 21 'Fractional 2.5 OuterWaitSeconds'
 
-$subSecond = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = 0.5 })
-Assert-Equal $subSecond.GraceSeconds 1 'Sub-second 0.5 GraceSeconds'
-Assert-Equal $subSecond.InnerWaitMs 6500 'Sub-second 0.5 InnerWaitMs'
-Assert-Equal $subSecond.OuterWaitSeconds 17 'Sub-second 0.5 OuterWaitSeconds'
+$minBudget = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = 1 })
+Assert-Equal $minBudget.GraceSeconds 1 'Min 1s GraceSeconds'
+Assert-Equal $minBudget.InnerWaitMs 7000 'Min 1s InnerWaitMs'
+Assert-Equal $minBudget.OuterWaitSeconds 17 'Min 1s OuterWaitSeconds'
+
+$fractionalLow = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = 1.5 })
+Assert-Equal $fractionalLow.GraceSeconds 2 'Fractional 1.5 GraceSeconds'
+Assert-Equal $fractionalLow.InnerWaitMs 8500 'Fractional 1.5 InnerWaitMs'
+Assert-Equal $fractionalLow.OuterWaitSeconds 19 'Fractional 1.5 OuterWaitSeconds'
 
 $maxBudget = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = 60 })
 Assert-Equal $maxBudget.GraceSeconds 60 'Max 60s GraceSeconds'
 Assert-Equal $maxBudget.InnerWaitMs 125000 'Max 60s InnerWaitMs'
 Assert-Equal $maxBudget.OuterWaitSeconds 135 'Max 60s OuterWaitSeconds'
 
-foreach ($bad in @(0, -1, 60.5, 61, 'abc', $true, [double]::NaN, [double]::PositiveInfinity)) {
+foreach ($bad in @(0, 0.5, 0.999, -1, 60.5, 61, 'abc', $true, [double]::NaN, [double]::PositiveInfinity)) {
     Assert-Throws { $null = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = $bad }) } "Invalid shutdownSeconds '$bad' must throw."
 }
 
@@ -66,7 +71,7 @@ $script:listenerOutput = "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health"
 Invoke-ProjectAction start local
 Assert-Equal $script:capturedShutdown 10 '3-line legacy listener stub must default shutdownSeconds to 10'
 
-foreach ($badLine in @('0', '61', '-5', 'not-a-number')) {
+foreach ($badLine in @('0', '0.5', '0.999', '61', '-5', 'not-a-number')) {
     $script:listenerOutput = "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health`n$badLine"
     Assert-Throws { Invoke-ProjectAction start local } "Invalid listener 4th line '$badLine' must be rejected."
 }

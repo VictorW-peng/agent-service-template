@@ -7,8 +7,9 @@ import math
 import time
 import weakref
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from inspect import isawaitable, iscoroutinefunction
@@ -31,7 +32,14 @@ from .policy import (
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-_current_deadline: ContextVar[float | None] = ContextVar(
+@dataclass(slots=True)
+class _DeadlineSlot:
+    deadline: float
+    ceiling: float | None = None
+    pausable: bool = False
+
+
+_current_deadline: ContextVar[_DeadlineSlot | None] = ContextVar(
     "integration_execution_deadline",
     default=None,
 )
@@ -49,15 +57,18 @@ def _validate_positive_timeout(value: float, *, name: str = "timeout_seconds") -
 class _BudgetContext:
     """Sync and async context manager enforcing a shrink-only monotonic deadline."""
 
-    def __init__(self, timeout_seconds: float) -> None:
+    def __init__(self, timeout_seconds: float, *, pausable: bool = False) -> None:
         self._timeout_seconds = _validate_positive_timeout(timeout_seconds)
-        self._token: Token[float | None] | None = None
+        self._pausable = pausable
+        self._token: Token[_DeadlineSlot | None] | None = None
 
     def _enter(self) -> float:
         candidate = time.monotonic() + self._timeout_seconds
         parent = _current_deadline.get()
-        effective = candidate if parent is None else min(parent, candidate)
-        self._token = _current_deadline.set(effective)
+        parent_deadline = parent.deadline if parent is not None else None
+        effective = candidate if parent_deadline is None else min(parent_deadline, candidate)
+        slot = _DeadlineSlot(deadline=effective, ceiling=parent_deadline, pausable=self._pausable)
+        self._token = _current_deadline.set(slot)
         return effective
 
     def _exit(self) -> None:
@@ -78,9 +89,25 @@ class _BudgetContext:
         self._exit()
 
 
-def execution_budget(timeout_seconds: float) -> _BudgetContext:
+def execution_budget(timeout_seconds: float, *, pausable: bool = False) -> _BudgetContext:
     """Create a shrink-only monotonic execution deadline context."""
-    return _BudgetContext(timeout_seconds)
+    return _BudgetContext(timeout_seconds, pausable=pausable)
+
+
+@contextmanager
+def pause_execution_budget() -> Iterator[None]:
+    """Pause the active pausable tool transport budget while respecting any outer ceiling."""
+    slot = _current_deadline.get()
+    if slot is None or not slot.pausable:
+        yield
+        return
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        elapsed = max(0.0, time.monotonic() - started)
+        shifted = slot.deadline + elapsed
+        slot.deadline = shifted if slot.ceiling is None else min(slot.ceiling, shifted)
 
 
 @dataclass(slots=True)
@@ -157,7 +184,7 @@ class CallRunner:
     def _effective_deadline(self) -> float:
         candidate = time.monotonic() + self._policy.timeout_seconds
         outer = _current_deadline.get()
-        return candidate if outer is None else min(outer, candidate)
+        return candidate if outer is None else min(outer.deadline, candidate)
 
     def remaining_budget(self) -> float:
         return max(0.0, self._effective_deadline() - time.monotonic())
@@ -563,4 +590,4 @@ class ExecutionSupervisor:
             await asyncio.wait(cancelled_async, timeout=0.2)
 
 
-__all__ = ["CallRunner", "ExecutionSupervisor", "execution_budget"]
+__all__ = ["CallRunner", "ExecutionSupervisor", "execution_budget", "pause_execution_budget"]

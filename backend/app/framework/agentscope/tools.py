@@ -109,22 +109,26 @@ def local_tool(function, attempt=None):
     return FunctionTool(function, permission=permission)
 
 
+def _validate_tool_resource(index, function, declared_resources):
+    rule = getattr(function, "__direct_tool__", None)
+    if rule is None or rule.resource is None:
+        return
+    validate_resource_name(rule.resource)
+    if rule.http is not None:
+        raise ValueError(
+            f"app.business.application.local_tools[{index}] ({function.__name__}): "
+            "direct_tool cannot specify both http and resource"
+        )
+    if declared_resources is not None and rule.resource not in declared_resources:
+        raise ValueError(
+            f"app.business.application.local_tools[{index}] ({function.__name__}): "
+            f"references undeclared resource {rule.resource!r}"
+        )
+
+
 def validate_tool_resources(functions, declared_resources):
     for index, function in enumerate(functions):
-        rule = getattr(function, "__direct_tool__", None)
-        if rule is None or rule.resource is None:
-            continue
-        validate_resource_name(rule.resource)
-        if rule.http is not None:
-            raise ValueError(
-                f"app.business.application.local_tools[{index}] ({function.__name__}): "
-                "direct_tool cannot specify both http and resource"
-            )
-        if rule.resource not in declared_resources:
-            raise ValueError(
-                f"app.business.application.local_tools[{index}] ({function.__name__}): "
-                f"references undeclared resource {rule.resource!r}"
-            )
+        _validate_tool_resource(index, function, declared_resources)
 
 
 def validate_local_tools(functions, tool_results=None, *, policies=None, declared_resources=None):
@@ -134,19 +138,8 @@ def validate_local_tools(functions, tool_results=None, *, policies=None, declare
         if source in sources:
             raise ValueError("Ambiguous local tool source")
         sources.add(source)
+        _validate_tool_resource(index, function, declared_resources)
         rule = getattr(function, "__direct_tool__", None)
-        if rule is not None and rule.resource is not None:
-            validate_resource_name(rule.resource)
-            if rule.http is not None:
-                raise ValueError(
-                    f"app.business.application.local_tools[{index}] ({function.__name__}): "
-                    "direct_tool cannot specify both http and resource"
-                )
-            if declared_resources is not None and rule.resource not in declared_resources:
-                raise ValueError(
-                    f"app.business.application.local_tools[{index}] ({function.__name__}): "
-                    f"references undeclared resource {rule.resource!r}"
-                )
         if (rule is not None and (policies is None or policies.for_local(function) is not None)
                 and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):

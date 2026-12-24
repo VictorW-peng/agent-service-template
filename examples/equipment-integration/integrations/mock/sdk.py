@@ -37,6 +37,10 @@ class AsyncEquipmentSdk:
             source_ref=f"fdc://devices/{device_id}",
         )
 
+    async def fetch_alarm(self, alarm_id: str) -> AlarmRecord | None:
+        await asyncio.sleep(0)
+        return self._dataset.get_alarm(alarm_id)
+
     async def fetch_alarms(self, site_id: str) -> list[AlarmRecord]:
         await asyncio.sleep(0)
         return self._dataset.list_alarms_for_site(site_id)
@@ -106,6 +110,9 @@ class BlockingEquipmentSdk:
             source_name=self.SOURCE_NAME,
             source_ref=f"plc://{device_id}",
         )
+
+    def fetch_alarm_blocking(self, alarm_id: str) -> AlarmRecord | None:
+        return self._dataset.get_alarm(alarm_id)
 
     def fetch_alarms_blocking(self, site_id: str) -> list[AlarmRecord]:
         return self._dataset.list_alarms_for_site(site_id)

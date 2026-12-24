@@ -128,7 +128,7 @@ function Get-ShutdownBudgets($State) {
             throw 'Invalid shutdownSeconds in service state.'
         }
         $seconds = [double]$raw
-        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -le 0 -or $seconds -gt 60) {
+        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -lt 1 -or $seconds -gt 60) {
             throw 'Invalid shutdownSeconds in service state.'
         }
     }

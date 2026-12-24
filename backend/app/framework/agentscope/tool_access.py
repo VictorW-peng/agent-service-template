@@ -1,7 +1,7 @@
 """Authorize one bound invocation before dispatch and before consuming results."""
 import asyncio
 import json
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -14,7 +14,9 @@ from ..extensions import (
     DirectCallError, ToolAuditView, ToolCallRef, current_delegation, current_tool_call,
     current_tool_principal, http_request_kind, tool_identity,
 )
-from ..integrations import classify_integration_error, execution_budget
+from ..integrations import (
+    classify_integration_error, execution_budget, integration_call_context, pause_execution_budget,
+)
 from ..integrations.context import app_resources_context
 from ..runtime.contracts import (
     ToolOutcome, ToolRef, WriteEvidence, canonical_json, operation_digest, receipt_rule_ref, valid_write_evidence,
@@ -168,7 +170,16 @@ class InvocationAudit:
         if self.input_uncertain:
             outcome = "unknown"
         elif call.dispatched:
-            outcome = status if status in ("success", "failed", "unknown") else "unknown"
+            if status == "success":
+                outcome = "success"
+            elif call.upstream_state == "not_sent":
+                outcome = "not_executed"
+            elif call.upstream_state in ("rejected", "completed"):
+                outcome = "failed"
+            elif call.upstream_state == "unknown":
+                outcome = "unknown"
+            else:
+                outcome = status if status in ("failed", "unknown") else "unknown"
         evidence = "response" if call.upstream_state and self.ref.effect == "write" else None
         if self.ref.related_invocation_id:
             evidence = "receipt"
@@ -257,7 +268,10 @@ def lightweight_http_guard(attempt, invocation, permit, *, timer=None):
         kind = http_request_kind(request.extensions)
         if not permit.write and kind == "write":
             raise DirectCallError("denied")
-        with pause_transport_timeout(timer) if timer is not None else nullcontext():
+        with (
+            pause_transport_timeout(timer) if timer is not None else nullcontext(),
+            pause_execution_budget() if timer is not None else nullcontext(),
+        ):
             access = await permit.revalidate()
         if access.delegation != current_delegation():
             raise DirectCallError("denied")
@@ -276,6 +290,7 @@ def write_dispatch_guard(attempt, permit):
     return check
 
 
+@contextmanager
 def tool_budget_context(attempt, timeout_seconds: float | None = None):
     """Return a shrink-only execution budget bounded by tool timeout and remaining run time."""
     remaining_run = None
@@ -284,13 +299,12 @@ def tool_budget_context(attempt, timeout_seconds: float | None = None):
         if remaining_run <= 0:
             attempt.check_active()
             raise TimeoutError
-    if timeout_seconds is not None and remaining_run is not None:
-        return execution_budget(min(timeout_seconds, remaining_run))
-    if timeout_seconds is not None:
-        return execution_budget(timeout_seconds)
-    if remaining_run is not None:
-        return execution_budget(remaining_run)
-    return nullcontext()
+    with ExitStack() as stack:
+        if remaining_run is not None:
+            stack.enter_context(execution_budget(remaining_run))
+        if timeout_seconds is not None:
+            stack.enter_context(execution_budget(timeout_seconds, pausable=True))
+        yield
 
 
 def handle_integration_error(
@@ -401,6 +415,7 @@ async def lookup_receipt(attempt, invocation, call, row, namespace):
     audit = attempt.observation.tool(ref)
     authorization, basis, dispatch, outcome = "not_checked", None, "not_sent", "not_executed"
     state = None
+    request_id = uuid4().hex
     try:
         attempt.check_active()
         attempt.check_budget()
@@ -412,17 +427,38 @@ async def lookup_receipt(attempt, invocation, call, row, namespace):
         await audit.prepare(basis)
         await access.recheck()
         attempt.check_active()
-        call = ToolCallRef(run_id=attempt.run_id, invocation_id=ref.invocation_id, operation_id=operation_id)
-        with tool_identity(access.principal, None, attempt.check_active, call):
-            if attempt.resources is not None:
-                with app_resources_context(attempt.resources):
-                    audit.dispatched()
-                    dispatch, outcome = "dispatched", "failed"
-                    evidence = await lookup(access.principal, operation_id)
-            else:
-                audit.dispatched()
-                dispatch, outcome = "dispatched", "failed"
-                evidence = await lookup(access.principal, operation_id)
+        receipt_call = ToolCallRef(run_id=attempt.run_id, invocation_id=ref.invocation_id, operation_id=operation_id)
+
+        async def _receipt_http_guard(sender, request):
+            attempt.check_active()
+            if (current_tool_principal() is not access.principal
+                    or current_tool_call().invocation_id != ref.invocation_id):
+                raise DirectCallError("denied")
+            if http_request_kind(request.extensions) == "write":
+                raise DirectCallError("denied")
+            await access.recheck()
+            attempt.check_active()
+
+        def _receipt_write_guard():
+            attempt.check_active()
+            raise DirectCallError("denied")
+
+        with (
+            tool_identity(access.principal, None, attempt.check_active, receipt_call),
+            app_resources_context(attempt.resources) if attempt.resources is not None else nullcontext(),
+            integration_call_context(
+                run_id=attempt.run_id,
+                invocation_id=ref.invocation_id,
+                request_id=request_id,
+                operation_id=operation_id,
+                before_http=_receipt_http_guard,
+                on_write_dispatch=_receipt_write_guard,
+            ),
+            tool_budget_context(attempt),
+        ):
+            audit.dispatched()
+            dispatch, outcome = "dispatched", "failed"
+            evidence = await lookup(access.principal, operation_id)
         if evidence is not None:
             if not valid_write_evidence(evidence) or type(evidence.resubmission_allowed) is not bool:
                 return None
@@ -435,6 +471,7 @@ async def lookup_receipt(attempt, invocation, call, row, namespace):
     finally:
         confirmed = await audit.finish(ToolOutcome(
             authorization=authorization, basis=basis, dispatch=dispatch, outcome=outcome,
+            request_id=request_id if dispatch == "dispatched" else None,
             upstream_state=state, evidence_source="receipt",
         ))
     return evidence if confirmed else None
