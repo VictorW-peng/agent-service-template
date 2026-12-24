@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { writeClipboard } from "../useCopy";
 
 const LazyMermaidView = lazy(() =>
   import("./MermaidView").then((mod) => ({ default: mod.MermaidView })),
@@ -162,30 +163,6 @@ async function ensureGrammar(lang: string): Promise<{ prism: PrismModule; gramma
   const ready = await pending;
   if (!ready || !prism.languages[lang]) return null;
   return { prism, grammar: prism.languages[lang] };
-}
-
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to execCommand fallback.
-  }
-  try {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 export interface CodeBlockProps {

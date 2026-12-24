@@ -72,10 +72,7 @@ for (const entry of ["page", "panel", "drawer"]) {
     await page.goto(entry === "page" ? "/chat/" + session_id : host + "?" + entry + "&sid=" + session_id);
     if (entry === "drawer") await button(page, "Open").click();
     await expect(answer).toHaveText("first");
-    if (entry === "drawer") {
-      await button(page, "收起助手").click();
-      await button(page, "Open").click();
-    } else if (entry === "panel") {
+    if (entry === "drawer" || entry === "panel") {
       await button(page, "B").click();
       await expect(answer).toHaveCount(0);
       await button(page, "A").click();
@@ -883,4 +880,54 @@ test("UI06 embedded: useChatBinding({ outputType }) pre-selects format alongside
   await button(page, "B").click();
   await expect(formatBtn).toContainText("risk_analysis");
   await expect(panel.getByRole("button", { name: /携带页面：设备 B/ })).toBeVisible();
+});
+
+test("ChatDrawer keeps unsent draft and live SSE alive while closed and inherits host dark theme when opening from closed", async ({
+  page,
+  request,
+}) => {
+  try {
+    await page.goto(host + "?drawer&hostTheme=dark&hostBrand=%230d946b");
+    await positionHost(page);
+
+    const drawer = page.getByRole("complementary", { name: "对话助手" });
+    await expect(drawer).toBeHidden();
+
+    await button(page, "Open").click();
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toHaveAttribute("data-ag-theme", "dark");
+    await expect(drawer.locator(".agent-chat-root.chat-panel")).toHaveAttribute("data-ag-theme", "dark");
+    await expect(drawer.locator(".primary")).toHaveCSS("background-color", "rgb(13, 148, 107)");
+
+    // Unsent draft survives closing and reopening ChatDrawer while trigger focus is restored.
+    const textbox = drawer.getByRole("textbox", { name: "本轮问题" });
+    await textbox.fill("drawer keep-alive draft");
+    await drawer.getByRole("button", { name: "收起助手", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect(button(page, "Open")).toBeFocused();
+
+    await button(page, "Open").click();
+    await expect(drawer).toBeVisible();
+    await expect(textbox).toHaveValue("drawer keep-alive draft");
+
+    // Live SSE stream continues while ChatDrawer is closed and renders completed answer on reopen.
+    await ask(page, "HOLD_STREAM");
+    await expect(drawer.locator(".answer")).toHaveText("first");
+    await drawer.getByRole("button", { name: "收起助手", exact: true }).click();
+    await expect(drawer).toBeHidden();
+
+    await request.post("/model/release");
+    await button(page, "Open").click();
+    await expect(drawer.locator(".answer")).toHaveText("first second");
+    await expect(drawer.locator("article")).toContainText("已完成");
+
+    // Verify ChatWidget FAB gradient renders outside .agent-chat-root with --ag-brand-2 defined.
+    await page.goto(host + "?widget");
+    const fab = page.locator(".ag-launcher-fab");
+    await expect(fab).toBeVisible();
+    const bgImage = await fab.evaluate((el) => getComputedStyle(el).backgroundImage);
+    expect(bgImage).toContain("linear-gradient");
+  } finally {
+    await request.post("/model/release");
+  }
 });

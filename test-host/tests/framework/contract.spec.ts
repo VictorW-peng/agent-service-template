@@ -2773,3 +2773,311 @@ test("UI06 + UI07: StructuredCard renders authoritative outputs, RFC 6901 field 
   await expect(thrown.locator(".struct-card")).toContainText("true");
   await expect(thrown.getByTestId("custom-output-card")).toHaveCount(0);
 });
+
+test("ConfirmCard recovers from transient 500 error without click deadlock", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const pendingPayload = {
+    confirmation_id: "cfm_transient",
+    action: "重启泵组",
+    target: "泵组 P03",
+    parameters: { pump: "P03" },
+    impact: "将短暂中断供水。",
+    requested_at: now,
+    expires_at: future,
+  };
+  const pendingRun = {
+    ...run,
+    run_id: "R_RETRY_CFM",
+    original_run_id: "R_RETRY_CFM",
+    status: "running",
+    answer: "",
+    pending_confirmation: pendingPayload,
+    confirmations: [],
+    tools: [],
+  };
+
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:4",
+        active_run_id: "R_RETRY_CFM",
+        runs: [pendingRun],
+      },
+    }),
+  );
+
+  let decideAttempts = 0;
+  await page.route("**/api/agent/runs/R_RETRY_CFM/confirmations/cfm_transient", (r) => {
+    decideAttempts++;
+    if (decideAttempts === 1) {
+      return r.fulfill({ status: 500, json: { detail: "临时内部错误，请稍后重试。" } });
+    }
+    return r.fulfill({
+      status: 200,
+      json: {
+        run_id: "R_RETRY_CFM",
+        confirmation_id: "cfm_transient",
+        decision: "approve",
+        resolved_at: now,
+      },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_RETRY_CFM", through: 0 });
+  const card = page.getByRole("region", { name: "操作确认" });
+  const approveBtn = card.getByRole("button", { name: /同意/ });
+  await expect(approveBtn).toBeEnabled();
+
+  // First click fails with HTTP 500 -> shows toast and re-enables button cleanly.
+  await approveBtn.click();
+  await expect.poll(() => decideAttempts).toBe(1);
+  await expect(page.locator(".ag-toast")).toContainText("临时内部错误");
+  await expect(approveBtn).toBeEnabled();
+
+  // Second click MUST NOT be deadlocked by clickedRef and MUST dispatch a second POST.
+  await approveBtn.click();
+  await expect.poll(() => decideAttempts).toBe(2);
+  await expect(approveBtn).toBeDisabled();
+});
+
+test("target output_type badge appears immediately during active follow-up turns and retries even when run.accepted omits output_type", async ({
+  page,
+}) => {
+  const emit = await controlledStream(page);
+  let sessionReads = 0;
+  let postFollowup!: Route;
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: "one",
+        name: "助手",
+        suggestions: [],
+        tools: [],
+        output_types: [
+          { name: "risk_analysis", description: "设备风险评估" },
+          { name: "daily_brief", description: "日报摘要" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:3",
+        active_run_id: null,
+        runs: [
+          {
+            ...run,
+            run_id: "R1",
+            original_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "low" },
+          },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/agent/runs/R1/retry", (r) =>
+    r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1_RETRY" } }),
+  );
+  await page.route("**/api/agent/runs/R1_RETRY", (r) =>
+    r.fulfill({
+      json: {
+        ...run,
+        run_id: "R1_RETRY",
+        original_run_id: "R1",
+        retry_of_run_id: "R1",
+        status: "completed",
+        output_type: "risk_analysis",
+        structured_output: { risk_level: "medium" },
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs", (r) => {
+    postFollowup = r;
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
+
+  // 1. Retry a risk_analysis run where run.accepted omits output_type -> target-format badge shows immediately while active.
+  await page.locator("article#R1").getByRole("button", { name: "重新生成" }).click();
+  await emit("run.accepted", {
+    run_id: "R1_RETRY",
+    original_run_id: "R1",
+    base_run_id: null,
+    retry_of_run_id: "R1",
+    input: run.input,
+  }, 4);
+  await emit("run.started", { run_id: "R1_RETRY" }, 5);
+  await expect(page.locator("article#R1_RETRY .target-format-badge")).toContainText("目标格式：risk_analysis");
+  expect(sessionReads).toBe(1);
+
+  // Finish retry and reconnect snapshot cleanly for Turn 2 follow-up test.
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:6",
+        active_run_id: null,
+        runs: [
+          {
+            ...run,
+            run_id: "R1",
+            original_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "low" },
+          },
+          {
+            ...run,
+            run_id: "R1_RETRY",
+            original_run_id: "R1",
+            retry_of_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "medium" },
+          },
+        ],
+      },
+    });
+  });
+  await emit("run.ended", { run_id: "R1_RETRY", status: "completed" }, 6);
+  await emit("stream.ready", { cursor: "S1:6", active_run_id: null, through: 0 }, undefined, 1);
+
+  // 2. Follow-up Turn 2 (event arrives BEFORE HTTP 202 response, run.accepted omits output_type) -> badge appears once seeded!
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /daily_brief/ }).click();
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("生成今日日报");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => !!postFollowup).toBeTruthy();
+
+  await emit("run.accepted", {
+    run_id: "R2",
+    original_run_id: "R2",
+    base_run_id: "R1_RETRY",
+    retry_of_run_id: null,
+    input: "生成今日日报",
+  }, 7, 1);
+  await emit("run.started", { run_id: "R2" }, 8, 1);
+  await postFollowup.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } });
+  await expect(page.locator("article#R2 .target-format-badge")).toContainText("目标格式：daily_brief");
+  expect(sessionReads).toBe(2);
+});
+
+test("standalone side SourcesPanel tracks retry branch switches and closes when a branch has zero citations", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalUrls: string[] = [];
+
+  const runs = [
+    {
+      ...run,
+      run_id: "R1",
+      original_run_id: "R1",
+      retry_of_run_id: null,
+      answer: "第一版无引用回答",
+      citations: [],
+    },
+    {
+      ...run,
+      run_id: "R2",
+      original_run_id: "R1",
+      retry_of_run_id: "R1",
+      answer: "第二版带引用 [1]",
+      citations: [
+        {
+          number: 1,
+          library: "ops",
+          document_id: "doc-v2",
+          chunk_id: "c-v2",
+          title: "第二版运维规范",
+          location: { page: 5 },
+          paths: [],
+        },
+      ],
+    },
+    {
+      ...run,
+      run_id: "R3",
+      original_run_id: "R1",
+      retry_of_run_id: "R2",
+      answer: "第三版带两份引用 [1] [2]",
+      citations: [
+        {
+          number: 1,
+          library: "ops",
+          document_id: "doc-v3a",
+          chunk_id: "c-v3a",
+          title: "第三版工艺手册 A",
+          location: { page: 10 },
+          paths: [],
+        },
+        {
+          number: 2,
+          library: "ops",
+          document_id: "doc-v3b",
+          chunk_id: "c-v3b",
+          title: "第三版工艺手册 B",
+          location: { page: 12 },
+          paths: [],
+        },
+      ],
+    },
+  ];
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) => r.fulfill({ json: { ...snapshot, runs } }));
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/api/agent/runs/*/citations/*/original", (r) => {
+    originalUrls.push(r.request().url());
+    return r.fulfill({ status: 403, json: { code: "access_denied", detail: "受限文档" } });
+  });
+
+  await page.goto("/chat/S1");
+  const turn = page.locator("article").first();
+  const switcher = turn.getByRole("group", { name: "重试版本切换" });
+  await expect(switcher).toContainText("3 / 3");
+
+  // Open side SourcesPanel on attempt 3 -> shows attempt 3 citations.
+  await turn.getByRole("button", { name: "已参考 2 份资料" }).click();
+  const panel = page.getByRole("complementary", { name: "参考资料" });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("第三版工艺手册 A");
+  await expect(panel).toContainText("第三版工艺手册 B");
+
+  // Switch to attempt 2 -> side SourcesPanel updates in-place to attempt 2's citation & targets R2 on openOriginal.
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("2 / 3");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("第二版运维规范");
+  await expect(panel).not.toContainText("第三版工艺手册 A");
+  await panel.getByRole("button", { name: "打开原文" }).click();
+  await expect.poll(() => originalUrls.length).toBe(1);
+  expect(originalUrls[0]).toContain("/api/agent/runs/R2/citations/1/original");
+
+  // Switch to attempt 1 (0 citations) -> side SourcesPanel closes automatically.
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("1 / 3");
+  await expect(page.getByRole("complementary", { name: "参考资料" })).toHaveCount(0);
+
+  // Switch back to attempt 2 -> side SourcesPanel remains closed until reopened.
+  await switcher.getByRole("button", { name: "下一版本" }).click();
+  await expect(switcher).toContainText("2 / 3");
+  await expect(page.getByRole("complementary", { name: "参考资料" })).toHaveCount(0);
+});

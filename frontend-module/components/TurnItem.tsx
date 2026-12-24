@@ -1,18 +1,17 @@
-import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useState, type RefObject } from "react";
 import { Braces, ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
 import type {
   Citation,
-  ConfirmationRecord,
   ConfirmingState,
   OutputTypeInfo,
   Run,
   TurnBranchGroup,
 } from "../core";
-import { Answer } from "./Answer";
 import { CitationBadge, CitationSummaryPill, SourcesPanel } from "./Citations";
 import { ConfirmCard } from "./ConfirmCard";
 import { DebugPopover } from "./DebugPopover";
-import { StepTrace, type StepTraceEntry } from "./StepTrace";
+import { RichMarkdown } from "./markdown/RichMarkdown";
+import { StepTrace } from "./StepTrace";
 import { StructuredCard } from "./StructuredCard";
 import { statusLabel } from "./status";
 
@@ -38,11 +37,6 @@ export interface TurnItemProps {
   isStopping?: boolean;
   paused?: boolean;
   confirming?: ConfirmingState | null;
-  beforeAnswer?: (run: Run) => ReactNode;
-  afterAnswer?: (run: Run) => ReactNode;
-  extraActions?: (run: Run) => ReactNode;
-  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
-  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 function getWaitingMessage(run: Run): string | null {
@@ -71,11 +65,6 @@ export const TurnItem = memo(function TurnItem({
   isStopping = false,
   paused = false,
   confirming = null,
-  beforeAnswer,
-  afterAnswer,
-  extraActions,
-  stepTraceEntries,
-  renderConfirmation,
 }: TurnItemProps) {
   const { selectedRun: r, selectedIndex, attempts, original_run_id } = group;
   const streaming = r.status === "running" || r.status === "stopping";
@@ -129,12 +118,7 @@ export const TurnItem = memo(function TurnItem({
             <span>{name}</span>
           </div>
         )}
-        <StepTrace
-          run={r}
-          extraEntries={stepTraceEntries?.(r)}
-          renderConfirmation={renderConfirmation}
-        />
-        {beforeAnswer?.(r)}
+        <StepTrace run={r} />
         {showTargetFormatBadge && (
           <div className="target-format-row">
             <span className="target-format-badge">
@@ -155,12 +139,15 @@ export const TurnItem = memo(function TurnItem({
             <span>{waitingMessage}</span>
           </div>
         )}
-        <Answer
-          text={r.answer}
-          streaming={streaming}
-          citations={citations}
-          renderCitation={renderCitation}
-        />
+        {r.answer && (
+          <RichMarkdown
+            text={r.answer}
+            streaming={streaming}
+            citations={citations}
+            renderCitation={renderCitation}
+            className="answer md-prose"
+          />
+        )}
         {hasStructuredOutput && (
           <StructuredCard
             runId={r.run_id}
@@ -173,7 +160,6 @@ export const TurnItem = memo(function TurnItem({
             onSelectSource={(num) => handleToggleSources(num)}
           />
         )}
-        {afterAnswer?.(r)}
         {citations.length > 0 && (
           <div className="citations-summary-row">
             <CitationSummaryPill
@@ -272,7 +258,6 @@ export const TurnItem = memo(function TurnItem({
             contextHeadRunId={contextHeadRunId}
             copy={(text) => actions.current.copy(text)}
           />
-          {extraActions?.(r)}
         </div>
       </div>
     </article>

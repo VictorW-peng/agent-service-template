@@ -12,7 +12,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
-  const accepted = useRef<(id: string) => void>(undefined);
+  const accepted = useRef<(id: string, outputType?: string | null) => void>(undefined);
   useEffect(() => {
     setError("");
     setDeleted(false);
@@ -59,11 +59,14 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           return;
         }
         const stream = createStream(snapshot);
-        accepted.current = id => {
-          if (!stream.follows(id)) reload();
-        };
         const feed = new AbortController();
         const painter = createPainter(viewer, signal, stream.view, setSession);
+        accepted.current = (id, outputType) => {
+          if (outputType && stream.seedOutputType(id, outputType)) {
+            painter.flush();
+          }
+          if (!stream.follows(id)) reload();
+        };
         let closed = false;
         function closeFeed() {
           closed = true;
@@ -162,6 +165,6 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     error,
     deleted,
     paused,
-    onAccepted: (id: string) => accepted.current?.(id),
+    onAccepted: (id: string, outputType?: string | null) => accepted.current?.(id, outputType),
   };
 }

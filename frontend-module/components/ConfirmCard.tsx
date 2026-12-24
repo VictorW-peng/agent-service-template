@@ -58,6 +58,12 @@ export function ConfirmCard({
   const submitting = submittingDecision !== null;
   const disabled = submitting || stopping || ended || expired || paused;
 
+  useEffect(() => {
+    if (!submitting) {
+      clickedRef.current = null;
+    }
+  }, [submitting]);
+
   let statusPill = `剩余 ${remaining}s`;
   let statusNotice = "";
   if (stopping) {

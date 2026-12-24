@@ -3,6 +3,7 @@ import { Bug, Copy, X } from "lucide-react";
 import { toolKey, useChatConfig, type Run } from "../core";
 import { statusLabel } from "./status";
 import { AnchoredLayer } from "./ui/AnchoredLayer";
+import { getAnchorTheme } from "./ui/theme";
 
 export interface DebugPopoverProps {
   run: Run;
@@ -48,10 +49,7 @@ export function DebugPopover({ run, contextHeadRunId, copy }: DebugPopoverProps)
     });
   }
 
-  const anchorTheme = triggerRef.current
-    ?.closest<HTMLElement>("[data-ag-theme]")
-    ?.getAttribute("data-ag-theme");
-  const resolvedTheme = anchorTheme === "dark" || anchorTheme === "light" ? anchorTheme : undefined;
+  const resolvedTheme = getAnchorTheme(triggerRef.current);
 
   return (
     <>

@@ -1,20 +1,10 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type MouseEvent,
-} from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { Sparkles } from "lucide-react";
 import type { ChatBinding, WidgetLayout } from "../core";
 import { EmbeddedSurface, type EmbeddedActivity } from "./ChatPanel";
+import { useDrawerResize } from "./useDrawerResize";
 import { useEmbeddedTheme } from "./useEmbeddedTheme";
-
-const MIN_DRAWER_WIDTH = 360;
-const MAX_DRAWER_WIDTH = 720;
 
 export interface ChatWidgetProps {
   binding: ChatBinding;
@@ -32,41 +22,16 @@ export function ChatWidget({
   const fabRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
-  const resolvedTheme = useEmbeddedTheme(anchorRef);
-
   const [open, setOpen] = useState(defaultOpen);
   const [layout, setLayout] = useState<WidgetLayout>(defaultLayout);
-  const [customWidth, setCustomWidth] = useState<number | null>(null);
+  const resolvedTheme = useEmbeddedTheme(anchorRef, open);
+  const { customWidth, startResize, resetWidth, resizeByKey } = useDrawerResize(asideRef);
   const [appName, setAppName] = useState("");
   const [activity, setActivity] = useState<EmbeddedActivity>({
     activeRunCount: 0,
     pendingConfirmationCount: 0,
   });
-  const dragging = useRef(false);
   const didMount = useRef(false);
-
-  const clampWidth = useCallback((raw: number) => {
-    const max = Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, window.innerWidth - 28));
-    return Math.round(Math.min(max, Math.max(MIN_DRAWER_WIDTH, raw)));
-  }, []);
-
-  useEffect(() => {
-    const onMouseMove = (e: globalThis.MouseEvent) => {
-      if (!dragging.current) return;
-      setCustomWidth(clampWidth(window.innerWidth - e.clientX - 14));
-    };
-    const onMouseUp = () => {
-      if (!dragging.current) return;
-      dragging.current = false;
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, [clampWidth]);
 
   useLayoutEffect(() => {
     if (!didMount.current) {
@@ -94,20 +59,6 @@ export function ChatWidget({
 
   function handleToggleLayout() {
     setLayout((prev) => (prev === "floating" ? "drawer" : "floating"));
-  }
-
-  function startResize(e: MouseEvent<HTMLDivElement>) {
-    e.preventDefault();
-    dragging.current = true;
-    document.body.style.userSelect = "none";
-  }
-
-  function resizeByKey(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const current = customWidth ?? asideRef.current?.getBoundingClientRect().width ?? 460;
-    const delta = e.key === "ArrowLeft" ? 24 : -24;
-    setCustomWidth(clampWidth(current + delta));
   }
 
   const handleActivityChange = useCallback((next: EmbeddedActivity) => {
@@ -157,7 +108,7 @@ export function ChatWidget({
             title="拖拽可微调侧栏宽度（双击恢复默认）"
             tabIndex={0}
             onMouseDown={startResize}
-            onDoubleClick={() => setCustomWidth(null)}
+            onDoubleClick={resetWidth}
             onKeyDown={resizeByKey}
           />
         )}
