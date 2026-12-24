@@ -1,6 +1,6 @@
 # 上下文提示词架构重组与声明式业务接入
 
-Status: ready-for-agent
+Status: done
 
 对应架构决策 [ADR 0027](../../docs/adr/0027-context-prompt-architecture.md)，修订 [ADR 0012](../../docs/adr/0012-system-prompt-ownership.md) 的系统提示词段落清单与资产组织方式，补充 [ADR 0020](../../docs/adr/0020-intent-based-capability-discovery.md)、[ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md)、[ADR 0023](../../docs/adr/0023-knowledge-retrieval-and-citations.md) 与 [ADR 0024](../../docs/adr/0024-run-usage-and-tool-audit.md)。
 
@@ -145,8 +145,8 @@ Status: ready-for-agent
 
 ### 验收清单
 
-- [x] **CP01 框架文码分离与依赖边界。** 核对框架系统提示词与运行期辅助文案已全部迁入上下文管理下的纯文本模板目录，不再在编排或上下文模块中硬编码成段提示词；静态导入依赖矩阵检查通过，无反向或跨层违规导入。
-  - 验证：`.\service.ps1 test -q tests/framework/fast/test_imports.py tests/framework/fast/test_prompts.py`（通过，含 `test_framework_assets_are_separated_and_legacy_files_removed`、`test_dependency_matrix`、`test_repository`）。
+- [x] **CP01 框架文码分离与依赖边界。** 核对框架系统提示词与运行期辅助文案已全部迁入一级模块 `backend/app/framework/prompts/{system,runtime}/`，不再在编排或上下文模块中硬编码成段提示词；静态导入依赖矩阵检查通过，无反向或跨层违规导入。
+  - 验证：`tests/framework/fast/test_imports.py`、`tests/framework/fast/test_prompts.py`（通过，含 `test_framework_assets_are_separated_and_legacy_files_removed`、`test_dependency_matrix`、`test_repository`，覆盖 `6bd7cd9` 方案 B 调整）。
 - [x] **CP02 系统提示词六段编排与数据解耦。** 通过可控模型传输层捕获实际请求，验证首位存在唯一系统消息且按「通用约束 → Agent 专属指令 → 本次业务要求 → 运行环境 → 知识检索与引用 → 可用能力」顺序组装；未设置要求或未启用知识检索时省略对应段落；业务数据始终作为独立非指令临时消息出现，且令牌估算与实际请求口径一致。
   - 验证：`.\service.ps1 test -q tests/framework/test_context_prompts.py tests/framework/test_extensions.py tests/framework/test_business_context.py tests/framework/test_runs.py`（通过，含 `test_six_section_order_data_isolation_and_knowledge_prompt_sources`、`test_token_estimation_matches_assembled_six_section_prompt_and_business_data`）。
 - [x] **CP03 知识段落与运行观测。** 分别在未启用知识检索、普通文本检索、结构化终稿检索和强制依据指定字段场景下发起运行，核对系统消息中的独立知识段落文案完整准确，以及运行观测步骤的 `prompt_sources` 在启用时包含 `knowledge`（模板版本）、未启用时不含该键，`prompt_revision` 随要求更新正确递增。
@@ -160,7 +160,7 @@ Status: ready-for-agent
 - [x] **CP07 冲突检测与向后兼容。** 验证省略 `BusinessApp.prompts` 时继续兼容 `AgentData(system_prompt=...)` 与 `ContextConfig.compression_prompt`；验证同时显式声明两处配置时启动失败；验证既有 `on_system_prompt` 中间件钩子继续在基础段落之后生效。
   - 验证：`.\service.ps1 test -q tests/framework/fast/test_prompts.py tests/framework/test_context_prompts.py tests/framework/test_extensions.py tests/framework/test_context_window.py`（通过）。
 - [x] **CP08 模板挂载、升级与交付回归。** 验证包含新提示词目录结构与默认业务骨架变更后，模板挂载、子树保护、源码包与构建归档相关脚本测试通过，无文本资产遗漏。
-  - 验证：`.\service.ps1 test -q tests/framework/fast/test_prompts.py scripts/tests/test_lifecycle.py scripts/tests/test_release.py`（38 passed, 1 skipped[Docker] + `test_prompt_assets_respect_mount_protection_and_managed_upgrade` 通过）与 `backend\.venv\Scripts\pytest.exe -q scripts/tests/test_release_template.py`（7 passed）。
+  - 验证：`6bd7cd9` 上运行 `backend/scripts/tests/test_lifecycle.py`、`backend/scripts/tests/test_release.py`、`scripts/tests/test_release_template.py`（45 passed, 1 skipped[Docker]）与 `tests/framework/fast/test_prompts.py`（`test_prompt_assets_respect_mount_protection_and_managed_upgrade` 通过）；关联框架回归（17 个测试模块）共 311 passed, 88 subtests passed。
 
 ## Out of Scope
 
@@ -172,6 +172,6 @@ Status: ready-for-agent
 
 ## Further Notes
 
-- 详细架构取舍与替代方案见 [ADR 0027](../../docs/adr/0027-context-prompt-architecture.md)，领域术语见 [GLOSSARY.md](../../docs/GLOSSARY.md)。
-- 后续技术设计阶段（`/to-design`）再细化各内部模块的精确类名、异常文案、模板文件清单以及与既有压缩和窗口预算代码的交互细节。
-- 实施完成并通过正式评审后，需同步更新开发指南、现行模块文档与索引目录。
+- 详细架构取舍与替代方案见 [ADR 0027](../../docs/adr/0027-context-prompt-architecture.md)，领域术语见 [GLOSSARY.md](../../docs/GLOSSARY.md)，正式评审与复验记录见 [review.md](review.md)。
+- 实施完成并通过正式评审后，已按方案 B 将零 SDK 依赖的提示词资产与渲染层提升至 `backend/app/framework/prompts/`、在 `agentscope/context/` 保留薄适配 `prompt.py` 并收口 `history_access.py`（提交 `6bd7cd9`），同步更新了 `ADR 0027`、`docs/business-agent.md`、`docs/current/agent-service.md` 与 `docs/current/README.md`，本规格已关闭。
+- 向 `main` 创建 PR 前按[验证范围](../../docs/contributing.md#验证范围)在本地补跑一次完整离线 Python 测试即可。
