@@ -12,18 +12,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.bootstrap import application, create_app, postgres_database
 from app.extensions import (
-    AccessPolicy, BusinessFailure, KnowledgePlan, Login, OperationContext, OperationKey, Preview, Principal,
-    ReadOnly, RunHooks, ToolResultRule, WholeLibrary, WriteEvidence, WriteOperation, tool_policy,
+    AccessPolicy, BusinessFailure, KnowledgePlan, Login, OperationContext, OperationKey, OutputType, Preview,
+    Principal, ReadOnly, RunHooks, ToolResultRule, WholeLibrary, WriteEvidence, WriteOperation, tool_policy,
 )
 from app.framework.config import paths as framework_paths
 from app.framework.config.settings import api_prefix
 from support.access import TestAccess
 from support.http_fixture import sqlite_database
-from support.runs import find_response
+from support.runs import find_response, structured_call
 from support.streaming import StreamProbe
 
 
@@ -208,6 +209,34 @@ async def submit_work_order(device: str, reason: str, mode: str = "ok") -> dict:
     }
 
 
+class RiskActionItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    action: str
+    owner: str
+
+
+class RiskAnalysisModel(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
+    mode: str = "default"
+    device: str = "A08"
+    risk_level: str
+    verified: bool = True
+    archived: bool = False
+    score: float = 0.0
+    note: str | None = None
+    summary: str = ""
+    empty_map: dict[str, str] = Field(default_factory=dict)
+    empty_list: list[str] = Field(default_factory=list)
+    layers: list[RiskActionItem] = Field(default_factory=list)
+
+
+RISK_ANALYSIS = OutputType(
+    name="risk_analysis",
+    description="设备风险评估",
+    schema=RiskAnalysisModel,
+)
+
+
 class ArchiveUnconfirmed(BusinessFailure):
     code = "archive_unconfirmed"
     public_message = "报告归档未确认，请核对后重试"
@@ -216,6 +245,8 @@ class ArchiveUnconfirmed(BusinessFailure):
 archive_release = asyncio.Event()
 strict_entered = asyncio.Event()
 strict_release = asyncio.Event()
+retired_output_types: set[str] = set()
+run_output_types: dict[str, str] = {}
 citation_rules: dict[str, str] = {
     "doc-manual": "allow",
     "doc-restricted": "deny",
@@ -225,7 +256,10 @@ citation_rules: dict[str, str] = {
 
 
 def bind(run):
-    async def archive(answer):
+    if run.output_type:
+        run_output_types[run.run_id] = run.output_type
+
+    async def archive(_result):
         if run.input == "ARCHIVE_HOLD":
             await asyncio.wait_for(archive_release.wait(), timeout=45)
         elif run.input == "ARCHIVE_FAIL":
@@ -240,13 +274,18 @@ def bind(run):
         archive_release.clear()
     if run.input == "CITE_DEMO":
         return RunHooks(knowledge=KnowledgePlan(mode="auto", evidence="assist"))
+    if run.input == "PURE_STRUCTURED":
+        return RunHooks(
+            knowledge=KnowledgePlan(mode="auto", evidence="assist"),
+            after_result=archive,
+        )
     if run.input == "STRICT_HOLD":
         strict_entered.clear()
         strict_release.clear()
         return RunHooks(knowledge=KnowledgePlan(mode="auto", required=("safety",), evidence="required"))
     if run.input == "BUDGET_EXCEEDED":
-        return RunHooks(after_saved=archive, token_limit=10)
-    return RunHooks(after_saved=archive)
+        return RunHooks(after_result=archive, token_limit=10)
+    return RunHooks(after_result=archive)
 
 
 class BrowserAccess(TestAccess):
@@ -279,12 +318,31 @@ auth = BrowserAccess()
 business = replace(
     application,
     local_tools=(lookup, probe_public, probe_hidden, probe_broken, submit_work_order),
+    output_types=(RISK_ANALYSIS,),
     bind=bind,
     access=auth.policy,
     knowledge=KnowledgePlan(mode="agentic"),
     open_original=open_original,
 )
 app = create_app(database=browser_database, business=business)
+
+
+@app.middleware("http")
+async def _simulate_retired_output_type(request: Request, call_next):
+    prefix = api_prefix()
+    if (
+        retired_output_types
+        and request.method == "POST"
+        and request.url.path.startswith(f"{prefix}/runs/")
+        and request.url.path.endswith("/retry")
+    ):
+        rid = request.url.path[len(f"{prefix}/runs/") : -len("/retry")]
+        if run_output_types.get(rid) in retired_output_types:
+            return JSONResponse(
+                {"detail": "原输出类型已下线或不可用，请重新选择输出类型。"},
+                status_code=409,
+            )
+    return await call_next(request)
 release = asyncio.Event()
 probe = StreamProbe(app, api_prefix())
 
@@ -419,6 +477,18 @@ async def set_confirmation_timeout(payload: dict):
     return {"confirmation_timeout": app.state.runs.confirmation_timeout}
 
 
+@app.post("/model/retire-output-type/{name}")
+async def retire_output_type(name: str):
+    retired_output_types.add(name)
+    return {"retired": sorted(retired_output_types)}
+
+
+@app.post("/model/restore-output-types")
+async def restore_output_types():
+    retired_output_types.clear()
+    return {"retired": []}
+
+
 @app.post("/model/chat/completions")
 async def completion(payload: dict):
     messages = payload["messages"]
@@ -432,8 +502,107 @@ async def completion(payload: dict):
     if question == probe.question:
         return StreamingResponse(probe.chunks(frame), media_type="text/event-stream")
 
+    struct_tool = next(
+        (t for t in payload.get("tools", ()) if t.get("function", {}).get("name") == "GenerateStructuredOutput"),
+        None,
+    )
+    uses_envelope = bool(
+        struct_tool
+        and "result" in struct_tool.get("function", {}).get("parameters", {}).get("properties", {})
+    )
+
+    def structured_delta(data: dict, citations: list[dict] | None = None, text: str = ""):
+        args = {"result": data, "citations": citations or []} if uses_envelope else data
+        delta = {"role": "assistant", "tool_calls": [structured_call(args)]}
+        if text:
+            delta["content"] = text
+        return frame(delta, "tool_calls")
+
     async def chunks():
-        if question == "OUTPUT_STATUS_MATRIX" and any(m.get("tool_call_id") == "m_broken" for m in messages):
+        if question == "FAKE_JSON_FAIL":
+            yield frame({"content": '{"risk_level":"fake_high","score":99}'})
+            return
+        elif struct_tool is not None and question == "TEXT_AND_STRUCTURED":
+            yield structured_delta(
+                {
+                    "mode": "default",
+                    "device": "A08",
+                    "risk_level": "medium",
+                    "verified": True,
+                    "archived": False,
+                    "score": 68.5,
+                    "note": None,
+                    "summary": "设备 A08 处于中度风险，建议安排常规巡检。",
+                    "empty_map": {},
+                    "empty_list": [],
+                    "layers": [{"action": "复核润滑油位", "owner": "巡检班组"}],
+                },
+                text="已完成设备 A08 风险初评，详细结构化结果如下。",
+            )
+            yield "data: [DONE]\n\n"
+            return
+        elif struct_tool is not None and question == "PURE_STRUCTURED":
+            yield structured_delta(
+                {
+                    "mode": "default",
+                    "device": "A08",
+                    "risk_level": "high",
+                    "verified": True,
+                    "archived": False,
+                    "score": 92.5,
+                    "note": None,
+                    "summary": "纯结构化风险评估终稿，包含嵌套数组与空集合字段。",
+                    "empty_map": {},
+                    "empty_list": [],
+                    "layers": [{"action": "立即停机复核主轴", "owner": "维保班组"}],
+                },
+                citations=[
+                    {"path": "/risk_level", "numbers": [1]},
+                    {"path": "/layers/0/action", "numbers": [2]},
+                ],
+                text="",
+            )
+            yield "data: [DONE]\n\n"
+            return
+        elif struct_tool is not None and question == "STRUCTURED_CUSTOM":
+            yield structured_delta(
+                {
+                    "mode": "custom_card",
+                    "device": "A08",
+                    "risk_level": "low",
+                    "verified": True,
+                    "archived": False,
+                    "score": 18.0,
+                    "note": None,
+                    "summary": "低风险自定义卡片测试。",
+                    "empty_map": {},
+                    "empty_list": [],
+                    "layers": [],
+                },
+                text="",
+            )
+            yield "data: [DONE]\n\n"
+            return
+        elif struct_tool is not None and question == "STRUCTURED_THROW":
+            yield structured_delta(
+                {
+                    "mode": "throw_card",
+                    "device": "A08",
+                    "risk_level": "critical",
+                    "verified": True,
+                    "archived": False,
+                    "score": 99.0,
+                    "note": None,
+                    "summary": "自定义渲染器抛错回退测试。",
+                    "empty_map": {},
+                    "empty_list": [],
+                    "layers": [],
+                },
+                text="",
+            )
+            yield "data: [DONE]\n\n"
+            return
+        elif question == "OUTPUT_STATUS_MATRIX" and any(m.get("tool_call_id") == "m_broken" for m in messages):
             answer = "output status matrix verified"
         elif question == "OUTPUT_STATUS_MATRIX":
             tool_names = {t["function"]["name"] for t in payload["tools"]}

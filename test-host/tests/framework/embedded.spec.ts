@@ -823,3 +823,64 @@ for (const auth of ["cookie", "bearer"] as const) {
     }
   });
 }
+
+test("UI06 embedded: useChatBinding({ outputType }) pre-selects format alongside context pill, allows override, and renders pure structured card without overflow", async ({
+  page,
+}) => {
+  const bodies: Record<string, unknown>[] = [];
+  await page.route("**/api/agent/runs", async (route) => {
+    if (route.request().method() === "POST") {
+      const data = route.request().postDataJSON() as Record<string, unknown>;
+      bodies.push(data);
+      const { context: _ctx, ...rest } = data;
+      await route.continue({ postData: JSON.stringify(rest) });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(host + "?outputType=risk_analysis&context=1");
+  await positionHost(page);
+
+  const panel = page.locator(".chat-panel");
+  const formatBtn = panel.getByRole("button", { name: /回答格式/ });
+  const ctxBtn = panel.getByRole("button", { name: /携带页面：设备 A/ });
+  await expect(formatBtn).toBeVisible();
+  await expect(formatBtn).toContainText("risk_analysis");
+  await expect(ctxBtn).toBeVisible();
+
+  // No horizontal overflow even in 340px panel with both pills present
+  const noOverflowBefore = await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  expect(noOverflowBefore).toBe(true);
+
+  // Send PURE_STRUCTURED directly with preset outputType -> renders StructuredCard cleanly in embedded panel
+  await ask(page, "PURE_STRUCTURED");
+  const turn1 = panel.locator("article").first();
+  await expect(turn1).toContainText("已完成");
+  await expect(turn1.locator(".answer")).toHaveCount(0);
+  await expect(turn1.locator(".struct-card")).toBeVisible();
+  await expect(turn1.locator(".struct-card")).toContainText("high");
+  expect(bodies[0]).toMatchObject({
+    input: "PURE_STRUCTURED",
+    output_type: "risk_analysis",
+    context: { device_id: "A" },
+  });
+  const noOverflowAfter = await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  expect(noOverflowAfter).toBe(true);
+
+  // User manually switches to 普通回答 before sending -> plain text run without StructuredCard
+  await formatBtn.click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await expect(formatBtn).toContainText("普通回答");
+  await ask(page, "plain embedded follow-up");
+  const turn2 = panel.locator("article").nth(1);
+  await expect(turn2).toContainText("已完成");
+  await expect(turn2.locator(".answer")).toHaveText("received plain embedded follow-up");
+  await expect(turn2.locator(".struct-card")).toHaveCount(0);
+  expect("output_type" in bodies[1]).toBe(false);
+
+  // Switching host binding key (A -> B) resets selection back to host preset risk_analysis
+  await button(page, "B").click();
+  await expect(formatBtn).toContainText("risk_analysis");
+  await expect(panel.getByRole("button", { name: /携带页面：设备 B/ })).toBeVisible();
+});

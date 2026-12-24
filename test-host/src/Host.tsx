@@ -28,13 +28,18 @@ export function Host() {
   const [key, setKey] = useState("A");
   const [open, setOpen] = useState(false);
   const [health, setHealth] = useState("");
+  const [presetOutputType, setPresetOutputType] = useState<string | undefined>(
+    () => query.get("outputType") ?? undefined,
+  );
   const withContext = query.get("context") === "1";
+  const showOutputPresetControls = query.has("outputType");
   const hostTheme = query.get("hostTheme") ?? undefined;
   const hostBrand = query.get("hostBrand") ?? undefined;
   const binding = useChatBinding({
     key,
     sessionId: key === "A" ? query.get("sid") ?? undefined : undefined,
     ...(withContext && { context: { device_id: key }, contextLabel: "设备 " + key }),
+    ...(presetOutputType !== undefined && { outputType: presetOutputType }),
   });
   const hostStyle: Record<string, string | number> = { paddingTop: 600, paddingBottom: 800 };
   if (hostBrand) hostStyle["--app-color-brand"] = hostBrand;
@@ -50,6 +55,13 @@ export function Host() {
         else document.cookie = "session=web-bob; Path=/";
       }}>Switch</button>
       <button onClick={async () => setHealth((await getHealth(transport)).status)}>Health {health}</button>
+      {showOutputPresetControls && (
+        <>
+          <button onClick={() => setPresetOutputType("risk_analysis")}>Preset risk_analysis</button>
+          <button onClick={() => setPresetOutputType("daily_brief")}>Preset daily_brief</button>
+          <button onClick={() => setPresetOutputType("")}>Preset none</button>
+        </>
+      )}
       {query.has("widget") ? (
         <ChatWidget
           binding={binding}

@@ -16,18 +16,29 @@ export function useChatBinding({ key, context, contextLabel, sessionId, outputTy
   const { sid, pending, deleted, generation = 0 } = entry ?? {};
   const hasContext = context !== undefined;
   const includeContext = entry?.includeContext ?? true;
-  const prevKeyRef = useRef(key);
+  const normalizedPreset = outputType ?? "";
+  const selectedOutputType = entry?.outputType !== undefined ? entry.outputType : normalizedPreset;
+  const prevRef = useRef({ key, outputType: normalizedPreset });
 
   useLayoutEffect(() => {
-    if (prevKeyRef.current !== key) {
-      prevKeyRef.current = key;
+    const keyChanged = prevRef.current.key !== key;
+    const presetChanged = prevRef.current.outputType !== normalizedPreset;
+    if (keyChanged || presetChanged) {
+      prevRef.current = { key, outputType: normalizedPreset };
       update((previous) => {
         const current = previous.get(key);
-        if (!current || current.includeContext === undefined) return previous;
-        return new Map(previous).set(key, { ...current, includeContext: undefined });
+        if (!current) return previous;
+        const resetContext = keyChanged && current.includeContext !== undefined;
+        const resetOutputType = current.outputType !== undefined;
+        if (!resetContext && !resetOutputType) return previous;
+        return new Map(previous).set(key, {
+          ...current,
+          ...(resetContext ? { includeContext: undefined } : {}),
+          ...(resetOutputType ? { outputType: undefined } : {}),
+        });
       });
     }
-  }, [key, update]);
+  }, [key, normalizedPreset, update]);
 
   function select(id?: string) {
     if (viewer?.signal.aborted) return;
@@ -51,6 +62,15 @@ export function useChatBinding({ key, context, contextLabel, sessionId, outputTy
       const current = previous.get(key);
       if ((current?.includeContext ?? true) === next) return previous;
       return new Map(previous).set(key, { ...current, includeContext: next });
+    });
+  }
+
+  function setOutputType(next: string) {
+    if (viewer?.signal.aborted) return;
+    update((previous) => {
+      const current = previous.get(key);
+      if (current?.outputType === next) return previous;
+      return new Map(previous).set(key, { ...current, outputType: next });
     });
   }
 
@@ -95,8 +115,14 @@ export function useChatBinding({ key, context, contextLabel, sessionId, outputTy
   const start = (input: string, options?: StartBindingOptions) =>
     submit(() => {
       const attachContext = options?.includeContext ?? includeContext;
-      const resolvedOutputType = options?.outputType ?? entry?.outputType ?? outputType;
-      return viewer!.startRun(input, sid, attachContext ? context : undefined, resolvedOutputType);
+      const resolvedOutputType =
+        options?.outputType !== undefined ? options.outputType : selectedOutputType;
+      return viewer!.startRun(
+        input,
+        sid,
+        attachContext ? context : undefined,
+        resolvedOutputType || undefined,
+      );
     });
   const retry = (id: string) => submit(() => viewer!.controlRun(id, "retry"));
 
@@ -123,6 +149,8 @@ export function useChatBinding({ key, context, contextLabel, sessionId, outputTy
     includeContext,
     setIncludeContext,
     outputType,
+    selectedOutputType,
+    setOutputType,
     select,
     start,
     retry,

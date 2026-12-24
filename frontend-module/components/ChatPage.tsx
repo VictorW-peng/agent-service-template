@@ -51,6 +51,7 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
   const [openingInput, setOpeningInput] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [draftKey, setDraftKey] = useState(0);
+  const [outputType, setOutputType] = useState("");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [side, setSide] = useState(!narrow.matches);
   const expandButton = useRef<HTMLButtonElement>(null);
@@ -101,6 +102,7 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
     const back = () => {
       setOpeningInput(undefined);
       setSid(sessionAtLocation(prefix));
+      setOutputType("");
       setSearch(false);
       if (narrow.matches) setSide(false);
     };
@@ -126,8 +128,12 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
       else history.pushState(null, "", url);
       setOpeningInput(input);
       setSid(id);
+      if (!replace) setOutputType("");
     }
-    if (!id) setDraftKey((n) => n + 1);
+    if (!id) {
+      setDraftKey((n) => n + 1);
+      setOutputType("");
+    }
     setSearch(false);
     if (narrow.matches) setSide(false);
     setNotice("");
@@ -222,6 +228,8 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
           copy={copy}
           onNotice={notify}
           sourcesMode="side"
+          outputType={outputType}
+          onOutputTypeChange={setOutputType}
         />
       </main>
       {search && (

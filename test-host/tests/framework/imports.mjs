@@ -46,7 +46,7 @@ export function checkFixtures(check) {
     [host, 'import { ChatPage } from "../../frontend-module"'],
     [page, 'import { ChatGate } from "../core"'],
     [renderer, 'import { type ToolRenderer } from "../core"'],
-    [renderer, 'import type { ToolRenderer } from "../core"'],
+    [renderer, 'import type { OutputRenderer, ToolRenderer } from "../core"'],
     [core, 'import { useContext } from "react"'],
     [core, 'import { createStream } from "./stream"'],
   ]) assert.deepEqual(check(file, source), []);

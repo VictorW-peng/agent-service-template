@@ -450,6 +450,8 @@ function EmbeddedSession({
       onNotice={onNotice}
       sourcesMode="inline"
       toolbarSlot={contextToggle}
+      outputType={binding.selectedOutputType}
+      onOutputTypeChange={binding.setOutputType}
     />
   );
 }

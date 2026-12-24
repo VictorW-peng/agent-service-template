@@ -2407,3 +2407,369 @@ test("reconnect restores active pending confirmation without reactivating histor
   await page.getByRole("button", { name: "重新打开助手" }).click();
   await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
 });
+
+test("UI06: format capsule hides when empty, selects output_type, honors binding preset, and shows Toast on retry 409", async ({ page }) => {
+  const runBodies: Record<string, unknown>[] = [];
+  const retryRequests: { method: string; body: string | null }[] = [];
+  let outputTypes: { name: string; description: string }[] = [];
+  let viewerKey = "v1";
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: viewerKey,
+        name: "助手",
+        welcome: "欢迎",
+        suggestions: [],
+        tools: [],
+        output_types: outputTypes,
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        runs: [{ ...run, output_type: "retired_type", structured_output: null }],
+      },
+    }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/api/agent/runs", (r) => {
+    runBodies.push(r.request().postDataJSON() as Record<string, unknown>);
+    return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R_NEW_" + runBodies.length } });
+  });
+  await page.route("**/api/agent/runs/*/retry", (r) => {
+    retryRequests.push({ method: r.request().method(), body: r.request().postData() });
+    return r.fulfill({
+      status: 409,
+      json: { detail: "原输出类型已下线或不可用，请重新选择输出类型。" },
+    });
+  });
+
+  // 1. Empty output_types -> format selector capsule completely hidden, POST /runs omits output_type.
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "回答格式" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("plain without types");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(1);
+  expect(runBodies[0]).toEqual({ input: "plain without types" });
+  expect("output_type" in runBodies[0]).toBe(false);
+
+  // 2. Registered output_types -> capsule visible, defaults to 普通回答, lists name & description, switches cleanly.
+  outputTypes = [
+    { name: "risk_analysis", description: "设备风险评估" },
+    { name: "daily_brief", description: "日报摘要" },
+  ];
+  await page.goto("/");
+  const formatBtn = page.getByRole("button", { name: /回答格式/ });
+  await expect(formatBtn).toBeVisible();
+  await expect(formatBtn).toContainText("普通回答");
+
+  await formatBtn.click();
+  const listbox = page.getByRole("listbox", { name: "选择回答格式" });
+  await expect(listbox).toBeVisible();
+  await expect(listbox).toContainText("普通回答");
+  await expect(listbox).toContainText("risk_analysis");
+  await expect(listbox).toContainText("设备风险评估");
+  await expect(listbox).toContainText("daily_brief");
+  await expect(listbox).toContainText("日报摘要");
+
+  await listbox.getByRole("option", { name: /risk_analysis/ }).click();
+  await expect(listbox).toHaveCount(0);
+  await expect(formatBtn).toContainText("risk_analysis");
+
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("structured ask");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(2);
+  expect(runBodies[1]).toEqual({ input: "structured ask", output_type: "risk_analysis" });
+
+  // Switch back to 普通回答 -> omits output_type.
+  await page.goto("/");
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /risk_analysis/ }).click();
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("back to plain");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(3);
+  expect(runBodies[2]).toEqual({ input: "back to plain" });
+  expect("output_type" in runBodies[2]).toBe(false);
+
+  // 3. Retry 409 (retired output type): sends empty body, shows non-destructive Toast, preserves session.
+  await page.goto("/chat/S1");
+  await expect(page.locator("article#R1")).toBeVisible();
+  await page.getByRole("button", { name: "重新生成" }).click();
+  await expect.poll(() => retryRequests.length).toBe(1);
+  expect(retryRequests[0]).toEqual({ method: "POST", body: null });
+  await expect(page.locator(".ag-toast-error")).toContainText("原输出类型已下线或不可用，请重新选择输出类型。");
+  await expect(page.locator("article#R1")).toBeVisible();
+
+  // 4. Embedded host binding preset (?outputType=risk_analysis): pre-selected, manual override, key/preset change resets, resetChatIdentity clears override.
+  await page.goto("/embedded?outputType=risk_analysis&context=1");
+  const embFormat = page.getByRole("button", { name: /回答格式/ });
+  await expect(embFormat).toBeVisible();
+  await expect(embFormat).toContainText("risk_analysis");
+  await expect(page.getByRole("button", { name: /携带页面/ })).toBeVisible();
+
+  // User manually switches to 普通回答 before sending -> omits output_type.
+  await embFormat.click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await expect(embFormat).toContainText("普通回答");
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("override plain");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(4);
+  expect(runBodies[3]).toEqual({ input: "override plain", context: { device_id: "A" } });
+  expect("output_type" in runBodies[3]).toBe(false);
+
+  // Host changes key (A -> B) -> default preset restored to risk_analysis.
+  await page.getByRole("button", { name: "B", exact: true }).click();
+  await expect(embFormat).toContainText("risk_analysis");
+
+  // Host changes outputType preset dynamically -> updates selection.
+  await page.getByRole("button", { name: "Preset daily_brief" }).click();
+  await expect(embFormat).toContainText("daily_brief");
+
+  // User manually overrides to 普通回答, then Switch (resetChatIdentity) -> clears user override back to preset.
+  await embFormat.click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await expect(embFormat).toContainText("普通回答");
+  viewerKey = "v2";
+  await page.getByRole("button", { name: "Switch", exact: true }).click();
+  await page.getByRole("button", { name: "重新打开助手" }).click();
+  await expect(page.getByRole("button", { name: /回答格式/ })).toContainText("daily_brief");
+});
+
+test("UI06 + UI07: StructuredCard renders authoritative outputs, RFC 6901 field citations, fake-JSON guard, and OutputRenderer fallback", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalRequests: string[] = [];
+
+  const structuredCitations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-root",
+      chunk_id: "c-root",
+      title: "设备总则规范",
+      version: "v1.0",
+      location: { page: 2 },
+      paths: [""],
+    },
+    {
+      number: 2,
+      library: "safety",
+      document_id: "doc-risk",
+      chunk_id: "c-risk",
+      title: "风险分级指南",
+      location: { section: 4 },
+      paths: ["/risk_level", "/layers/0/a~1b~0"],
+    },
+  ];
+
+  const pureStructuredOutput = {
+    risk_level: "high",
+    verified: true,
+    archived: false,
+    score: 92.5,
+    note: null,
+    summary: "这是一段较长的结构化说明文本，用于核验自动换行与可读性展示。",
+    empty_map: {},
+    empty_list: [],
+    layers: [
+      {
+        "a/b~": "立即停机复核主轴轴承",
+        metrics: { temp_c: 88 },
+      },
+    ],
+  };
+
+  const runs = [
+    // 1. Text + structured output
+    {
+      ...run,
+      run_id: "R_MIXED",
+      original_run_id: "R_MIXED",
+      input: "混合输出",
+      answer: "请查收本次风险结论说明。",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { risk_level: "medium", count: 2 },
+      citations: [],
+    },
+    // 2. Pure structured output (answer === "") + RFC 6901 root "" and escaped nested pointer citations
+    {
+      ...run,
+      run_id: "R_PURE",
+      original_run_id: "R_PURE",
+      input: "纯结构化输出",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: pureStructuredOutput,
+      citations: structuredCitations,
+    },
+    // 3. Failed run with JSON string in answer -> MUST NOT render StructuredCard, shows target-format badge
+    {
+      ...run,
+      run_id: "R_FAKE_FAIL",
+      original_run_id: "R_FAKE_FAIL",
+      input: "伪造失败 JSON",
+      answer: '{"risk_level":"fake","score":100}',
+      status: "failed",
+      error: "结构化校验未通过。",
+      output_type: "risk_analysis",
+      structured_output: null,
+      citations: [],
+    },
+    // 4. Running run with JSON string in answer -> MUST NOT render StructuredCard, shows target-format badge
+    {
+      ...run,
+      run_id: "R_FAKE_RUN",
+      original_run_id: "R_FAKE_RUN",
+      input: "运行中伪造 JSON",
+      answer: '{"risk_level":"streaming"}',
+      status: "running",
+      output_type: "risk_analysis",
+      structured_output: null,
+      citations: [],
+    },
+    // 5. Custom OutputRenderer takeover (mutates clone safely, keeps header copy & citation summary)
+    {
+      ...run,
+      run_id: "R_CUSTOM",
+      original_run_id: "R_CUSTOM",
+      input: "自定义终稿卡片",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { mode: "custom_card", risk_level: "low", device: "A08" },
+      citations: [structuredCitations[0]],
+    },
+    // 6. Throwing OutputRenderer -> ErrorBoundary automatically falls back to default StructuredCard
+    {
+      ...run,
+      run_id: "R_THROW",
+      original_run_id: "R_THROW",
+      input: "异常终稿卡片",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { mode: "throw_card", risk_level: "critical", fallback_ok: true },
+      citations: [],
+    },
+  ];
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: "v1",
+        name: "助手",
+        welcome: "欢迎",
+        suggestions: [],
+        tools: [],
+        output_types: [{ name: "risk_analysis", description: "设备风险评估" }],
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, active_run_id: "R_FAKE_RUN", runs } }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/citations/*/original", (r) => {
+    originalRequests.push(r.request().url());
+    if (r.request().url().includes("/citations/2/")) {
+      return r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问该文档" } });
+    }
+    return r.fulfill({ json: { url: "https://docs.example.test/root-doc" } });
+  });
+
+  await page.goto("/chat/S1");
+
+  // 1. Mixed text + structured output
+  const mixed = page.locator("article#R_MIXED");
+  await expect(mixed.locator(".answer")).toContainText("请查收本次风险结论说明。");
+  const mixedCard = mixed.locator(".struct-card");
+  await expect(mixedCard).toBeVisible();
+  await expect(mixedCard).toContainText("设备风险评估");
+  await expect(mixedCard).toContainText("medium");
+  await mixed.getByRole("button", { name: "复制回答" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("请查收本次风险结论说明。");
+  await mixedCard.getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({
+    risk_level: "medium",
+    count: 2,
+  });
+
+  // 2. Pure structured output: no prose block, recursive values + empty {} / [] / booleans / null + both copy buttons
+  const pure = page.locator("article#R_PURE");
+  await expect(pure.locator(".answer")).toHaveCount(0);
+  const pureCard = pure.locator(".struct-card");
+  await expect(pureCard).toBeVisible();
+  await expect(pureCard).toContainText("high");
+  await expect(pureCard).toContainText("true");
+  await expect(pureCard).toContainText("false");
+  await expect(pureCard).toContainText("92.5");
+  await expect(pureCard).toContainText("null");
+  await expect(pureCard).toContainText("{}");
+  await expect(pureCard).toContainText("[]");
+  await expect(pureCard).toContainText("立即停机复核主轴轴承");
+  await expect(pureCard).toContainText("88");
+  // Footer Copy JSON button exists for pure structured run
+  await pure.locator(".turn-footer").getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual(pureStructuredOutput);
+
+  // RFC 6901 field-level citations: root "" in card header, /risk_level and /layers/0/a~1b~0 beside field labels
+  await expect(pureCard.locator(".struct-header .cite-badge")).toHaveText(["1"]);
+  await expect(pureCard.locator('[data-json-pointer="/risk_level"] .cite-badge')).toHaveText(["2"]);
+  await expect(pureCard.locator('[data-json-pointer="/layers/0/a~1b~0"] .cite-badge')).toHaveText(["2"]);
+  expect(originalRequests).toHaveLength(0);
+
+  // Hovering field citation [2] opens Ticket 05 preview card, and 403 single-doc denial isolates cleanly via Toast!
+  await pureCard.locator('[data-json-pointer="/layers/0/a~1b~0"] .cite-badge').hover();
+  const preview2 = page.getByRole("dialog", { name: /引用 2/ });
+  await expect(preview2).toBeVisible();
+  await expect(preview2).toContainText("风险分级指南");
+  await expect(preview2).toContainText("第 4 节");
+  await preview2.getByRole("button", { name: "打开原文" }).click();
+  await expect.poll(() => originalRequests.length).toBe(1);
+  await expect(page.locator(".ag-toast-error")).toContainText("暂无该篇文档的原文访问权限");
+  await expect(pureCard).toBeVisible();
+
+  // 3 & 4. Failed and running runs with JSON text NEVER render StructuredCard; show target-format badge
+  const fakeFail = page.locator("article#R_FAKE_FAIL");
+  await expect(fakeFail.locator(".struct-card")).toHaveCount(0);
+  await expect(fakeFail).toContainText("目标格式：risk_analysis");
+  await expect(fakeFail.locator(".answer")).toContainText('{"risk_level":"fake","score":100}');
+
+  const fakeRun = page.locator("article#R_FAKE_RUN");
+  await expect(fakeRun.locator(".struct-card")).toHaveCount(0);
+  await expect(fakeRun).toContainText("目标格式：risk_analysis");
+
+  // 5. Custom OutputRenderer takeover keeps card header JSON copy + TurnItem citation summary intact & clone-isolated
+  const custom = page.locator("article#R_CUSTOM");
+  await expect(custom.getByTestId("custom-output-card")).toContainText("Custom Risk Card: A08");
+  await custom.locator(".struct-card").getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({
+    mode: "custom_card",
+    risk_level: "low",
+    device: "A08",
+  });
+  await expect(custom.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+
+  // 6. Throwing OutputRenderer caught by ErrorBoundary -> falls back to default StructuredCard without crashing conversation
+  const thrown = page.locator("article#R_THROW");
+  await expect(thrown.locator(".struct-card")).toBeVisible();
+  await expect(thrown.locator(".struct-card")).toContainText("critical");
+  await expect(thrown.locator(".struct-card")).toContainText("true");
+  await expect(thrown.getByTestId("custom-output-card")).toHaveCount(0);
+});
