@@ -1,20 +1,40 @@
 """Run the single-worker API with an explicit pre-drain step for SSE."""
 import argparse
+import os
 
 import uvicorn
 
 
 class AgentServer(uvicorn.Server):
-    def __init__(self, app, *, host="127.0.0.1", port=0):
-        # This bounds only HTTP draining (e.g. a stalled upload). Runs are
-        # interrupted immediately, and lifespan cleanup still runs afterwards.
+    def __init__(self, app, *, host="127.0.0.1", port=0, shutdown_timeout: float | None = None):
+        if shutdown_timeout is None:
+            from .bootstrap import resolve_shutdown_timeout
+            shutdown_timeout = resolve_shutdown_timeout(os.environ)
+        # Align HTTP draining with AGENT_SHUTDOWN_TIMEOUT_SECONDS. Runs are
+        # interrupted immediately, integration admission stops, and lifespan
+        # drains remaining in-flight calls within the same shared budget.
         super().__init__(uvicorn.Config(app, host=host, port=port, workers=1, lifespan="on",
-                                        access_log=False, timeout_graceful_shutdown=2))
+                                        access_log=False, timeout_graceful_shutdown=shutdown_timeout))
+
+    def handle_exit(self, sig, frame):
+        state = getattr(self.config.app, "state", None)
+        if state is not None:
+            state.shutting_down = True
+        return super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets=None):
         # Uvicorn drains HTTP responses before calling lifespan shutdown.
-        # An idle SSE response would otherwise wait for that very shutdown.
-        self.config.app.state.runs.begin_shutdown()
+        # Immediately mark unhealthy (/api/health -> 503), interrupt SSE streams,
+        # and stop new integration call admissions before draining.
+        state = getattr(self.config.app, "state", None)
+        if state is not None:
+            state.shutting_down = True
+            runs = getattr(state, "runs", None)
+            if runs is not None:
+                runs.begin_shutdown()
+            supervisor = getattr(state, "supervisor", None)
+            if supervisor is not None:
+                supervisor.stop_admission()
         await super().shutdown(sockets)
 
 

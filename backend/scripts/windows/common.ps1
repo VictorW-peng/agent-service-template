@@ -113,10 +113,33 @@ function Assert-Stopped {
 
 function Assert-NoConflictingRecord {
     # Linux and Windows entrypoints have separate records. Do not mutate their state.
-    $records = @('.runtime/*.pid', '.runtime/*.pid.next', '.runtime/windows/service.next.json') |
+    $records = @('.runtime/*.pid', '.runtime/*.pid.next', '.runtime/*.wait-seconds', '.runtime/*.wait-seconds.next', '.runtime/windows/service.next.json') |
         ForEach-Object { Join-Path $script:Root $_ }
     if ($records | Where-Object { Test-Path -Path $_ -PathType Leaf }) {
         throw 'Another service record exists; stop it using its original entrypoint first.'
+    }
+}
+
+function Get-ShutdownBudgets($State) {
+    $seconds = 10.0
+    if ($null -ne $State -and $State.PSObject.Properties['shutdownSeconds'] -and $null -ne $State.shutdownSeconds) {
+        $raw = $State.shutdownSeconds
+        if ($raw -is [bool] -or -not ($raw -is [int] -or $raw -is [long] -or $raw -is [double] -or $raw -is [decimal] -or $raw -is [float])) {
+            throw 'Invalid shutdownSeconds in service state.'
+        }
+        $seconds = [double]$raw
+        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -le 0 -or $seconds -gt 60) {
+            throw 'Invalid shutdownSeconds in service state.'
+        }
+    }
+    $graceSeconds = [int][math]::Ceiling($seconds)
+    $innerWaitMs = [int][math]::Ceiling(($graceSeconds + $seconds + 5.0) * 1000.0)
+    $outerWaitSeconds = [int][math]::Ceiling($graceSeconds + $seconds + 15.0)
+    return [pscustomobject]@{
+        ShutdownSeconds = $seconds
+        GraceSeconds = $graceSeconds
+        InnerWaitMs = $innerWaitMs
+        OuterWaitSeconds = $outerWaitSeconds
     }
 }
 
@@ -179,10 +202,11 @@ function Test-ServiceReady([string]$HealthUrl) {
 function Stop-OwnedService {
     $state = Read-State
     if (-not $state) { Write-Output 'Windows service is stopped.'; return }
+    $budgets = Get-ShutdownBudgets $state
     $process = Get-OwnedProcess $state
     if ($process) {
         Write-Utf8 (Join-Path $script:Runtime ($state.token + '.stop')) 'stop'
-        $deadline = [DateTime]::UtcNow.AddSeconds(25)
+        $deadline = [DateTime]::UtcNow.AddSeconds($budgets.OuterWaitSeconds)
         do {
             Start-Sleep -Milliseconds 200
             $process = Get-OwnedProcess $state
@@ -198,7 +222,8 @@ function Stop-OwnedService {
 }
 
 function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHost, [int]$Port, [string]$HealthUrl,
-                            [string]$Environment = 'local', [string]$ProjectName = '') {
+                            [string]$Environment = 'local', [string]$ProjectName = '', [double]$ShutdownSeconds = 10) {
+    $null = Get-ShutdownBudgets ([pscustomobject]@{ shutdownSeconds = $ShutdownSeconds })
     # The health URL includes the port and API prefix but maps wildcard hosts to loopback.
     $listener = "$BindHost $HealthUrl"
     $state = Read-State
@@ -236,7 +261,7 @@ function Start-OwnedService([string]$File, [string[]]$Arguments, [string]$BindHo
         if (-not $process) { throw 'Windows worker exited; inspect .runtime/windows/worker.log.' }
         $pendingState = Join-Path $script:Runtime 'service.next.json'
         Write-Utf8 $pendingState (@{ root = $script:Root; projectName = $ProjectName; processId = $child.Id; token = $token; environment = $Environment;
-            listener = $listener; created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
+            listener = $listener; shutdownSeconds = $ShutdownSeconds; created = $process.CreationDate.ToUniversalTime().Ticks.ToString(); executable = $process.ExecutablePath } | ConvertTo-Json)
         [IO.File]::Move($pendingState, $script:StatePath)
         $state = Read-State
         $deadline = [DateTime]::UtcNow.AddSeconds(90)

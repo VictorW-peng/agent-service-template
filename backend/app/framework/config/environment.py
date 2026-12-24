@@ -118,18 +118,125 @@ def resolve_api_prefix(environ: Mapping[str, str]) -> str:
 
 SHUTDOWN_TIMEOUT_DEFAULT_SECONDS = 10.0
 SHUTDOWN_TIMEOUT_MAX_SECONDS = 60.0
+INTEGRATION_MAX_TIMEOUT_SECONDS = 60.0
+INTEGRATION_MAX_HTTP_CONCURRENCY = 100
+INTEGRATION_MAX_ASYNC_CONCURRENCY = 100
+INTEGRATION_MAX_BLOCKING_WORKERS = 32
+INTEGRATION_MAX_QUERY_ROWS = 1000
+INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
+INTEGRATION_MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+_NON_NEGATIVE_INT_RE = re.compile(r"[0-9]+")
 
 
-def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
-    raw = environ.get("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "").strip()
+def _parse_positive_float(environ: Mapping[str, str], key: str, default: float, *, maximum: float) -> float:
+    raw = environ.get(key, "").strip()
     if not raw:
-        return SHUTDOWN_TIMEOUT_DEFAULT_SECONDS
+        return default
     if "_" not in raw and raw.isascii():
         try:
             value = float(raw)
         except ValueError:
             pass
         else:
-            if math.isfinite(value) and 0 < value <= SHUTDOWN_TIMEOUT_MAX_SECONDS:
+            if math.isfinite(value) and 0 < value <= maximum:
                 return value
-    raise ValueError("AGENT_SHUTDOWN_TIMEOUT_SECONDS must be a finite number in (0, 60]")
+    raise ValueError(f"{key} must be a finite number in (0, {maximum:g}]")
+
+
+def _parse_bounded_int(
+    environ: Mapping[str, str],
+    key: str,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int | None = None,
+) -> int:
+    raw = environ.get(key, "").strip()
+    if not raw:
+        return default
+    if raw.isascii() and _NON_NEGATIVE_INT_RE.fullmatch(raw) and len(raw) <= 19:
+        value = int(raw)
+        if value >= minimum and (maximum is None or value <= maximum):
+            return value
+    if maximum is None:
+        raise ValueError(f"{key} must be an integer >= {minimum}")
+    raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
+
+
+def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
+    return _parse_positive_float(
+        environ,
+        "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+        SHUTDOWN_TIMEOUT_DEFAULT_SECONDS,
+        maximum=SHUTDOWN_TIMEOUT_MAX_SECONDS,
+    )
+
+
+def resolve_integration_settings(environ: Mapping[str, str]) -> dict[str, int | float]:
+    return {
+        "timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_TIMEOUT_SECONDS",
+            10.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_connect_timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+            3.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_read_timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+            8.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_max_concurrency": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+            20,
+            minimum=1,
+            maximum=INTEGRATION_MAX_HTTP_CONCURRENCY,
+        ),
+        "async_max_concurrency": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+            20,
+            minimum=1,
+            maximum=INTEGRATION_MAX_ASYNC_CONCURRENCY,
+        ),
+        "blocking_max_workers": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+            4,
+            minimum=1,
+            maximum=INTEGRATION_MAX_BLOCKING_WORKERS,
+        ),
+        "queue_max_size": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+            20,
+            minimum=0,
+        ),
+        "queue_timeout_ms": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+            500,
+            minimum=0,
+        ),
+        "query_max_rows": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUERY_MAX_ROWS",
+            100,
+            minimum=1,
+            maximum=INTEGRATION_MAX_QUERY_ROWS,
+        ),
+        "http_max_response_bytes": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
+            INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES,
+            minimum=1,
+            maximum=INTEGRATION_MAX_HTTP_RESPONSE_BYTES,
+        ),
+    }
