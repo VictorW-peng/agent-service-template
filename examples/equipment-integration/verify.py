@@ -1,0 +1,521 @@
+"""Offline end-to-end verification script for the 4-source equipment integration example.
+
+Run from repository root:
+    .\\backend\\.venv\\Scripts\\python.exe -X utf8 examples\\equipment-integration\\verify.py
+
+Or from backend/:
+    .\\.venv\\Scripts\\python.exe -X utf8 ..\\examples\\equipment-integration\\verify.py
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+EXAMPLE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = EXAMPLE_DIR.parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
+
+for entry in (str(EXAMPLE_DIR), str(BACKEND_DIR)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+
+
+def _check_static_imports() -> None:
+    """Verify all example files import framework symbols ONLY from app.extensions."""
+    py_files = sorted(EXAMPLE_DIR.rglob("*.py"))
+    assert py_files, "Expected example Python files"
+
+    violations: list[str] = []
+    for path in py_files:
+        rel = path.relative_to(EXAMPLE_DIR).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=rel)
+        allowed_roots = (
+            ("app.extensions", "app.main", "app.business")
+            if rel == "verify.py"
+            else ("app.extensions",)
+        )
+        for node in ast.walk(tree):
+            targets: list[str] = []
+            if isinstance(node, ast.Import):
+                targets = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                targets = [node.module]
+            for target in targets:
+                if target == "app.framework" or target.startswith("app.framework."):
+                    violations.append(f"{rel}:{node.lineno} forbidden framework import -> {target}")
+                elif target == "app" or target.startswith("app."):
+                    if not any(target == root or target.startswith(root + ".") for root in allowed_roots):
+                        violations.append(f"{rel}:{node.lineno} disallowed app import -> {target}")
+    assert not violations, "Import boundary violations:\n" + "\n".join(violations)
+
+
+def _sse_payload(delta: dict[str, Any], finish_reason: str | None) -> bytes:
+    chunk = {
+        "id": "demo-chatcmpl",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "demo-offline-model",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+    body = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+    if finish_reason is not None:
+        body += "data: [DONE]\n\n"
+    return body.encode("utf-8")
+
+
+def _discover_reply(*tool_names: str) -> bytes:
+    calls = [
+        {
+            "index": idx,
+            "id": f"discover-{idx}",
+            "type": "function",
+            "function": {
+                "name": "discover_capabilities",
+                "arguments": json.dumps({"mode": "find", "kind": "tool", "query": name}),
+            },
+        }
+        for idx, name in enumerate(tool_names)
+    ]
+    return _sse_payload({"role": "assistant", "tool_calls": calls}, "tool_calls")
+
+
+def _tool_call_reply(call_id: str, name: str, arguments: dict[str, Any]) -> bytes:
+    return _sse_payload(
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "index": 0,
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps(arguments, ensure_ascii=False),
+                    },
+                }
+            ],
+        },
+        "tool_calls",
+    )
+
+
+def _final_reply(text: str = "已完成设备巡检查询。") -> bytes:
+    return _sse_payload({"role": "assistant", "content": text}, "stop")
+
+
+class _OfflineOpenAIServer:
+    """Tiny local loopback OpenAI SSE server for 100% offline scripted runs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._script: deque[bytes] = deque()
+        self.tool_messages: list[str] = []
+        server_ref = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return None
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8"))
+                with server_ref._lock:
+                    for message in payload.get("messages", ()):
+                        if message.get("role") == "tool":
+                            content = message.get("content", "")
+                            if isinstance(content, str):
+                                server_ref.tool_messages.append(content)
+                    body = server_ref._script.popleft() if server_ref._script else _final_reply()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._httpd.server_address[1]
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=3.0)
+
+    def enqueue(self, *responses: bytes) -> None:
+        with self._lock:
+            self._script.clear()
+            self.tool_messages.clear()
+            self._script.extend(responses)
+
+    def latest_tool_messages(self) -> list[str]:
+        with self._lock:
+            return list(self.tool_messages)
+
+
+def _wait_run(client: Any, run_id: str, *, timeout: float = 15.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/runs/{run_id}")
+        resp.raise_for_status()
+        data = resp.json()
+        if data["status"] not in ("accepted", "running", "stopping"):
+            return data
+        time.sleep(0.02)
+    raise AssertionError(f"Run {run_id} did not terminate within {timeout}s")
+
+
+def _wait_confirmation(client: Any, run_id: str, *, timeout: float = 10.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/runs/{run_id}")
+        resp.raise_for_status()
+        data = resp.json()
+        pending = data.get("pending_confirmation")
+        if pending is not None:
+            return pending
+        if data["status"] not in ("accepted", "running"):
+            raise AssertionError(f"Run {run_id} ended before confirmation: {data}")
+        time.sleep(0.02)
+    raise AssertionError(f"No pending confirmation for run {run_id}")
+
+
+def _read_sqlite_rows(db_path: Path, table: str) -> list[dict[str, Any]]:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def _configure_offline_env(workspace: Path, model_base_url: str) -> None:
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    os.environ["APP_ENV"] = "local"
+    os.environ["AGENT_AUTH_MODE"] = "development"
+    os.environ["POSTGRESQL_DATABASE_URL"] = ""
+    os.environ["AGENT_STATIC_MCP_FILE"] = ""
+    os.environ["NACOS_MCP_POLICY_DATA_ID"] = ""
+    os.environ["AGENT_KNOWLEDGE_CONFIG"] = ""
+    os.environ["AGENT_SKILLS_DIR"] = ""
+    os.environ["MODEL_GENERATION_PARAMS"] = ""
+    os.environ["MODEL_MAX_TOKENS_FIELD"] = ""
+    os.environ["OPENAI_MODEL"] = "demo-offline-model"
+    os.environ["OPENAI_API_KEY"] = "demo-offline-key"
+    os.environ["OPENAI_BASE_URL"] = model_base_url
+    os.environ["AGENT_WORKSPACE_DIR"] = str(workspace)
+    os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+    for proxy_key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        os.environ.pop(proxy_key, None)
+
+
+def main() -> None:
+    # Check 7a: Static AST import purity across all example files
+    _check_static_imports()
+    print("[PASS] 7a. Static import boundary check (only app.extensions; zero app.framework.*)")
+
+    llm = _OfflineOpenAIServer()
+    llm.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="equipment-verify-") as tmp:
+            workspace = Path(tmp)
+            _configure_offline_env(workspace, llm.base_url)
+
+            from fastapi.testclient import TestClient
+            from app.business import application as default_application
+            from app.main import create_app
+
+            # Check 7b: Default backend/app/business/agent.py remains pure
+            assert default_application.resources is None, "Default app must not register example resources"
+            assert default_application.local_tools == (), "Default app must not register example tools"
+            assert default_application.router is None, "Default app must not register example router"
+            print("[PASS] 7b. Default backend/app/business/agent.py purity verified")
+
+            from application import build_equipment_application
+            from integrations import resources as eq_resources
+            from integrations.mock.data import MockEquipmentDataset
+            from tools import equipment_tools, routes as eq_routes
+
+            # Observe exact managed resource object IDs resolved by Agent tools vs business routes
+            tool_resource_ids: dict[str, set[int]] = {name: set() for name in eq_resources.RESOURCE_NAMES.values()}
+            route_resource_ids: dict[str, set[int]] = {name: set() for name in eq_resources.RESOURCE_NAMES.values()}
+            original_resolve = eq_resources.resolve_gateway
+
+            def _spied_resolve(mode, *, getter=None):
+                res_name = eq_resources.RESOURCE_NAMES[mode]
+                if getter is None:
+                    actual_getter = eq_resources.current_resource
+                    bucket = tool_resource_ids
+                else:
+                    actual_getter = getter
+                    bucket = route_resource_ids
+
+                def recording_getter(name: str) -> Any:
+                    obj = actual_getter(name)
+                    bucket[name].add(id(obj))
+                    return obj
+
+                return original_resolve(mode, getter=recording_getter)
+
+            equipment_tools.resolve_gateway = _spied_resolve  # type: ignore[assignment]
+            eq_routes.resolve_gateway = _spied_resolve  # type: ignore[assignment]
+
+            dataset = MockEquipmentDataset()
+            demo_app = build_equipment_application(
+                dataset=dataset,
+                sync_workers=1,
+                sync_queue_max_size=0,
+                sync_timeout_seconds=0.15,
+            )
+            fastapi_app = create_app(business=demo_app)
+            db_path = workspace / ".storage" / "agent.sqlite3"
+
+            with TestClient(fastapi_app) as client:
+                # Health check with required + optional/disabled resources
+                health = client.get("/api/health")
+                assert health.status_code == 200, health.text
+                health_body = health.json()
+                assert health_body["status"] == "ok", health_body
+                assert health_body["resources"] == {
+                    "equipment.http": "ready",
+                    "equipment.async_sdk": "ready",
+                    "equipment.sync_sdk": "ready",
+                    "equipment.query": "ready",
+                    "equipment.optional_archive": "disabled",
+                }, health_body
+
+                # Check 1: All 4 data-source modes through shared EquipmentGateway & Agent tools
+                expected_sources = {
+                    "http": "mes_http",
+                    "async_sdk": "fdc_async_sdk",
+                    "sync_sdk": "plc_sync_sdk",
+                    "query": "dw_readonly_query",
+                }
+                for mode, source_code in expected_sources.items():
+                    llm.enqueue(
+                        _discover_reply("get_equipment_status", "list_equipment_alarms"),
+                        _tool_call_reply(f"status-{mode}", "get_equipment_status", {"device_id": "EQ-101", "mode": mode}),
+                        _tool_call_reply(f"alarms-{mode}", "list_equipment_alarms", {"site_id": "FAB-A", "mode": mode, "limit": 20}),
+                        _final_reply(f"已完成 {mode} 数据源查询。"),
+                    )
+                    run_id = client.post("/api/runs", json={"input": f"检查 EQ-101 ({mode})"}).json()["run_id"]
+                    run = _wait_run(client, run_id)
+                    assert run["status"] == "completed", (mode, run)
+                    tool_outputs = {entry["name"]: entry["output"] for entry in run["tools"]}
+
+                    status_out = tool_outputs["get_equipment_status"]
+                    assert status_out["device_id"] == "EQ-101", status_out
+                    assert status_out["meta"]["sources"][0]["code"] == source_code, status_out
+                    assert status_out["meta"]["data_time"] is not None, status_out
+                    assert len(status_out["meta"]["request_id"]) == 32, status_out
+
+                    alarms_out = tool_outputs["list_equipment_alarms"]
+                    assert alarms_out["count"] == 6, alarms_out
+                    assert alarms_out["total"] == 6, alarms_out
+                    assert alarms_out["truncated"] is False, alarms_out
+                    assert alarms_out["truncation_reason"] is None, alarms_out
+                    assert alarms_out["meta"]["sources"][0]["code"] == source_code, alarms_out
+                    assert len(alarms_out["meta"]["request_id"]) == 32, alarms_out
+
+                # Verify audit rows captured request_id and HTTP correlation headers propagated
+                audits = _read_sqlite_rows(db_path, "log_tool_audit")
+                status_audits = [r for r in audits if r["tool_name"] == "get_equipment_status" and r["outcome"] == "success"]
+                assert len(status_audits) == 4, status_audits
+                assert all(r["request_id"] and len(r["request_id"]) == 32 for r in status_audits)
+                assert dataset.observed_correlation_headers, "Expected X-Agent-Run-ID/X-Agent-Invocation-ID on HTTP calls"
+                assert all(h["run_id"] and h["invocation_id"] for h in dataset.observed_correlation_headers)
+                print("[PASS] 1. All 4 data-source modes (http, async_sdk, sync_sdk, query) + ResultMeta/ListResult verified")
+
+                # Check 2: Ownership / scope denial (QUERY_SCOPE_DENIED -> denied / access_denied)
+                llm.enqueue(
+                    _discover_reply("get_equipment_status", "list_equipment_alarms"),
+                    _tool_call_reply("deny-dev", "get_equipment_status", {"device_id": "EQ-201", "mode": "http"}),
+                    _tool_call_reply("deny-alm", "list_equipment_alarms", {"site_id": "FAB-B", "mode": "query"}),
+                    _final_reply("无权查看目标厂区数据。"),
+                )
+                run_id = client.post("/api/runs", json={"input": "查看 FAB-B 的设备 EQ-201"}).json()["run_id"]
+                run = _wait_run(client, run_id)
+                assert run["status"] == "completed", run
+                denied_feedback = "\n".join(llm.latest_tool_messages())
+                assert "无权访问目标厂区" in denied_feedback, denied_feedback
+                audits = _read_sqlite_rows(db_path, "log_tool_audit")
+                denied_rows = [r for r in audits if r["reason"] == "access_denied"]
+                assert len(denied_rows) == 2, denied_rows
+                assert all(r["authorization"] == "denied" and r["upstream_state"] == "not_sent" for r in denied_rows)
+                print("[PASS] 2. Ownership/scope denial (QUERY_SCOPE_DENIED -> denied/access_denied) verified")
+
+                # Check 3: QueryLimits truncate & reject
+                llm.enqueue(
+                    _discover_reply("list_equipment_alarms"),
+                    _tool_call_reply(
+                        "q-trunc",
+                        "list_equipment_alarms",
+                        {"site_id": "FAB-A", "mode": "query", "limit": 2, "overflow_mode": "truncate"},
+                    ),
+                    _tool_call_reply(
+                        "q-reject",
+                        "list_equipment_alarms",
+                        {"site_id": "FAB-A", "mode": "query", "limit": 2, "overflow_mode": "reject"},
+                    ),
+                    _final_reply("已完成超限裁剪与超限拒绝验证。"),
+                )
+                run_id = client.post("/api/runs", json={"input": "测试告警条数上限"}).json()["run_id"]
+                run = _wait_run(client, run_id)
+                assert run["status"] == "completed", run
+                trunc_outputs = [e["output"] for e in run["tools"] if e["name"] == "list_equipment_alarms" and isinstance(e.get("output"), dict)]
+                assert trunc_outputs, run["tools"]
+                trunc_out = trunc_outputs[0]
+                assert trunc_out["count"] == 2 and len(trunc_out["items"]) == 2, trunc_out
+                assert trunc_out["total"] == 6, trunc_out
+                assert trunc_out["truncated"] is True, trunc_out
+                assert trunc_out["truncation_reason"] == "row_limit", trunc_out
+                audits = _read_sqlite_rows(db_path, "log_tool_audit")
+                limit_rows = [r for r in audits if r["reason"] == "limit_exceeded"]
+                assert len(limit_rows) == 1, limit_rows
+                print("[PASS] 3. QueryLimits truncate (ListResult) & reject (QUERY_LIMIT_EXCEEDED -> limit_exceeded) verified")
+
+                # Check 4: Slow blocking SDK timeout isolation & late thread holding concurrency slot
+                dataset.reset_slow_gate()
+                llm.enqueue(
+                    _discover_reply("get_equipment_status"),
+                    _tool_call_reply("slow-sdk", "get_equipment_status", {"device_id": "EQ-SLOW", "mode": "sync_sdk"}),
+                    _final_reply("同步 SDK 超时，未自动重试。"),
+                )
+                run_id = client.post("/api/runs", json={"input": "查询慢设备 EQ-SLOW"}).json()["run_id"]
+                run = _wait_run(client, run_id)
+                assert run["status"] == "completed", run
+                slow_feedback = "\n".join(llm.latest_tool_messages())
+                assert "执行结果未知，请勿自动重试。" in slow_feedback, slow_feedback
+                audits = _read_sqlite_rows(db_path, "log_tool_audit")
+                timeout_rows = [r for r in audits if r["reason"] == "dependency_timeout"]
+                assert len(timeout_rows) == 1, timeout_rows
+                assert timeout_rows[0]["upstream_state"] == "unknown", timeout_rows[0]
+
+                # While late worker thread is still blocked, concurrency slot MUST remain occupied!
+                assert dataset.slow_sdk_started.is_set() and not dataset.slow_sdk_finished.is_set()
+                busy_resp = client.get("/api/business/equipment/EQ-101", params={"mode": "sync_sdk"})
+                assert busy_resp.status_code == 503, busy_resp.text
+                assert busy_resp.json()["code"] == "CONCURRENCY_EXCEEDED", busy_resp.json()
+
+                # Release the slow worker thread and confirm slot recovers cleanly
+                dataset.slow_sdk_gate.set()
+                assert dataset.slow_sdk_finished.wait(timeout=3.0), "Slow blocking thread did not exit"
+                recovered = None
+                for _ in range(30):
+                    recovered = client.get("/api/business/equipment/EQ-101", params={"mode": "sync_sdk"})
+                    if recovered.status_code == 200:
+                        break
+                    time.sleep(0.02)
+                assert recovered is not None and recovered.status_code == 200, recovered.text if recovered else None
+                print("[PASS] 4. Slow blocking SDK timeout isolation & late-thread slot retention verified")
+
+                # Check 5a: Write operation confirmation -> execute -> return receipt
+                llm.enqueue(
+                    _discover_reply("acknowledge_equipment_alarm"),
+                    _tool_call_reply(
+                        "ack-1",
+                        "acknowledge_equipment_alarm",
+                        {"alarm_id": "ALM-1001", "reason": "现场复检已复位"},
+                    ),
+                    _final_reply("告警 ALM-1001 已确认。"),
+                )
+                run_id = client.post("/api/runs", json={"input": "确认告警 ALM-1001"}).json()["run_id"]
+                pending = _wait_confirmation(client, run_id)
+                assert "ALM-1001" in json.dumps(pending, ensure_ascii=False), pending
+                approve = client.post(
+                    f"/api/runs/{run_id}/confirmations/{pending['confirmation_id']}",
+                    json={"decision": "approve"},
+                )
+                assert approve.status_code == 200, approve.text
+                run = _wait_run(client, run_id)
+                assert run["status"] == "completed", run
+                ack_out = [e["output"] for e in run["tools"] if e["name"] == "acknowledge_equipment_alarm"][0]
+                assert ack_out["alarm_id"] == "ALM-1001", ack_out
+                assert ack_out["operation_id"], ack_out
+                assert len(ack_out["meta"]["request_id"]) == 32, ack_out
+
+                # Check 5b: Write operation confirmation -> ambiguous timeout -> upstream receipt reconciliation
+                dataset.arm_timeout_fault("ALM-1002")
+                llm.enqueue(
+                    _discover_reply("acknowledge_equipment_alarm"),
+                    _tool_call_reply(
+                        "ack-2",
+                        "acknowledge_equipment_alarm",
+                        {"alarm_id": "ALM-1002", "reason": "超时回执核对验证"},
+                    ),
+                    _final_reply("告警 ALM-1002 已通过上游回执核对确认完成。"),
+                )
+                run_id = client.post("/api/runs", json={"input": "确认告警 ALM-1002"}).json()["run_id"]
+                pending2 = _wait_confirmation(client, run_id)
+                approve2 = client.post(
+                    f"/api/runs/{run_id}/confirmations/{pending2['confirmation_id']}",
+                    json={"decision": "approve"},
+                )
+                assert approve2.status_code == 200, approve2.text
+                run2 = _wait_run(client, run_id)
+                assert run2["status"] == "completed", run2
+                ack2_out = [e["output"] for e in run2["tools"] if e["name"] == "acknowledge_equipment_alarm"][0]
+                assert ack2_out["alarm_id"] == "ALM-1002", ack2_out
+                assert ack2_out["reconciled"] is True, ack2_out
+
+                write_rows = _read_sqlite_rows(db_path, "t_write_operation")
+                assert len(write_rows) == 2 and all(r["state"] == "completed" for r in write_rows), write_rows
+                conf_rows = _read_sqlite_rows(db_path, "t_tool_confirmation")
+                assert len(conf_rows) == 2 and all(r["execution"] == "completed" for r in conf_rows), conf_rows
+                audits = _read_sqlite_rows(db_path, "log_tool_audit")
+                receipt_rows = [r for r in audits if r["tool_name"] == "lookup_receipt"]
+                assert len(receipt_rows) == 1 and receipt_rows[0]["evidence_source"] == "receipt", receipt_rows
+                print("[PASS] 5. Write confirmation + return receipt + timeout upstream receipt reconciliation verified")
+
+                # Check 6: Ordinary business route shares exact same managed resource instances with Agent tools
+                for mode in ("http", "async_sdk", "sync_sdk", "query"):
+                    resp = client.get("/api/business/equipment/EQ-101", params={"mode": mode})
+                    assert resp.status_code == 200, (mode, resp.text)
+                    body = resp.json()
+                    assert body["device_id"] == "EQ-101" and body["source_code"] == expected_sources[mode], body
+
+                alarms_resp = client.get(
+                    "/api/business/equipment/alarms",
+                    params={"site_id": "FAB-A", "mode": "http", "limit": 10},
+                )
+                assert alarms_resp.status_code == 200, alarms_resp.text
+                alarm_map = {item["alarm_id"]: item for item in alarms_resp.json()["items"]}
+                assert alarm_map["ALM-1001"]["acknowledged"] is True, alarm_map["ALM-1001"]
+                assert alarm_map["ALM-1002"]["acknowledged"] is True, alarm_map["ALM-1002"]
+
+                # Confirm exact object identity shared between Agent tools and business routes
+                for res_name in ("equipment.http", "equipment.async_sdk", "equipment.sync_sdk", "equipment.query"):
+                    managed = client.app.state.resources.get(res_name)
+                    assert tool_resource_ids[res_name] == {id(managed)}, (res_name, tool_resource_ids[res_name])
+                    assert route_resource_ids[res_name] == {id(managed)}, (res_name, route_resource_ids[res_name])
+                assert dataset.ack_attempts.get("ALM-1002") == 1, dataset.ack_attempts
+                print("[PASS] 6. Ordinary business routes share exact managed resource instances with Agent tools")
+
+    finally:
+        llm.close()
+
+    print("\nALL 7 EQUIPMENT INTEGRATION VERIFICATION CHECKS PASSED.")
+
+
+if __name__ == "__main__":
+    main()

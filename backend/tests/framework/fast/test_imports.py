@@ -71,6 +71,8 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/config/settings.py", "from ..integrations import ExecutionPolicy"),
             ("app/business/agent.py", "from app.framework.integrations import ExecutionPolicy"),
             ("app/business/agent.py", "import examples.equipment_integration"),
+            ("app/business/agent.py", "from examples import equipment_integration"),
+            ("app/business/agent.py", "import importlib\nimportlib.import_module('examples.equipment_integration')"),
             ("app/framework/extensions.py", "from .prompts import loader"),
             ("app/framework/extensions.py", "from .agentscope.context import prompt"),
             ("app/framework/extensions.py", "from .config import paths"),
@@ -112,6 +114,16 @@ class ImportPolicy(unittest.TestCase):
             for path in sorted((ROOT / folder).rglob("*.py")):
                 errors.extend(violations(path.relative_to(ROOT).as_posix(), path.read_text("utf-8-sig")))
         self.assertFalse(errors, "\n".join(errors))
+
+    def test_default_business_application_registers_no_example_assets(self):
+        from app.business import application
+
+        self.assertIsNone(application.resources)
+        self.assertEqual(application.local_tools, ())
+        self.assertIsNone(application.router)
+        source = (ROOT / "app/business/agent.py").read_text("utf-8-sig")
+        self.assertNotIn("equipment", source.lower())
+        self.assertNotIn("examples", source.lower())
 
 
 def dynamic_loaders(nodes):
