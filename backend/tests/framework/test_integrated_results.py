@@ -9,7 +9,7 @@ from unittest.mock import patch
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Keep, OutputType, RunHooks, ToolResultRule, direct_tool
+from app.extensions import ContextPolicy, Keep, OutputType, ReadOnly, RunHooks, ToolResultRule, direct_tool, tool_policy
 from support.runs import find_first, model_stream, replay, structured_call, wait_run, with_model
 
 
@@ -105,13 +105,14 @@ class StructuredToolIntegrationTests(TestCase):
     def test_structured_run_combines_local_and_nacos_mcp_tools(self):
         from app.framework.tools.nacos import Binding
         from mcp.types import CallToolResult, TextContent, Tool
-        from support.mcp import Registry, catalog_factory, endpoint
+        from support.mcp import Registry, catalog_factory, endpoint, query_policies
 
+        @tool_policy(ReadOnly())
         def local_records():
             """Return the complete approved records."""
             return [dict(item) for item in RECORDS]
 
-        binding = Binding("records", "1", None, None, "Records")
+        binding = Binding("records", "1", None, None, "Records", policies=query_policies("read"))
         remote = endpoint("records/1", "read")
         registry = Registry("records", {"records": {"records": binding}}, {"records/1": [remote]})
         calls, requests, archived = [], [], []
@@ -202,14 +203,14 @@ class StructuredToolIntegrationTests(TestCase):
     def test_structured_run_combines_direct_and_static_mcp_tools(self):
         from app.framework.tools.nacos import Binding
         from mcp.types import CallToolResult, TextContent, Tool
-        from support.mcp import Registry, catalog_factory, endpoint
+        from support.mcp import Registry, catalog_factory, endpoint, query_policies
 
-        @direct_tool(timeout=10)
+        @direct_tool(operation=ReadOnly(), timeout=10)
         async def direct_records():
             """Return the complete approved records."""
             return [dict(item) for item in RECORDS]
 
-        binding = Binding("records", "1", None, None, "Records")
+        binding = Binding("records", "1", None, None, "Records", policies=query_policies("read"))
         remote = endpoint("records/1", "read")
         registry = Registry("none", {}, {})
         calls, requests, archived = [], [], []

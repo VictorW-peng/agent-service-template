@@ -9,7 +9,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from . import observation
+from . import observation, operation_recovery, operations
 from .schema import observations, steps
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
@@ -110,6 +110,7 @@ class Store(_Database):
             )
 
         async with self._write() as conn:
+            await operation_recovery.recover(conn, self.app_id)
             await observation.recover(conn, self.app_id)
 
     @storage_operation
@@ -135,7 +136,7 @@ class Store(_Database):
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (steps, observations, parts, e, r):
+        for table in (operations.requests, operations.writes, steps, observations, parts, e, r):
             while True:
                 async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)
@@ -348,6 +349,7 @@ class _OwnerStore(_Database):
             )
             refs = {row["id"]: row["run_no"] for row in rows}
             history = [self._run_view(sid, row, refs) for row in rows]
+            await operations.populate(conn, session["id"], {r["id"]: v for r, v in zip(rows, history)})
             by_run = {row["run_id"]: [] for row in history}
             for event in await conn.execute(self._event_query(session)):
                 by_run[event.run_no].append(event)
@@ -416,6 +418,45 @@ class _OwnerStore(_Database):
         )
         return session, row
 
+    def _operations(self, conn, session, run):
+        return operations.OperationTransaction(conn, session, run, self._owner, self._audit, self._event)
+
+    @storage_operation
+    async def open_confirmation(self, rid, cid, **kwargs):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            return await self._operations(conn, session, run).open(cid, **kwargs)
+
+    @storage_operation
+    async def resolve_confirmation(self, rid, cid, decision=None, *, reason=None):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            return await self._operations(conn, session, run).resolve(cid, decision, reason=reason)
+
+    @storage_operation
+    async def abandon_confirmation(self, rid, invocation_id, cid, reason):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            await self._operations(conn, session, run).abandon(invocation_id, cid, reason)
+
+    @storage_operation
+    async def reserve_write(self, rid, invocation_id, **kwargs):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            return await self._operations(conn, session, run).reserve(invocation_id, **kwargs)
+
+    @storage_operation
+    async def unverified_writes(self, rid):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            return await self._operations(conn, session, run).unverified()
+
+    @storage_operation
+    async def arm_dispatch(self, rid, invocation_id, **kwargs):
+        async with self._write() as conn:
+            session, run = await self._locked_run(conn, rid)
+            await self._operations(conn, session, run).arm(invocation_id, **kwargs)
+
     async def _observation_run(self, conn, record):
         session, run = await self._locked_run(conn, record.run_id)
         if record.agent_id != self.app_id or record.session_id != session["session_no"] or run["is_deleted"]:
@@ -451,11 +492,11 @@ class _OwnerStore(_Database):
             await self._insert_audit(conn, record)
 
     @storage_operation
-    async def finish_audit(self, record):
+    async def finish_audit(self, record, *, confirmation=None):
         if record.outcome == "pending":
             raise ValueError("A terminal audit outcome is required")
         async with self._write() as conn:
-            if await observation.settle_audit(conn, self.app_id, self._owner, record):
+            if await observation.settle_audit(conn, self.app_id, self._owner, record, confirmation=confirmation):
                 return
             if (record.outcome, record.dispatch) != ("not_executed", "not_sent"):
                 raise Missing(record.invocation_id)
@@ -622,6 +663,10 @@ class _OwnerStore(_Database):
                 )
             else:
                 changes["structured_output"] = sa.null()
+            reason = "run_timeout" if error_code == "timeout" else {
+                "stopped": "stopped", "interrupted": "interrupted",
+            }.get(status, "verification_failed")
+            session = await self._operations(conn, session, row).invalidate(reason)
             await conn.execute(r.update().where(r.c.id == row["id"]).values(**changes))
             await self._event(
                 conn,
@@ -641,6 +686,7 @@ class _OwnerStore(_Database):
             sid = session["session_no"]
             refs = await self._references(conn, session["id"], (row,))
             view = self._run_view(sid, row, refs)
+            await operations.populate(conn, session["id"], {row["id"]: view})
             events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
         return view, events
 
@@ -738,6 +784,7 @@ class _OwnerStore(_Database):
                 .where(r.c.id == row["id"])
                 .values(status=STATUS["stopping"], updated_at=sa.func.now())
             )
+            session = await self._operations(conn, session, row).invalidate("stopped")
             await self._event(conn, session, row["id"], "run.stopping", {"status": "stopping"})
             return "stopping"
 

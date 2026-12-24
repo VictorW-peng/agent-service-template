@@ -5,8 +5,8 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 
 from app.bootstrap import application
-from app.extensions import RunHooks, ToolResultRule
-from support.runs import find_first, find_response, model_stream, replay, with_model
+from app.extensions import ReadOnly, RunHooks, ToolResultRule, tool_policy
+from support.runs import find_first, find_response, model_stream, replay, wait_confirmation, with_model
 from support.tool_audit import audit_rows
 from .test_context_readback import invoke
 from .test_context_window import ask
@@ -35,7 +35,7 @@ TOOL = "run_skill_script"
 
 
 def executable(name):
-    return dict(name=name, allow_scripts=True)
+    return dict(name=name, allow_scripts=True, operation="query")
 
 
 def scripts(tmp_path, name="one"):
@@ -46,6 +46,127 @@ def scripts(tmp_path, name="one"):
 
 def args(script="run.py", skill="one", **arguments):
     return dict(skill=skill, script=script, arguments=arguments)
+
+
+def write_script_app(tmp_path, *, bind=None):
+    from app.extensions import OperationKey, Preview, ToolAdapterSet, WriteEvidence, WriteOperation
+
+    marker = tmp_path / "executed"
+    folder = scripts(tmp_path)
+    for name in ("run.py", "read.py"):
+        (folder / name).write_text(f"""import json, os, sys
+from pathlib import Path
+with Path({str(marker)!r}).open('a') as stream:
+    print(json.dumps([Path(__file__).name, os.getenv('AGENT_OPERATION_ID'), json.load(sys.stdin)]), file=stream)
+print('{{"accepted": true, "model": "ok"}}')
+""")
+    enable(tmp_path, dict(executable("one"), scripts={"run.py": {"operation": "repair"}}))
+
+    class Receipt:
+        def classify(self, context, result):
+            return WriteEvidence("completed" if result["accepted"] else "rejected", "repair")
+
+    repair = WriteOperation(identify=lambda ctx: OperationKey("repair", "A08"),
+                            describe=lambda ctx: Preview("报修", "A08", {}, "创建工单"), receipt=Receipt())
+    adapters = (*application.tool_adapters, ToolAdapterSet(operations={"repair": repair}))
+    return replace(application, tool_adapters=adapters, bind=bind), marker
+
+
+def test_approved_write_script_receives_its_operation_id_only_in_its_environment(tmp_path):
+    from support.runs import wait_run
+
+    business, marker = write_script_app(tmp_path)
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args()),
+             invoke(TOOL, **args("read.py")), model_stream({"content": "done"}, "stop")]
+    with with_model(lambda _: steps.pop(0), business=business, AGENT_SKILLS_DIR=str(tmp_path)) as client:
+        rid = client.post("/api/runs", json={"input": "execute"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        assert not marker.exists()
+        assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).is_success
+        run = wait_run(client, rid)
+        assert run["status"] == "completed", run
+        write, read = audit_rows(client)
+        assert write["operation_id"] and write["upstream_state"] == "completed"
+        assert read["operation_id"] is None
+        assert [json.loads(line) for line in marker.read_text().splitlines()] == [
+            ["run.py", write["operation_id"], {}], ["read.py", None, {}],
+        ]
+
+
+def test_approval_does_not_release_replaced_script_in_private_snapshot(tmp_path):
+    from support.runs import wait_run
+
+    work = tmp_path / "work"
+    business, marker = write_script_app(tmp_path / "skills")
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args()),
+             model_stream({"content": "done"}, "stop")]
+    with with_model(lambda _: steps.pop(0), business=business, AGENT_SKILLS_DIR=str(tmp_path / "skills"),
+                    AGENT_WORKSPACE_DIR=str(work)) as client:
+        rid = client.post("/api/runs", json={"input": "execute"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        script, = (work / ".skill-runs").rglob("run.py")
+        script.write_text(script.read_text() + "\n# replacement\n")
+        assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).is_success
+        assert wait_run(client, rid)["status"] == "completed"
+        row, = audit_rows(client)
+        assert (row["dispatch"], row["reason"]) == ("not_sent", "changed")
+        assert not marker.exists()
+
+
+@pytest.mark.parametrize("reason", ["rejected", "expired"])
+def test_refused_script_blocks_followup_writes_but_allows_readonly_archival_query(tmp_path, monkeypatch, reason):
+    import asyncio
+    from app.extensions import OperationNotExecuted
+    from support.runs import wait_run
+
+    requests, receipts, archive, launches = [], [], [], []
+    create = asyncio.create_subprocess_exec
+
+    async def observe(*args, **kwargs):
+        if any(str(arg).endswith("bootstrap_script.py") for arg in args):
+            launches.append(args[-1].name)
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+
+    def bind(run):
+        async def save(result):
+            receipts.extend(result.script_receipts)
+            async with run.transaction(readonly=True) as conn:
+                archive.append((await conn.exec_driver_sql("SELECT 1")).scalar_one())
+            try:
+                async with run.transaction():
+                    archive.append("write")
+            except OperationNotExecuted as exc:
+                archive.append(exc.kind)
+                raise
+
+        return RunHooks(after_result=save)
+
+    business, marker = write_script_app(tmp_path, bind=bind)
+    steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args()),
+             invoke(TOOL, **args()), invoke(TOOL, **args("read.py")), model_stream({"content": "analysis"}, "stop")]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return steps.pop(0)
+
+    with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path),
+                    AGENT_CONFIRMATION_TIMEOUT_SECONDS="1" if reason == "expired" else "30") as client:
+        rid = client.post("/api/runs", json={"input": "execute"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        if reason == "rejected":
+            assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "reject"}).is_success
+        run = wait_run(client, rid)
+        assert run["status"] == "failed" and run["answer"] == "analysis"
+        assert client.get("/api/sessions/" + run["session_id"]).json()["context_head_run_id"] is None
+        assert archive == [1, "write_blocked"]
+        assert [item.status for item in receipts] == ["error", "error", "success"]
+        assert [row["dispatch"] for row in audit_rows(client)] == ["not_sent", "not_sent", "dispatched"]
+        assert launches == ["read.py"]
+        assert json.loads(marker.read_text()) == ["read.py", None, {}]
+        assert ("用户已拒绝" if reason == "rejected" else "确认已过期") in str(requests[3])
+        assert "本轮已禁止" in str(requests[4])
 
 
 def test_reject_unapproved_calls_before_launch(tmp_path):
@@ -417,6 +538,7 @@ def test_bad_deployment_distinguishes_dependencies_and_target_before_start(tmp_p
     enable(tmp_path, executable("one"))
     steps, requests = [], []
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Read a business status independently of the deployed Skill."""
         return "business-ready"
@@ -549,17 +671,21 @@ def test_no_interpreter_without_confirmed_binding_and_permit(tmp_path, monkeypat
     assert (end["invocation_id"], end["reason"]) == (row["invocation_id"], expected)
 
 
-@pytest.mark.parametrize("cause", ["stop", "revoke"])
+@pytest.mark.parametrize("cause", ["stop", "revoke", "approved_stop"])
 def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatch, cause):
     import asyncio
     from threading import Event
     from support.access import TestAccess
     from support.runs import wait_run
 
-    marker = tmp_path / "started"
-    folder = scripts(tmp_path)
-    (folder / "run.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
-    enable(tmp_path, executable("one"))
+    if cause == "approved_stop":
+        business, marker = write_script_app(tmp_path)
+    else:
+        business = application
+        marker = tmp_path / "started"
+        folder = scripts(tmp_path)
+        (folder / "run.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
+        enable(tmp_path, executable("one"))
     started, release = Event(), Event()
     create = asyncio.create_subprocess_exec
     processes = []
@@ -575,23 +701,26 @@ def test_stop_during_process_creation_never_releases_script(tmp_path, monkeypatc
 
     steps = [find_response(skills=("one",)), invoke("Skill", skill="one"), invoke(TOOL, **args())]
     access = TestAccess()
-    with with_model(lambda request: steps.pop(0), business=replace(application, access=access.policy),
+    with with_model(lambda request: steps.pop(0), business=replace(business, access=access.policy),
                     AGENT_AUTH_MODE="required", AGENT_SKILLS_DIR=str(tmp_path)) as client:
         client.headers.update(access.headers("alice"))
         monkeypatch.setattr(asyncio, "create_subprocess_exec", hold)
         rid = client.post("/api/runs", json={"input": "stop"}).json()["run_id"]
         try:
+            if cause == "approved_stop":
+                cid = wait_confirmation(client, rid)["confirmation_id"]
+                assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).is_success
             assert started.wait(6)
-            if cause == "stop":
+            if cause != "revoke":
                 assert client.post(f"/api/runs/{rid}/stop").status_code == 202
             else:
                 access.denied.add(("alice", "tool"))
         finally:
             release.set()
-        assert wait_run(client, rid)["status"] == ("stopped" if cause == "stop" else "failed")
+        assert wait_run(client, rid)["status"] == ("failed" if cause == "revoke" else "stopped")
         row, = audit_rows(client)
         assert (row["dispatch"], row["outcome"]) == ("not_sent", "not_executed")
-        assert row["authorization"] == ("allowed" if cause == "stop" else "denied")
+        assert row["authorization"] == ("denied" if cause == "revoke" else "allowed")
         assert row["skill_release"] is None
     assert len(processes) == 1 and processes[0].returncode is not None and not marker.exists()
 

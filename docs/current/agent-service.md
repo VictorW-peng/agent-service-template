@@ -129,15 +129,23 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 受限直连及 MCP 调用须取得本次短期委托，公共调用也要显式放行。首次访问新目标被拒时，只影响本次调用，工具状态为 `denied`。只有成功返回的空集合才表示没有记录。业务应用与数据源负责限制实际行列范围，见[接入工具](../business-agent.md#接入工具)。
 
-业务代码可用 `run.call_local`、`run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+业务代码可用 `run.call_local`、`run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在工具定义的 `result` 参数或 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。结果声明与操作策略独立，应用映射可按目标替换默认结果规则。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+
+### 工具操作确认与写入恢复
+
+业务团队在工具定义或受信配置中显式声明读写属性和确认策略。未声明或不满足 MCP 契约的工具不会供模型选择，也不能由业务代码主动调用。应用可以收紧确认要求，不能放宽工具自身的要求。静态 MCP 和 Nacos 工具提示不代替应用声明；具体声明及签发配置见[业务开发指南](../business-agent.md#声明本地和远程工具)。
+
+等待决定时运行保持 `running`。同一运行内至多有一个待确认项，业务写入串行办理，独立只读查询可并行。等待上限默认 120 秒（`AGENT_CONFIRMATION_TIMEOUT_SECONDS`），受整轮剩余时限约束，单次工具执行时限不消耗在等待上。本人可通过运行详情、会话快照中的 `runs[].pending_confirmation` 以及 SSE 取得公开摘要，再提交同意或拒绝。相同决定重复提交只返回已有决定；同意后框架重新核验运行状态、授权、实际绑定和业务条件。内容变化时不能沿用旧同意。未执行的调用不会把模型错误提示显示为工具结果。
+
+拒绝、确认到期、写入结果无法核实时，阻止本轮后续业务写入，允许获准的只读操作继续；必要归档受阻时不交付成功结果。停止不撤销已派发的操作。重试沿用同一笔业务写入的操作标识，先核实原事实，不复用确认决定或自动重发。历史分别记录决定和执行事实；会话删除时清理用户历史，独立审计保留。无回执或结算未获确认时按真实证据核实，不能以停止、失败或断线推断未写入。参见 [ADR 0025](../adr/0025-tool-operation-confirmation.md) 和 [ADR 0026](../adr/0026-write-operation-identity.md)。
 
 ### 工具调用审计
 
 模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
 
-必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按调用号向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
+必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按操作标识与调用记录向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
 
-MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocation_id`，受保护的调用另带 `app/delegation`。只从本次回执的约定字段取得 MCP 工具请求号 `request_id`，不能用 HTTP 请求号代替。本地和直连函数可在执行期间用 `current_tool_call()` 读取运行号和调用号。关联标识不能用于授权或业务去重。
+MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocation_id`，受保护的调用另带 `app/delegation`。只从本次回执的约定字段取得 MCP 工具请求号 `request_id`，不能用 HTTP 请求号代替。本地和直连函数可在执行期间用 `current_tool_call()` 读取运行号和调用号。关联标识不能用于授权或业务去重。MCP 写入另传递 `app/operation_id`，要求确认的写入还携带绑定本次参数和主体的 `app/confirmation`；回执查询有独立授权。
 
 ### 结构化终稿与工具结果状态
 
@@ -169,7 +177,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
 
-[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。SQLite 使用格式 7，未启用检索时也会拒绝旧格式文件。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。SQLite 当前使用格式 8，不自动迁移旧格式文件。即使未启用检索或写入工具，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 
@@ -180,10 +188,11 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 | 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
 | 应用信息 | `GET /api/app` 返回 `viewer_key`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
+| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
 | 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |
 | 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 核对本人已交付的引用、当前实例和库绑定，在解析入口前后复核文档权限。未接入原文入口时返回 404，撤权返回 403，核验异常返回 503。 |
 | 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
+| 操作确认 | `POST /api/runs/{rid}/confirmations/{cid}` 接收 `{"decision":"approve"}` 或 `{"decision":"reject"}`。首次有效决定或相同决定重交返回 200；相反决定或已失效请求返回 409，标识或归属错误返回 404，非法输入返回 422。决定已受理不代表业务写入成功。 |
 | 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
 | 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
 
@@ -197,7 +206,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 两种订阅都在登记后先复核准入，再交付历史。权限失效时停止补读并清空待发内容。若连接可写，最后一帧为 `access.closed`，只含 `code`，没有 SSE ID，不写入历史。客户端应关闭连接、停止自动重连，根据[网页处理规则](web-chat.md#身份变化与权限提示)恢复。运行详情和会话快照可用 `error_code` 区分 `access_revoked` 和 `access_unavailable`。结构化终稿只从运行详情或会话快照读取。
 
-普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
+普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。`confirmation.requested`、`confirmation.resolved` 通知确认变化；断线后以当前快照中的待确认项为准，不从旧事件重新激活请求。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
 
 ### 超时与排查
 
@@ -214,7 +223,7 @@ MCP 和 HTTP／SDK 直连的单次调用时限默认为 20 秒。MCP 通过 [`MC
 ## 关键数据流
 
 1. [HTTP 接口](../../backend/app/framework/api/runs.py)校验后，[运行存储](../../backend/app/framework/db/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/framework/runtime/runs.py)交给 [Agent Service 适配层](../../backend/app/framework/agentscope/service.py)。
-2. SDK 保存消息和状态。模板用 `t_session`、`t_run` 和 `log_session_event` 记录会话、运行和事件。SQLite 将两组表保存在同一文件中，用短事务串行写入。使用 PostgreSQL 时，SDK 和模板分别写入 `agentscope` 和 `agent_app`。模板业务表使用同库独立的业务 schema，各域独立维护迁移历史。业务写入用短事务，已提交的写入由业务按原始运行、对象和操作类型查重。
+2. SDK 保存消息和状态。模板用 `t_session`、`t_run` 和 `log_session_event` 记录会话、运行和事件。SQLite 将两组表保存在同一文件中，用短事务串行写入。使用 PostgreSQL 时，SDK 和模板分别写入 `agentscope` 和 `agent_app`。模板业务表使用同库独立的业务 schema，各域独立维护迁移历史。业务写入用短事务，不在事务中等待确认；运行内的写入协调器按原始运行、业务键和操作标识核实写入，源系统仍负责实际幂等与回执。确认请求、写入身份、独立确认审计分别存储。
 3. [运行输出](../../backend/app/framework/runtime/output.py)按运行、回复和内容块合并正文。普通正文到达后即可预览，涉及必查库和强制依据时先按[交付规则](#外部知识检索与引用)核验。当前批次从首段起满 100 毫秒、达到 4 KiB 或 64 段时封批，切换内容块、遇到工具事件或收尾也会提前封批。待保存内容达到上限时暂停接收，确认后继续。提交回执丢失时按来源核对原批次，避免重复追加。
 4. [订阅分发](../../backend/app/framework/runtime/events.py)先登记订阅并捕获待确认末段，复核通过后按已提交进度补读。追平后直接分发正文和工具事件的提交回执。会话快照与补读只包含已提交的数据。SQLite 使用显式读事务，PostgreSQL 使用可重复读的只读事务，读取快照时无需等待会话行锁。预览和在线订阅保存在进程内，部署仍使用[单实例、单工作进程](../../README.md#流式输出部署与回退)。
 5. [内容合并](../../backend/app/framework/runtime/content.py)对有知识交付记录的成功运行直接读取已核验正文和引用。其他成功运行优先采用已持久化的回复块，缺失部分从事件恢复。受权限保护的运行失败、停止或中断后，[会话读取](../../backend/app/framework/runtime/sessions.py)只采用已保存的公开事件，避免从 SDK 补入迟到内容。优先用 `invocation_id` 配对同一次工具调用，旧事件按 `reply_id` 与 `tool_call_id` 配对。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。

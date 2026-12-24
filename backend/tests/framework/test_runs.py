@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 import httpx2 as httpx
 
 from app.bootstrap import application
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from app.main import create_app
 from app.framework.runtime.errors import DatabaseUnavailable
 from support.tool_audit import tool_logs
@@ -73,15 +73,18 @@ class RunTests(unittest.TestCase):
     def test_local_tools_must_accept_sdk_keywords_without_being_called(self):
         calls = []
 
+        @tool_policy(ReadOnly())
         def positional(value: int, /) -> str:
             calls.append(value)
             return str(value)
 
         class Service:
+            @tool_policy(ReadOnly())
             def lookup(self, value: int) -> str:
                 calls.append(value)
                 return str(value)
 
+        @tool_policy(ReadOnly())
         async def valid(value: int, *, label: str = "ok") -> str:
             calls.append(value)
             return label
@@ -98,6 +101,7 @@ class RunTests(unittest.TestCase):
         class Unsupported:
             pass
 
+        @tool_policy(ReadOnly())
         def invalid_tool(value: Unsupported) -> str:
             """Read an unsupported argument."""
             return str(value)
@@ -151,6 +155,7 @@ class RunTests(unittest.TestCase):
     def test_reused_sdk_call_id_in_one_reply_keeps_each_result_and_audit(self):
         executed, requests = [], []
 
+        @tool_policy(ReadOnly())
         def lookup(key: str) -> str:
             """Return the supplied key."""
             executed.append(key)
@@ -655,7 +660,7 @@ class RunTests(unittest.TestCase):
 
         @asynccontextmanager
         async def catalog():
-            yield SimpleNamespace(for_run=stalled)
+            yield SimpleNamespace(for_run=stalled, allow_tool=None, services={})
 
         with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog,
                         RUN_TIMEOUT_SECONDS="0.3") as client, self.assertLogs("app.framework.runtime.observation_log") as log:

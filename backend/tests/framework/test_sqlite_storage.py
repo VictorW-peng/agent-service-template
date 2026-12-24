@@ -41,7 +41,7 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar(), 5000)
                     self.assertEqual(Path((await conn.exec_driver_sql("PRAGMA database_list")).first()[2]), self.path)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue(self.sdk.tables.keys() <= tables)
             self.assertTrue({"t_session", "t_run", "log_session_event", "t_context_fragment"} <= tables)
@@ -50,6 +50,9 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
                 ("t_run_observation", ("run_id",)),
                 ("log_run_step", ("run_id", "step_id")),
                 ("log_tool_audit", ("created_by", "invocation_id")),
+                ("t_tool_confirmation", ("run_id",)),
+                ("log_tool_confirmation", ("created_by", "confirmation_id")),
+                ("t_write_operation", ("created_by", "session_id", "original_run_id", "key_digest")),
                 ("t_run", ("session_id",)),
                 ("t_context_fragment", ("session_id", "run_id", "ref", "part_no")),
                 ("log_session_event", ("session_id", "seq")),
@@ -92,7 +95,7 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_unrecognized_file_format_preserves_history(self):
         async with self.database() as (engine, _):
             await development_store(Store(engine, "test")).accept("keep")
-        for version in (0, 1, 2, 3, 4, 5, 6, 99):
+        for version in (0, 1, 2, 3, 4, 5, 6, 7, 99):
             with self.subTest(version=version):
                 with closing(sqlite3.connect(self.path)) as db:
                     db.execute(f"PRAGMA user_version={version}")

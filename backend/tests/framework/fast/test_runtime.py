@@ -179,6 +179,32 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.finished.wait(), 1)
         self.store.finish.assert_awaited_once_with("r", "stopped")
 
+    async def test_lost_stop_ack_signals_executor_only_after_confirming_stop(self):
+        from app.framework.runtime.errors import StorageError
+
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return ExecutionState({})
+
+        self.executor.execute.side_effect = execute
+        self.executor.stop.side_effect = lambda rid: release.set()
+        self.store.stop.side_effect = StorageError()
+        await self.runs.accept("hello")
+        await asyncio.wait_for(started.wait(), 1)
+        self.store.execution.return_value.update(status="running")
+        with self.assertRaises(StorageError):
+            await self.runs.stop("r")
+        self.executor.stop.assert_not_awaited()
+        self.store.execution.return_value.update(status="stopping")
+        self.assertEqual(await self.runs.stop("r"), "stopping")
+        self.assertEqual(self.store.stop.await_count, 2)
+        self.executor.stop.assert_awaited_once_with("r")
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.finish.assert_awaited_once_with("r", "stopped")
+
     async def test_deadline_covers_synchronous_work_and_translated_cancellation(self):
         import time
 

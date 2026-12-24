@@ -322,7 +322,10 @@ def test_failed_delivery_never_replaces_last_report(deployment, weknora, monkeyp
     assert len(archived) == (1 if phase == "save" else 2)
     assert second["status"] == ("stopped" if phase == "stop" else "failed")
     assert second["structured_output"] is None and not second["citations"]
-    assert session["context_head_run_id"] == first["run_id"] and "pending" not in str(session)
+    assert session["context_head_run_id"] == first["run_id"]
+    assert session["runs"] == [first, second]
+    # The API also exposes the pending_confirmation field; reject the undelivered risk value, not the field name.
+    assert '"pending"' not in json.dumps(session, ensure_ascii=False)
 
 
 def test_inner_result_must_serialize_to_an_object_before_archiving(deployment, weknora):

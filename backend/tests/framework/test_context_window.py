@@ -12,7 +12,7 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
-from app.extensions import RunHooks, ToolResultRule
+from app.extensions import ReadOnly, RunHooks, ToolResultRule, tool_policy
 from support.runs import find_first, model_stream, replay, run_metrics, structured_call, wait_run, with_model
 from support.tool_audit import audit_rows
 from .test_structured_results import DEVICE
@@ -217,6 +217,7 @@ def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
 def test_one_run_links_hidden_prequery_compression_and_repeated_calls(capsys):
     requests, calls = [], []
 
+    @tool_policy(ReadOnly())
     async def lookup() -> str:
         """Read the selected record."""
         calls.append("lookup")
@@ -436,16 +437,19 @@ def test_summary_then_structured_correction_stays_private_and_uses_own_ids():
 def test_parallel_tool_results_and_updated_prompt_trigger_recheck_after_narrowing(reject_summary):
     requests, calls = [], []
 
+    @tool_policy(ReadOnly())
     def lookup() -> dict:
         """Get the selected record."""
         calls.append("lookup")
         return {"rows": [1, 2], "private": "not-visible"}
 
+    @tool_policy(ReadOnly())
     def legacy() -> str:
         """Get an old report."""
         calls.append("legacy")
         return "report" * 80 + "unseen-tail"
 
+    @tool_policy(ReadOnly())
     def hidden() -> str:
         """Unselected tool."""
         raise AssertionError

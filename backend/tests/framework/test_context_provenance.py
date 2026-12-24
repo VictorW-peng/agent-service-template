@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Keep, OutputType, ToolResultRule
+from app.extensions import ContextPolicy, Keep, OutputType, ReadOnly, ToolResultRule, tool_policy
 from support.runs import find_first, find_response, model_stream, structured_call, wait_run, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_retention import Device, REPORT
@@ -29,6 +29,7 @@ def test_recheck_each_delivered_page_for_followup_summary_and_retry(tmp_path, re
         if access != "missing":
             return recheck
 
+    @tool_policy(ReadOnly())
     def records():
         """Read records."""
         return [{"note": "x" * 31000}, {"id": "restricted-row"}, {"id": "allowed-row"}]
@@ -197,10 +198,12 @@ def test_readback_permissions_follow_new_business_tool_references():
             return not (revoked and target.source == ("local", "records") and target.start == 1)
         return recheck
 
+    @tool_policy(ReadOnly())
     def records():
         """Read measurement records."""
         return ["x" * 20000, "row-2"]
 
+    @tool_policy(ReadOnly())
     def analyze():
         """Analyze a measurement."""
         return ["y" * 20000, "derived-from-2"]

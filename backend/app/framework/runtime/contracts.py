@@ -3,6 +3,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from hashlib import sha256
 from typing import Literal, Protocol
 
 TERMINAL = frozenset({"completed", "stopped", "failed", "interrupted"})
@@ -129,6 +130,17 @@ def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def operation_digest(*parts):
+    return sha256(canonical_json(parts).encode()).hexdigest()
+
+
+def receipt_rule_ref(source, version, namespace):
+    # A factory can give unrelated functions the same module and qualified name.
+    if source[0] in ("local", "direct"):
+        return operation_digest(source, version, namespace)
+    return operation_digest(source, version)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReadTarget:
     session_id: str
@@ -230,6 +242,11 @@ class ToolRef:
     skill_name: str | None = None
     skill_release: str | None = None
     script: str | None = None
+    operation_id: str | None = None
+    original_run_no: str | None = None
+    effect: str | None = None
+    confirmation_mode: str | None = None
+    related_invocation_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -242,6 +259,7 @@ class ToolOutcome:
     duration_ms: int | None = None
     request_id: str | None = None
     upstream_state: str | None = None
+    evidence_source: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -263,10 +281,17 @@ class ModelCall(Protocol):
     async def close(self, outcome: str, *, reason: str | None = None) -> None: ...
 
 
+@dataclass(frozen=True, kw_only=True)
+class ConfirmationResult:
+    executed_at: datetime | None = field(repr=False)
+    result_summary: str | None = field(repr=False)
+
+
 class ToolAudit(Protocol):
     async def prepare(self, basis: str, fields: AuditFields | None = None) -> None: ...
     def dispatched(self) -> None: ...
-    async def finish(self, outcome: ToolOutcome, fields: AuditFields | None = None) -> None: ...
+    async def finish(self, outcome: ToolOutcome, fields: AuditFields | None = None, *,
+                     confirmation: ConfirmationResult | None = None) -> bool: ...
 
 
 class Step(Protocol):
@@ -303,6 +328,7 @@ class AcceptedRun:
         default=None, compare=False, repr=False)
     can_read: Callable[[], Awaitable[bool]] | None = field(default=None, compare=False, repr=False)
     access: "RunAccess | None" = field(default=None, kw_only=True, repr=False, compare=False)
+    operations: object | None = field(default=None, kw_only=True, repr=False, compare=False)
     observation: "Observation | None" = field(default=None, kw_only=True, repr=False, compare=False)
 
 
@@ -341,10 +367,97 @@ class ReplyReader(Protocol):
     async def delete_session(self, sid: str, *, legacy: bool = False) -> None: ...
 
 
+@dataclass(frozen=True)
+class OperationKey:
+    namespace: str
+    reference: str
+
+
+@dataclass(frozen=True)
+class Preview:
+    action: str
+    target: str
+    parameters: dict
+    impact: str
+    revision: str | None = None
+
+
+@dataclass(frozen=True)
+class Proceed:
+    pass
+
+
+@dataclass(frozen=True)
+class Changed:
+    new_preview: Preview
+
+
+@dataclass(frozen=True)
+class Denied:
+    pass
+
+
+@dataclass(frozen=True)
+class Unnecessary:
+    pass
+
+
+@dataclass(frozen=True)
+class WriteEvidence:
+    state: Literal["completed", "not_sent", "rejected", "unknown"]
+    source: str
+    business_reference: str | None = None
+    value: object | None = field(default=None, repr=False)
+    resubmission_allowed: bool = False
+    executed_at: datetime | None = field(default=None, repr=False)
+    result_summary: str | None = field(default=None, repr=False)
+
+
+def valid_write_evidence(value):
+    return isinstance(value, WriteEvidence) and value.state in ("completed", "rejected", "not_sent", "unknown")
+
+
+@dataclass(frozen=True, kw_only=True)
+class OperationContext:
+    principal: Principal
+    app_id: str
+    original_run_id: str
+    run_id: str
+    invocation_id: str
+    initiator: str
+    source: tuple[str, ...]
+    arguments: dict = field(repr=False)
+    context: object | None = field(default=None, repr=False)
+    operation_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BoundCall:
+    invocation_id: str
+    initiator: str
+    source: tuple[str, ...]
+    arguments: dict = field(repr=False)
+    policy: object
+    authorize: Callable[[], Awaitable[object]]
+    revalidate: Callable[[], Awaitable[object]]
+    check_active: Callable[[], None]
+    version: str | None = None
+    on_error: Callable[[BaseException], Awaitable[None]] | None = None
+    lookup: Callable[["BoundCall", dict, str], Awaitable[WriteEvidence | None]] | None = None
+
+
 class RunStore(Protocol):
+    async def open_confirmation(self, rid, cid, *, invocation_id, binding_digest, preview, expires_at,
+                                operation_id=None) -> dict: ...
+    async def resolve_confirmation(self, rid, cid, decision=None, *, reason=None) -> dict: ...
+    async def abandon_confirmation(self, rid, invocation_id, cid, reason): ...
+    async def reserve_write(self, rid, invocation_id, *, key_digest, source_ref, rule_ref) -> dict: ...
+    async def unverified_writes(self, rid) -> list[dict]: ...
+    async def arm_dispatch(self, rid, invocation_id, *, confirmation_id=None, binding_digest=None,
+                           operation_id=None, bound_digest=None, retry_rejected=None): ...
     async def save_observation(self, snapshot: ObservationSnapshot, step: ObservationStep | None = None): ...
     async def prepare_audit(self, record: AuditRecord): ...
-    async def finish_audit(self, record: AuditRecord): ...
+    async def finish_audit(self, record: AuditRecord, *, confirmation: ConfirmationResult | None = None): ...
     async def accept(self, input: str, session_id=None, context=None, *, output_type=None) -> dict: ...
     async def retry_input(self, rid: str) -> RetryInput: ...
     async def retry(self, rid: str, context=None, *, output_type=None) -> dict: ...

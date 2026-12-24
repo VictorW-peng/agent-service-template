@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -13,6 +14,7 @@ from openai import APITimeoutError, PermissionDeniedError
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
+from app.extensions import ReadOnly, tool_policy
 from app.framework.runtime.access import Access
 from app.framework.runtime.contracts import AcceptedRun
 from app.framework.runtime.errors import AgentStopped, IncompleteModelReply, ModelAccessDenied
@@ -49,7 +51,8 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             "OPENAI_BASE_URL": "http://test.invalid/v1",
         }), patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", client):
             async with open_catalog(local_tools=local_tools, registry=nullcontext(SimpleNamespace(configured=False))) as catalog:
-                async with open_agent_service(engine, url, catalog, application, transaction=engine.begin) as service:
+                business = replace(application, local_tools=tuple(local_tools))
+                async with open_agent_service(engine, url, catalog, business, transaction=engine.begin) as service:
                     yield service
         self.assertTrue(all(client.is_closed for client in clients))
 
@@ -312,6 +315,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
                 self.assertTrue(released.is_set())
 
     async def test_multiple_calls_to_same_local_function_keep_each_result(self):
+        @tool_policy(ReadOnly())
         def lookup(key: str) -> str:
             """Look up a test identifier."""
             return key.upper()
@@ -337,9 +341,14 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             emit = AsyncMock()
             access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
             from app.framework.runtime.observation import RunObservation
-            obs = RunObservation(AsyncMock(), app_name="test", app_version=None, template_version=None,
+            from app.framework.runtime.operations import RunOperations
+            from time import monotonic
+            store = AsyncMock()
+            obs = RunObservation(store, app_name="test", app_version=None, template_version=None,
                                  agent_id="test", session_id=SID, run_id="r")
-            accepted = AcceptedRun("r", None, None, access=access, observation=obs)
+            operations = RunOperations(store, access, "r", "r", None, monotonic() + 60, 10, 5, 1,
+                                       lambda: False, lambda: None, store.open_confirmation)
+            accepted = AcceptedRun("r", None, None, access=access, observation=obs, operations=operations)
             await service.execute(SID, "r", "test", "i", None, emit, accepted=accepted)
             await obs.end("completed")
             self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup", "discover_capabilities"])

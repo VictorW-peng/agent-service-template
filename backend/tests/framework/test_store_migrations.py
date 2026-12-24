@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0008_knowledge_delivery"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0009_tool_confirmation"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -122,7 +122,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0008_knowledge_delivery")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0009_tool_confirmation")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -150,8 +150,15 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0008_knowledge_delivery"
+            history_for("agent_app").get_current_head(), "0009_tool_confirmation"
         )
+        revision = history_for("agent_app").get_revision("0009_tool_confirmation")
+        self.assertEqual(revision.down_revision, "0008_knowledge_delivery")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        for fragment in ("WHERE resolution = 'pending'", "dispatch_reserved_at", "log_tool_confirmation",
+                         "UNIQUE (created_by, session_id, original_run_id, key_digest)"):
+            self.assertIn(fragment, output.getvalue())
         revision = history_for("agent_app").get_revision("0008_knowledge_delivery")
         self.assertEqual(revision.down_revision, "0007_run_observation")
         with capture_ddl() as output:
@@ -173,7 +180,7 @@ class MigrationTests(unittest.TestCase):
         engine = create_mock_engine("postgresql://", collect)
         metadata.create_all(engine)
         sql = "\n".join(ddl)
-        self.assertEqual(sql.count("CREATE TABLE agent_app."), 7)
+        self.assertEqual(sql.count("CREATE TABLE agent_app."), 10)
         with capture_ddl() as output:
             revision.module.upgrade()
         for fragment in ("internal_reason VARCHAR(64)", "CONSTRAINT ck_t_run_internal_reason CHECK",
@@ -199,7 +206,7 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("UPDATE ", output.getvalue())
         self.assertIn("output_type TEXT", sql)
         self.assertIn("structured_output JSONB", sql)
-        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 14)
+        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 20)
         self.assertIn("UNIQUE (session_id, run_id, ref, part_no)", sql)
 
     def test_run_results_revision_adds_only_nullable_columns(self):

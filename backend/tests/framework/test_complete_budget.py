@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from app.bootstrap import application
-from app.extensions import ToolResultRule
+from app.extensions import ReadOnly, ToolResultRule, tool_policy
 from support.runs import find_first, model_stream, run_metrics, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_window import ask, is_summary, request_size, summary_response
@@ -69,6 +69,7 @@ def test_bad_summary_can_still_offload_a_new_observation():
     requests, calls = [], []
     old = "old-evidence" + "y" * 3000
 
+    @tool_policy(ReadOnly())
     def lookup():
         """Measure."""
         calls.append(1)
@@ -103,6 +104,7 @@ def test_bad_summary_can_still_offload_a_new_observation():
 def test_parallel_results_remain_identifiable_under_a_shared_budget(lengths):
     requests, calls = [], []
 
+    @tool_policy(ReadOnly())
     def lookup(n: int):
         """Look up one value."""
         calls.append(n)

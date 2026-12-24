@@ -280,15 +280,17 @@ class _ToolAudit:
         self.state = "dispatched"
         self._log("tool.dispatched")
 
-    async def finish(self, outcome, fields=None):
+    async def finish(self, outcome, fields=None, *, confirmation=None):
         if self.state == "finished":
-            return
+            return False
         self.state = "finished"
         self._extend(fields)
         if outcome.duration_ms is None:
             outcome = replace(outcome, duration_ms=elapsed(self.started))
         self._log("tool.ended", status=outcome.outcome, reason=outcome.reason, elapsed_ms=outcome.duration_ms)
-        resources = {k: v for k, v in vars(self.ref).items() if v is not None and k != "invocation_id"}
+        resources = {k: v for k, v in vars(self.ref).items()
+                     if v is not None and k not in ("invocation_id", "operation_id", "related_invocation_id",
+                                                    "original_run_no", "confirmation_mode", "effect")}
         self.obs._submit(ObservationStep(
             step_id=self.ref.invocation_id, kind="tool", parent_step_id=self.parent, seq=self.seq,
             revision=0, started_at=self.started_at, finished_at=datetime.now(UTC),
@@ -296,7 +298,11 @@ class _ToolAudit:
             resources={**resources, "dispatch": outcome.dispatch, "authorization": outcome.authorization},
         ))
         try:
-            await self.obs.store.finish_audit(self._record(outcome))
+            # Keep conversation-only fields separate from the independent audit.
+            options = {"confirmation": confirmation} if confirmation is not None else {}
+            await self.obs.store.finish_audit(self._record(outcome), **options)
         except Exception:
             # Never report a retryable execution error after handing off a business operation.
             self._log("audit.unconfirmed", level="ERROR")
+            return False
+        return True

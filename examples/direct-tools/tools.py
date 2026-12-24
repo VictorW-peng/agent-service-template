@@ -3,7 +3,7 @@ import os
 
 import httpx
 
-from app.extensions import direct_tool
+from app.extensions import ReadOnly, direct_tool
 
 
 def samples_http() -> httpx.AsyncClient:
@@ -17,7 +17,7 @@ def public_status(record):
     return {"status": record["status"]}
 
 
-@direct_tool(http=samples_http, timeout=8, public_result=public_status)
+@direct_tool(operation=ReadOnly(), http=samples_http, timeout=8, public_result=public_status)
 async def query_sample(client: httpx.AsyncClient, /, sample_id: str) -> dict:
     """查询样品状态。"""
     response = await client.get("/samples", params={"id": sample_id})
@@ -36,13 +36,13 @@ class SampleSDK:
 sdk = SampleSDK()
 
 
-@direct_tool(public_result=public_status)
+@direct_tool(operation=ReadOnly(), public_result=public_status)
 def query_sync(sample_id: str) -> dict:
     """通过同步 SDK 查询样品。"""
     return sdk.read(sample_id)
 
 
-@direct_tool(public_result=public_status)
+@direct_tool(operation=ReadOnly(), public_result=public_status)
 async def query_async(sample_id: str) -> dict:
     """通过异步 SDK 查询样品。"""
     return await sdk.read_async(sample_id)

@@ -1,6 +1,10 @@
 """Public business extension API."""
 
 from .framework.extensions import (
+    read_request_extensions, write_request_extensions,
+    Changed, Denied, OperationContext, OperationNotExecuted, Proceed, Unnecessary, WriteEvidence,
+    OperationKey, Preview, ReadOnly, RequireConfirmation, WriteOperation, read_only_tools, tool_policy,
+    ConfirmationGrant, ToolAdapterSet,
     AccessPolicy, AccessTarget, Login, Owner, Permit, Principal, principal_for,
     Documents, Hit, KnowledgePlan, KnowledgeResult, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
     AuditFields, ToolAuditView, ToolCallRef, current_tool_call,
@@ -11,6 +15,10 @@ from .framework.extensions import (
 )
 
 __all__ = [
+    "read_request_extensions", "write_request_extensions",
+    "Changed", "Denied", "OperationContext", "OperationNotExecuted", "Proceed", "Unnecessary", "WriteEvidence",
+    "OperationKey", "Preview", "ReadOnly", "RequireConfirmation", "WriteOperation", "read_only_tools", "tool_policy",
+    "ConfirmationGrant", "ToolAdapterSet",
     "AccessPolicy", "AccessTarget", "Login", "Owner", "Permit", "Principal", "principal_for",
     "Documents", "Hit", "KnowledgePlan", "KnowledgeResult", "KnowledgeSource", "KnowledgeTarget", "Outcome", "WholeLibrary",
     "AuditFields", "ToolAuditView", "ToolCallRef", "current_tool_call",

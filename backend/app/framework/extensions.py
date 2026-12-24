@@ -6,8 +6,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
+from inspect import isasyncgenfunction, iscoroutinefunction, isfunction, signature
 from types import MappingProxyType
-from typing import Generic, Literal, TypeVar
+from typing import Generic, Literal, Protocol, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -17,8 +18,9 @@ from mcp.types import CallToolResult
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from .runtime.errors import BusinessFailure, valid_public_text
+from .runtime.errors import BusinessFailure, OperationNotExecuted, valid_public_text
 from .runtime.contracts import (
+    Changed, Denied, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence,
     AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
@@ -151,6 +153,7 @@ class ToolResultRule(Generic[T]):
 @dataclass(frozen=True, kw_only=True)
 class SkillScripts:
     name: str
+    script: str | None = None
 
 
 type ToolKey = Callable | tuple[str, str] | SkillScripts
@@ -191,6 +194,145 @@ class RunResult:
         return None if self._snapshot is None else json.loads(self._snapshot)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ConfirmationGrant:
+    """The approved MCP-05 write. Arguments are represented only by their digest."""
+
+    issuer: str
+    ttl_seconds: int
+    audience: str
+    subject: str = field(repr=False)
+    app: str
+    tool: str
+    operation_id: str
+    args_digest: str = field(repr=False)
+
+
+class ConfirmationSigner(Protocol):
+    async def sign(self, grant: ConfirmationGrant) -> str: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReadOnly:
+    confirmation: Literal["direct", "confirm"] = "direct"
+    describe: Callable | None = None
+    recheck: Callable | None = None
+    kind: Literal["read"] = field(init=False, default="read")
+
+    def __post_init__(self):
+        _check_operation(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class WriteOperation:
+    identify: Callable
+    describe: Callable | None = None
+    confirmation: Literal["direct", "confirm"] = "confirm"
+    low_risk: bool = False
+    recheck: Callable | None = None
+    receipt: object | None = None
+    kind: Literal["write"] = field(init=False, default="write")
+
+    def __post_init__(self):
+        if type(self.low_risk) is not bool or self.confirmation == "direct" and not self.low_risk:
+            raise ValueError("WriteOperation direct requires low_risk=True")
+        _check_callback(self.identify, 1, "identify", synchronous=True)
+        _check_operation(self)
+        if self.receipt is not None:
+            _check_callback(getattr(self.receipt, "classify", None), 2, "receipt.classify", synchronous=True)
+            if (lookup := getattr(self.receipt, "lookup", None)) is not None:
+                if not iscoroutinefunction(lookup) and not iscoroutinefunction(getattr(lookup, "__call__", None)):
+                    raise ValueError("receipt.lookup must be async")
+                _check_callback(lookup, 2, "receipt.lookup")
+            if (restore := getattr(self.receipt, "restore", None)) is not None:
+                _check_callback(restore, 2, "receipt.restore")
+
+
+def _check_operation(operation):
+    if operation.confirmation not in ("confirm", "direct"):
+        raise ValueError("Invalid confirmation mode")
+    if operation.confirmation == "confirm" or operation.describe is not None:
+        _check_callback(operation.describe, 1, "describe")
+    if operation.recheck is not None:
+        _check_callback(operation.recheck, 2, "recheck")
+
+
+def _check_callback(fn, count, where, *, synchronous=False):
+    if not callable(fn):
+        raise ValueError(f"{where} must be callable")
+    for callback in (fn, fn.__call__):
+        if isasyncgenfunction(callback) or synchronous and iscoroutinefunction(callback):
+            raise ValueError(f"{where} must be synchronous" if synchronous else f"Invalid {where}")
+    try:
+        signature(fn).bind(*([None] * count))
+    except (ValueError, TypeError):
+        raise ValueError(f"{where} must accept {count} arguments") from None
+
+
+@dataclass(frozen=True)
+class ToolAdapterSet:
+    operations: Mapping[str, ReadOnly | WriteOperation] = field(default_factory=dict)
+    results: Mapping[str, ToolResultRule] = field(default_factory=dict)
+
+    def __post_init__(self):
+        for name in ("operations", "results"):
+            values = getattr(self, name)
+            if not isinstance(values, Mapping):
+                raise ValueError(f"ToolAdapterSet.{name} must be a mapping")
+            object.__setattr__(self, name, MappingProxyType(dict(values)))
+
+
+@dataclass(frozen=True)
+class RequireConfirmation:
+    target: ToolKey
+    describe: Callable | None = None
+
+    def __post_init__(self):
+        if self.describe is not None:
+            _check_callback(self.describe, 1, "require_confirmation.describe")
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    function: Callable
+    operation: ReadOnly | WriteOperation | None
+    result: ToolResultRule | None
+
+
+def validate_result_rule(rule, where):
+    if not isinstance(rule, ToolResultRule):
+        raise ValueError(f"{where} must be a ToolResultRule")
+    if rule.model is None:
+        raise ValueError(f"{where}.model: model selector is required")
+    _check_callback(rule.model, 2, f"{where}.model", synchronous=True)
+    if rule.public is not None and rule.public != "same":
+        if not callable(rule.public):
+            raise ValueError(f"{where}.public must be a selector, 'same' or None")
+        _check_callback(rule.public, 2, f"{where}.public", synchronous=True)
+    for field in ("model_max_chars", "public_max_chars"):
+        value = getattr(rule, field)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError(f"{where}.{field} must be a positive integer or None")
+
+
+def tool_policy(operation, *, result=None):
+    def decorate(fn):
+        if not isfunction(fn) or hasattr(fn, "__tool_policy__"):
+            raise ValueError("Invalid or duplicate tool policy")
+        if operation is not None and type(operation) not in (ReadOnly, WriteOperation):
+            raise ValueError("Invalid tool operation")
+        if result is not None:
+            validate_result_rule(result, f"{fn.__name__}.result")
+        fn.__tool_policy__ = ToolPolicy(fn, operation, result)
+        return fn
+    return decorate
+
+
+def read_only_tools(*functions):
+    for fn in functions:
+        tool_policy(ReadOnly())(fn)
+
+
 @dataclass(frozen=True)
 class DirectTool:
     http: Callable | None
@@ -198,11 +340,12 @@ class DirectTool:
     public_result: Callable | None
 
 
-def direct_tool(*, http=None, timeout=20, public_result=None):
+def direct_tool(*, http=None, timeout=20, public_result=None, operation=None, result=None):
     if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("direct_tool timeout must be a finite positive number")
 
     def decorate(fn):
+        tool_policy(operation, result=result)(fn)
         fn.__direct_tool__ = DirectTool(http, timeout, public_result)
         return fn
     return decorate
@@ -212,6 +355,7 @@ def direct_tool(*, http=None, timeout=20, public_result=None):
 class ToolCallRef:
     run_id: str
     invocation_id: str
+    operation_id: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -252,6 +396,8 @@ class _ToolBinding:
     check_active: Callable[[], None]
     call: ToolCallRef
     active: bool = True
+    http_read: object = field(default_factory=object)
+    http_write: object = field(default_factory=object)
 
 
 def _identity() -> _ToolBinding:
@@ -272,6 +418,28 @@ def current_tool_call() -> ToolCallRef:
 
 def current_delegation() -> str | None:
     return _identity().delegation
+
+
+def read_request_extensions() -> dict[str, object]:
+    """Mark a read-only HTTPX request within the current operation."""
+    return {"agent.operation": _identity().http_read}
+
+
+def write_request_extensions() -> dict[str, object]:
+    """Mark the single write request for the current HTTP operation."""
+    return {"agent.operation": _identity().http_write}
+
+
+def http_request_kind(extensions):
+    binding = _identity()
+    marker = extensions.get("agent.operation")
+    if marker is binding.http_write:
+        return "write"
+    if marker is binding.http_read:
+        return "read"
+    if "agent.operation" in extensions:
+        raise DirectCallError("denied")
+    return None
 
 
 class DirectCallError(Exception):
@@ -297,7 +465,7 @@ class Run[C]:
     original_run_id: str
     context: C | None
     _check_active: Callable[[], None] = field(repr=False, compare=False)
-    _transaction: Callable[[], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
+    _transaction: Callable[[bool], AbstractAsyncContextManager[AsyncConnection]] = field(repr=False, compare=False)
     _call_mcp: Callable[[str, str, dict, Summarizer | None], Awaitable[CallToolResult]] = field(repr=False, compare=False)
     _call_direct: Callable = field(repr=False, compare=False)
     _update_prompt: Callable[[str | None, str | None], None] = field(repr=False, compare=False)
@@ -368,9 +536,10 @@ class Run[C]:
         return await self._call_mcp(service, name, arguments, summarize)
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[AsyncConnection]:
+    async def transaction(self, *, readonly: bool = False) -> AsyncIterator[AsyncConnection]:
+        """Open a short business transaction. Read-only queries remain available after a refusal."""
         self._check_active()
-        async with self._transaction() as conn:
+        async with self._transaction(readonly) as conn:
             self._check_active()
             yield conn
 
@@ -501,6 +670,9 @@ class BusinessApp[C]:
     generation_extensions: dict[str, object] = field(default_factory=dict)
     output_types: tuple[OutputType, ...] = ()
     tool_results: Mapping[ToolKey, ToolResultRule] = field(default_factory=dict)
+    tool_adapters: tuple[ToolAdapterSet, ...] = ()
+    confirmation_signer: ConfirmationSigner | None = field(default=None, repr=False)
+    require_confirmation: tuple[RequireConfirmation, ...] = ()
     access: AccessPolicy | None = None
     local_tool_versions: Mapping[Callable, str] = field(default_factory=dict)
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
@@ -510,6 +682,11 @@ class BusinessApp[C]:
     open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 
     def __post_init__(self):
+        if self.confirmation_signer is not None:
+            sign = getattr(self.confirmation_signer, "sign", None)
+            if not iscoroutinefunction(sign):
+                raise ValueError("confirmation_signer.sign must be async")
+            _check_callback(sign, 1, "confirmation_signer.sign")
         if not isinstance(self.mcp_result_meta_aliases, Mapping):
             raise ValueError("mcp_result_meta_aliases must be a mapping")
         aliases = dict(self.mcp_result_meta_aliases)

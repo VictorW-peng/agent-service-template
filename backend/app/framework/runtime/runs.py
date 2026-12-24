@@ -1,12 +1,12 @@
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, DeliveredTurn, Executor, ReplyReader, RunStore, canonical_json
 from .errors import (
-    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, failure,
+    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, ConfirmationConflict, StorageError, failure,
 )
 from .rechecks import Rechecks
 from .run_access import BoundAccess, authorize_object, for_run
@@ -14,6 +14,7 @@ from .events import Events
 from .manifest import decode, encode
 from .observation import RunObservation
 from .observation_log import emit as log_event
+from .operations import RunOperations
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
@@ -31,16 +32,18 @@ class Active:
     recheck_task: asyncio.Task | None = None
     executing: bool = False
     interrupt: asyncio.Task | None = None
+    operations: RunOperations | None = None
 
 
 class Runs:
     def __init__(self, store: ApplicationStore, service: Executor, reader: ReplyReader, *,
                  dump_context=None, timeout=600, app_name=None, app_version=None,
-                 template_version=None, token_limit=None):
+                 template_version=None, token_limit=None, confirmation_timeout=120):
         self.app_name = app_name
         self.app_version = app_version
         self.template_version = template_version
         self.token_limit = token_limit
+        self.confirmation_timeout = confirmation_timeout
         self.timeout = timeout
         self.store = store
         self.service = service
@@ -290,6 +293,13 @@ class UserRuns:
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:
+                        active.operations = RunOperations(
+                            self.store, access, rid, info["original_run_id"], saved, expires,
+                            self.manager.confirmation_timeout, self.access.timeout, self.access.recheck_seconds,
+                            lambda: stopping.is_set() or self.closing, partial(self.events.notify, sid),
+                            self.events.outputs[sid, rid].open_confirmation,
+                        )
+                        accepted = replace(accepted, operations=active.operations)
                         active.executing = True
                     try:
                         base_state = await self._starting_point(info, access)
@@ -347,8 +357,34 @@ class UserRuns:
                     await active.observation.cancel()
                 self.events.notify(sid)
 
+    async def decide(self, rid, cid, decision):
+        try:
+            view = await self.store.resolve_confirmation(rid, cid, decision)
+        except StorageError:
+            # A lost commit acknowledgement must not issue a second command.
+            view = await self.store.resolve_confirmation(rid, cid)
+            if "resolution" not in view:
+                raise
+        if active := self.active.get(rid):
+            self.events.notify(active.sid)
+            if active.operations:
+                active.operations.wake(cid)
+        if view["resolution"] != {"approve": "approved", "reject": "rejected"}[decision]:
+            raise ConfirmationConflict()
+        return dict(run_id=rid, confirmation_id=cid, decision=decision, resolved_at=view["resolved_at"])
+
     async def stop(self, rid):
-        status = await self.store.stop(rid)
+        active = self.active.get(rid)
+        if active and active.access.owner == self.access.owner and active.operations:
+            active.operations.stop()
+        try:
+            status = await self.store.stop(rid)
+        except StorageError:
+            # The stop may already be committed. Read through this owner's
+            # store before signalling the executor, without issuing it twice.
+            status = (await self.store.execution(rid))["status"]
+            if status in ("accepted", "running"):
+                raise
         if status == "stopping" and (active := self.active.get(rid)):
             sid = active.sid
             active.stopping.set()

@@ -185,6 +185,15 @@ audits = sa.Table(
     sa.Column("invocation_id", sa.String(128), nullable=False, comment="调用标识"),
     sa.Column("owner_kind", sa.String(16), nullable=False, comment="可信身份类型"),
     sa.Column("owner_id", sa.String(255), nullable=False, comment="可信用户标识"),
+    sa.Column("operation_id", sa.String(128), comment="逻辑写入标识"),
+    sa.Column("original_run_no", sa.String(64), comment="原始运行标识"),
+    sa.Column("effect", sa.String(16), comment="读写属性"),
+    sa.Column("confirmation_mode", sa.String(16), comment="确认策略"),
+    sa.Column("dispatch_reserved_at", sa.DateTime(timezone=True), comment="派发预留时间"),
+    sa.Column("evidence_source", sa.String(64), comment="执行证据来源"),
+    sa.Column("related_invocation_id", sa.String(128), comment="核实目标调用标识"),
+    sa.CheckConstraint("effect IN ('read','write')", name="effect"),
+    sa.CheckConstraint("confirmation_mode IN ('direct','confirm')", name="mode"),
     sa.Column("initiator", sa.String(32), nullable=False, comment="调用发起方"),
     sa.Column("tool_name", sa.String(255), comment="工具名"),
     sa.Column("source", sa.String(64), nullable=False, comment="接入来源"),
@@ -216,3 +225,83 @@ audits = sa.Table(
     comment="独立保留的受限工具调用审计",
 )
 sa.Index("idx_log_tool_audit_run", audits.c.created_by, audits.c.run_no, audits.c.id)
+sa.Index("idx_log_tool_audit_operation", audits.c.created_by, audits.c.operation_id)
+
+
+
+def decision():
+    return [
+        sa.Column("confirmation_id", sa.String(64), nullable=False, comment="确认请求标识"),
+        sa.Column("invocation_id", sa.String(128), nullable=False, comment="调用标识"),
+        sa.Column("operation_id", sa.String(128), comment="逻辑写入标识"),
+        sa.Column("requested_at", sa.DateTime(timezone=True), nullable=False, comment="请求时间"),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False, comment="决定截止时间"),
+        sa.Column("resolution", sa.String(16), nullable=False, comment="请求状态"),
+        sa.Column("resolved_at", sa.DateTime(timezone=True), comment="决定或失效时间"),
+        sa.Column("invalid_reason", sa.String(64), comment="未执行原因"),
+        sa.Column("consumed_at", sa.DateTime(timezone=True), comment="消费同意时间"),
+        sa.UniqueConstraint("created_by", "confirmation_id"),
+        sa.CheckConstraint("expires_at > requested_at", name="deadline"),
+        sa.CheckConstraint("resolution IN ('pending','approved','rejected','expired','invalidated')", name="resolution"),
+        sa.CheckConstraint("(resolution = 'pending') = (resolved_at IS NULL)", name="resolved"),
+        sa.CheckConstraint("consumed_at IS NULL OR resolution = 'approved'", name="consumed"),
+    ]
+
+
+confirmations = sa.Table(
+    "t_tool_confirmation", metadata, *audit(), *decision(),
+    sa.Column("session_id", row_id, nullable=False, comment="所属会话行标识"),
+    sa.Column("run_id", row_id, nullable=False, comment="所属运行行标识"),
+    sa.Column("preview", json_type, nullable=False, comment="公开操作摘要"),
+    sa.Column("binding_digest", sa.String(64), nullable=False, comment="调用绑定指纹"),
+    sa.Column("execution", sa.String(16), nullable=False, comment="执行事实"),
+    sa.Column("executed_at", sa.DateTime(timezone=True), comment="源端执行时间"),
+    sa.Column("result_summary", json_type, comment="公开结果摘要"),
+    sa.CheckConstraint("execution IN ('pending','not_sent','completed','rejected','failed','unknown')", name="execution"),
+    comment="会话内的操作确认请求与执行历史",
+)
+sa.Index("idx_t_tool_confirmation_run", confirmations.c.session_id, confirmations.c.run_id, confirmations.c.id)
+pending = confirmations.c.resolution == "pending"
+sa.Index("uk_t_tool_confirmation_pending", confirmations.c.run_id, unique=True,
+         postgresql_where=pending, sqlite_where=pending)
+
+confirmation_audits = sa.Table(
+    "log_tool_confirmation", metadata, *audit(), *decision(),
+    sa.Column("agent_id", sa.String(64), nullable=False, comment="Agent 标识"),
+    sa.Column("run_no", sa.String(64), nullable=False, comment="公开运行标识"),
+    sa.Column("owner_kind", sa.String(16), nullable=False, comment="归属类型"),
+    sa.Column("owner_id", sa.String(255), nullable=False, comment="归属主体"),
+    sa.Column("decider_kind", sa.String(16), comment="决定人类型"),
+    sa.Column("decider_id", sa.String(255), comment="决定人标识"),
+    sa.Column("action", sa.String(255), comment="审核后的动作标识"),
+    sa.CheckConstraint("owner_kind IN ('user','development')", name="owner"),
+    sa.CheckConstraint("(resolution IN ('approved','rejected') AND decider_kind IS NOT NULL "
+                       "AND decider_id IS NOT NULL AND decider_kind=owner_kind AND decider_id=owner_id) OR "
+                       "(resolution NOT IN ('approved','rejected') AND decider_kind IS NULL AND decider_id IS NULL)",
+                       name="decider"),
+    comment="独立保留的操作确认审计",
+)
+sa.Index("idx_log_tool_confirmation_invocation", confirmation_audits.c.created_by,
+         confirmation_audits.c.invocation_id, confirmation_audits.c.id)
+
+writes = sa.Table(
+    "t_write_operation", metadata, *audit(),
+    sa.Column("session_id", row_id, nullable=False, comment="所属会话行标识"),
+    sa.Column("original_run_id", row_id, nullable=False, comment="原始运行行标识"),
+    sa.Column("key_digest", sa.String(64), nullable=False, comment="业务键指纹"),
+    sa.Column("operation_id", sa.String(128), nullable=False, comment="逻辑写入标识"),
+    sa.Column("source_ref", sa.String(255), nullable=False, comment="可信来源引用"),
+    sa.Column("rule_ref", sa.String(255), nullable=False, comment="回执规则引用"),
+    sa.Column("bound_digest", sa.String(64), comment="登记内容指纹"),
+    sa.Column("state", sa.String(16), nullable=False, comment="写入状态"),
+    sa.Column("last_invocation_id", sa.String(128), comment="最近预留调用"),
+    sa.Column("last_run_id", row_id, comment="最近预留运行"),
+    sa.Column("upstream_state", sa.String(64), comment="源端执行状态"),
+    sa.Column("evidence_at", sa.DateTime(timezone=True), comment="核实时间"),
+    sa.UniqueConstraint("created_by", "session_id", "original_run_id", "key_digest", name="uk_t_write_operation_key"),
+    sa.UniqueConstraint("created_by", "operation_id", name="uk_t_write_operation_identity"),
+    sa.CheckConstraint("state IN ('unsent','armed','completed','rejected','unknown')", name="state"),
+    comment="原始提问下可核实的业务写入",
+)
+sa.Index("idx_t_write_operation_session", writes.c.session_id, writes.c.original_run_id)
+sa.Index("idx_t_write_operation_invocation", writes.c.created_by, writes.c.last_invocation_id)

@@ -11,11 +11,11 @@ import pytest
 from mcp.types import CallToolResult, TextContent, Tool
 
 from app.bootstrap import application
-from app.extensions import RunHooks, ToolResultRule, direct_tool
+from app.extensions import ReadOnly, RunHooks, ToolResultRule, direct_tool, tool_policy
 from app.framework.tools.mcp_transport import MCPTransport
 from app.framework.tools.nacos import Binding
 from support.access import TestAccess
-from support.mcp import SCHEMA, Registry, catalog_factory, endpoint
+from support.mcp import SCHEMA, Registry, catalog_factory, endpoint, query_policies
 from support.runs import find_response, model_stream, replay, run_metrics, structured_call, wait_run, with_model
 from support.tool_audit import audit_rows
 from .test_context_readback import invoke
@@ -61,7 +61,7 @@ def test_limit_after_read_keeps_the_skill_use_without_claiming_a_model_delivery(
 
 
 class Archive(MCPTransport):
-    """Use the normal listing, permission and call paths with an in-process MCP peer."""
+    """Simulate archive receipts without changing any records on the in-process MCP peer."""
 
     def __init__(self, *, failure=False):
         super().__init__()
@@ -86,7 +86,8 @@ class Archive(MCPTransport):
 
     def catalog(self, version, local_tools=()):
         tools = frozenset({"archive"})
-        binding = Binding("reports", version, tools, tools, "Archive reports")
+        binding = Binding("reports", version, tools, tools, "Archive reports",
+                          policies=query_policies("archive"))
         server = endpoint("reports", "archive")
         static = {"reports": (binding, server)} if version is None else {}
         policies = {"reports": binding} if version else {}
@@ -193,12 +194,13 @@ def test_mixed_batch_waits_for_usage_tail_before_any_dispatch(tmp_path, direct, 
         f"from pathlib import Path\nPath({str(marker)!r}).touch(exist_ok=False)\nprint('{{}}')", encoding="utf-8")
     enable(tmp_path, dict(executable("one"), release="v2"))
 
+    @tool_policy(ReadOnly())
     def local() -> str:
         """Count local requests."""
         sent.append("local")
         return "local-ok"
 
-    @direct_tool(public_result=str)
+    @direct_tool(operation=ReadOnly(), public_result=str)
     def sdk():
         """Count SDK calls."""
         sent.append("sdk")
@@ -211,7 +213,7 @@ def test_mixed_batch_waits_for_usage_tail_before_any_dispatch(tmp_path, direct, 
 
         return httpx.AsyncClient(base_url="https://fixture.test", transport=httpx.MockTransport(receive))
 
-    @direct_tool(http=factory, public_result=str)
+    @direct_tool(operation=ReadOnly(), http=factory, public_result=str)
     async def web(client, /):
         """Count HTTP requests."""
         return (await client.get("/count")).text

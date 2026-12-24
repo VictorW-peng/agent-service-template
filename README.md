@@ -62,7 +62,7 @@ POSTGRESQL_DATABASE_URL=
 - **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
 - **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
 
-SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 7，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
+SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 8，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
 
 启动时若提示文件损坏或格式不兼容，先停服并备份工作区下整个 `.storage` 目录。确认要重建空库后，移开原目录再启动。
 
@@ -78,6 +78,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 | `AGENT_ACCESS_TIMEOUT_SECONDS` | 5 | 每批权限核验共用的时限。受理时覆盖登录、准入和对象校验。执行期间核验超时会停止受影响的运行和订阅 |
 | `AGENT_ACCESS_RECHECK_SECONDS` | 15 | 活动运行和 SSE 订阅各自复核权限的间隔。调用前仍须检查，与 SSE 心跳独立 |
 | `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用独立计时，扣除发送前的权限核验时间。工具超时后不会自动重放已发出的请求 |
+| `AGENT_CONFIRMATION_TIMEOUT_SECONDS` | 120 | 每项确认的最长等待秒数。等待计入整轮时限，超时阻止本轮后续业务写入 |
 | `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
 
 非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
@@ -88,7 +89,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 
 无需 Nacos。复制[静态清单示例](examples/direct-tools/static-mcp.example.json)到服务根目录的 `static-mcp.json`，按实际服务修改，在服务的私有环境文件设置 `AGENT_STATIC_MCP_FILE=static-mcp.json`。相对路径从服务根目录解析，也可用绝对路径。留空关闭静态来源。修改清单或凭据后重启后端。
 
-- 每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
+- 静态和 Nacos 示例都需要先在业务应用中[注册操作规则](docs/business-agent.md#声明本地和远程工具) `query`。每个服务填写 HTTP(S) 地址、传输方式（`streamable_http` 或 `sse`）和工具原名数组 `tools`，不能用通配符。模型只能选择 `modelTools` 点名的子集。省略或填 `[]` 时仅业务代码可调用。
 - 在服务端环境中设置 `MCP_SERVICE_AUTH_VALUE` 为完整认证头值。仅允许引用 `MCP_*` 变量，`credentialOrigin` 必须匹配地址的协议、主机和端口。无认证时删除 `headersFromEnv` 和 `credentialOrigin` 两项。配置或凭据错误会阻止启动。
 - 用 `GET /api/app` 检查模型工具。示例只开放 `sample_status`，业务代码还可用 `await run.call_mcp("samples", "read_internal", arguments)`。端点离线后后台重试发现，不重放调用。输入定义以进程首次核验通过的版本为准。变更后暂停该工具，恢复原定义可重新启用，接受新定义需重启并重新核验。
 - 可同时启用 Nacos。首次读到 Nacos 配置前无法核实同名冲突。发现同名服务后，两边都停用该服务，修正后重启。其他服务不受影响。
@@ -109,10 +110,10 @@ services:
 每个 Agent 在每个环境维护一份 Nacos 配置。后端用 `nacos-sdk-python==3.2.0` 监听配置，订阅指定版本，并通过 MCP 客户端核对实际工具。[可复制的 JSON 模板](examples/nacos/agent-mcp.example.json)
 
 1. 在 Nacos **配置管理 → 配置列表**选择 MCP 服务所在的命名空间。新建或编辑 JSON 配置，本次联调使用 `public / AGENT_GROUP / agent-service-template`（命名空间 / Group / Data ID）。其他部署按实际配置填写这三项。
-2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例允许业务代码搜索文档和提交反馈，模型只能搜索文档。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
+2. 复制模板内容，按业务需要调整后发布。`tools` 是这个 Agent 可以调用的工具；`modelTools` 是其中允许模型自主调用的部分。示例只开放文档搜索。省略 `modelTools` 时继承 `tools`，填 `[]` 时该服务仅供业务代码调用。
 3. 在服务的私有环境文件填写与配置列表一致的 `NACOS_NAMESPACE_ID`、`NACOS_CONFIG_GROUP` 和 `NACOS_MCP_POLICY_DATA_ID`，以及下方的连接信息和读取凭据。组名留空取 `DEFAULT_GROUP`。Data ID 留空关闭 Nacos 来源。
 
-简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。两条路径都只能使用登记启用、实际列出且输入契约一致的工具。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
+简写 `{"langchain-docs":"1.0.0"}` 等价于指定该版本且 `tools` 为 `"*"`。简写没有操作策略，不能直接执行工具。两条路径都需要在可信配置的 `policies` 中按原名声明操作规则，并核对登记状态、实际工具和输入契约。`tools: []` 撤销该服务全部工具。显式 `modelTools` 超过业务名单会使整项绑定失效。
 
 在页面修改版本并发布即可升级或回滚。Agent 仅订阅指定版本，收到变更后重新核对。发布 `{}` 或删除配置会撤销全部 Nacos 绑定，重新发布即可恢复。撤权生效后，旧对话也会在发送前检查权限，已发出的调用可完成。临时断连期间，各进程可沿用本进程上次验证通过的授权，重连后重新核对。冷启动取不到可信配置时仍可用本地和静态工具。
 
@@ -216,10 +217,11 @@ if ($run.status -eq 'completed') {
 | 操作 | 路径和语义 |
 | --- | --- |
 | 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对本人的会话历史再决定是否重试。 |
-| 列表与详情 | `GET /api/sessions` 仅列出当前应用中本人的会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output`、`citations` 和 `tools[].output_status`。 |
+| 列表与详情 | `GET /api/sessions` 仅列出当前应用中本人的会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和 `tools[].output_status`。 |
 | 知识库管理 | `POST /api/knowledge/check` 检测连接，`GET /api/knowledge/libraries` 列出可读库，`POST /api/knowledge/test` 按本人阅读权限试查。三项均需管理授权。[外部知识检索](docs/business-agent.md#接入外部知识库)默认关闭。 |
 | 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 按本人已交付的引用定位文档。接入原文入口并通过当前权限核验后返回 `url`。 |
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
+| 工具操作确认 | `POST /api/runs/{rid}/confirmations/{cid}`，请求体仅含 `decision`（`approve` 或 `reject`）。首次有效决定和相同决定重交返回 200，相反决定或失效返回 409，未知或他人请求返回 404，非法输入返回 422。等待期间保持 `running`；决定已受理不等于业务执行成功。 |
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
 | 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
@@ -232,6 +234,7 @@ if ($run.status -eq 'completed') {
 - 收到 `run.ended` 后重读详情。正文中的 `[n]` 对应 `citations` 中的 `number`，结构化字段通过 `paths` 关联。没有正式引用时返回空数组。强制依据模式下，核验前只能看到进度。见[外部知识检索与引用](docs/current/agent-service.md#外部知识检索与引用)。
 - 仅 `completed` 的结构化运行返回校验通过的 `structured_output` 对象（`{}` 也是有效对象）；普通文本、未完成、失败、停止或中断时为 `null`。`output_type` 保留本次选择，普通文本为 `null`。成功回答可以同时有说明文字；只有对象时 `answer` 为空字符串。
 - `GET /api/app` 的 `output_types` 按注册顺序列出可选的 `name` 和 `description`，未注册时为 `[]`。`Run.output_type` 可供业务代码读取；输出类型声明和结构化回调见[开发指南](docs/business-agent.md#结构化终稿)。
+- `pending_confirmation` 为当前待处理的公开摘要或 `null`；`confirmations` 保留已处理决定和执行事实。通过 `confirmation.requested`、`confirmation.resolved` 获知变化，重连重新读取快照。旧前端无需声明能力；未作决定时请求会到期而非自动同意。见[操作确认](docs/current/agent-service.md#工具操作确认与写入恢复)。
 - 工具记录的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空集合）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 已截断文本、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段为 `null`，旧记录没有展示状态时返回 `null`。规则声明与 `ToolResultRule` 见[工具结果筛选](docs/business-agent.md#分别设置模型和公开工具结果)。
 
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。升级后，未记录用户归属的旧会话会保留在原库中，不能通过新接口认领。见[登录与历史升级](docs/first-deployment.md#登录与历史升级)。
@@ -325,6 +328,7 @@ uv run --locked pytest -q ../scripts/tests
   - 量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。
   - [运行观测与审计](backend/tests/support/restart_observation.py)覆盖模型首帧返回前（`before-frame`）、审计已提交但尚未派发（`audit-prepared`）、工具已派发但尚未返回（`tool-dispatched`），以及三种终态已提交、观测尚未收尾的情况，包括预算阻断（`budget-committed`）、达到预算后归档失败（`archive-failed`）和停止抢先提交（`stop-committed`）。
 - **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_observation_postgres framework.test_business_database framework.test_storage_startup`，验证并发、运行观测、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
+- **MCP 写入联调**　准备相邻的 `mcp-service-template` 仓库及两端 `backend/.venv`。在仓库根目录执行 `backend\.venv\Scripts\python.exe -B scripts/joint_mcp/check.py --mcp-root ../mcp-service-template --mcp-python ../mcp-service-template/backend/.venv/Scripts/python.exe --writes`。脚本在本机回环地址启动临时服务，用固定模型、临时凭据和模拟设备核对确认、授权、停止、写入计数及回执。去掉 `--writes` 运行只读联调。用 `check_grants.py` 替换 `check.py` 并去掉 `--writes` 可单独验证接收端的凭证校验。
 - **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
 - **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
 - **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。生产部署分别按[源码与 Compose 验收步骤](docs/first-deployment.md#启动与核对)核对。

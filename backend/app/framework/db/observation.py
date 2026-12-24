@@ -6,6 +6,7 @@ from dataclasses import fields
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 
+from . import operations
 from .schema import active, audits, observations, runs, sessions, steps
 from ..runtime.contracts import AuditFields, ToolOutcome
 
@@ -100,7 +101,7 @@ async def insert_audit(conn, audit, owner, record):
     await conn.execute(audits.insert().values(**audit, **owner, **values))
 
 
-async def settle_audit(conn, app_id, owner, record):
+async def settle_audit(conn, app_id, owner, record, *, confirmation=None):
     c = audits.c
     match = sa.and_(
         c.created_by == app_id, c.agent_id == record.agent_id,
@@ -113,7 +114,10 @@ async def settle_audit(conn, app_id, owner, record):
     for field in fields(AuditFields):
         changes[field.name] = sa.func.coalesce(c[field.name], getattr(record, field.name))
     result = await conn.execute(audits.update().where(match, c.outcome == "pending")
-                                .values(**changes, updated_at=sa.func.now()))
-    if result.rowcount:
+                                .values(**changes, updated_at=sa.func.now()).returning(
+                                    c.effect, c.operation_id, c.dispatch_reserved_at, c.confirmation_mode,
+                                    c.related_invocation_id))
+    if audit := result.first():
+        await operations.settle(conn, app_id, record, audit, confirmation=confirmation)
         return True
     return await conn.scalar(sa.select(c.id).where(match)) is not None

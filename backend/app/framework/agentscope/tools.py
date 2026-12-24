@@ -1,4 +1,5 @@
 import json
+from contextlib import aclosing
 from contextvars import ContextVar
 from copy import deepcopy
 from inspect import signature
@@ -11,6 +12,7 @@ from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, 
 
 from ..knowledge.run import select_all, validate_search
 from ..runtime.contracts import canonical_json
+from ..runtime.errors import OperationNotExecuted
 from ..tools.mcp_transport import ToolCallError
 from . import direct, structured
 from .capabilities import Capabilities
@@ -20,8 +22,8 @@ from .skills.resources import ReadSkillFile, SkillReader
 from .skills.package import parse_object
 from .skills.runner import RunSkillScript
 from .results import (
-    ToolResultUnavailable, authorized_local_tool, budget_for, current_invocation, direct_status,
-    filtered_chunk, record_outcome,
+    ToolResultUnavailable, authorized_local_tool, budget_for, direct_status, local_scope,
+    filtered_chunk, operation_feedback, record_outcome,
 )
 from .tool_access import local_source
 
@@ -73,6 +75,8 @@ class ModelTool(ToolBase):
             return ToolChunk(content=[TextBlock(text="工具调用失败。")], state=ToolResultState.ERROR)
         try:
             result = await self.run.call_model(self.name, arguments, invocation)
+        except OperationNotExecuted as exc:
+            return operation_feedback(attempt, invocation, exc)
         except ToolCallError as exc:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(exc.kind))
@@ -104,7 +108,7 @@ def local_tool(function, attempt=None):
     return FunctionTool(function, permission=permission)
 
 
-def validate_local_tools(functions, tool_results=None):
+def validate_local_tools(functions, tool_results=None, *, policies=None):
     sources = set()
     for index, function in enumerate(functions):
         source = local_source(function)
@@ -112,7 +116,8 @@ def validate_local_tools(functions, tool_results=None):
             raise ValueError("Ambiguous local tool source")
         sources.add(source)
         rule = getattr(function, "__direct_tool__", None)
-        if (rule is not None and not callable(rule.public_result)
+        if (rule is not None and (policies is None or policies.for_local(function) is not None)
+                and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):
             raise ValueError(f"{function.__name__} requires a callable public_result")
         try:
@@ -299,7 +304,7 @@ class RunToolkit(Toolkit):
                 continue
             if self.script and name == RunSkillScript.name:
                 skills = self.attempt.skills
-                if any(skills.packages[s].allow_scripts for s in skills.selected):
+                if any(name in skills.selected for name, _ in self.attempt.bound_scripts):
                     tools.append(schema)
             elif name in self.private or (name == structured.INTERNAL_TOOL_NAME and internal is not None):
                 tools.append(schema)
@@ -458,14 +463,11 @@ class RunToolkit(Toolkit):
             yield ToolResponse(id=tool_call.id).append_chunk(chunk)
             return
         if tool_call.name in self.local_names and tool_call.name not in self.direct_names:
-            token = current_invocation.set(invocation)
-            try:
-                async for item in super().call_tool(tool_call, state):
+            async with local_scope(invocation), aclosing(super().call_tool(tool_call, state)) as stream:
+                async for item in stream:
                     if self.attempt is not None:
                         self.attempt.check_active()
                     yield item
-            finally:
-                current_invocation.reset(token)
             return
         try:
             arguments = json.loads(tool_call.input)
@@ -538,10 +540,12 @@ class RunToolkit(Toolkit):
         yield ToolResponse(id=tool_call.id).append_chunk(chunk)
 
 
-async def public_tools(catalog, *, structured_enabled=False, skills_enabled=False):
+async def public_tools(catalog, *, policies=None, structured_enabled=False, skills_enabled=False):
     # Opening the chat and rechecking its viewer must not wait for remote
     # discovery. Actual runs still refresh policy and tools via for_run().
     run = catalog.snapshot("app-info")
+    if policies is not None:
+        policies.bind(run)
     toolkit = RunToolkit(run, structured_enabled=structured_enabled, skills_enabled=skills_enabled)
     return [{"name": item["function"]["name"], "description": item["function"].get("description", "")}
             for item in await toolkit.get_tool_schemas()]

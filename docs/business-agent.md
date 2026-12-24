@@ -197,7 +197,8 @@ backend/
 │                   ├── 0005_session_access.py
 │                   ├── 0006_context_fragments.py
 │                   ├── 0007_run_observation.py
-│                   └── 0008_knowledge_delivery.py
+│                   ├── 0008_knowledge_delivery.py
+│                   └── 0009_tool_confirmation.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -321,7 +322,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计、`t_tool_confirmation` 确认历史、`log_tool_confirmation` 独立决定审计、`t_write_operation` 逻辑写入 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent
@@ -635,17 +636,90 @@ def bind(run):
 - 必要审计预写未确认时不会派发。预写后复核权限及委托，构造 HTTP 请求后委托再轮换时拒绝发送。超时可同时表示结果未知。结果更新失败时保留待核实记录，先按运行号和调用号向源端核对，避免重复操作。
 - 审计与会话独立保留，删除会话后仍可由有权限的运维人员核对。接入时用两个身份交错调用同一工具，检查下游收到的调用号、授权、受限记录和公开摘要，确认普通日志没有原始用户编号或敏感字段。
 
+#### 确认业务操作
+
+普通查询可用 `ReadOnly()`。高成本查询可指定 `ReadOnly(confirmation="confirm", describe=...)`。应用用 `require_confirmation=(RequireConfirmation(fn, describe),)` 收紧默认规则。写入须用 `WriteOperation`，默认逐项确认，只有明确的低风险操作才能指定 `confirmation="direct", low_risk=True`。
+
+```python
+from app.extensions import OperationKey, Preview, WriteOperation, current_tool_call, tool_policy
+
+
+def describe(ctx):
+    return Preview("确认报警", ctx.arguments["alarm_ref"], {"状态": "已确认"}, "更新该报警的处理状态")
+
+
+@tool_policy(WriteOperation(
+    identify=lambda ctx: OperationKey("alarm.ack", ctx.arguments["alarm_ref"]),
+    describe=describe,
+))
+async def acknowledge(alarm_ref: str):
+    """确认单条报警记录。"""
+    return await equipment.acknowledge(alarm_ref, operation_id=current_tool_call().operation_id)
+```
+
+示例中的 `equipment` 由业务提供，源端须按操作号去重并做最终授权。每次调用只处理一笔业务写入。业务键使用稳定的动作域与对象引用，不使用调用顺序、展示文案或个人信息。本地写入未配回执适配器时，正常返回即承诺完成。涉及远端系统时请显式提供 `receipt`，以免把传输成功误认成业务成功。公开摘要只放可展示字段。业务条件可能改变时提供 `recheck(ctx, preview)`，返回 `Proceed()`、`Changed(new_preview)`、`Unnecessary()` 或 `Denied()`。更换真实参数时重新发起调用。
+
+回执适配器用同步 `classify(ctx, result)` 返回 `WriteEvidence(state, source)`，状态可取 `completed`、`rejected`、`not_sent`、`unknown`。可选的 `async lookup(subject, operation_id)` 用当前主体查询原回执，查无记录返回 `None`。本地、直连和脚本的回执查询会单独申请 `data` 权限，名称为 `"receipt." + ".".join(原工具授权来源)`，参数只含 `operation_id`。业务还须核对源端归属、操作号和结果。回执可用 `value` 携带允许本次读取的内容，再用 `restore(ctx, evidence)` 还原原工具返回类型。缺少还原能力时，捕获 `OperationNotExecuted` 的 `already_completed` 分支，按需读取 `receipt`。
+
+要向用户展示源端受理时间和进度，可在 `classify` 中返回 `WriteEvidence("completed", "service", executed_at=accepted_at, result_summary="已提交，待审批")`。`executed_at` 须为源端提供的带时区 `datetime`，历史按 UTC 展示。`result_summary` 仅填写获准公开的单行可打印文本，最多 255 个字符。两个字段均可省略，格式无效的字段留空。它们只随原写入的完成结果保存到确认历史，不进入独立审计或日志。后续 `lookup` 只核实执行状态，不把回执时间、查询明细或原始返回值补入历史。
+
+重试不复用旧决定。源端明确拒绝后，仅在新尝试的回执查询明确允许 `resubmission_allowed=True` 时，才可按原操作号和当前策略重新办理。操作结果不明时应先人工核实。切换工具或更换业务键都不能解除同一问题下的写入限制。
+
+直连 HTTP 写工具对预查请求传入 `extensions=read_request_extensions()`，实际写请求传入 `extensions=write_request_extensions()`。每次调用只允许一次写请求，显式传递操作号，禁用客户端自动重发。脚本从专属环境变量 `AGENT_OPERATION_ID` 取操作号。运行内短事务默认按写入排队，查询使用 `async with run.transaction(readonly=True) as conn`。不要在事务内等待确认或递归发起另一笔写入。
+
+运行中通过 `GET /api/runs/{rid}` 或 `GET /api/sessions/{sid}` 读取 `pending_confirmation`。核对动作、对象、参数、影响和截止时间，再向 `POST /api/runs/{rid}/confirmations/{confirmation_id}` 提交 `{"decision":"approve"}` 或 `{"decision":"reject"}`。按实际前缀替换 `/api`。本人从其他入口提交同一决定仍返回 200，相反决定或失效返回 409，归属或标识错误返回 404，非法输入返回 422。响应丢失或 503 时重新查询。SSE 以 `confirmation.requested` 和 `confirmation.resolved` 通知变化，重连先取快照，再按游标补读。决定与实际执行分别见 `confirmations[].resolution` 和 `execution`。
+
+拒绝、单项到期或写入结果不明时，后续写入受阻。可选步骤捕获 `OperationNotExecuted` 后按 `kind` 说明原因并继续查询。必要步骤应向上传播失败，避免误报归档成功。运行停止不撤销已经发出的写入。
+
 #### 声明本地和远程工具
+
+工具必须声明读写属性。未声明策略的工具不向模型开放，业务主动调用也会受阻。升级时逐项检查 `local_tools`、仅业务使用的直连函数、MCP 绑定和启用脚本。原有 `public_result` 和 `tool_results` 可以保留。
+
+静态 MCP、Nacos 和 Skill 示例使用业务应用注册的只读别名。默认助手已注册 `query`，自建应用可将下面的 `adapters` 传给 `BusinessApp(tool_adapters=(adapters,), ...)`。配置文件中只写别名，不填写 Python 导入路径。
+
+```python
+from app.extensions import ReadOnly, ToolAdapterSet
+
+adapters = ToolAdapterSet(operations={"query": ReadOnly()})
+```
+
+MCP 的 `policies` 按工具原名分别指定 `operation`。启用脚本可在包或单脚本上声明。两种配置均可通过 `result` 引用 `ToolAdapterSet(results=...)` 中的规则。本地工具用装饰器的 `result` 参数声明默认规则。应用的 `tool_results` 对同一目标整项替换默认结果规则，只影响当前应用。
+
+**MCP 写入**需要先与接收方核实操作号去重、本人批准凭证校验及按主体和应用隔离的回执查询。确认服务具备这些能力后，在静态配置或 Nacos 的服务条目中声明契约。以下片段假设应用注册了 `ack`（`WriteOperation`）和 `query`（`ReadOnly()`），两项均供业务调用。
+
+```json
+{
+  "tools": ["acknowledge_alarm", "get_operation_receipt"],
+  "modelTools": [],
+  "issuer": "agent-service-template",
+  "ttlSeconds": 300,
+  "policies": {
+    "acknowledge_alarm": {
+      "operation": "ack", "writeContract": "mcp-05",
+      "audience": "equipment", "receiptTool": "get_operation_receipt"
+    },
+    "get_operation_receipt": {"operation": "query"}
+  }
+}
+```
+
+- `audience` 与接收方约定。回执工具须在同一服务中直接只读，接受字符串 `operation_id`，不附加确认或 `recheck`。查询时仍单独申请当前用户的权限和委托。服务账号只负责连接。
+- 在两端安全注入 `MCP_DELEGATION_SECRET`（至少 32 个字符），标准签发器使用 HS256。也可以给 `BusinessApp(confirmation_signer=...)` 提供实现 `async sign(grant: ConfirmationGrant) -> str` 的对象。签发方应遵守接收端协议，使用每次独立的凭证标识和短有效期。密钥和凭证均不得写入绑定、提示词或日志。
+- 用户委托中的应用标识要与运行归属一致。运行采用框架从 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 派生的应用标识。批准后的凭证绑定原始参数，省略字段、传默认值和传空值有不同含义。回执不可核实时先对账，不能换操作号重发。参见[设备联调示例](../scripts/joint_mcp/write_probe.py)。
 
 **本地函数**可以直接交给模型。例如，新建 `backend/app/business/tools.py`，函数名应唯一，参数需支持关键字传入。
 
 ```python
+from app.extensions import ReadOnly, tool_policy
+
+
+@tool_policy(ReadOnly())
 def count_characters(text: str) -> str:
     """统计文本字符数，包含空格和标点。"""
     return str(len(text))
 ```
 
-在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
+同一模块有多个只读函数时可改用 `read_only_tools(fn1, fn2)` 批量声明。在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
 
 **HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。同一服务使用同步无参工厂，每次返回新客户端。装配权限策略时每次调用独立创建并关闭客户端，只有未装配策略的单人开发模式复用客户端至应用退出。不同认证分别定义工厂。请保留认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
 
@@ -664,7 +738,7 @@ async def require_sample(run):
 
 业务代码拿到完整值，自行选择加入模型上下文的字段。省略 `summarize` 时只留脱敏调用日志。可选步骤可按 `error.kind` 区分 `denied`、`invalid_arguments`、`timeout`、`failed` 后继续。异步函数直接等待，同步函数在线程执行。默认单次 20 秒，装饰器的 `timeout` 可设为有限正秒数，仍受整轮时限约束。超时或停止后下游可能仍在执行，模板不会重试，重新操作前应先核实结果。
 
-要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者在 `BusinessApp.tool_results` 中为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
+要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者通过装饰器的 `result` / `BusinessApp.tool_results` 为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。应用可选用 `tool_results={query_sample: custom_rule}` 定制此目标的结果规则。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
 
 未启用 `ToolResultRule` 时，让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
 
@@ -682,14 +756,14 @@ mcp_result_meta_aliases={("equipment", "status"): "metadata"},
 
 该声明只改变审计取值位置。上例仅读取 `structuredContent.metadata.request_id`，缺失或非法时留空，既不回退到默认字段，也不使用 HTTP 请求号。若业务需补充工单号，可在 `RunHooks.audit_fields` 的 `finish` 阶段从通过结果复核的 `view.receipt.structured_content` 选择允许留存的标识，先检查 `view.receipt` 是否为空。
 
-返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按调用号向下游核实，模板不会自动重发。
+返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按操作标识和调用记录向下游核实，模板不会自动重发。
 
 #### 分别设置模型和公开工具结果
 
-普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置规则时沿用原有结果行为。需要分别控制模型可见结果和公开工具结果时，在 `BusinessApp(tool_results={...})` 中声明 `ToolResultRule`。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。`app.extensions` 导出 `ToolResultRule`。
+普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置结果规则时沿用原有结果行为，但仍须声明操作策略。需要分别控制模型可见结果与公开工具结果时，在本地 `@tool_policy(operation, result=...)` 或直连 `@direct_tool(operation=..., result=...)` 的定义处声明默认 `ToolResultRule`；MCP 和 Skill 可通过可信部署配置的 `result` 引用 `ToolAdapterSet(results=...)` 中业务注册的规则。`BusinessApp(tool_results={...})` 仍兼容已有映射，按目标整项替换默认规则。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。结果规则不授予权限；用户同意并不放宽结果可见性。`app.extensions` 导出 `ToolResultRule`。
 
 ```python
-from app.extensions import ToolResultRule
+from app.extensions import ReadOnly, ToolResultRule, tool_policy
 
 rule = ToolResultRule(
     model=lambda run, value: {"total": len(value)},
@@ -697,7 +771,12 @@ rule = ToolResultRule(
     model_max_chars=800,
     public_max_chars=200,
 )
-application = BusinessApp(..., local_tools=(records,), tool_results={records: rule})
+@tool_policy(ReadOnly(), result=rule)
+def records():
+    """查询示例记录。"""
+    return [{"id": 1}, {"id": 2}, {"id": 3}]
+
+application = BusinessApp(..., local_tools=(records,))
 ```
 
 - `model(run, value)` 必填，`public` 可为独立选择函数、`"same"` 或省略。省略（`None`）时公开结果隐藏；`"same"` 复用模型侧第一次转换的值，再分别按各自长度限制处理；独立函数分别调用一次。选择函数必须同步、接受 `run` 和原始结果两个参数、只做筛选或摘要，不做网络请求或业务写入；运行中返回非法类型按该侧转换失败处理。
@@ -757,6 +836,7 @@ async def authorize(request, context):
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。
 - **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
 - **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
+- **升级前的写入**　0009 迁移保留旧历史，不补造操作号。业务接入方须在开放旧问题重试前核对既往写入。存在未核实风险时，用业务侧 `recheck` 阻止派发并提示人工核实。不能用同名工具、问题文本或查无回执来判定可以补发。
 
 #### 结构化终稿
 

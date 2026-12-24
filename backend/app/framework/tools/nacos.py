@@ -3,10 +3,12 @@ import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 
 from aiohttp import ClientConnectionError
 import grpc
@@ -18,6 +20,7 @@ from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT, SERVER_ERROR
 from v2.nacos.transport.auth_client import AuthClient
 
 from ..config.settings import NacosSettings
+from .declarations import DEFAULT_ISSUER, DEFAULT_TTL, POLICY_FIELDS, PolicyRef, service_policies
 from .diagnostics import catalog_log
 
 logger = logging.getLogger(__name__)
@@ -28,6 +31,10 @@ class RegistryError(RuntimeError):
         super().__init__(reason)
         self.retryable = retryable or transient
         self.transient = transient
+
+
+class InvalidBindingConfig(RegistryError):
+    """The registry responded, but its deployment declarations cannot be parsed."""
 
 
 @contextmanager
@@ -63,6 +70,13 @@ class Binding:
     description: str
     credential_origin: str = ""
     headers_from_env: dict[str, str] = field(default_factory=dict, repr=False)
+    policies: Mapping[str, PolicyRef] = field(default_factory=dict, repr=False)
+    issuer: str = DEFAULT_ISSUER
+    ttl_seconds: int = DEFAULT_TTL
+    invalid_policies: frozenset[str] = field(default_factory=frozenset, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "policies", MappingProxyType(dict(self.policies)))
 
     @property
     def source(self):
@@ -72,6 +86,14 @@ class Binding:
         return (self.credential_origin == other.credential_origin
                 and self.headers_from_env == other.headers_from_env)
 
+    def policy_version(self, name):
+        ref = self.policies.get(name)
+        if ref is None or not ref.write_contract:
+            return ref
+        receipt = ref.receipt_tool
+        return (ref, self.issuer, self.ttl_seconds, self.policies.get(receipt),
+                self.tools is None or receipt in self.tools)
+
 
 @dataclass(frozen=True)
 class Endpoint:
@@ -79,6 +101,7 @@ class Endpoint:
     transport: str
     headers: dict[str, str] = field(repr=False)
     schemas: dict[str, dict]
+    receipt_tool: str | None = None
 
 
 def tool_names(value):
@@ -87,12 +110,12 @@ def tool_names(value):
     return frozenset(value)
 
 
-def _binding(name, value):
+def _binding(name, value, errors):
     if isinstance(value, str):
         value = {"version": value, "tools": "*"}
     if not name.strip() or not isinstance(value, dict):
         raise RegistryError("invalid service binding")
-    if value.keys() - {"version", "tools", "modelTools", "description", "credentialOrigin", "headersFromEnv"}:
+    if value.keys() - POLICY_FIELDS - {"version", "tools", "modelTools", "description", "credentialOrigin", "headersFromEnv"}:
         raise RegistryError("unknown binding field")
     version = value.get("version")
     if (not isinstance(version, str) or not re.fullmatch(r"[\w.+-]+", version)
@@ -107,7 +130,8 @@ def _binding(name, value):
     if not isinstance(description, str):
         raise RegistryError("invalid service description")
     origin, refs = credentials(value)
-    return Binding(name, version, tools, model_tools, description, origin, refs)
+    policies = service_policies(value, tools, errors)
+    return Binding(name, version, tools, model_tools, description, origin, refs, *policies, frozenset(errors) - {None})
 
 
 def credentials(value):
@@ -122,7 +146,8 @@ def credentials(value):
         for header, ref in refs.items():
             if (not re.fullmatch(r"[A-Za-z0-9_-]+", header)
                     or header.lower() in {"host", "content-length", "transfer-encoding", "connection"}
-                    or not isinstance(ref, str) or not re.fullmatch(r"MCP_[A-Za-z0-9_]+", ref)):
+                    or not isinstance(ref, str) or not re.fullmatch(r"MCP_[A-Za-z0-9_]+", ref)
+                    or ref.upper() == "MCP_DELEGATION_SECRET"):
                 raise RegistryError("invalid endpoint credential reference")
     return origin, refs
 
@@ -244,6 +269,42 @@ class Bindings(dict):
     def __init__(self, policy):
         super().__init__()
         self.declared = frozenset(policy)
+        self.errors = []
+
+
+_DUPLICATE = object()
+
+
+def _unique_fields(pairs):
+    # Keep the containing service and other tools available for independent validation.
+    fields = {}
+    for key, value in pairs:
+        fields[key] = _DUPLICATE if key in fields else value
+    return fields
+
+
+def parse_bindings(content):
+    if content == "":
+        return {}
+    try:
+        policy = json.loads(content, object_pairs_hook=_unique_fields)
+    except (ValueError, TypeError, RecursionError):
+        raise InvalidBindingConfig("invalid binding configuration") from None
+    if not isinstance(policy, dict):
+        raise InvalidBindingConfig("invalid binding configuration")
+    bindings = Bindings(policy)
+    for position, (name, value) in enumerate(policy.items(), 1):
+        errors = {}
+        try:
+            bindings[name] = _binding(name, value, errors)
+        except (RegistryError, ValueError) as exc:
+            if value is _DUPLICATE or isinstance(value, dict) and value.keys() & POLICY_FIELDS:
+                bindings.errors.append(f"nacos service entry {position}: {exc}")
+            catalog_log(logger, "nacos", "invalid_binding")
+        if errors:
+            bindings.errors.extend(f"nacos service entry {position}: {reason}" for reason in errors.values())
+            catalog_log(logger, "nacos", "invalid_policy", status="disabled")
+    return bindings
 
 
 class NacosRegistry:
@@ -368,21 +429,7 @@ class NacosRegistry:
         param = ConfigParam(data_id=self.settings.data_id, group=self.settings.config_group)
         with _sdk_errors():
             content = await self._watches[None].client.get_config(param)
-        if content == "":
-            return {}
-        try:
-            policy = json.loads(content)
-        except (ValueError, TypeError):
-            raise RegistryError("invalid binding configuration") from None
-        if not isinstance(policy, dict):
-            raise RegistryError("invalid binding configuration")
-        bindings = Bindings(policy)
-        for name, value in policy.items():
-            try:
-                bindings[name] = _binding(name, value)
-            except RegistryError:
-                catalog_log(logger, "nacos", "invalid_binding")
-        return bindings
+        return parse_bindings(content)
 
     async def watch_service(self, key, on_change):
         namespace, name, version = key

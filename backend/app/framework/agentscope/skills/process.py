@@ -80,8 +80,10 @@ async def stop_tree(start, job, pipes):
     await done
 
 
-async def run_process(root, path, work, data, release_input):
+async def run_process(root, path, work, data, release_input, *, operation_id=None):
     env = {"LANG": "C.UTF-8", "TEMP": str(work), "TMP": str(work), "TMPDIR": str(work)}
+    if operation_id is not None:
+        env["AGENT_OPERATION_ID"] = operation_id
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
     start = asyncio.create_task(asyncio.create_subprocess_exec(

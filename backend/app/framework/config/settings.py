@@ -137,6 +137,7 @@ class TimeoutSettings:
         self.mcp_call = timeout_seconds("MCP_CALL_TIMEOUT_SECONDS", 20)
         self.access = timeout_seconds("AGENT_ACCESS_TIMEOUT_SECONDS", 5)
         self.access_recheck = timeout_seconds("AGENT_ACCESS_RECHECK_SECONDS", 15)
+        self.confirmation = timeout_seconds("AGENT_CONFIRMATION_TIMEOUT_SECONDS", 120)
         self.run = timeout_seconds("RUN_TIMEOUT_SECONDS", 600)
 
 

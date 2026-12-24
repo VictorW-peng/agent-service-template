@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import httpx2 as httpx
 
+from app.extensions import ReadOnly, tool_policy
 from app.bootstrap import application
 from support.tool_audit import tool_logs
 from support.runs import find_first, model_stream, replay, wait_run, with_model
@@ -18,6 +19,7 @@ class StreamCallTests(unittest.TestCase):
     def setUp(self):
         self.executed = []
 
+        @tool_policy(ReadOnly())
         def lookup(key: str) -> str:
             """Return the supplied key."""
             self.executed.append(key)

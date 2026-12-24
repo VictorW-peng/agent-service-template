@@ -1,7 +1,7 @@
 """Compare verified citations at the streaming, business and persisted boundaries."""
 import pytest
 
-from app.extensions import RunHooks
+from app.extensions import ReadOnly, RunHooks, tool_policy
 from support.knowledge import chunk, deployment, search_response, weknora
 from support.runs import model_stream, replay, wait_run, with_model
 from .test_knowledge_auto import ask, assistant, configure
@@ -271,6 +271,7 @@ def test_later_model_step_cannot_cite_evidence_lost_to_window(deployment, weknor
     weknora(search_response(chunk(content="evidence-" + "a" * 5100)))
     requests = []
 
+    @tool_policy(ReadOnly())
     def lookup() -> str:
         """Read device logs."""
         return "b" * 5100

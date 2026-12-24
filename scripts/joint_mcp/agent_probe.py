@@ -12,7 +12,7 @@ import secrets
 from unittest.mock import patch
 
 from app.bootstrap import application
-from app.extensions import AccessPolicy, Login, Permit, Principal, RunHooks
+from app.extensions import AccessPolicy, Login, Permit, Principal, ReadOnly, RunHooks, ToolAdapterSet
 from app.framework.tools.catalog import open_catalog
 from app.framework.tools.mcp_transport import MCPTransport
 from app.framework.tools.static_mcp import load_static
@@ -286,11 +286,16 @@ class Probe(MCPTransport):
 
 
 def exercise(url, app, credentials):
-    probe = Probe(credentials, runpy.run_path(str(app / "tests/support/signing.py"))["signed_meta"])
-    business = replace(application, access=AccessPolicy(resolve=probe.resolve, decide=probe.decide), bind=probe.bind)
+    probe = Probe(credentials, runpy.run_path(str(app / "backend/tests/support/signing.py"))["signed_meta"])
+    business = replace(
+        application, access=AccessPolicy(resolve=probe.resolve, decide=probe.decide), bind=probe.bind,
+        tool_adapters=(ToolAdapterSet(operations={"query": ReadOnly()}),),
+    )
+    names = ["public_info", "status", "alarms"]
     binding = app.parent / "static.json"
     binding.write_text(json.dumps({"equipment": dict(
-        url=url + "/mcp", transport="streamable_http", tools=["public_info", "status", "alarms"],
+        url=url + "/mcp", transport="streamable_http", tools=names,
+        policies={name: {"operation": "query"} for name in names},
         headersFromEnv={"Authorization": "MCP_SERVICE_AUTH_VALUE"}, credentialOrigin=url,
     )}), encoding="utf-8")
 

@@ -40,6 +40,10 @@ def service(options, directory, credentials):
     command = [options.mcp_python, "-B", "-u", HERE / "equipment.py", options.mcp_root, app, str(port)]
     env = dict(os.environ, **credentials, APP_ENV="local", NACOS_ENABLED="false", NACOS_REQUIRED="false",
                OBSERVABILITY_AUDIT_INCLUDE_START="true", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("JOINT_WRITE_APP", None)
+    if options.writes:
+        from app.framework.config.settings import service_identity
+        env["JOINT_WRITE_APP"] = service_identity()[1]
     http = build_opener(ProxyHandler({}))
     with log.open("wb") as output:
         process = subprocess.Popen(command, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT)
@@ -68,6 +72,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcp-root", required=True, type=Path)
     parser.add_argument("--mcp-python", required=True, type=Path)
+    parser.add_argument("--writes", action="store_true", help="Check confirmed writes on the disposable source")
     options = parser.parse_args()
     options.mcp_root = options.mcp_root.resolve(strict=True)
     options.mcp_python = options.mcp_python.absolute()
@@ -93,7 +98,10 @@ def main():
         with service(options, directory, credentials) as (url, app, log):
             captured = io.StringIO()
             with redirect_stderr(captured), redirect_stdout(captured):
-                from agent_probe import exercise
+                if options.writes:
+                    from write_probe import exercise
+                else:
+                    from agent_probe import exercise
                 probe = exercise(url, app, credentials)
             deadline = time.monotonic() + 12
             while True:
@@ -106,7 +114,7 @@ def main():
                 time.sleep(0.1)
             probe.verify(captured.getvalue(), text, finished, list(audit_events(text, "tool.started")),
                          [json.loads(line) for line in (app / "source.jsonl").read_text("utf-8").splitlines()])
-    print("J01 PASS")
+    print("J01 writes PASS" if options.writes else "J01 PASS")
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_secrets=None, observation=None):
+                 debug_secrets=None, observation=None, operations=None):
+        self.operations = operations
         self.observation = observation
         self.debug_secrets = debug_secrets
         self.request_sequence = 0
@@ -273,6 +274,8 @@ class Attempt:
                     await emit("tool.output", {**payload, "output": event["delta"]})
             elif kind == "TOOL_RESULT_END":
                 if invocation.invocation_id in self.filtered_invocations:
+                    # Operation feedback can become model-only after the SDK start.
+                    payload["result_source"] = "public_event"
                     self.filtered_invocations.discard(invocation.invocation_id)
                     outcome = self.tool_outcomes.pop(invocation.invocation_id, None)
                     if outcome is None:

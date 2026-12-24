@@ -11,10 +11,11 @@ from alembic import command
 
 from app.framework.db.connection import create_engine
 from app.framework.db.migrations import migration_config
+from app.framework.db.operations import OperationTransaction
 from app.framework.db.schema import observations, steps
 from app.framework.db.store import Store
 from app.framework.runtime.contracts import ObservationSnapshot, ObservationStep, Owner
-from app.framework.runtime.errors import Missing, StorageError
+from app.framework.runtime.errors import Missing, OperationNotExecuted, StorageError
 
 
 @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires a dedicated PostgreSQL test database")
@@ -79,6 +80,59 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             await conn.rollback()
             self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
 
+    async def test_upgrade_preserves_unverified_legacy_handoff(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_legacy_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            config = await conn.run_sync(self.isolated_config, name)
+            await conn.run_sync(lambda _: command.upgrade(config, "0008_knowledge_delivery"))
+            await conn.exec_driver_sql(f"""INSERT INTO {name}.t_run
+                (session_id, run_no, input, input_msg_id, reply_ids, status, created_by, updated_by)
+                VALUES (1, 'old', 'report', 'message', '[]', 5, 'test', 'test')""")
+            await conn.exec_driver_sql(f"""INSERT INTO {name}.log_tool_audit
+                (created_by, updated_by, app_name, agent_id, run_no, invocation_id, owner_kind, owner_id,
+                 initiator, source, "authorization", dispatch, outcome)
+                VALUES ('test','test','test','test','old','original','user','alice',
+                        'business','local','allowed','dispatched','unknown')""")
+            await conn.run_sync(lambda _: command.upgrade(config, "0009_tool_confirmation"))
+            original = await conn.scalar(sa.text(f"SELECT id FROM {name}.t_run WHERE run_no='old'"))
+            retry = OperationTransaction(conn, dict(id=1), dict(id=original + 1, original_run_id=original, status=2),
+                                         dict(owner_kind="user", owner_id="alice"), dict(created_by="test"), None)
+            with self.assertRaises(OperationNotExecuted) as caught:
+                await retry.unverified()
+            self.assertEqual(caught.exception.kind, "unknown")
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    async def test_confirmation_downgrade_guard(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_confirmation_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            await conn.run_sync(self.confirmation_path, name)
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    def confirmation_path(self, conn, name):
+        config = self.isolated_config(conn, name)
+        command.upgrade(config, "0008_knowledge_delivery")
+        command.upgrade(config, "head")
+        command.downgrade(config, "0008_knowledge_delivery")
+        command.upgrade(config, "head")
+        sql = conn.exec_driver_sql
+        sql(f"""INSERT INTO {name}.t_write_operation
+                (created_by, updated_by, session_id, original_run_id, key_digest, operation_id,
+                 source_ref, rule_ref, state)
+                VALUES ('test','test',1,1,'key','op','local','test','unsent')""")
+        with self.assertRaisesRegex(sa.exc.DBAPIError, "tool confirmation data"):
+            with conn.begin_nested():
+                command.downgrade(config, "0008_knowledge_delivery")
+        self.assertEqual(sql(f"SELECT operation_id FROM {name}.t_write_operation").scalar_one(), "op")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+
     def knowledge_path(self, conn, name):
         config = self.isolated_config(conn, name)
         sql = conn.exec_driver_sql
@@ -98,7 +152,7 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             with conn.begin_nested():
                 command.downgrade(config, start)
         self.assertEqual(sql(f"SELECT knowledge_delivery->>'answer' FROM {name}.t_run").scalar_one(), "verified")
-        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0008_knowledge_delivery")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
 
     def isolated_config(self, conn, name):
         config = migration_config("agent_app", None)
@@ -119,10 +173,10 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
                              [(start,)])
         command.upgrade(config, "head")
         self.assertEqual(conn.exec_driver_sql(f"SELECT version_num FROM {name}.alembic_version").all(),
-                         [("0008_knowledge_delivery",)])
+                         [("0009_tool_confirmation",)])
         inspector = sa.inspect(conn)
         self.assertEqual(set(inspector.get_table_names(schema=name)), {
             "t_session", "t_run", "log_session_event", "t_context_fragment", "t_run_observation",
-            "log_run_step", "log_tool_audit", "alembic_version",
+            "log_run_step", "log_tool_audit", "t_write_operation", "t_tool_confirmation", "log_tool_confirmation", "alembic_version",
         })
         self.assertIn("internal_reason", {c["name"] for c in inspector.get_columns("t_run", schema=name)})

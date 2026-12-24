@@ -98,15 +98,17 @@ class GenerationTests(unittest.TestCase):
             ask(client)
         self.assertNotIn("marker?", silent.getvalue())
         self.assertFalse({"temperature", "top_p", "max_tokens", "max_completion_tokens"} & requests[0].keys())
+        signing_secret = "private-confirmation-material-" * 2
         with redirect_stdout(io.StringIO()) as console, with_model(
-            respond, business=business, debug_model_requests=True, NACOS_PASSWORD="3"
+            respond, business=business, debug_model_requests=True, NACOS_PASSWORD="3",
+            MCP_DELEGATION_SECRET=signing_secret,
         ) as client:
             previous = ask(client, input="previous question")
-            run = ask(client, input="marker? test-only 3", session_id=previous["session_id"])
+            run = ask(client, input=f"marker? test-only 3 {signing_secret}", session_id=previous["session_id"])
             self.assertEqual(run["status"], "completed")
         output = console.getvalue()
         self.assertIn("敏感", output)
-        for secret in ("test-only", "test.invalid", "Authorization"):
+        for secret in ("test-only", "test.invalid", "Authorization", signing_secret):
             self.assertNotIn(secret, output)
         records = [json.loads(line) for line in output.splitlines() if line.startswith('{"run_id"')]
         records = [record for record in records if record["run_id"] == run["run_id"]]
@@ -119,7 +121,7 @@ class GenerationTests(unittest.TestCase):
             for key in ("model", "messages", "tools", "temperature", "top_k"):
                 expected = json.dumps(body[key], ensure_ascii=False).replace("test-only", "***")
                 if key in ("messages", "tools"):
-                    expected = expected.replace("3", "***")
+                    expected = expected.replace("3", "***").replace(signing_secret, "***")
                 self.assertEqual(record["request"][key], json.loads(expected))
 
     def test_local_debug_flag(self):

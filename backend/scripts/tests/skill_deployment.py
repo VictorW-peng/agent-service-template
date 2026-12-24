@@ -70,7 +70,7 @@ class SkillDeployment(unittest.TestCase):
         shutil.copytree(output, self.skills / name / version)
 
     def enable(self, **versions):
-        entries = [dict(name=k, release=v, allow_scripts=True) for k, v in versions.items()]
+        entries = [dict(name=k, release=v, allow_scripts=True, operation='query') for k, v in versions.items()]
         new = self.skills / "enabled.next.json"
         new.write_text(json.dumps({"skills": entries}))
         new.replace(self.skills / "enabled.json")

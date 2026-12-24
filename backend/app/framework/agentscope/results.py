@@ -4,20 +4,23 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from inspect import isasyncgenfunction, isawaitable, iscoroutinefunction, isfunction, signature
+from inspect import isawaitable, isfunction
+from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from agentscope.exception import DeveloperOrientedException
 from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
-from ..extensions import DirectCallError, SkillScripts, ToolResultRule
-from ..runtime.errors import AuditUnavailable
+from ..extensions import DirectCallError, SkillScripts, ToolResultRule, validate_result_rule
+from ..runtime.errors import AuditUnavailable, OperationNotExecuted
 from ..tools.audit import publish_summary
 from .skills.package import valid_segment
-from .tool_access import authorize_function, bind_arguments, check_result, finish_error
+from .operations import controlled_function, dispatch_result
+from .tool_access import bind_arguments, check_result, finish_error, function_identity
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
@@ -26,6 +29,16 @@ UNAVAILABLE_NOTICE = "工具调用失败。"
 DEFAULT_SCRIPT_RULE = ToolResultRule(model=lambda run, raw: raw["model"])
 
 current_invocation: ContextVar[object | None] = ContextVar("tool_result_invocation", default=None)
+_local_streams = ContextVar("local_streams")
+
+
+@asynccontextmanager
+async def local_scope(invocation):
+    # AgentScope wraps generators without propagating aclose to the wrapped stream.
+    async with AsyncExitStack() as stack:
+        stack.callback(current_invocation.reset, current_invocation.set(invocation))
+        stack.callback(_local_streams.reset, _local_streams.set(stack))
+        yield
 
 
 class ToolResultUnavailable(DeveloperOrientedException):
@@ -85,6 +98,10 @@ class ToolResultIndex:
     remote: Mapping[tuple[str, str], ToolResultRule]
     scripts: Mapping[str, ToolResultRule] = field(default_factory=dict)
 
+    def __post_init__(self):
+        for key in ("local", "remote", "scripts"):
+            object.__setattr__(self, key, MappingProxyType(dict(getattr(self, key))))
+
     def has_local(self, function) -> bool:
         return id(function) in self.local
 
@@ -109,23 +126,6 @@ class ToolResultIndex:
         return None
 
 
-def _is_async_callable(selector) -> bool:
-    return (iscoroutinefunction(selector) or isasyncgenfunction(selector)
-            or iscoroutinefunction(getattr(selector, "__call__", None))
-            or isasyncgenfunction(getattr(selector, "__call__", None)))
-
-
-def _validate_selector(selector, where: str) -> None:
-    if not callable(selector):
-        raise ValueError(f"{where} must be a callable selector")
-    if _is_async_callable(selector):
-        raise ValueError(f"{where} must be synchronous")
-    try:
-        signature(selector).bind(None, None)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{where} must accept run and value") from exc
-
-
 def _key_label(key) -> str:
     if isfunction(key):
         return getattr(key, "__name__", "-")
@@ -143,6 +143,12 @@ def compile_tool_results(business) -> ToolResultIndex:
     local: dict[int, ToolResultRule] = {}
     remote: dict[tuple[str, str], ToolResultRule] = {}
     scripts = {}
+    defaults = {}
+    for index, function in enumerate(business.local_tools):
+        declaration = getattr(function, "__tool_policy__", None)
+        if declaration and declaration.function is function and declaration.result is not None:
+            validate_result_rule(declaration.result, f"local_tools[{index}].result")
+            defaults[id(function)] = declaration.result
     for position, (key, rule) in enumerate(table.items()):
         where = f"app.business.application.tool_results[{position}] ({_key_label(key)})"
         if isinstance(key, tuple):
@@ -150,37 +156,21 @@ def compile_tool_results(business) -> ToolResultIndex:
                 raise ValueError(f"{where}: tool key must be a (service, tool) pair of non-empty strings")
             slot, lookup = remote, key
         elif isinstance(key, SkillScripts):
-            if not valid_segment(key.name):
+            if not valid_segment(key.name) or key.script is not None:
                 raise ValueError(f"{where}: invalid Skill name")
             slot, lookup = scripts, key.name
         elif isfunction(key) and id(key) in local_ids:
             slot, lookup = local, id(key)
         else:
             raise ValueError(f"{where}: tool key must be a function from local_tools, a (service, tool) pair or SkillScripts")
-        if not isinstance(rule, ToolResultRule):
-            raise ValueError(f"{where} must be a ToolResultRule")
-        if rule.model is None:
-            raise ValueError(f"{where}.model: model selector is required")
-        _validate_selector(rule.model, f"{where}.model")
-        if rule.public is None:
-            pass
-        elif rule.public == "same":
-            pass
-        elif callable(rule.public):
-            _validate_selector(rule.public, f"{where}.public")
-        else:
-            raise ValueError(f"{where}.public must be a selector, 'same' or None")
-        for field in ("model_max_chars", "public_max_chars"):
-            value = getattr(rule, field)
-            if value is not None and (type(value) is not int or value <= 0):
-                raise ValueError(f"{where}.{field} must be a positive integer or None")
+        validate_result_rule(rule, where)
         if lookup in slot:
             raise ValueError(f"{where}: duplicate tool result rule")
         slot[lookup] = rule
-    return ToolResultIndex(local, remote, scripts)
+    return ToolResultIndex(defaults | local, remote, scripts)
 
 
-def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultIndex:
+def bind_tool_results(compiled: ToolResultIndex | None, tools, policies=None) -> ToolResultIndex:
     """Keep only rules for the local functions and approved targets of this run."""
     if compiled is None:
         return ToolResultIndex({}, {})
@@ -192,6 +182,8 @@ def bind_tool_results(compiled: ToolResultIndex | None, tools) -> ToolResultInde
     remote = {}
     for target in tools.model_targets.values():
         rule = compiled.for_target(target)
+        if rule is None and policies is not None:
+            rule = policies.result_for_target(target)
         if rule is not None:
             remote[(target.binding.name, target.definition.name)] = rule
     return ToolResultIndex(local, remote, compiled.scripts)
@@ -205,6 +197,14 @@ def direct_status(kind: str | None) -> str:
 
 def record_outcome(attempt, invocation, status: str, output_status: str | None = None, output: Any = None) -> None:
     attempt.tool_outcomes[invocation.invocation_id] = ToolOutcome(status, output_status, output)
+
+
+def operation_feedback(attempt, invocation, error: OperationNotExecuted) -> ToolChunk:
+    """Return the reason to the model without publishing it as a tool result."""
+    if attempt is not None and invocation is not None:
+        attempt.filtered_invocations.add(invocation.invocation_id)
+        record_outcome(attempt, invocation, "error")
+    return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
 
 
 @dataclass(frozen=True)
@@ -438,7 +438,7 @@ async def call_local(attempt, function, arguments, summarize):
         raise DirectCallError("denied")
     try:
         raw = await execute_local(attempt, function, invocation, arguments, FunctionTool(function))
-    except (DirectCallError, AuditUnavailable):
+    except (DirectCallError, AuditUnavailable, OperationNotExecuted):
         raise
     except Exception:
         await invocation.finish("failed")
@@ -451,52 +451,92 @@ async def call_local(attempt, function, arguments, summarize):
 async def execute_local(attempt, function, invocation, arguments, definition, *, raw=True):
     try:
         values = bind_arguments(function, definition.input_schema, arguments)
-        scope = await authorize_function(attempt, invocation, function, values)
-        with scope():
-            invocation.dispatch()
-            result = function(**values)
-            if isawaitable(result):
-                result = await result
-            if raw:
+        async with AsyncExitStack() as stack:
+            permit = await stack.enter_async_context(controlled_function(attempt, invocation, function, values))
+
+            async def dispatch():
+                access = await permit.arm()
+                with function_identity(attempt, invocation, access):
+                    permit.claim(invocation.dispatch)
+                    result = function(**values)
+                    if isawaitable(result):
+                        result = await result
+                    if raw:
+                        result = await _local_raw(result)
+                    elif isinstance(result, (Generator, AsyncGenerator)):
+                        owner = _local_streams.get()
+                        owner.push_async_exit(stack.pop_all())
+                        owner.push_async_callback(invocation.finish, reason="cancelled")
+                        stream = checked_stream(attempt, result, access, invocation, permit)
+                        return await owner.enter_async_context(aclosing(stream))
+                    if permit.write and not _terminal_state(result):
+                        invocation.upstream_state = permit.classify(result)
+                    invocation.record("failed" if _terminal_state(result) else "success")
+                    return result
+
+            result = await dispatch_result(attempt, invocation, permit, dispatch, audit_receipt=raw, streaming=not raw)
+            if permit.restored and isinstance(result, (Generator, AsyncGenerator)):
                 result = await _local_raw(result)
-            if not isinstance(result, (Generator, AsyncGenerator)):
-                invocation.record("failed" if _terminal_state(result) else "success")
-            if not raw:
-                result = await _SDK_RESULT.call(value=result)
-        if isinstance(result, AsyncGenerator):
-            return checked_stream(attempt, result, scope, invocation)
-        await check_result(attempt)
-        await invocation.finish(receipt=result if raw else None)
-        return result
+                await check_result(attempt)
+            elif permit.restored and raw:
+                result = await _local_raw(result)
+            if raw or isinstance(result, AsyncGenerator):
+                return result
+            return await _SDK_RESULT.call(value=result)
     except BaseException as exc:
         await finish_error(invocation, exc)
         raise
 
 
-async def checked_stream(attempt, stream, scope, invocation):
+async def checked_stream(attempt, stream, access, invocation, permit):
+    evidence = [] if permit.write and permit.call.policy.receipt is not None else None
+    done = object()
+    failure = None
     try:
         while True:
             attempt.check_active()
             try:
-                with scope():
-                    item = await anext(stream)
-            except StopAsyncIteration:
-                await invocation.finish("success")
-                break
+                with function_identity(attempt, invocation, access):
+                    item = await anext(stream, done) if isinstance(stream, AsyncGenerator) else next(stream, done)
+                if item is not done:
+                    chunk = await _SDK_RESULT.call(value=item)
             except Exception as exc:
                 await finish_error(invocation, exc)
                 attempt.check_active()
-                yield ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
-                return
-            if _terminal_state(item):
+                failure = ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
+                break
+            if item is done:
+                if permit.write and invocation.status is None:
+                    invocation.upstream_state = permit.classify(tuple(evidence or ()))
+                await invocation.finish("success")
+                break
+            if evidence is not None:
+                evidence.append(item)
+            if _terminal_state(chunk):
                 invocation.record("failed")
+                if permit.write:
+                    await invocation.finish()
+                    failure = chunk
+                    break
             await check_result(attempt)
-            yield item
+            yield chunk
     finally:
-        try:
-            await stream.aclose()
-        finally:
-            await invocation.finish(reason="cancelled")
+        with function_identity(attempt, invocation, access):
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
+            else:
+                stream.close()
+    try:
+        await permit.reconcile()
+    except OperationNotExecuted as error:
+        yield operation_feedback(attempt, invocation, error)
+    else:
+        if permit.restored:
+            value = await _local_raw(permit.result)
+            await check_result(attempt)
+            yield await _SDK_RESULT.call(value=value)
+        elif failure is not None:
+            yield failure
 
 
 def authorized_local_tool(function, attempt, permission):
@@ -525,6 +565,8 @@ async def run_local(attempt, function, invocation, arguments, definition):
         denied = exc.kind == "denied"
         return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(exc))],
                          state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
+    except OperationNotExecuted as exc:
+        return operation_feedback(attempt, invocation, exc)
     except _TerminalChunk as exc:
         status = _state_status(exc.state)
         record_outcome(attempt, invocation, status)

@@ -3,7 +3,7 @@ import json
 from dataclasses import replace
 
 from app.bootstrap import application
-from app.extensions import ContextPolicy, Documents, KnowledgePlan, RunHooks
+from app.extensions import ContextPolicy, Documents, KnowledgePlan, ReadOnly, RunHooks, tool_policy
 from support.access import TestAccess
 from support.knowledge import chunk, deployment, search_response, weknora
 from support.runs import find_first, model_stream, read_marker, wait_run, with_model
@@ -252,6 +252,7 @@ def test_regular_tool_arguments_cannot_carry_knowledge_into_later_turns(deployme
     async def scope(login, target):
         return Documents(frozenset(allowed))
 
+    @tool_policy(ReadOnly())
     def lookup(topic: str) -> str:
         """Check the requested topic."""
         topics.append(topic)

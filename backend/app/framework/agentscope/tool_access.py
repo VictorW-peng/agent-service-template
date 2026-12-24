@@ -5,14 +5,14 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
+from uuid import uuid4
 from inspect import iscoroutine, signature
 
 import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
-from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json
-from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable
-from ..tools.mcp_transport import ToolCallError
+from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json, operation_digest, receipt_rule_ref, valid_write_evidence
+from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
 
@@ -23,6 +23,11 @@ TRANSPORT_ERRORS = (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolErr
 def local_source(fn):
     kind = "direct" if hasattr(fn, "__direct_tool__") else "local"
     return kind, fn.__module__, fn.__qualname__
+
+
+def function_revision(attempt, invocation, fn):
+    # A business-only closure must never resolve through a registered sibling.
+    return operation_digest(fn in attempt.policies.local, fn.__name__, invocation.audit.versions.get(fn))
 
 
 def tool_available(catalog, source):
@@ -69,8 +74,10 @@ class InvocationAudit:
 
     def __init__(self, attempt, versions, invocation, function):
         self.attempt = attempt
+        self.versions = versions
         self.call = invocation
         self.audit = None
+        self.confirmed = False
         self.input_uncertain = False
         source = invocation.source
         service_name = service_version = None
@@ -90,6 +97,10 @@ class InvocationAudit:
             service_name=service_name, service_version=service_version,
             tool_version=versions.get(function) if function is not None else None,
         )
+
+    def bind_operation(self, policy):
+        self.ref = replace(self.ref, effect=policy.kind, confirmation_mode=policy.confirmation,
+                           original_run_no=self.attempt.run.original_run_id)
 
     def bind_script(self, skill, script, release):
         self.ref = replace(self.ref, skill_name=skill, script=script, skill_release=release)
@@ -125,7 +136,7 @@ class InvocationAudit:
             phase=phase, run_id=self.call.run_id, invocation_id=self.ref.invocation_id,
             initiator=self.ref.initiator, source=self.ref.source, tool_name=self.ref.tool_name,
             service_name=self.ref.service_name, authorization=self.call.authorization, basis=self.call.basis,
-            dispatch=self.dispatch,
+            dispatch=self.dispatch, operation_id=self.call.operation_id,
             outcome=outcome, reason=self.call.reason, receipt=receipt,
         )
         try:
@@ -151,16 +162,21 @@ class InvocationAudit:
             outcome = "unknown"
         elif call.dispatched:
             outcome = status if status in ("success", "failed", "unknown") else "unknown"
+        evidence = "response" if call.upstream_state and self.ref.effect == "write" else None
+        if self.ref.related_invocation_id:
+            evidence = "receipt"
         record = ToolOutcome(authorization=call.authorization, basis=call.basis,
                              dispatch=self.dispatch,
                              outcome=outcome, reason=call.reason, duration_ms=call.duration_ms,
-                             request_id=call.request_id, upstream_state=call.upstream_state)
+                             request_id=call.request_id, upstream_state=call.upstream_state,
+                             evidence_source=evidence)
         # Revocation can cancel the SDK task during this write. Join the write
         # before propagating cancellation, without retrying an uncertain commit.
         fields = self.fields("finish", outcome, receipt)
-        pending = asyncio.create_task(self.observation().finish(record, fields))
+        confirmation = self.attempt.operations.confirmation_result(self.ref.invocation_id) if call.operation_id else None
+        pending = asyncio.create_task(self.observation().finish(record, fields, confirmation=confirmation))
         try:
-            await asyncio.shield(pending)
+            self.confirmed = await asyncio.shield(pending)
         except asyncio.CancelledError:
             await asyncio.gather(pending, return_exceptions=True)
             raise
@@ -211,18 +227,15 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     return await recheck(attempt, invocation, source, arguments, delegated=delegated)
 
 
-async def authorize_function(attempt, invocation, fn, arguments, *, delegated=False):
-    source = local_source(fn)
-    permit = await authorize(attempt, invocation, source, arguments, delegated=delegated)
-    if (local_source(fn) != source or invocation.name != fn.__name__
-            or (not delegated or invocation.initiator == "model")
-            and attempt.tools.local_tools.get(invocation.name) is not fn):
-        raise DirectCallError("denied")
-    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id)
-    return partial(tool_identity, attempt.access.principal, permit.delegation, attempt.check_active, call)
+def function_identity(attempt, invocation, permit):
+    call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id,
+                       operation_id=invocation.operation_id)
+    return tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call)
 
 
 async def finish_error(invocation, exc):
+    if isinstance(exc, OperationNotExecuted):
+        return await invocation.finish(reason=exc.kind)
     if isinstance(exc, DirectCallError):
         status = exc.kind
     elif isinstance(exc, AccessDenied):
@@ -247,16 +260,86 @@ async def check_result(attempt):
 
 
 def bind_remote_access(attempt, business):
+    from .mcp_operations import execute_remote
+
     attempt.tools.audit_factory = partial(InvocationAudit, attempt, business.local_tool_versions)
     attempt.tools.mcp_result_meta_aliases = business.mcp_result_meta_aliases
+    attempt.tools.execute_remote = partial(execute_remote, attempt)
 
-    async def before_send(invocation, source, arguments, available):
-        try:
-            permit = await authorize(attempt, invocation, source, arguments, delegated=True)
-        except DirectCallError:
-            raise ToolCallError("无权调用该工具。", kind="denied") from None
-        attempt.access.track_tool(source, invocation.initiator, available)
-        return None if permit.public else permit.delegation
 
-    attempt.tools.authorize = before_send
-    attempt.tools.check_result = partial(check_result, attempt)
+def receipt_binding(attempt, invocation, call, row, namespace):
+    """Only the original, currently bound rule may look up this operation."""
+    from .mcp_operations import remote_version
+
+    def matches(candidate, revision):
+        return (operation_digest(candidate) == row["source_ref"]
+                and receipt_rule_ref(candidate, revision, namespace) == row["rule_ref"])
+
+    if matches(call.source, call.version):
+        return call.source, call.policy
+    candidates = []
+    for fn in attempt.policies.local:
+        origin = local_source(fn)
+        if matches(origin, function_revision(attempt, invocation, fn)):
+            candidates.append((origin, attempt.policies.for_local(fn)))
+    for (name, script), binding in attempt.bound_scripts.items():
+        origin = ("skill", name, script)
+        if matches(origin, binding.package.release):
+            candidates.append((origin, binding.operation))
+    for target in attempt.tools.targets.values():
+        origin = remote_source(target)
+        ref = target.binding.policies.get(target.definition.name)
+        if ref and ref.write_contract and matches(origin, remote_version(target)):
+            candidates.append((origin, None))
+    return candidates[0] if len(candidates) == 1 else (None, None)
+
+
+async def lookup_receipt(attempt, invocation, call, row, namespace):
+    """A receipt is an independent read, even on a retry of an approved write."""
+    origin, rule = receipt_binding(attempt, invocation, call, row, namespace)
+    if origin and origin[0] in ("static", "nacos"):
+        from .mcp_receipts import lookup_receipt as lookup_mcp
+        return await lookup_mcp(attempt, attempt.tools.targets[origin[1], origin[3]], row)
+    lookup = getattr(getattr(rule, "receipt", None), "lookup", None)
+    if not lookup or not row["last_invocation_id"]:
+        return None
+    operation_id = row["operation_id"]
+    ref = ToolRef(
+        invocation_id=uuid4().hex, initiator="business", source=origin[0], tool_name="lookup_receipt",
+        original_run_no=attempt.run.original_run_id, operation_id=operation_id, effect="read",
+        confirmation_mode="direct", related_invocation_id=row["last_invocation_id"],
+    )
+    audit = attempt.observation.tool(ref)
+    authorization, basis, dispatch, outcome = "not_checked", None, "not_sent", "not_executed"
+    state = None
+    try:
+        attempt.check_active()
+        attempt.check_budget()
+        access = attempt.access
+        grant = await access.require("data", ("receipt." + ".".join(origin),), initiator="business",
+                                     arguments={"operation_id": operation_id})
+        authorization = "allowed"
+        basis = "public" if grant.public else "restricted"
+        await audit.prepare(basis)
+        await access.recheck()
+        attempt.check_active()
+        call = ToolCallRef(run_id=attempt.run_id, invocation_id=ref.invocation_id, operation_id=operation_id)
+        with tool_identity(access.principal, None, attempt.check_active, call):
+            audit.dispatched()
+            dispatch, outcome = "dispatched", "failed"
+            evidence = await lookup(access.principal, operation_id)
+        if evidence is not None:
+            if not valid_write_evidence(evidence) or type(evidence.resubmission_allowed) is not bool:
+                return None
+            state = evidence.state
+        outcome = "success"
+        await check_result(attempt)
+    except (AccessDenied, AccessUnavailable) as exc:
+        authorization = "denied" if isinstance(exc, AccessDenied) else "unavailable"
+        raise
+    finally:
+        confirmed = await audit.finish(ToolOutcome(
+            authorization=authorization, basis=basis, dispatch=dispatch, outcome=outcome,
+            upstream_state=state, evidence_source="receipt",
+        ))
+    return evidence if confirmed else None

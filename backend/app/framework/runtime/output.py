@@ -124,9 +124,7 @@ class RunOutput:
                     raise RuntimeError("Answer arrived before run.started")
                 await self.accept_text(data)
                 return
-            self.seal()
-            while self.pending:
-                await self.wait_for_progress()
+            await self.drain()
             if kind == "reply.saved":
                 if data:
                     await commit_with_retry(self.store.stage_output, self.rid,
@@ -138,6 +136,17 @@ class RunOutput:
                 await self.append(kind, data, entry)
                 if kind == "run.started":
                     self.started = True
+
+    async def drain(self):
+        self.seal()
+        while self.pending:
+            await self.wait_for_progress()
+
+    async def open_confirmation(self, cid, **kwargs):
+        async with self.lock:
+            await self.ready()
+            await self.drain()
+            return await self.store.open_confirmation(self.rid, cid, **kwargs)
 
     async def accept_text(self, data):
         text = data.pop("text")

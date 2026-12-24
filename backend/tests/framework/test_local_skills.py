@@ -1,6 +1,7 @@
 """Exercise the SDK Skill tools through the public HTTP API and a scripted model endpoint."""
 import json
 
+from app.extensions import ReadOnly, tool_policy
 from support.runs import find_first, find_response, model_stream, run_metrics, with_model
 from support.tool_audit import audit_rows
 from .test_context_window import ask
@@ -237,6 +238,7 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
         (folder / "guide.md").write_text(f"🧪规则-{name}-secret", encoding="utf-8-sig")
     enable(tmp_path, "one", "two")
 
+    @tool_policy(ReadOnly())
     def calculate():
         """Compute the result."""
         return "computed-value"
@@ -286,6 +288,7 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
     (folder / "guide.md").write_text("guide-page" + "y" * 7500)
     enable(tmp_path, "one")
 
+    @tool_policy(ReadOnly())
     def calculate():
         """Compute a value."""
         return "computed-value"
@@ -420,6 +423,7 @@ def test_only_business_tools_receive_selected_assets_and_results_stay_public(tmp
         runs.append(run)
         return RunHooks()
 
+    @tool_policy(ReadOnly())
     async def export():
         """Export reports."""
         read = runs[-1].read_skill_asset
@@ -471,6 +475,7 @@ def test_reserve_enabled_skill_names_and_reject_writable_workspace_overlap(tmp_p
     import pytest
     from app.bootstrap import application
 
+    @tool_policy(ReadOnly())
     def Skill():
         """An ordinary tool without local skills."""
 
@@ -520,6 +525,7 @@ def test_same_batch_selection_paths_and_narrowed_tools_cannot_grant_access(tmp_p
             allowed = ["Skill", "read_skill_file"] if len(requests) < 2 else ["read_skill_file"]
             return await next_handler(tool_choice=ToolChoice(mode="auto", tools=allowed))
 
+    @tool_policy(ReadOnly())
     def restricted():
         """Forbidden by middleware."""
         calls.append(True)
