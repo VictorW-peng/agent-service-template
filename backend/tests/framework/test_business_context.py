@@ -169,7 +169,7 @@ class ContextTests(TestCase):
 
         def start(role, tools):
             agent = application.agent.model_copy(update={"system_prompt": role})
-            app = replace(application, agent=agent, local_tools=tools,
+            app = replace(application, agent=agent, prompts=None, local_tools=tools,
                           context=ContextPolicy(ObjectRef, authorize), bind=bind)
             return TestClient(create_app(business=app, database=database))
 

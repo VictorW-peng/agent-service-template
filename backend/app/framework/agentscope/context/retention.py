@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import json
 import logging
 
-from agentscope.message import AssistantMsg, Msg
+from agentscope.message import Msg
 from agentscope.state import AgentState
 
 from ...extensions import ContextPolicy, select
@@ -13,6 +13,7 @@ from ...tools.runtime import remote_source
 from ..results import TRUNCATED_NOTICE
 from ..structured import prepare_follow_up
 from ..tool_access import local_source
+from .prompts.wrappers import history_evidence_message
 
 logger = logging.getLogger(__name__)
 
@@ -305,7 +306,7 @@ class Retention:
                              fields=fact["fields"], evidence=fact["evidence"]))
         if not rows:
             return messages
-        facts = AssistantMsg(self.attempt.agent_name, "历史依据（分析推断仍待核实）" + canonical_json(rows))
+        facts = history_evidence_message(self.attempt.agent_name, rows)
         self.supplements[facts.id] = distinct(sources)
         index = next(i for i, msg in enumerate(messages) if msg.id == self.attempt.input_id)
         return [*messages[:index], facts, *messages[index:]]
