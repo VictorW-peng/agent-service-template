@@ -220,7 +220,7 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
           refresh={() => setRevision((n) => n + 1)}
           changed={loadList}
           copy={copy}
-          notify={notify}
+          onNotice={notify}
           sourcesMode="side"
         />
       </main>

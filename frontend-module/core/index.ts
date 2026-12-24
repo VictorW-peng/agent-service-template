@@ -1,7 +1,7 @@
 export { ChatProvider, ChatGate, resetChatIdentity, useChatConfig } from "./provider";
 export { useChatBinding, type ChatBinding } from "./hooks/useChatBinding";
 export { useSession } from "./hooks/useSession";
-export { useConversation, type ConversationActions } from "./hooks/useConversation";
+export { useConversation, type ConfirmingState, type ConversationActions } from "./hooks/useConversation";
 export { groupTurnBranches, useTurnBranches } from "./turns";
 export {
   ChatConfig,

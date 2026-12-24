@@ -9,10 +9,15 @@ import {
 } from "../core";
 import { SourcesPanel } from "./Citations";
 import { Composer } from "./Composer";
+import { ResolvedConfirmationRow } from "./ConfirmCard";
 import { MessageList } from "./MessageList";
 import type { StepTraceEntry } from "./StepTrace";
 import { Toast } from "./ui/Toast";
 import type { NoticeTone } from "./useCopy";
+
+const defaultRenderConfirmation = (record: ConfirmationRecord) => (
+  <ResolvedConfirmationRow record={record} />
+);
 
 export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
@@ -48,7 +53,7 @@ export function Conversation(props: ConversationProps) {
     afterAnswer,
     extraActions,
     stepTraceEntries,
-    renderConfirmation,
+    renderConfirmation = defaultRenderConfirmation,
   } = props;
   const [localToast, setLocalToast] = useState<{ message: string; tone: NoticeTone }>({
     message: "",
@@ -58,17 +63,18 @@ export function Conversation(props: ConversationProps) {
     if (!localToast.message) return;
     const timer = window.setTimeout(
       () => setLocalToast({ message: "", tone: "info" }),
-      localToast.tone === "error" ? 4500 : 2200,
+      localToast.tone === "error" ? 4500 : 3500,
     );
     return () => window.clearTimeout(timer);
   }, [localToast]);
 
+  const noticeHandler = notify ?? props.onNotice;
   const emitNotice = useCallback(
     (message: string, tone: NoticeTone = "info") => {
-      if (notify) notify(message, tone);
+      if (noticeHandler) noticeHandler(message, tone);
       else setLocalToast({ message, tone });
     },
-    [notify],
+    [noticeHandler],
   );
 
   const {
@@ -83,6 +89,8 @@ export function Conversation(props: ConversationProps) {
     send,
     control,
     openCitationOriginal,
+    confirming,
+    decide,
   } = useConversation({ ...props, onNotice: emitNotice });
 
   const [sideSources, setSideSources] = useState<{ runId: string; highlight: number | null } | null>(null);
@@ -99,7 +107,6 @@ export function Conversation(props: ConversationProps) {
       : undefined;
   const sideCitations = sideRun?.citations ?? [];
   const activeSideRunId = sideRun && sideCitations.length > 0 ? sideRun.run_id : null;
-
   const submitted = session ? awaitingInput : props.openingInput;
   const composer = (
     <Composer
@@ -148,6 +155,10 @@ export function Conversation(props: ConversationProps) {
           turns={session?.runs}
           name={app?.name}
           contextHeadRunId={session?.context_head_run_id ?? null}
+          activeRunId={active ?? null}
+          isStopping={isStopping}
+          paused={paused}
+          confirming={confirming}
           sticky={sticky}
           welcome={welcome}
           copy={copy}
@@ -156,6 +167,7 @@ export function Conversation(props: ConversationProps) {
           sourcesMode={sourcesMode}
           activeSourcesRunId={activeSideRunId}
           toggleSideSources={sourcesMode === "side" ? toggleSideSources : undefined}
+          decideConfirmation={(rid, cid, decision) => void decide(rid, cid, decision)}
           disabled={paused || pending || !!active}
           beforeAnswer={beforeAnswer}
           afterAnswer={afterAnswer}
@@ -215,7 +227,7 @@ export function Conversation(props: ConversationProps) {
           onClose={() => setSideSources(null)}
         />
       )}
-      {!notify && <Toast message={localToast.message} tone={localToast.tone} />}
+      {!noticeHandler && <Toast message={localToast.message} tone={localToast.tone} />}
     </div>
   );
 }

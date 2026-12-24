@@ -1997,3 +1997,413 @@ test("UI07: touch tap opens citation preview card and viewer_key change during 4
     await context.close();
   }
 });
+
+test("inline ConfirmCard streams on confirmation.requested, ignores stale replay, locks double-click, and settles decision + execution facts", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const expiresAt = new Date(Date.now() + 90_000).toISOString();
+  const requestedAt = new Date().toISOString();
+  const activeRun = {
+    ...run,
+    run_id: "R_CFM_1",
+    original_run_id: "R_CFM_1",
+    input: "提交设备检修工单",
+    answer: "已完成预查，等待确认：",
+    status: "running",
+    pending_confirmation: null,
+    confirmations: [],
+    tools: [],
+  };
+  const pendingPayload = {
+    confirmation_id: "cfm_live_1",
+    action: "提交设备检修工单",
+    target: "加工中心 A08",
+    parameters: {
+      device_id: "A08",
+      priority: "P1",
+      lines: Array.from({ length: 12 }, (_, i) => `item-${i + 1}`),
+    },
+    impact: "将在维修系统中创建正式工单并挂起设备派工。",
+    requested_at: requestedAt,
+    expires_at: expiresAt,
+  };
+  const resolvedPendingExec = {
+    ...pendingPayload,
+    resolution: "approved",
+    resolved_at: new Date().toISOString(),
+    reason: null,
+    execution: "pending",
+    executed_at: null,
+    result_summary: null,
+  };
+  const finalCompletedExec = {
+    ...resolvedPendingExec,
+    execution: "completed",
+    executed_at: new Date().toISOString(),
+    result_summary: "MES 已受理工单 #WO-2026-9042",
+  };
+  let runFinished = false;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: runFinished ? "S1:8" : "S1:4",
+        active_run_id: runFinished ? null : "R_CFM_1",
+        runs: [
+          runFinished
+            ? { ...activeRun, status: "completed", answer: "工单已提交完成。", pending_confirmation: null, confirmations: [finalCompletedExec] }
+            : activeRun,
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs/R_CFM_1", (r) =>
+    r.fulfill({
+      json: {
+        ...activeRun,
+        status: "completed",
+        answer: "工单已提交完成。",
+        pending_confirmation: null,
+        confirmations: [finalCompletedExec],
+      },
+    }),
+  );
+
+  const decideCalls: Array<{ url: string; body: unknown; viewer?: string }> = [];
+  let releaseDecide!: () => void;
+  const decideGate = new Promise<void>((resolve) => { releaseDecide = resolve; });
+  await page.route("**/api/agent/runs/R_CFM_1/confirmations/cfm_live_1", async (route) => {
+    decideCalls.push({
+      url: route.request().url(),
+      body: route.request().postDataJSON(),
+      viewer: route.request().headers()["x-chat-viewer"],
+    });
+    await decideGate;
+    await route.fulfill({
+      status: 200,
+      json: {
+        run_id: "R_CFM_1",
+        confirmation_id: "cfm_live_1",
+        decision: "approve",
+        resolved_at: resolvedPendingExec.resolved_at,
+      },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_CFM_1", through: 0 });
+
+  // Stale replayed confirmation.requested (seq <= snapshotCursor=4) MUST be ignored (no stale button flash).
+  await emit("confirmation.requested", {
+    run_id: "R_CFM_1",
+    confirmation: { ...pendingPayload, confirmation_id: "cfm_stale_0", action: "旧的已过期请求" },
+  }, 3);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+
+  // Live confirmation.requested (seq = 5) opens inline ConfirmCard.
+  await emit("confirmation.requested", { run_id: "R_CFM_1", confirmation: pendingPayload }, 5);
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("提交设备检修工单");
+  await expect(card).toContainText("加工中心 A08");
+  await expect(card).toContainText("将在维修系统中创建正式工单并挂起设备派工。");
+  await expect(card.locator(".confirm-params")).toContainText('"device_id": "A08"');
+  await expect(card.locator(".countdown-pill")).toContainText(/剩余 \d+s/);
+
+  // Clicking Approve locks BOTH buttons immediately and prevents double-click POSTs.
+  const approveBtn = card.getByRole("button", { name: /同意/ });
+  const rejectBtn = card.getByRole("button", { name: /拒绝/ });
+  await approveBtn.click();
+  await expect(approveBtn).toBeDisabled();
+  await expect(rejectBtn).toBeDisabled();
+  await approveBtn.click({ force: true });
+  await expect.poll(() => decideCalls.length).toBe(1);
+  expect(decideCalls[0].body).toEqual({ decision: "approve" });
+  expect(decideCalls[0].viewer).toBe("one");
+
+  releaseDecide();
+  // Even after HTTP 200 returns before SSE confirmation.resolved arrives, buttons stay locked.
+  await expect(approveBtn).toBeDisabled();
+  await expect(rejectBtn).toBeDisabled();
+
+  // confirmation.resolved collapses card into StepTrace compact read-only row (approved + pending execution).
+  await emit("confirmation.resolved", { run_id: "R_CFM_1", confirmation: resolvedPendingExec }, 6);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  const trace = page.locator("article .step-trace");
+  await expect(trace).toBeVisible();
+  await expect(trace).toContainText("已同意");
+  await expect(trace).toContainText("执行中");
+
+  // run.ended triggers authoritative GET /runs/R_CFM_1 -> updates execution fact + result_summary.
+  runFinished = true;
+  await emit("run.ended", { run_id: "R_CFM_1", status: "completed", error: null }, 7);
+  await expect(trace).toContainText("已同意");
+  await expect(trace).toContainText("业务已完成");
+  await expect(trace).toContainText("MES 已受理工单 #WO-2026-9042");
+  expect(decideCalls).toHaveLength(1);
+});
+
+test("ConfirmCard disables buttons immediately when countdown reaches 0 or run enters stopping", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-24T12:00:00.000Z") });
+  const emit = await controlledStream(page);
+  let decided = 0;
+  const expiringRun = {
+    ...run,
+    run_id: "R_EXP",
+    original_run_id: "R_EXP",
+    input: "定时过期测试",
+    answer: "",
+    status: "running",
+    pending_confirmation: {
+      confirmation_id: "cfm_exp",
+      action: "调整工艺参数",
+      target: "机台 B02",
+      parameters: { temp_c: 185 },
+      impact: "将下发新工艺配方。",
+      requested_at: "2026-12-24T12:00:00.000Z",
+      expires_at: "2026-12-24T12:00:03.000Z",
+    },
+    confirmations: [],
+    tools: [],
+  };
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, cursor: "S1:4", active_run_id: "R_EXP", runs: [expiringRun] } }),
+  );
+  await page.route("**/api/agent/runs/R_EXP/confirmations/*", (r) => {
+    decided++;
+    return r.fulfill({ status: 200, json: {} });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_EXP", through: 0 });
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card.locator(".countdown-pill")).toContainText("剩余 3s");
+  await expect(card.getByRole("button", { name: "同意" })).toBeEnabled();
+
+  await page.clock.runFor(1000);
+  await expect(card.locator(".countdown-pill")).toContainText("剩余 2s");
+  await page.clock.runFor(2000);
+  await expect(card.locator(".countdown-pill")).toContainText("已超时");
+  await expect(card.getByRole("button", { name: "同意" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "拒绝" })).toBeDisabled();
+  await expect(card).toContainText("已超过有效时间");
+  expect(decided).toBe(0);
+
+  // Now emit a fresh confirmation with 60s TTL, then transition run to stopping -> buttons disable immediately.
+  await emit("confirmation.requested", {
+    run_id: "R_EXP",
+    confirmation: {
+      ...expiringRun.pending_confirmation,
+      confirmation_id: "cfm_stop",
+      expires_at: "2026-12-24T12:01:03.000Z",
+    },
+  }, 5);
+  await expect(card.getByRole("button", { name: "同意" })).toBeEnabled();
+  await emit("run.stopping", { run_id: "R_EXP", status: "stopping" }, 6);
+  await expect(card.locator(".countdown-pill")).toContainText("正在停止");
+  await expect(card.getByRole("button", { name: "同意" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "拒绝" })).toBeDisabled();
+  await expect(card).toContainText("正在停止本轮运行");
+  expect(decided).toBe(0);
+});
+
+test("409 conflict and 503 unverified trigger snapshot sync + Toast, and multi-confirmation StepTrace separates all decision & execution facts", async ({ page }) => {
+  await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const baseCfm = {
+    action: "提交工单",
+    target: "设备 A08",
+    parameters: { device: "A08" },
+    impact: "将创建检修工单。",
+    requested_at: now,
+    expires_at: future,
+  };
+  let phase = 0;
+  let reads = 0;
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    reads++;
+    if (phase === 0) {
+      return r.fulfill({
+        json: {
+          ...snapshot,
+          cursor: "S1:4",
+          active_run_id: "R_MULTI",
+          runs: [{
+            ...run,
+            run_id: "R_MULTI",
+            original_run_id: "R_MULTI",
+            status: "running",
+            answer: "",
+            pending_confirmation: { ...baseCfm, confirmation_id: "cfm_409", action: "首次写入" },
+            confirmations: [],
+            tools: [],
+          }],
+        },
+      });
+    }
+    if (phase === 1) {
+      return r.fulfill({
+        json: {
+          ...snapshot,
+          cursor: "S1:6",
+          active_run_id: "R_MULTI",
+          runs: [{
+            ...run,
+            run_id: "R_MULTI",
+            original_run_id: "R_MULTI",
+            status: "running",
+            answer: "",
+            pending_confirmation: { ...baseCfm, confirmation_id: "cfm_503", action: "二次写入" },
+            confirmations: [{
+              ...baseCfm,
+              confirmation_id: "cfm_409",
+              action: "首次写入",
+              resolution: "rejected",
+              resolved_at: now,
+              reason: null,
+              execution: "not_sent",
+              executed_at: null,
+              result_summary: null,
+            }],
+            tools: [],
+          }],
+        },
+      });
+    }
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:10",
+        active_run_id: null,
+        runs: [{
+          ...run,
+          run_id: "R_MULTI",
+          original_run_id: "R_MULTI",
+          status: "completed",
+          answer: "已汇总全部确认记录。",
+          pending_confirmation: null,
+          confirmations: [
+            { ...baseCfm, confirmation_id: "c1", action: "操作1-拒绝", resolution: "rejected", resolved_at: now, reason: null, execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c2", action: "操作2-待核实", resolution: "approved", resolved_at: now, reason: null, execution: "unknown", executed_at: null, result_summary: "上游超时，请核查 MES 单号" },
+            { ...baseCfm, confirmation_id: "c3", action: "操作3-超时", resolution: "expired", resolved_at: now, reason: null, execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c4", action: "操作4-失效", resolution: "invalidated", resolved_at: now, reason: "changed", execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c5", action: "操作5-源端拒绝", resolution: "approved", resolved_at: now, reason: null, execution: "rejected", executed_at: null, result_summary: "工单配额不足" },
+            { ...baseCfm, confirmation_id: "c6", action: "操作6-执行失败", resolution: "approved", resolved_at: now, reason: null, execution: "failed", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c7", action: "操作7-已完成", resolution: "approved", resolved_at: now, reason: null, execution: "completed", executed_at: now, result_summary: "回执 #WO-77" },
+          ],
+          tools: [],
+        }],
+      },
+    });
+  });
+
+  await page.route("**/api/agent/runs/R_MULTI/confirmations/cfm_409", (r) => {
+    phase = 1;
+    return r.fulfill({ status: 409, json: { detail: "确认请求已处理或已失效，请重新读取运行详情。" } });
+  });
+  await page.route("**/api/agent/runs/R_MULTI/confirmations/cfm_503", (r) => {
+    phase = 2;
+    return r.fulfill({ status: 503, json: { detail: "数据库暂时不可用。" } });
+  });
+
+  await page.goto("/chat/S1");
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card).toContainText("首次写入");
+
+  // 409 triggers auto-refresh + non-destructive toast + syncs first confirmation to resolved and opens only the second active card.
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(page.locator(".ag-toast")).toContainText("其他入口处理或已过期");
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(1);
+  await expect(card).toContainText("二次写入");
+  await expect(page.locator(".confirm-resolved-bar")).toHaveCount(1);
+  await expect(page.locator(".confirm-resolved-bar").first()).toContainText("已拒绝");
+  await expect(page.locator(".confirm-resolved-bar").first()).toContainText("未发出");
+  expect(reads).toBe(2);
+
+  // 503 triggers auto-refresh + verification toast + chronological read-only matrix of all decision & execution facts.
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(page.locator(".ag-toast")).toContainText("待核实");
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  const rows = page.locator(".confirm-resolved-bar");
+  await expect(rows).toHaveCount(7);
+  await expect(rows.nth(0)).toContainText(/操作1-拒绝[\s\S]*已拒绝[\s\S]*未发出/);
+  await expect(rows.nth(1)).toContainText(/操作2-待核实[\s\S]*已同意[\s\S]*结果待核实，请勿重复提交[\s\S]*上游超时/);
+  await expect(rows.nth(2)).toContainText(/操作3-超时[\s\S]*确认超时[\s\S]*未发出/);
+  await expect(rows.nth(3)).toContainText(/操作4-失效[\s\S]*请求已失效[\s\S]*操作条件已变化[\s\S]*未发出/);
+  await expect(rows.nth(4)).toContainText(/操作5-源端拒绝[\s\S]*已同意[\s\S]*业务系统拒绝[\s\S]*工单配额不足/);
+  await expect(rows.nth(5)).toContainText(/操作6-执行失败[\s\S]*已同意[\s\S]*执行失败/);
+  await expect(rows.nth(6)).toContainText(/操作7-已完成[\s\S]*已同意[\s\S]*业务已完成[\s\S]*回执 #WO-77/);
+});
+
+test("reconnect restores active pending confirmation without reactivating historical resolved ones; access.closed stops SSE and switches to ChatAccess", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const historical = {
+    confirmation_id: "cfm_old",
+    action: "历史已处理操作",
+    target: "设备 A01",
+    parameters: { step: 1 },
+    impact: "历史影响",
+    requested_at: now,
+    expires_at: future,
+    resolution: "rejected",
+    resolved_at: now,
+    reason: null,
+    execution: "not_sent",
+    executed_at: null,
+    result_summary: null,
+  };
+  const currentPending = {
+    confirmation_id: "cfm_active",
+    action: "当前待确认操作",
+    target: "设备 A08",
+    parameters: { step: 2 },
+    impact: "将创建工单",
+    requested_at: now,
+    expires_at: future,
+  };
+  let stage = 0;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: stage === 0 ? "S1:5" : "S1:8",
+        active_run_id: "R_REC",
+        runs: [{
+          ...run,
+          run_id: "R_REC",
+          original_run_id: "R_REC",
+          status: "running",
+          answer: "",
+          pending_confirmation: currentPending,
+          confirmations: [historical],
+          tools: [],
+        }],
+      },
+    }),
+  );
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:5", active_run_id: "R_REC", through: 0 });
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+  await expect(page.locator(".confirm-resolved-bar")).toContainText("历史已处理操作");
+
+  // Force reset reconnect -> restores active pending confirmation and ignores replayed historical request (seq <= 8).
+  stage = 1;
+  await emit("reset", {}, 6);
+  await emit("stream.ready", { cursor: "S1:8", active_run_id: "R_REC", through: 0 }, undefined, 1);
+  await emit("confirmation.requested", { run_id: "R_REC", confirmation: historical }, 4, 1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+
+  // access.closed (access_denied) during pending confirmation immediately stops SSE and renders ChatAccess.
+  await emit("access.closed", { code: "access_denied" }, undefined, 1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText("无权使用助手");
+  await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+
+  // Reopen once access returns -> active pending confirmation restores cleanly.
+  await page.getByRole("button", { name: "重新打开助手" }).click();
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+});

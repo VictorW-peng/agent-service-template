@@ -315,7 +315,7 @@ function EmbeddedWorkspace({
         app={app}
         binding={binding}
         copy={copy}
-        notify={notify}
+        onNotice={notify}
         onChanged={handleChanged}
         onTitleChange={setSessionTitle}
         onActivityChange={onActivityChange}
@@ -360,7 +360,7 @@ function EmbeddedSession({
   binding,
   app,
   copy,
-  notify,
+  onNotice,
   onChanged,
   onTitleChange,
   onActivityChange,
@@ -368,7 +368,7 @@ function EmbeddedSession({
   binding: ChatBinding;
   app: Viewer["app"];
   copy: (text: string) => void;
-  notify: (message: string, tone?: NoticeTone) => void;
+  onNotice: (message: string, tone?: NoticeTone) => void;
   onChanged: () => void;
   onTitleChange: (title?: string) => void;
   onActivityChange?: (status: EmbeddedActivity) => void;
@@ -386,6 +386,10 @@ function EmbeddedSession({
 
   useEffect(() => {
     if (!onActivityChange) return;
+    if (paused) {
+      onActivityChange({ activeRunCount: 0, pendingConfirmationCount: 0 });
+      return;
+    }
     const runs = session?.runs ?? [];
     const pendingConfirmationCount = runs.filter(
       (r) => r.pending_confirmation != null && (r.status === "running" || r.status === "accepted"),
@@ -395,7 +399,7 @@ function EmbeddedSession({
     ).length;
     const activeRunCount = Math.max(liveRuns, session?.active_run_id || binding.pending ? 1 : 0);
     onActivityChange({ activeRunCount, pendingConfirmationCount });
-  }, [session, binding.pending, onActivityChange]);
+  }, [session, binding.pending, paused, onActivityChange]);
 
   if (binding.deleted) {
     return (
@@ -443,7 +447,7 @@ function EmbeddedSession({
       refresh={() => setRevision((n) => n + 1)}
       changed={onChanged}
       copy={copy}
-      notify={notify}
+      onNotice={onNotice}
       sourcesMode="inline"
       toolbarSlot={contextToggle}
     />

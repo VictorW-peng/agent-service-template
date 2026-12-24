@@ -517,3 +517,166 @@ test("UI07 E2E: strict-grounding waiting state, verified citations, live origina
     await request.post("/model/citation-rule/doc-restricted/deny");
   }
 });
+
+test("UI08 standalone confirmation lifecycle: approve once, reject + read-only advice + retry fresh confirm, unknown, expire, and stop-before-dispatch", async ({ page, request }) => {
+  await request.post("/model/work-orders/reset");
+  try {
+    // 1. Approve executes downstream write exactly once + receipt summary + reload never reactivates.
+    await page.goto("/");
+    await ask(page, "CONFIRM_APPROVE");
+    const card = page.getByRole("region", { name: "操作确认" });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("提交设备检修工单");
+    await expect(card).toContainText("加工中心 A08");
+    await expect(card).toContainText("临时挂起该设备派工");
+    await expect(card.locator(".countdown-pill")).toContainText(/剩余 \d+s/);
+    // Parameters container is internally scrollable when JSON exceeds max-height.
+    const paramsScrollable = await card.locator(".confirm-params").evaluate((el) => el.scrollHeight > el.clientHeight);
+    expect(paramsScrollable).toBe(true);
+
+    const approveBtn = card.getByRole("button", { name: "同意" });
+    await approveBtn.click();
+    await expect(card).toHaveCount(0);
+    const firstTurn = page.locator("article").first();
+    await expect(firstTurn).toContainText("已完成");
+    await expect(firstTurn.locator(".answer")).toContainText("工单已成功创建并派发");
+    await expect(firstTurn.locator(".confirm-resolved-bar")).toContainText("已同意");
+    await expect(firstTurn.locator(".confirm-resolved-bar")).toContainText("业务已完成");
+    await expect(firstTurn.locator(".confirm-resolved-bar")).toContainText("MES 已受理工单 #WO-2026-0001");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+
+    // Reloading session never reactivates resolved confirmation.
+    await page.reload();
+    await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+    await expect(page.locator("article").first().locator(".confirm-resolved-bar")).toContainText("业务已完成");
+
+    // 2. Reject collapses to 已拒绝 + 未发出 with 0 writes and streams read-only advice; retry issues fresh confirmation.
+    await ask(page, "CONFIRM_REJECT");
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "拒绝" }).click();
+    const secondTurn = page.locator("article").nth(1);
+    await expect(secondTurn).toContainText("已完成");
+    await expect(secondTurn.locator(".confirm-resolved-bar")).toContainText("已拒绝");
+    await expect(secondTurn.locator(".confirm-resolved-bar")).toContainText("未发出");
+    await expect(secondTurn.locator(".answer")).toContainText("只读排查建议");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+
+    // Retry rejected turn -> must issue a brand new confirmation request requiring a fresh decision.
+    await secondTurn.getByRole("button", { name: "重新生成" }).click();
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "同意" }).click();
+    await expect(secondTurn).toContainText("已完成");
+    await expect(secondTurn.locator(".confirm-resolved-bar")).toContainText("已同意");
+    await expect(secondTurn.locator(".confirm-resolved-bar")).toContainText("业务已完成");
+    await expect(secondTurn.locator(".confirm-resolved-bar")).toContainText("MES 已受理工单 #WO-2026-0002");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(2);
+
+    // 3. Unknown execution outcome clearly prompts verification without resubmission.
+    await ask(page, "CONFIRM_UNKNOWN");
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "同意" }).click();
+    const thirdTurn = page.locator("article").nth(2);
+    await expect(thirdTurn).toContainText("已完成");
+    await expect(thirdTurn.locator(".confirm-resolved-bar")).toContainText("已同意");
+    await expect(thirdTurn.locator(".confirm-resolved-bar")).toContainText("结果待核实，请勿重复提交");
+
+    // 4. Short timeout expiry disables buttons with 0 writes and resolves to 确认超时 + 未发出.
+    await request.post("/model/work-orders/reset");
+    await request.post("/model/confirmation-timeout", { data: { seconds: 2 } });
+    await page.getByRole("button", { name: "开启新对话" }).click();
+    await ask(page, "CONFIRM_EXPIRE");
+    await expect(card).toBeVisible();
+    const expTurn = page.locator("article").first();
+    await expect(expTurn).toContainText("已完成", { timeout: 10_000 });
+    await expect(card).toHaveCount(0);
+    await expect(expTurn.locator(".confirm-resolved-bar")).toContainText("确认超时");
+    await expect(expTurn.locator(".confirm-resolved-bar")).toContainText("未发出");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(0);
+
+    // 5. Stop-before-dispatch invalidates confirmation with 0 writes.
+    await request.post("/model/confirmation-timeout", { data: { seconds: 120 } });
+    await ask(page, "CONFIRM_STOP");
+    await expect(card).toBeVisible();
+    await page.getByRole("button", { name: "停止本轮" }).click();
+    const stopTurn = page.locator("article").nth(1);
+    await expect(stopTurn).toContainText("已停止");
+    await expect(card).toHaveCount(0);
+    await expect(stopTurn.locator(".confirm-resolved-bar")).toContainText("请求已失效");
+    await expect(stopTurn.locator(".confirm-resolved-bar")).toContainText("未发出");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(0);
+  } finally {
+    await request.post("/model/work-orders/reset");
+  }
+});
+
+test("UI08 two tabs on the same session handle 409 conflict with auto-sync + Toast and reconnect restores active confirmation", async ({ browser, request }) => {
+  await request.post("/model/work-orders/reset");
+  const context = await browser.newContext();
+  try {
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+
+    await tab1.goto("/");
+    await ask(tab1, "CONFIRM_TWO_TABS");
+    const card1 = tab1.getByRole("region", { name: "操作确认" });
+    await expect(card1).toBeVisible();
+    const sessionUrl = tab1.url();
+
+    // Open Tab 2 to the same session while pending -> reconnect restores active ConfirmCard.
+    // Stall Tab 2's SSE stream after stream.ready so Tab 2 deterministically races and receives HTTP 409 when deciding second.
+    await tab2.addInitScript(() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const res = await origFetch(input, init);
+        if (!String(input).includes("/events?")) return res;
+        let stalled = false;
+        let buf = "";
+        const body = res.body!
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(
+            new TransformStream({
+              transform(chunk, controller) {
+                if (stalled) return;
+                const frames = (buf + chunk).split("\n\n");
+                buf = frames.pop()!;
+                for (const frame of frames) {
+                  controller.enqueue(frame + "\n\n");
+                  if (frame.includes("event: stream.ready")) stalled = true;
+                }
+              },
+            }),
+          )
+          .pipeThrough(new TextEncoderStream());
+        return new Response(body, { headers: res.headers });
+      };
+    });
+    await tab2.goto(sessionUrl);
+    const card2 = tab2.getByRole("region", { name: "操作确认" });
+    await expect(card2).toBeVisible();
+
+    // Reload Tab 1 once to verify standalone reload also restores active pending confirmation cleanly.
+    await tab1.reload();
+    await expect(card1).toBeVisible();
+
+    // Tab 1 approves first -> executes write once and finishes.
+    await card1.getByRole("button", { name: "同意" }).click();
+    await expect(tab1.locator("article").first()).toContainText("已完成");
+    await expect(tab1.locator(".confirm-resolved-bar")).toContainText("业务已完成");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+
+    // Tab 2 still sees stale card and clicks 拒绝 -> receives HTTP 409 -> auto-syncs snapshot + shows Toast.
+    const conflictResp = tab2.waitForResponse((r) => r.url().includes("/confirmations/") && r.status() === 409);
+    await card2.getByRole("button", { name: "拒绝" }).click();
+    await conflictResp;
+
+    await expect(tab2.locator(".ag-toast")).toContainText("其他入口处理或已过期");
+    await expect(card2).toHaveCount(0);
+    await expect(tab2.locator(".confirm-resolved-bar")).toContainText("已同意");
+    await expect(tab2.locator(".confirm-resolved-bar")).toContainText("业务已完成");
+    await expect(tab2.locator(".confirm-resolved-bar")).toContainText("MES 已受理工单 #WO-2026-0001");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+  } finally {
+    await context.close();
+    await request.post("/model/work-orders/reset");
+  }
+});

@@ -1,6 +1,7 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { CitationOriginalError } from "../api";
 import { Identity, type Viewer } from "../context";
+import { ApiError, isAccessError } from "../transport";
 import type { Session } from "../types";
 
 export interface ConversationActions {
@@ -16,17 +17,24 @@ export interface ConversationActions {
   onNotice?: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+export interface ConfirmingState {
+  id: string;
+  decision: "approve" | "reject";
+}
+
 export function useConversation({
   sid, start, retry, sending, session, navigate, refresh, changed, onAccepted, onNotice,
 }: ConversationActions) {
   const viewer = useContext(Identity)!.viewer!;
-  const { startRun, controlRun } = viewer;
+  const { startRun, controlRun, decideConfirmation } = viewer;
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
   const [error, setError] = useState("");
   const sticky = useRef(true);
   const posting = useRef(false);
+  const confirmingRef = useRef<string | null>(null);
+  const [confirming, setConfirming] = useState<ConfirmingState | null>(null);
   const alive = useRef(true);
   const noticeRef = useRef(onNotice);
   useLayoutEffect(() => {
@@ -42,6 +50,44 @@ export function useConversation({
   const [accepted, setAccepted] = useState<{ id: string; input?: string }>();
   const [stopping, setStopping] = useState<string>();
   const awaitingRun = !!accepted && !turns?.some((r) => r.run_id === accepted.id);
+  const activePendingId = turns?.find((r) => r.pending_confirmation != null)?.pending_confirmation?.confirmation_id ?? null;
+  const effectiveConfirming = confirming && confirming.id === activePendingId ? confirming : null;
+
+  async function decide(runId: string, confirmationId: string, decision: "approve" | "reject") {
+    if (confirmingRef.current === confirmationId) return;
+    confirmingRef.current = confirmationId;
+    setConfirming({ id: confirmationId, decision });
+    setError("");
+    let keepLocked = false;
+    try {
+      await decideConfirmation(runId, confirmationId, decision);
+      keepLocked = true;
+      changed();
+    } catch (e) {
+      if (!alive.current) return;
+      if (e instanceof ApiError && isAccessError(e)) return;
+      if (e instanceof ApiError && e.status === 409) {
+        refresh();
+        changed();
+        onNotice?.("该确认请求已在其他入口处理或已过期，已自动同步最新状态。");
+        return;
+      }
+      if (e instanceof ApiError && e.status === 503) {
+        refresh();
+        changed();
+        onNotice?.("确认提交结果待核实，已刷新最新状态，请勿重复提交。");
+        return;
+      }
+      refresh();
+      onNotice?.((e as Error).message || "提交确认决定失败，已刷新最新状态。");
+    } finally {
+      if (!keepLocked) {
+        if (confirmingRef.current === confirmationId) confirmingRef.current = null;
+        if (alive.current) setConfirming((prev) => (prev?.id === confirmationId ? null : prev));
+      }
+    }
+  }
+
   async function control(id: string, action: "retry" | "stop") {
     if (sending || posting.current || awaitingRun) return;
     posting.current = true;
@@ -121,5 +167,7 @@ export function useConversation({
   return {
     draft, setDraft, pending: !!pending || awaitingRun, awaitingInput, error, sticky,
     send, control, openCitationOriginal, active, isStopping,
+    confirming: effectiveConfirming,
+    decide,
   };
 }

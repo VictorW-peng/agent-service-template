@@ -32,9 +32,9 @@ Blocked by: [03: 语法树富媒体流式渲染与公式／流程图按需懒加
 - **静态导入边界检查、TypeScript 编译与 Vite 生产构建**：
   - 命令：`npm run build`（`test-host/`：`node scripts/check-imports.mjs && tsc --noEmit && vite build`）
   - 结果：通过（0 错误，`katex` 与 `mermaid` 保持独立异步分包）。
-- **协议与交互契约回归（`contract.spec.ts`）**：
+- **协议与交互契约回归（`contract.spec.ts`，合入最新 `feat/chat-assistant-ui` 后复验）**：
   - 命令：`$env:BROWSER_PORT='18759'; npx playwright test -c playwright.contract.config.ts tests/framework/contract.spec.ts --reporter=line`
-  - 结果：**56 passed (49.2s)**，新增 4 条 `UI07` 用例覆盖正文 AST 白名单 `[n]`（跳过行内代码、围栏代码、公式与未核验 `[99]`）、悬停/键盘聚焦/触屏轻点防溢出预览卡、`已参考 N 份资料` 独立侧栏与嵌入内联自适应展开、工具完成后强制依据等待态与 `run.ended` / 重连快照同步、零预取与重复点击不缓存链接、`200` 安全新开标签页、无效非 `http(s)` URL 拦截、`404`/`403`/`503` 经 `/app` 复核隔离会话与 SSE 订阅，以及 `/app` 返回撤权或 `viewer_key` 变更时关闭助手。
-- **真实后端 E2E 与流式阅读回归（`chat.spec.ts` + `reading.spec.ts`）**：
+  - 结果：**60 passed (50.9s)**，其中新增 4 条 `UI07` 用例覆盖正文 AST 白名单 `[n]`（跳过行内代码、围栏代码、公式与未核验 `[99]`）、悬停/键盘聚焦/触屏轻点防溢出预览卡、`已参考 N 份资料` 独立侧栏与嵌入内联自适应展开、工具完成后强制依据等待态与 `run.ended` / 重连快照同步、零预取与重复点击不缓存链接、`200` 安全新开标签页、无效非 `http(s)` URL 拦截、`404`/`403`/`503` 经 `/app` 复核隔离会话与 SSE 订阅，以及 `/app` 返回撤权或 `viewer_key` 变更时关闭助手。
+- **真实后端 E2E 与流式阅读回归（`chat.spec.ts` + `reading.spec.ts`，合入最新 `feat/chat-assistant-ui` 后复验）**：
   - 命令：`$env:BROWSER_PORT='18759'; $env:BROWSER_HOST_PORT='18760'; npx playwright test tests/framework/chat.spec.ts tests/framework/reading.spec.ts --reporter=line`
-  - 结果：**33 passed (47.0s)**，并在清理临时配置路径至 `.pytest_cache/` 后再次单跑 `UI07 E2E` 通过（**1 passed (9.7s)**），通过真实 FastAPI + AgentScope + 模拟 WeKnora 与 `open_original` 端到端验证 `STRICT_HOLD` 核验等待态、`CITE_DEMO` 4 份引用与格式化位置、`[1]` 两次实时打开 `/mock-docs/doc-manual`、`[2]`(403)/`[3]`(404)/`[4]`(503) 局部 Toast 隔离并保活追问与刷新快照，以及全局 `/model/admission/deny` 撤权关闭助手。
+  - 结果：**35 passed (54.7s)**，通过真实 FastAPI + AgentScope + 模拟 WeKnora 与 `open_original` 端到端验证 `STRICT_HOLD` 核验等待态、`CITE_DEMO` 4 份引用与格式化位置、`[1]` 两次实时打开 `/mock-docs/doc-manual`、`[2]`(403)/`[3]`(404)/`[4]`(503) 局部 Toast 隔离并保活追问与刷新快照，以及全局 `/model/admission/deny` 撤权关闭助手。

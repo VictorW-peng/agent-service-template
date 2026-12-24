@@ -7,6 +7,7 @@ import re
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,8 +16,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from app.bootstrap import application, create_app, postgres_database
 from app.extensions import (
-    AccessPolicy, BusinessFailure, KnowledgePlan, Login, Principal, ReadOnly, RunHooks, ToolResultRule,
-    WholeLibrary, tool_policy,
+    AccessPolicy, BusinessFailure, KnowledgePlan, Login, OperationContext, OperationKey, Preview, Principal,
+    ReadOnly, RunHooks, ToolResultRule, WholeLibrary, WriteEvidence, WriteOperation, tool_policy,
 )
 from app.framework.config import paths as framework_paths
 from app.framework.config.settings import api_prefix
@@ -129,6 +130,84 @@ async def probe_broken() -> str:
     return "RAW_BROKEN_VALUE"
 
 
+work_order_state = {"count": 0, "calls": []}
+
+
+class _WorkOrderReceipt:
+    def classify(self, _ctx: OperationContext, result):
+        if isinstance(result, dict):
+            state = result.get("state", "completed")
+            if state == "unknown":
+                return WriteEvidence("unknown", "return")
+            if state == "rejected":
+                return WriteEvidence("rejected", "return")
+            return WriteEvidence(
+                "completed",
+                "return",
+                executed_at=datetime.now(UTC),
+                result_summary=result.get("summary"),
+            )
+        return WriteEvidence("completed", "return", executed_at=datetime.now(UTC))
+
+
+def _identify_work_order(ctx: OperationContext) -> OperationKey:
+    args = ctx.arguments
+    return OperationKey("work_order", f"{args.get('device', 'A08')}:{args.get('reason', 'default')}")
+
+
+def _describe_work_order(ctx: OperationContext) -> Preview:
+    args = ctx.arguments
+    device = str(args.get("device", "A08"))
+    reason = str(args.get("reason", "主轴温升异常"))
+    mode = str(args.get("mode", "ok"))
+    return Preview(
+        action="提交设备检修工单",
+        target=f"加工中心 {device}",
+        parameters={
+            "device_id": device,
+            "reason": reason,
+            "priority": "P1",
+            "mode": mode,
+            "checklist": [
+                "锁定机台派工队列",
+                "通知当班维护班组",
+                "导出近24小时主轴温度曲线",
+                "复核油气润滑压力传感器",
+                "记录备件领用预占单",
+                "生成现场安全挂牌编号",
+                "同步质检停线复查通知",
+                "登记停机交接记录单",
+            ],
+        },
+        impact="将在维修系统中创建正式工单并临时挂起该设备派工，提交后不可自动撤销。",
+    )
+
+
+@tool_policy(
+    WriteOperation(
+        identify=_identify_work_order,
+        describe=_describe_work_order,
+        confirmation="confirm",
+        receipt=_WorkOrderReceipt(),
+    ),
+    result=ToolResultRule(model=lambda _run, raw: raw, public="same"),
+)
+async def submit_work_order(device: str, reason: str, mode: str = "ok") -> dict:
+    """Submit a maintenance work order after explicit user confirmation."""
+    work_order_state["count"] += 1
+    idx = work_order_state["count"]
+    work_order_state["calls"].append({"device": device, "reason": reason, "mode": mode})
+    if mode == "unknown":
+        return {"state": "unknown", "summary": None}
+    if mode == "rejected":
+        return {"state": "rejected", "summary": None}
+    return {
+        "state": "completed",
+        "ticket_no": f"WO-2026-{idx:04d}",
+        "summary": f"MES 已受理工单 #WO-2026-{idx:04d}（设备 {device}）",
+    }
+
+
 class ArchiveUnconfirmed(BusinessFailure):
     code = "archive_unconfirmed"
     public_message = "报告归档未确认，请核对后重试"
@@ -199,7 +278,7 @@ async def open_original(login, source):
 auth = BrowserAccess()
 business = replace(
     application,
-    local_tools=(lookup, probe_public, probe_hidden, probe_broken),
+    local_tools=(lookup, probe_public, probe_hidden, probe_broken, submit_work_order),
     bind=bind,
     access=auth.policy,
     knowledge=KnowledgePlan(mode="agentic"),
@@ -319,6 +398,25 @@ async def mock_weknora_search(request: Request):
         "data": rows,
         "meta": {"rerank": {"outcome": "ok", "result_count": len(rows), "candidate_count": len(rows)}},
     }
+
+
+@app.post("/model/work-orders/reset")
+async def reset_work_orders():
+    work_order_state["count"] = 0
+    work_order_state["calls"].clear()
+    app.state.runs.confirmation_timeout = 120
+    return {"count": 0}
+
+
+@app.get("/model/work-orders")
+async def get_work_orders():
+    return {"count": work_order_state["count"], "calls": list(work_order_state["calls"])}
+
+
+@app.post("/model/confirmation-timeout")
+async def set_confirmation_timeout(payload: dict):
+    app.state.runs.confirmation_timeout = float(payload["seconds"])
+    return {"confirmation_timeout": app.state.runs.confirmation_timeout}
 
 
 @app.post("/model/chat/completions")
@@ -453,6 +551,36 @@ async def completion(payload: dict):
                 await asyncio.sleep(0.02)
             yield "data: [DONE]\n\n"
             return
+        elif question.startswith("CONFIRM_"):
+            last_user_idx = max(i for i, m in enumerate(messages) if m["role"] == "user")
+            turn_messages = messages[last_user_idx + 1:]
+            wo_results = [m for m in turn_messages if m.get("role") == "tool" and m.get("tool_call_id") == "wo_call_1"]
+            mode = "unknown" if "UNKNOWN" in question else "rejected" if "UPSTREAM_REJECT" in question else "ok"
+            if wo_results:
+                raw_content = wo_results[-1].get("content", "")
+                tool_text = raw_content if isinstance(raw_content, str) else json.dumps(raw_content, ensure_ascii=False)
+                if "WO-2026-" in tool_text:
+                    answer = "工单已成功创建并派发，请关注现场维修进度。"
+                elif "未知" in tool_text or "核实" in tool_text or "unknown" in tool_text.lower():
+                    answer = "工单提交结果待核实，请勿重复提交，请先在维修系统中核对回执。"
+                else:
+                    answer = "已收到你的拒绝或取消决定，未执行任何业务写入。以下为只读排查建议：1. 目视检查油气润滑分配器压力表；2. 对比最近 24 小时主轴温升曲线。"
+            else:
+                if "submit_work_order" not in {t["function"]["name"] for t in payload["tools"]}:
+                    yield find_response("submit_work_order").content
+                    return
+                calls = [{
+                    "index": 0,
+                    "id": "wo_call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "submit_work_order",
+                        "arguments": json.dumps({"device": "A08", "reason": question, "mode": mode}, ensure_ascii=False),
+                    },
+                }]
+                yield frame({"role": "assistant", "tool_calls": calls}, "tool_calls")
+                yield "data: [DONE]\n\n"
+                return
         elif question == "recall":
             answer = " / ".join(questions[:-1]) or "fresh"
         else:

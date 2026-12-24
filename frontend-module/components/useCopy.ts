@@ -9,7 +9,7 @@ export function useCopy() {
   });
   useEffect(() => {
     if (toast.message) {
-      const duration = toast.tone === "error" ? 4500 : 2200;
+      const duration = toast.tone === "error" ? 4500 : 3500;
       const timer = setTimeout(() => setToast({ message: "", tone: "info" }), duration);
       return () => clearTimeout(timer);
     }

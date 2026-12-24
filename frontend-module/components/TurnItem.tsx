@@ -1,8 +1,9 @@
 import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
-import type { Citation, ConfirmationRecord, Run, TurnBranchGroup } from "../core";
+import type { Citation, ConfirmationRecord, ConfirmingState, Run, TurnBranchGroup } from "../core";
 import { Answer } from "./Answer";
 import { CitationBadge, CitationSummaryPill, SourcesPanel } from "./Citations";
+import { ConfirmCard } from "./ConfirmCard";
 import { DebugPopover } from "./DebugPopover";
 import { StepTrace, type StepTraceEntry } from "./StepTrace";
 import { statusLabel } from "./status";
@@ -13,6 +14,7 @@ export interface TurnActions {
   selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
   openOriginal: (runId: string, citationNumber: number) => Promise<void> | void;
   toggleSideSources?: (run: Run, highlightNumber?: number) => void;
+  decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
 }
 
 export interface TurnItemProps {
@@ -23,6 +25,10 @@ export interface TurnItemProps {
   actions: RefObject<TurnActions>;
   sourcesMode?: "side" | "inline";
   activeSourcesRunId?: string | null;
+  showConfirmCard?: boolean;
+  isStopping?: boolean;
+  paused?: boolean;
+  confirming?: ConfirmingState | null;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
@@ -51,6 +57,10 @@ export const TurnItem = memo(function TurnItem({
   actions,
   sourcesMode = "inline",
   activeSourcesRunId = null,
+  showConfirmCard = false,
+  isStopping = false,
+  paused = false,
+  confirming = null,
   beforeAnswer,
   afterAnswer,
   extraActions,
@@ -62,6 +72,7 @@ export const TurnItem = memo(function TurnItem({
   const waitingMessage = getWaitingMessage(r);
   const terminal = !["accepted", "running", "stopping"].includes(r.status);
   const citations = r.citations ?? [];
+  const activeConfirmation = showConfirmCard ? r.pending_confirmation ?? null : null;
 
   const [inlineSources, setInlineSources] = useState<{ runId: string; highlight: number | null } | null>(null);
   const inlineOpen = sourcesMode === "inline" && inlineSources?.runId === r.run_id && citations.length > 0;
@@ -146,6 +157,20 @@ export const TurnItem = memo(function TurnItem({
             variant="inline"
             onOpenOriginal={(rid, num) => actions.current.openOriginal(rid, num)}
             onClose={() => setInlineSources(null)}
+          />
+        )}
+        {activeConfirmation && (
+          <ConfirmCard
+            confirmation={activeConfirmation}
+            runStatus={r.status}
+            isStopping={isStopping}
+            paused={paused}
+            submittingDecision={
+              confirming?.id === activeConfirmation.confirmation_id ? confirming.decision : null
+            }
+            onDecide={(decision) =>
+              actions.current.decideConfirmation?.(r.run_id, activeConfirmation.confirmation_id, decision)
+            }
           />
         )}
         {r.error && (
