@@ -68,12 +68,12 @@ def _accepts_limit_arg(fetch_page: Callable[..., object]) -> bool:
     except (TypeError, ValueError):
         return False
     try:
-        sig.bind(None)
-        return False
+        sig.bind(None, 1)
+        return True
     except TypeError:
         try:
-            sig.bind(None, 1)
-            return True
+            sig.bind(None)
+            return False
         except TypeError:
             return False
 

@@ -1080,3 +1080,196 @@ def test_http_client_gzip_exact_boundary_and_supervisor_does_not_hang_on_stuck_b
         await runner.finish_with(lambda: None)
 
     asyncio.run(exercise())
+
+
+def test_http_client_rejects_truncated_compressed_streams_avoids_large_flush_alloc_and_respects_accept_encoding():
+    import gzip
+    import tracemalloc
+    import zlib
+    import httpx
+    from app.framework.integrations.errors import (
+        DependencyError,
+        DependencyErrorCode,
+        UpstreamExecutionState,
+    )
+    from app.framework.integrations.http import HttpClient
+    from app.framework.integrations.policy import ExecutionPolicy, MAX_HTTP_RESPONSE_BYTES
+
+    valid_gzip = gzip.compress(b'{"ok":true,"msg":"hello world"}')
+    truncated_gzip = valid_gzip[:-6]  # strip CRC/ISIZE trailer (and partial body)
+    valid_zlib = zlib.compress(b"deflate-zlib-payload-1234567890")
+    truncated_zlib = valid_zlib[:-5]
+    raw_comp = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    valid_raw = raw_comp.compress(b"deflate-raw-payload-1234567890") + raw_comp.flush()
+    truncated_raw = valid_raw[:-4]
+
+    class _Stream(httpx.AsyncByteStream):
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        async def __aiter__(self):
+            if self._data:
+                yield self._data
+
+    seen_accept_encoding: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_accept_encoding.append(request.headers.get_list("accept-encoding"))
+        path = request.url.path
+        if path == "/valid-gzip":
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_Stream(valid_gzip))
+        if path == "/trunc-gzip":
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_Stream(truncated_gzip))
+        if path == "/empty-gzip":
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_Stream(b""))
+        if path == "/valid-zlib":
+            return httpx.Response(200, headers={"Content-Encoding": "deflate"}, stream=_Stream(valid_zlib))
+        if path == "/trunc-zlib":
+            return httpx.Response(200, headers={"Content-Encoding": "deflate"}, stream=_Stream(truncated_zlib))
+        if path == "/valid-raw":
+            return httpx.Response(200, headers={"Content-Encoding": "deflate"}, stream=_Stream(valid_raw))
+        if path == "/trunc-raw":
+            return httpx.Response(200, headers={"Content-Encoding": "deflate"}, stream=_Stream(truncated_raw))
+        return httpx.Response(200, content=b"ok")
+
+    async def exercise() -> None:
+        # 1. Valid gzip/deflate succeed; truncated gzip/deflate/empty rejected as DEPENDENCY_INVALID_RESPONSE.
+        client = HttpClient(
+            "https://fdc.internal",
+            policy=ExecutionPolicy(http_max_response_bytes=MAX_HTTP_RESPONSE_BYTES),
+            transport=httpx.MockTransport(handler),
+        )
+        async with client:
+            assert (await client.get("/valid-gzip")).content == b'{"ok":true,"msg":"hello world"}'
+            assert (await client.get("/valid-zlib")).content == b"deflate-zlib-payload-1234567890"
+            assert (await client.get("/valid-raw")).content == b"deflate-raw-payload-1234567890"
+
+            for bad_path in ("/trunc-gzip", "/empty-gzip", "/trunc-zlib", "/trunc-raw"):
+                with pytest.raises(DependencyError) as exc_info:
+                    await client.get(bad_path)
+                assert exc_info.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+                assert exc_info.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+            # 2. Small gzip response with 10 MiB max_response_bytes must not allocate multi-MB on flush.
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                resp = await client.get("/valid-gzip")
+                _current, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            assert resp.content == b'{"ok":true,"msg":"hello world"}'
+            assert peak < 1024 * 1024, f"Expected small gzip flush peak < 1 MiB, got {peak} bytes"
+
+        # 3. Case-insensitive Accept-Encoding static header must not be duplicated with default.
+        seen_accept_encoding.clear()
+        custom_client = HttpClient(
+            "https://fdc.internal",
+            policy=ExecutionPolicy(),
+            headers={"accept-encoding": "identity"},
+            transport=httpx.MockTransport(handler),
+        )
+        async with custom_client:
+            await custom_client.get("/ok")
+        assert seen_accept_encoding == [["identity"]]
+
+    asyncio.run(exercise())
+
+
+def test_http_client_before_http_runs_before_slot_and_timeout_and_classifies_pre_send_vs_wire_timeout():
+    import httpx
+    from app.framework.integrations.context import integration_call_context
+    from app.framework.integrations.errors import (
+        DependencyError,
+        DependencyErrorCode,
+        UpstreamExecutionState,
+    )
+    from app.framework.integrations.http import HttpClient
+    from app.framework.integrations.policy import ExecutionPolicy
+
+    guard_entered = asyncio.Event()
+    guard_release = asyncio.Event()
+    wire_hits: list[str] = []
+
+    class _SlowWireTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            wire_hits.append(request.url.path)
+            if request.url.path == "/slow-wire":
+                await asyncio.sleep(1.0)
+            return httpx.Response(200, json={"path": request.url.path})
+
+    class _SlowAuth(httpx.Auth):
+        async def async_auth_flow(self, request: httpx.Request):
+            await asyncio.sleep(1.0)
+            yield request
+
+    async def exercise() -> None:
+        policy = ExecutionPolicy(
+            timeout_seconds=0.12,
+            http_max_concurrency=1,
+            queue_max_size=0,
+            queue_timeout_ms=0,
+        )
+        client = HttpClient(
+            "https://mes.internal",
+            policy=policy,
+            transport=_SlowWireTransport(),
+        )
+        async with client:
+            # 1. before_http runs BEFORE acquiring HTTP slot and BEFORE policy timeout starts:
+            #    while request A is waiting in before_http (> policy.timeout_seconds),
+            #    request B can use the single HTTP slot without CONCURRENCY_EXCEEDED, and A still succeeds!
+            async def slow_guard(_sender, _request: httpx.Request) -> None:
+                guard_entered.set()
+                await guard_release.wait()
+
+            async def call_a() -> httpx.Response:
+                with integration_call_context(run_id="r1", before_http=slow_guard):
+                    return await client.get("/from-a")
+
+            task_a = asyncio.create_task(call_a())
+            await guard_entered.wait()
+            await asyncio.sleep(0.18)  # longer than policy.timeout_seconds (0.12s)
+
+            # Single concurrency slot is NOT occupied by task_a's before_http!
+            resp_b = await client.get("/from-b")
+            assert resp_b.status_code == 200
+
+            guard_release.set()
+            resp_a = await task_a
+            assert resp_a.status_code == 200
+            assert wire_hits == ["/from-b", "/from-a"]
+
+            # 2. Pre-send deadline expiry before wire send -> DEPENDENCY_TIMEOUT / NOT_SENT.
+            before_count = len(wire_hits)
+            with pytest.raises(DependencyError) as expired_err:
+                with client._runner.budget(0.03):
+                    await asyncio.sleep(0.05)
+                    await client.get("/expired-before-send")
+            assert expired_err.value.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
+            assert expired_err.value.execution_state is UpstreamExecutionState.NOT_SENT
+            assert len(wire_hits) == before_count
+
+            # 3. Timeout DURING wire send -> DEPENDENCY_TIMEOUT / UNKNOWN.
+            with pytest.raises(DependencyError) as wire_err:
+                await client.get("/slow-wire")
+            assert wire_err.value.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
+            assert wire_err.value.execution_state is UpstreamExecutionState.UNKNOWN
+            assert wire_hits[-1] == "/slow-wire"
+
+        # 4. Timeout during slow httpx.Auth before wire send -> DEPENDENCY_TIMEOUT / NOT_SENT.
+        auth_hits: list[str] = []
+        auth_client = HttpClient(
+            "https://mes.internal",
+            policy=ExecutionPolicy(timeout_seconds=0.06),
+            auth=_SlowAuth(),
+            transport=httpx.MockTransport(lambda req: auth_hits.append(req.url.path) or httpx.Response(200)),
+        )
+        async with auth_client:
+            with pytest.raises(DependencyError) as auth_err:
+                await auth_client.get("/slow-auth")
+            assert auth_err.value.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
+            assert auth_err.value.execution_state is UpstreamExecutionState.NOT_SENT
+            assert auth_hits == []
+
+    asyncio.run(exercise())

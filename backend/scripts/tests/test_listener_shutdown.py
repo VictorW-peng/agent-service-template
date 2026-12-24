@@ -38,6 +38,10 @@ def test_agent_server_reads_shutdown_timeout_from_environment(monkeypatch):
     with pytest.raises(ValueError, match="AGENT_SHUTDOWN_TIMEOUT_SECONDS"):
         AgentServer(object())
 
+    monkeypatch.setenv("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "0.5")
+    with pytest.raises(ValueError, match="AGENT_SHUTDOWN_TIMEOUT_SECONDS"):
+        AgentServer(object())
+
 
 def test_agent_server_shutdown_marks_unhealthy_stops_admission_and_drains_before_reverse_close(monkeypatch):
     from app.bootstrap import application, create_app
@@ -78,12 +82,12 @@ def test_agent_server_shutdown_marks_unhealthy_stops_admission_and_drains_before
         )
 
     async def exercise() -> None:
-        monkeypatch.setenv("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "0.25")
+        monkeypatch.setenv("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "1")
         business = replace(application, resources=register)
         app = create_app(business=business)
         with patch("uvicorn.Config.configure_logging"):
             server = AgentServer(app)
-        assert server.config.timeout_graceful_shutdown == 0.25
+        assert server.config.timeout_graceful_shutdown == 1.0
 
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -241,7 +245,7 @@ def test_listener_outputs_four_lines_including_shutdown_seconds():
         "10",
     ]
 
-    for configured, expected in (("60", "60"), ("2.5", "2.5"), ("0.00001", "0.00001")):
+    for configured, expected in (("1", "1"), ("1.5", "1.5"), ("2.5", "2.5"), ("60", "60")):
         result = _run_listener(AGENT_SHUTDOWN_TIMEOUT_SECONDS=configured)
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == [
@@ -256,6 +260,8 @@ def test_listener_outputs_four_lines_including_shutdown_seconds():
     ("key", "bad_value"),
     [
         ("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "0"),
+        ("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "0.5"),
+        ("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "0.999"),
         ("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "61"),
         ("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "secret-shutdown"),
         ("AGENT_INTEGRATION_TIMEOUT_SECONDS", "61"),
@@ -315,7 +321,7 @@ def test_linux_service_sh_computes_and_validates_wait_seconds(tmp_path):
     result = _run_linux_service_bash(
         tmp_path,
         """
-        for pair in "10:35" "60:135" "2.5:20" "2.25:20" "2.6:21" "0.5:16" "0.6:17" "0.0001:16" "010:35"; do
+        for pair in "1:17" "1.5:18" "1.6:19" "10:35" "60:135" "2.5:20" "2.25:20" "2.6:21" "010:35"; do
           in_val="${pair%%:*}"
           expected="${pair##*:}"
           got="$(compute_wait_seconds "$in_val")"
@@ -324,7 +330,7 @@ def test_linux_service_sh_computes_and_validates_wait_seconds(tmp_path):
             exit 1
           fi
         done
-        for bad in "" "0" "0.0" "60.1" "61" "-5" "abc" "10a" "1e2"; do
+        for bad in "" "0" "0.0" "0.5" "0.999" "0.0001" "60.1" "61" "-5" "abc" "10a" "1e2"; do
           if compute_wait_seconds "$bad" >/dev/null 2>&1; then
             echo "expected failure for $bad" >&2
             exit 1

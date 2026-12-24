@@ -39,7 +39,7 @@ from .results import (
     TruncationReason,
     build_result_meta,
 )
-from .runner import CallRunner, ExecutionSupervisor, execution_budget
+from .runner import CallRunner, ExecutionSupervisor, execution_budget, pause_execution_budget
 
 __all__ = [
     "AppResources",
@@ -79,6 +79,7 @@ __all__ = [
     "execution_budget",
     "integration_call_context",
     "load_execution_policy",
+    "pause_execution_budget",
     "resolve_shutdown_timeout",
     "validate_resource_name",
 ]

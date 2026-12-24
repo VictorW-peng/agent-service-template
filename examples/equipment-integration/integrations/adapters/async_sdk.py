@@ -84,6 +84,14 @@ class AsyncSdkEquipmentAdapter:
         operation_id: str,
         allowed_sites: frozenset[str],
     ) -> AcknowledgeReceipt:
+        alarm = await self._runner.run_async(lambda: self._sdk.fetch_alarm(alarm_id))
+        if alarm is None:
+            raise BusinessError(
+                business_code="ALARM_NOT_FOUND",
+                public_message=f"未找到告警 {alarm_id}，未发起确认。",
+                execution_state=UpstreamExecutionState.NOT_SENT,
+            )
+        ensure_site_allowed(alarm.site_id, allowed_sites)
         receipt, err = await self._runner.run_async(
             lambda: self._sdk.submit_ack(
                 alarm_id=alarm_id,

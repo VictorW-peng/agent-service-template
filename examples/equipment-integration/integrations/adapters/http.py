@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from app.extensions import (
     BusinessError,
@@ -80,8 +81,9 @@ class HttpEquipmentAdapter:
         *,
         allowed_sites: frozenset[str],
     ) -> DeviceStatus:
+        encoded_device_id = quote(device_id, safe="")
         response = await self._client.get(
-            f"/devices/{device_id}",
+            f"/devices/{encoded_device_id}",
             extensions=_optional_read_extensions(),
         )
         if response.status_code == 404:
@@ -182,8 +184,9 @@ class HttpEquipmentAdapter:
         allowed_sites: frozenset[str],
     ) -> AcknowledgeReceipt:
         # 1. Pre-flight read to check existence and site ownership BEFORE issuing write
+        encoded_alarm_id = quote(alarm_id, safe="")
         check_resp = await self._client.get(
-            f"/alarms/{alarm_id}",
+            f"/alarms/{encoded_alarm_id}",
             extensions=_optional_read_extensions(),
         )
         if check_resp.status_code == 404:
@@ -207,7 +210,7 @@ class HttpEquipmentAdapter:
         except RuntimeError:
             write_ext = None
         response = await self._client.post(
-            f"/alarms/{alarm_id}/ack",
+            f"/alarms/{encoded_alarm_id}/ack",
             json={
                 "operator": operator,
                 "reason": reason,
@@ -253,7 +256,8 @@ class HttpEquipmentAdapter:
         )
 
     async def lookup_ack_receipt(self, *, operation_id: str) -> AcknowledgeReceipt | None:
-        response = await self._client.get(f"/receipts/{operation_id}")
+        encoded_operation_id = quote(operation_id, safe="")
+        response = await self._client.get(f"/receipts/{encoded_operation_id}")
         if response.status_code == 404:
             return None
         if response.status_code >= 400:

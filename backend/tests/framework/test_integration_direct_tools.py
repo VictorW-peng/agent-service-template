@@ -573,10 +573,11 @@ def test_integration_errors_map_to_audit_and_sanitized_model_feedback():
     assert run["status"] == "completed", run
     joined_feedback = "\n".join(seen_tool_messages)
 
-    # 1. QUERY_SCOPE_DENIED
+    # 1. QUERY_SCOPE_DENIED (dispatched non-deferred @direct_tool -> not_executed, never unknown)
     assert rows["err_scope"]["authorization"] == "denied"
     assert rows["err_scope"]["reason"] == "access_denied"
     assert rows["err_scope"]["upstream_state"] == "not_sent"
+    assert rows["err_scope"]["outcome"] == "not_executed"
     assert rows["err_scope"]["request_id"]
     assert "无权查询该厂区设备数据。" in joined_feedback
 
@@ -586,15 +587,17 @@ def test_integration_errors_map_to_audit_and_sanitized_model_feedback():
     assert rows["err_timeout_unknown"]["outcome"] == "unknown"
     assert "MES 接口查询超时。执行结果未知，请勿自动重试。" in joined_feedback
 
-    # 3. CONCURRENCY_EXCEEDED (via plain @tool_policy local tool)
+    # 3. CONCURRENCY_EXCEEDED (via plain @tool_policy local tool -> not_executed)
     assert rows["err_concurrency"]["reason"] == "concurrency_exceeded"
     assert rows["err_concurrency"]["upstream_state"] == "not_sent"
+    assert rows["err_concurrency"]["outcome"] == "not_executed"
     assert rows["err_concurrency"]["request_id"]
     assert "下游并发已满，请稍后再试。" in joined_feedback
 
-    # 4. BusinessError (via plain @tool_policy local tool)
+    # 4. BusinessError (via plain @tool_policy local tool -> failed)
     assert rows["err_business"]["reason"] == "business_error"
     assert rows["err_business"]["upstream_state"] == "rejected"
+    assert rows["err_business"]["outcome"] == "failed"
     assert "设备当前已锁定，禁止查询明细。" in joined_feedback
 
     # 5. CapabilityDisabledError via @direct_tool(resource=...) -> generic message, never leaks resource name
@@ -723,6 +726,7 @@ def test_write_tool_integration_errors_settle_ledger_confirmation_and_reconcilia
     if scenario == "unknown_blocks":
         assert first_audit["reason"] == "dependency_timeout"
         assert first_audit["upstream_state"] == "unknown"
+        assert first_audit["outcome"] == "unknown"
         assert len(lookup_calls) == 1
         assert first_write["state"] == "unknown"
         assert first_conf["execution"] == "unknown"
@@ -733,6 +737,7 @@ def test_write_tool_integration_errors_settle_ledger_confirmation_and_reconcilia
     elif scenario == "unknown_restores":
         assert first_audit["reason"] == "dependency_timeout"
         assert first_audit["upstream_state"] == "unknown"
+        assert first_audit["outcome"] == "unknown"
         assert len(lookup_calls) == 1
         assert first_write["state"] == "completed"
         assert first_conf["execution"] == "completed"
@@ -743,6 +748,7 @@ def test_write_tool_integration_errors_settle_ledger_confirmation_and_reconcilia
     elif scenario == "not_sent_allows_next":
         assert first_audit["reason"] == "dependency_unavailable"
         assert first_audit["upstream_state"] == "not_sent"
+        assert first_audit["outcome"] == "not_executed"
         assert lookup_calls == []
         assert first_write["state"] == "unsent"
         assert first_conf["execution"] == "not_sent"
@@ -751,6 +757,7 @@ def test_write_tool_integration_errors_settle_ledger_confirmation_and_reconcilia
     elif scenario == "rejected_allows_next":
         assert first_audit["reason"] == "business_error"
         assert first_audit["upstream_state"] == "rejected"
+        assert first_audit["outcome"] == "failed"
         assert lookup_calls == []
         assert first_write["state"] == "rejected"
         assert first_conf["execution"] == "rejected"
@@ -814,4 +821,197 @@ def test_direct_tool_resource_rejects_non_http_client_and_keeps_legacy_tools_com
 
     assert run["status"] == "completed", run
     assert seen == [("wrong_type", "failed"), {"legacy": "/ok"}, {"doubled": 42}]
+
+
+def test_direct_tool_resource_slow_access_recheck_pauses_timeout_and_preserves_not_sent():
+    slow_access_active = False
+    slow_access_count = 0
+
+    class _SlowRecheckAccess(TestAccess):
+        async def decide(self, login, target):
+            nonlocal slow_access_count
+            if slow_access_active and target.kind == "tool":
+                slow_access_count += 1
+                await asyncio.sleep(0.25)
+            return await super().decide(login, target)
+
+    access = _SlowRecheckAccess()
+
+    def register_resources(registry):
+        tight_policy = registry.execution.with_overrides(timeout_seconds=0.15, http_max_concurrency=1)
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"ok": True, "path": request.url.path})
+
+        registry.register(
+            "mes.http",
+            factory=lambda: HttpClient(
+                "https://mes.internal",
+                policy=tight_policy,
+                transport=httpx.MockTransport(handler),
+                name="mes.http",
+            ),
+            required=True,
+        )
+
+    @direct_tool(resource="mes.http", timeout=0.15, operation=ReadOnly(), public_result=str)
+    async def guarded_read(client, /):
+        nonlocal slow_access_active
+        slow_access_active = True
+        try:
+            resp = await client.get("/fast-upstream", extensions=read_request_extensions())
+        finally:
+            slow_access_active = False
+        return resp.json()
+
+    @direct_tool(resource="mes.http", timeout=0.2, operation=ReadOnly(), public_result=str)
+    async def pre_send_expired(client, /):
+        with client._runner.budget(0.03):
+            await asyncio.sleep(0.05)
+            await client.get("/never-sent", extensions=read_request_extensions())
+        return {"ok": True}
+
+    results: list[object] = []
+
+    def bind(run):
+        async def saved(answer):
+            results.append(await run.call_direct(guarded_read))
+            with pytest.raises(DirectCallError) as expired_err:
+                await run.call_direct(pre_send_expired)
+            results.append((
+                "expired",
+                expired_err.value.kind,
+                expired_err.value.code,
+                expired_err.value.execution_state,
+            ))
+
+        return RunHooks(after_saved=saved)
+
+    business = replace(
+        application,
+        access=access.policy,
+        resources=register_resources,
+        local_tools=(guarded_read, pre_send_expired),
+        bind=bind,
+    )
+    with with_model(_finish, business=business, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(access.headers("alice"))
+        run = _execute(client)
+        rows = {r["tool_name"]: r for r in audit_rows(client)}
+
+    assert run["status"] == "completed", run
+    assert slow_access_count >= 1
+    assert results == [
+        {"ok": True, "path": "/fast-upstream"},
+        ("expired", "timeout", "DEPENDENCY_TIMEOUT", "not_sent"),
+    ]
+    assert rows["guarded_read"]["outcome"] == "success"
+    assert rows["pre_send_expired"]["upstream_state"] == "not_sent"
+    assert rows["pre_send_expired"]["outcome"] == "not_executed"
+
+
+def test_lookup_receipt_provides_integration_context_correlation_read_guard_and_run_budget():
+    observed_lookup: dict[str, object] = {}
+    receipt_http_headers: list[dict[str, str]] = []
+
+    class Receipt:
+        def classify(self, ctx, result):
+            return WriteEvidence("completed", "return", business_reference=result["id"])
+
+        async def lookup(self, subject, operation_id):
+            client = current_resource("mes.http")
+            observed_lookup["remaining_budget"] = client._runner.remaining_budget()
+            meta = build_result_meta(
+                sources=[ResultSource(code="MES", name="MES")],
+                data_time=datetime(2026, 6, 1, 8, 0, tzinfo=UTC),
+                source_ref=f"GET /receipts/{operation_id}",
+            )
+            observed_lookup["meta_request_id"] = meta.request_id
+
+            # Write extensions must be blocked inside read-only lookup_receipt
+            with pytest.raises(DirectCallError) as write_err:
+                await client.post("/forbidden-write", extensions=write_request_extensions())
+            observed_lookup["write_blocked"] = write_err.value.kind
+
+            resp = await client.get(f"/receipts/{operation_id}")
+            assert resp.status_code == 200
+            return WriteEvidence(
+                "completed",
+                "lookup",
+                value={"id": operation_id, "request_id": meta.request_id},
+            )
+
+        def restore(self, ctx, evidence):
+            return evidence.value
+
+    def register_resources(registry):
+        policy = registry.execution.with_overrides(timeout_seconds=60.0)
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/write-timeout":
+                raise httpx.ReadTimeout("upstream read timeout")
+            if request.url.path.startswith("/receipts/"):
+                receipt_http_headers.append({
+                    "run": request.headers.get("X-Agent-Run-ID", ""),
+                    "inv": request.headers.get("X-Agent-Invocation-ID", ""),
+                })
+                return httpx.Response(200, json={"status": "completed"})
+            return httpx.Response(200, json={"ok": True})
+
+        registry.register(
+            "mes.http",
+            factory=lambda: HttpClient(
+                "https://mes.internal",
+                policy=policy,
+                transport=httpx.MockTransport(handler),
+                propagate_correlation=True,
+                name="mes.http",
+            ),
+            required=True,
+        )
+
+    write_op = WriteOperation(
+        identify=lambda ctx: OperationKey("ticket", ctx.arguments["ticket"]),
+        describe=lambda ctx: Preview("submit", ctx.arguments["ticket"], {}, "submit workorder"),
+        confirmation="confirm",
+        receipt=Receipt(),
+    )
+
+    @direct_tool(resource="mes.http", operation=write_op, public_result=str)
+    async def submit_ticket(client, /, ticket: str):
+        await client.post("/write-timeout", json={"ticket": ticket}, extensions=write_request_extensions())
+        return {"id": ticket}
+
+    restored_values: list[object] = []
+
+    def bind(run):
+        async def saved(answer):
+            restored_values.append(await run.call_direct(submit_ticket, ticket="T-9"))
+
+        return RunHooks(after_saved=saved)
+
+    business = replace(
+        application,
+        resources=register_resources,
+        local_tools=(submit_ticket,),
+        bind=bind,
+    )
+    with with_model(_finish, business=business, RUN_TIMEOUT_SECONDS="30") as client:
+        rid = client.post("/api/runs", json={"input": "submit"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+        run = wait_run(client, rid)
+        rows = audit_rows(client)
+
+    assert run["status"] == "completed", run
+    assert restored_values and isinstance(restored_values[0], dict)
+    assert observed_lookup["write_blocked"] == "denied"
+    # Policy timeout is 60s, but RUN_TIMEOUT_SECONDS=30 must shrink remaining_budget to <= 30s
+    assert 0.0 < float(observed_lookup["remaining_budget"]) <= 30.0  # type: ignore[arg-type]
+
+    write_row = [r for r in rows if r["tool_name"] == "submit_ticket"][0]
+    receipt_row = [r for r in rows if r["tool_name"] == "lookup_receipt"][0]
+    assert observed_lookup["meta_request_id"] == receipt_row["request_id"]
+    assert receipt_row["request_id"] != write_row["request_id"]
+    assert receipt_http_headers == [{"run": run["run_id"], "inv": receipt_row["invocation_id"]}]
 

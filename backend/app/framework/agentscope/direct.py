@@ -14,7 +14,7 @@ from agentscope.tool import FunctionTool, ToolChunk
 from ..extensions import (
     DirectCallError, current_delegation, current_tool_call, current_tool_principal, http_request_kind,
 )
-from ..integrations import HttpClient, integration_call_context, validate_resource_name
+from ..integrations import HttpClient, integration_call_context, pause_execution_budget, validate_resource_name
 from ..runtime.errors import OperationNotExecuted
 from ..tools.audit import public_copy, publish_summary
 from ..tools.mcp_transport import origin
@@ -45,7 +45,7 @@ def request_guard(client, attempt, invocation, permit, timer):
             if permit.write and invocation.dispatched:
                 raise DirectCallError("denied")
             dispatch = not invocation.dispatched and (not permit.write or kind == "write")
-            with pause_transport_timeout(timer):
+            with pause_transport_timeout(timer), pause_execution_budget():
                 access = await permit.arm() if dispatch else await permit.revalidate()
             # Only the business adapter knows where it placed the grant.
             if access.delegation != current_delegation():

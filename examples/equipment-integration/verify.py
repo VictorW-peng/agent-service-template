@@ -361,8 +361,49 @@ def main() -> None:
                 audits = _read_sqlite_rows(db_path, "log_tool_audit")
                 denied_rows = [r for r in audits if r["reason"] == "access_denied"]
                 assert len(denied_rows) == 2, denied_rows
-                assert all(r["authorization"] == "denied" and r["upstream_state"] == "not_sent" for r in denied_rows)
-                print("[PASS] 2. Ownership/scope denial (QUERY_SCOPE_DENIED -> denied/access_denied) verified")
+                assert all(
+                    r["authorization"] == "denied"
+                    and r["upstream_state"] == "not_sent"
+                    and r["outcome"] == "not_executed"
+                    for r in denied_rows
+                ), denied_rows
+
+                # Also verify cross-site write denial on async_sdk and sync_sdk adapters
+                # and URL path escaping in HttpEquipmentAdapter.
+                import asyncio
+                from app.extensions import BusinessError, DependencyError, DependencyErrorCode, UpstreamExecutionState
+
+                async def _check_adapter_guards() -> None:
+                    for sdk_mode in ("async_sdk", "sync_sdk"):
+                        gateway = original_resolve(
+                            sdk_mode,
+                            getter=client.app.state.resources.get,
+                        )
+                        try:
+                            await gateway.acknowledge_alarm(
+                                alarm_id="ALM-2001",
+                                operator="alice",
+                                reason="cross-site attempt",
+                                operation_id=f"op-cross-{sdk_mode}",
+                                allowed_sites=frozenset({"FAB-A"}),
+                            )
+                        except DependencyError as err:
+                            assert err.code is DependencyErrorCode.QUERY_SCOPE_DENIED, (sdk_mode, err)
+                            assert err.execution_state is UpstreamExecutionState.NOT_SENT, (sdk_mode, err)
+                        else:
+                            raise AssertionError(f"{sdk_mode} allowed cross-site alarm acknowledgement")
+                        assert dataset.get_alarm("ALM-2001").acknowledged is False, sdk_mode
+
+                    http_gw = original_resolve("http", getter=client.app.state.resources.get)
+                    try:
+                        await http_gw.get_device_status("EQ/101", allowed_sites=frozenset({"FAB-A"}))
+                    except BusinessError as err:
+                        assert err.business_code == "EQUIPMENT_NOT_FOUND", err
+                    else:
+                        raise AssertionError("Expected EQUIPMENT_NOT_FOUND for escaped non-existent device_id")
+
+                asyncio.run(_check_adapter_guards())
+                print("[PASS] 2. Ownership/scope denial (read + SDK write) & HTTP path escaping verified")
 
                 # Check 3: QueryLimits truncate & reject
                 llm.enqueue(
@@ -485,6 +526,7 @@ def main() -> None:
                 audits = _read_sqlite_rows(db_path, "log_tool_audit")
                 receipt_rows = [r for r in audits if r["tool_name"] == "lookup_receipt"]
                 assert len(receipt_rows) == 1 and receipt_rows[0]["evidence_source"] == "receipt", receipt_rows
+                assert ack2_out["meta"]["request_id"] == receipt_rows[0]["request_id"], (ack2_out["meta"], receipt_rows[0])
                 print("[PASS] 5. Write confirmation + return receipt + timeout upstream receipt reconciliation verified")
 
                 # Check 6: Ordinary business route shares exact same managed resource instances with Agent tools

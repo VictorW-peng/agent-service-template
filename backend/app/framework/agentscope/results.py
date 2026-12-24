@@ -5,7 +5,7 @@ import asyncio
 import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from inspect import isawaitable, isfunction
@@ -454,6 +454,23 @@ async def call_local(attempt, function, arguments, summarize):
     return raw
 
 
+@contextmanager
+def _local_execution_context(attempt, invocation, access, permit, request_id):
+    with (
+        function_identity(attempt, invocation, access),
+        integration_call_context(
+            run_id=attempt.run_id,
+            invocation_id=invocation.invocation_id,
+            request_id=request_id,
+            operation_id=invocation.operation_id,
+            before_http=lightweight_http_guard(attempt, invocation, permit),
+            on_write_dispatch=write_dispatch_guard(attempt, permit),
+        ),
+        tool_budget_context(attempt),
+    ):
+        yield
+
+
 async def execute_local(attempt, function, invocation, arguments, definition, *, raw=True):
     try:
         values = bind_arguments(function, definition.input_schema, arguments)
@@ -464,20 +481,7 @@ async def execute_local(attempt, function, invocation, arguments, definition, *,
                 access = await permit.arm()
                 request_id = uuid4().hex
                 invocation.request_id = request_id
-                guard = lightweight_http_guard(attempt, invocation, permit)
-                write_guard = write_dispatch_guard(attempt, permit)
-                with (
-                    function_identity(attempt, invocation, access),
-                    integration_call_context(
-                        run_id=attempt.run_id,
-                        invocation_id=invocation.invocation_id,
-                        request_id=request_id,
-                        operation_id=invocation.operation_id,
-                        before_http=guard,
-                        on_write_dispatch=write_guard,
-                    ),
-                    tool_budget_context(attempt),
-                ):
+                with _local_execution_context(attempt, invocation, access, permit, request_id):
                     permit.claim(invocation.dispatch)
                     try:
                         result = function(**values)
@@ -524,24 +528,11 @@ async def checked_stream(attempt, stream, access, invocation, permit):
     failure = None
     request_id = invocation.request_id or uuid4().hex
     invocation.request_id = request_id
-    guard = lightweight_http_guard(attempt, invocation, permit)
-    write_guard = write_dispatch_guard(attempt, permit)
     try:
         while True:
             attempt.check_active()
             try:
-                with (
-                    function_identity(attempt, invocation, access),
-                    integration_call_context(
-                        run_id=attempt.run_id,
-                        invocation_id=invocation.invocation_id,
-                        request_id=request_id,
-                        operation_id=invocation.operation_id,
-                        before_http=guard,
-                        on_write_dispatch=write_guard,
-                    ),
-                    tool_budget_context(attempt),
-                ):
+                with _local_execution_context(attempt, invocation, access, permit, request_id):
                     item = await anext(stream, done) if isinstance(stream, AsyncGenerator) else next(stream, done)
                 if item is not done:
                     chunk = await _SDK_RESULT.call(value=item)

@@ -108,7 +108,7 @@ compute_wait_seconds() {
     return 1
   fi
   int_val=$((10#${int_part}))
-  if (( int_val == 0 )) && [ -z "${frac_part}" ]; then
+  if (( int_val < 1 )); then
     return 1
   fi
   if (( int_val > 60 )) || { (( int_val == 60 )) && [ -n "${frac_part}" ]; }; then

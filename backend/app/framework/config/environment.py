@@ -116,8 +116,10 @@ def resolve_api_prefix(environ: Mapping[str, str]) -> str:
     return prefix
 
 
+MIN_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 SHUTDOWN_TIMEOUT_DEFAULT_SECONDS = 10.0
-SHUTDOWN_TIMEOUT_MAX_SECONDS = 60.0
+MAX_SHUTDOWN_TIMEOUT_SECONDS = 60.0
+SHUTDOWN_TIMEOUT_MAX_SECONDS = MAX_SHUTDOWN_TIMEOUT_SECONDS
 INTEGRATION_MAX_TIMEOUT_SECONDS = 60.0
 INTEGRATION_MAX_HTTP_CONCURRENCY = 100
 INTEGRATION_MAX_ASYNC_CONCURRENCY = 100
@@ -128,7 +130,14 @@ INTEGRATION_MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
 _NON_NEGATIVE_INT_RE = re.compile(r"[0-9]+")
 
 
-def _parse_positive_float(environ: Mapping[str, str], key: str, default: float, *, maximum: float) -> float:
+def _parse_positive_float(
+    environ: Mapping[str, str],
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float,
+) -> float:
     raw = environ.get(key, "").strip()
     if not raw:
         return default
@@ -138,9 +147,14 @@ def _parse_positive_float(environ: Mapping[str, str], key: str, default: float, 
         except ValueError:
             pass
         else:
-            if math.isfinite(value) and 0 < value <= maximum:
-                return value
-    raise ValueError(f"{key} must be a finite number in (0, {maximum:g}]")
+            if math.isfinite(value) and value <= maximum:
+                if minimum is None and value > 0:
+                    return value
+                if minimum is not None and value >= minimum:
+                    return value
+    if minimum is None:
+        raise ValueError(f"{key} must be a finite number in (0, {maximum:g}]")
+    raise ValueError(f"{key} must be a finite number in [{minimum:g}, {maximum:g}]")
 
 
 def _parse_bounded_int(
@@ -168,7 +182,8 @@ def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
         environ,
         "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
         SHUTDOWN_TIMEOUT_DEFAULT_SECONDS,
-        maximum=SHUTDOWN_TIMEOUT_MAX_SECONDS,
+        minimum=MIN_SHUTDOWN_TIMEOUT_SECONDS,
+        maximum=MAX_SHUTDOWN_TIMEOUT_SECONDS,
     )
 
 
