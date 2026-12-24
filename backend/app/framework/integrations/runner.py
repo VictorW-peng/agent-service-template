@@ -352,6 +352,7 @@ class CallRunner:
         operation: Callable[[], Awaitable[T]],
         *,
         write: bool = False,
+        _pre_send: Callable[[], Awaitable[None]] | None = None,
     ) -> T:
         if not callable(operation):
             raise TypeError("operation must be a zero-argument callable returning an awaitable")
@@ -362,6 +363,18 @@ class CallRunner:
         task: asyncio.Task[T] | None = None
         try:
             self._notify_write_dispatch(write)
+            if _pre_send is not None:
+                self._check_admission()
+                if deadline - time.monotonic() <= 0:
+                    raise DependencyError(
+                        DependencyErrorCode.DEPENDENCY_TIMEOUT,
+                        UpstreamExecutionState.NOT_SENT,
+                        "调用执行预算已耗尽，请求未发出。",
+                    )
+                await _pre_send()
+                # Recompute effective deadline after _pre_send so pause_execution_budget()
+                # and slow auth rechecks do not prematurely expire the HTTP transport timeout.
+                deadline = self._effective_deadline()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DependencyError(

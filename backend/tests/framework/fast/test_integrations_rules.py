@@ -317,20 +317,20 @@ def test_resource_name_validation_rules():
 
 def test_public_error_codes_complete_15_values():
     assert {code.value for code in PublicErrorCode} == {
+        "UNAUTHENTICATED",
         "ACCESS_DENIED",
-        "INVALID_ARGUMENTS",
+        "INVALID_ARGUMENT",
+        "CONFIRMATION_REQUIRED",
+        "CONFIRMATION_INVALID",
+        "OPERATION_CONFLICT",
         "LIMIT_EXCEEDED",
         "CONCURRENCY_EXCEEDED",
         "DEPENDENCY_TIMEOUT",
         "DEPENDENCY_UNAVAILABLE",
         "DEPENDENCY_REJECTED",
         "DEPENDENCY_INVALID_RESPONSE",
+        "OUTPUT_TOO_LARGE",
         "BUSINESS_ERROR",
-        "CONFIRMATION_REQUIRED",
-        "CONFIRMATION_INVALID",
-        "OPERATION_NOT_EXECUTED",
-        "RATE_LIMITED",
-        "SERVICE_UNAVAILABLE",
         "INTERNAL_ERROR",
     }
 
@@ -559,6 +559,18 @@ def test_classify_integration_error_maps_all_dependency_business_and_capability_
             public_message="依赖暂不可用，无法完成本次操作。",
         )
         assert "secret.mes.pool" not in mapped.public_message
+
+
+def test_public_error_code_matches_mcp_transport_contract():
+    from app.framework.integrations.errors import PublicErrorCode
+    from app.framework.tools.mcp_transport import _ERROR_CODES
+
+    assert len(PublicErrorCode) == 15
+    assert {code.value for code in PublicErrorCode} == set(_ERROR_CODES)
+    assert PublicErrorCode.UNAUTHENTICATED.value == "UNAUTHENTICATED"
+    assert PublicErrorCode.INVALID_ARGUMENT.value == "INVALID_ARGUMENT"
+    assert PublicErrorCode.OPERATION_CONFLICT.value == "OPERATION_CONFLICT"
+    assert PublicErrorCode.OUTPUT_TOO_LARGE.value == "OUTPUT_TOO_LARGE"
 
 
 def test_query_limits_validation_and_validate_requested():
@@ -818,13 +830,15 @@ def test_list_result_and_page_info_invariants():
     assert {r.value for r in TruncationReason} == {"row_limit", "size_limit", "pagination"}
 
     # Authorized empty full list
-    empty = ListResult[Item](items=[], count=0, total=0, truncated=False, meta=meta)
+    empty = ListResult[Item](items=[], count=0, total=0, truncated=False, result_meta=meta)
     assert empty.count == 0 and empty.total == 0 and empty.truncation_reason is None
+    assert empty.result_meta == meta and empty.page_info is None
 
     # Full non-empty list + JSON round-trip
-    full = ListResult[Item](items=[Item(id="1"), Item(id="2")], count=2, total=2, truncated=False, meta=meta)
+    full = ListResult[Item](items=[Item(id="1"), Item(id="2")], count=2, total=2, truncated=False, result_meta=meta)
     restored = ListResult[Item].model_validate_json(full.model_dump_json())
     assert restored == full
+    assert "result_meta" in full.model_dump(mode="json")
 
     # Truncated by row_limit (unknown total & known total > count)
     t1 = ListResult[Item](
@@ -833,7 +847,7 @@ def test_list_result_and_page_info_invariants():
         total=None,
         truncated=True,
         truncation_reason=TruncationReason.ROW_LIMIT,
-        meta=meta,
+        result_meta=meta,
     )
     assert t1.truncation_reason is TruncationReason.ROW_LIMIT
 
@@ -843,7 +857,7 @@ def test_list_result_and_page_info_invariants():
         total=5,
         truncated=True,
         truncation_reason=TruncationReason.SIZE_LIMIT,
-        meta=meta,
+        result_meta=meta,
     )
     assert t2.total == 5
 
@@ -854,10 +868,10 @@ def test_list_result_and_page_info_invariants():
         total=1,
         truncated=True,
         truncation_reason=TruncationReason.PAGINATION,
-        page=PageInfo(has_next=True, next_cursor="c2"),
-        meta=meta,
+        page_info=PageInfo(has_next=True, next_cursor="c2"),
+        result_meta=meta,
     )
-    assert paged.page == PageInfo(has_next=True, next_cursor="c2")
+    assert paged.page_info == PageInfo(has_next=True, next_cursor="c2")
 
     # Invalid PageInfo
     with pytest.raises(ValidationError):
@@ -870,25 +884,26 @@ def test_list_result_and_page_info_invariants():
     # Invalid ListResult cases
     invalid_kwargs = [
         # count != len(items)
-        dict(items=[Item(id="1")], count=2, total=2, truncated=False, meta=meta),
+        dict(items=[Item(id="1")], count=2, total=2, truncated=False, result_meta=meta),
         # full list missing total
-        dict(items=[Item(id="1")], count=1, total=None, truncated=False, meta=meta),
+        dict(items=[Item(id="1")], count=1, total=None, truncated=False, result_meta=meta),
         # full list total != count
-        dict(items=[Item(id="1")], count=1, total=2, truncated=False, meta=meta),
+        dict(items=[Item(id="1")], count=1, total=2, truncated=False, result_meta=meta),
         # full list with truncation_reason
-        dict(items=[Item(id="1")], count=1, total=1, truncated=False, truncation_reason=TruncationReason.ROW_LIMIT, meta=meta),
-        # full list with page.has_next=True
-        dict(items=[Item(id="1")], count=1, total=1, truncated=False, page=PageInfo(has_next=True, next_cursor="c1"), meta=meta),
+        dict(items=[Item(id="1")], count=1, total=1, truncated=False, truncation_reason=TruncationReason.ROW_LIMIT, result_meta=meta),
+        # full list with page_info.has_next=True
+        dict(items=[Item(id="1")], count=1, total=1, truncated=False, page_info=PageInfo(has_next=True, next_cursor="c1"), result_meta=meta),
         # truncated without reason
-        dict(items=[Item(id="1")], count=1, total=5, truncated=True, truncation_reason=None, meta=meta),
+        dict(items=[Item(id="1")], count=1, total=5, truncated=True, truncation_reason=None, result_meta=meta),
         # non-pagination truncation with total == count
-        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.ROW_LIMIT, meta=meta),
+        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.ROW_LIMIT, result_meta=meta),
         # non-pagination truncation with total == count (size_limit)
-        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.SIZE_LIMIT, meta=meta),
+        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.SIZE_LIMIT, result_meta=meta),
         # pagination truncation with total < count
-        dict(items=[Item(id="1"), Item(id="2")], count=2, total=1, truncated=True, truncation_reason=TruncationReason.PAGINATION, meta=meta),
-        # extra field forbidden
-        dict(items=[], count=0, total=0, truncated=False, meta=meta, unexpected=1),
+        dict(items=[Item(id="1"), Item(id="2")], count=2, total=1, truncated=True, truncation_reason=TruncationReason.PAGINATION, result_meta=meta),
+        # extra field forbidden (including legacy meta/page names)
+        dict(items=[], count=0, total=0, truncated=False, result_meta=meta, unexpected=1),
+        dict(items=[], count=0, total=0, truncated=False, meta=meta),
     ]
     for kwargs in invalid_kwargs:
         with pytest.raises(ValidationError):

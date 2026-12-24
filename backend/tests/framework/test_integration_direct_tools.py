@@ -404,7 +404,7 @@ def test_result_meta_request_id_alignment_subtask_revocation_and_shared_budget()
             count=1,
             total=1,
             truncated=False,
-            meta=meta,
+            result_meta=meta,
         )
 
     class _SlowRunnerResource:
@@ -474,7 +474,7 @@ def test_result_meta_request_id_alignment_subtask_revocation_and_shared_budget()
     assert leaked_error == ["RuntimeError"]
 
     tool_entry = run["tools"][0]
-    returned_request_id = tool_entry["output"]["meta"]["request_id"]
+    returned_request_id = tool_entry["output"]["result_meta"]["request_id"]
     assert len(returned_request_id) == 32
     list_row = [r for r in rows if r["tool_name"] == "list_devices"][0]
     assert list_row["request_id"] == returned_request_id
@@ -1014,4 +1014,187 @@ def test_lookup_receipt_provides_integration_context_correlation_read_guard_and_
     assert observed_lookup["meta_request_id"] == receipt_row["request_id"]
     assert receipt_row["request_id"] != write_row["request_id"]
     assert receipt_http_headers == [{"run": run["run_id"], "inv": receipt_row["invocation_id"]}]
+
+
+@pytest.mark.parametrize(
+    ("queue_max_size", "queue_timeout_ms"),
+    [(0, 0), (1, 40)],
+    ids=["concurrency_full", "queue_timeout"],
+)
+def test_confirmed_write_concurrency_full_and_queue_timeout_preserve_confirmation_and_unsent_state(
+    queue_max_size: int,
+    queue_timeout_ms: int,
+):
+    slot_held = asyncio.Event()
+    slot_release = asyncio.Event()
+    write_wire_hits: list[str] = []
+    call_errors: list[tuple[str, str | None, str | None]] = []
+
+    class _BlockingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/hold":
+                slot_held.set()
+                await slot_release.wait()
+                return httpx.Response(200, json={"held": True})
+            write_wire_hits.append(request.url.path)
+            return httpx.Response(200, json={"id": "should-never-happen"})
+
+    def register_resources(registry):
+        tight_policy = registry.execution.with_overrides(
+            http_max_concurrency=1,
+            queue_max_size=queue_max_size,
+            queue_timeout_ms=queue_timeout_ms,
+        )
+        registry.register(
+            "mes.http",
+            factory=lambda: HttpClient(
+                "https://mes.internal",
+                policy=tight_policy,
+                transport=_BlockingTransport(),
+                name="mes.http",
+            ),
+            required=True,
+        )
+
+    write_op = WriteOperation(
+        identify=lambda ctx: OperationKey("ticket", ctx.arguments["ticket"]),
+        describe=lambda ctx: Preview("submit", ctx.arguments["ticket"], {}, "submit workorder"),
+        confirmation="confirm",
+    )
+
+    @direct_tool(resource="mes.http", operation=write_op, public_result=str)
+    async def submit_ticket(client, /, ticket: str):
+        await client.post("/submit", json={"ticket": ticket}, extensions=write_request_extensions())
+        return {"id": ticket}
+
+    def bind(run):
+        async def saved(answer):
+            holder_client = run.resource("mes.http")
+            holder = asyncio.create_task(holder_client.get("/hold"))
+            try:
+                await slot_held.wait()
+                with pytest.raises(DirectCallError) as exc_info:
+                    await run.call_direct(submit_ticket, ticket="T-CONC")
+                call_errors.append((exc_info.value.kind, exc_info.value.code, exc_info.value.execution_state))
+            finally:
+                slot_release.set()
+                await holder
+
+        return RunHooks(after_saved=saved)
+
+    business = replace(
+        application,
+        resources=register_resources,
+        local_tools=(submit_ticket,),
+        bind=bind,
+    )
+    with with_model(_finish, business=business) as client:
+        rid = client.post("/api/runs", json={"input": "submit"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+        run = wait_run(client, rid)
+        audits = [r for r in audit_rows(client) if r["tool_name"] == "submit_ticket"]
+        writes_rows = _table_rows(client, writes)
+        confirmations_rows = _table_rows(client, confirmations)
+
+    assert run["status"] == "completed", run
+    assert call_errors == [("failed", "CONCURRENCY_EXCEEDED", "not_sent")]
+    assert write_wire_hits == []
+    assert len(audits) == 1
+    assert audits[0]["dispatch"] == "not_sent"
+    assert audits[0]["outcome"] == "not_executed"
+    assert audits[0]["upstream_state"] == "not_sent"
+    assert audits[0]["reason"] == "concurrency_exceeded"
+    assert len(writes_rows) == 1
+    assert writes_rows[0]["state"] == "unsent"
+    assert len(confirmations_rows) == 1
+    assert confirmations_rows[0]["consumed_at"] is None
+
+
+def test_queued_http_request_rechecks_access_after_slot_acquired_and_blocks_revoked_user():
+    slot_held = asyncio.Event()
+    slot_release = asyncio.Event()
+    wire_paths: list[str] = []
+    queued_outcome: list[str] = []
+
+    access = TestAccess()
+
+    class _BlockingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            wire_paths.append(request.url.path)
+            if request.url.path == "/hold":
+                slot_held.set()
+                await slot_release.wait()
+            return httpx.Response(200, json={"path": request.url.path})
+
+    def register_resources(registry):
+        policy = registry.execution.with_overrides(
+            http_max_concurrency=1,
+            queue_max_size=2,
+            queue_timeout_ms=2000,
+        )
+        registry.register(
+            "mes.http",
+            factory=lambda: HttpClient(
+                "https://mes.internal",
+                policy=policy,
+                transport=_BlockingTransport(),
+                name="mes.http",
+            ),
+            required=True,
+        )
+
+    @direct_tool(resource="mes.http", operation=ReadOnly(), public_result=str)
+    async def read_mes(client, /):
+        resp = await client.get("/secret-read", extensions=read_request_extensions())
+        return resp.json()
+
+    def bind(run):
+        async def saved(answer):
+            holder_client = run.resource("mes.http")
+            holder = asyncio.create_task(holder_client.get("/hold"))
+            await slot_held.wait()
+
+            async def call_queued():
+                try:
+                    await run.call_direct(read_mes)
+                except BaseException as exc:
+                    queued_outcome.append(type(exc).__name__)
+                    raise
+
+            queued_task = asyncio.create_task(call_queued())
+            # Wait until queued_task has entered the HTTP concurrency queue
+            for _ in range(50):
+                if len(holder_client._runner._async_pool.waiters) == 1:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(holder_client._runner._async_pool.waiters) == 1
+
+            # Revoke user's tool access while queued, then release the slot
+            access.denied.add(("alice", "tool"))
+            slot_release.set()
+            await holder
+            await queued_task
+
+        return RunHooks(after_saved=saved)
+
+    business = replace(
+        application,
+        access=access.policy,
+        resources=register_resources,
+        local_tools=(read_mes,),
+        bind=bind,
+    )
+    with with_model(_finish, business=business, AGENT_AUTH_MODE="required") as client:
+        client.headers.update(access.headers("alice"))
+        run = _execute(client)
+        audits = [r for r in audit_rows(client) if r["tool_name"] == "read_mes"]
+
+    assert (run["status"], run["error_code"]) == ("failed", "access_revoked"), run
+    assert queued_outcome == ["CancelledError"]
+    assert wire_paths == ["/hold"]
+    assert len(audits) == 1
+    assert audits[0]["dispatch"] == "not_sent"
+    assert audits[0]["outcome"] == "not_executed"
+    assert audits[0]["reason"] == "denied"
 

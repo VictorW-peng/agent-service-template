@@ -1216,9 +1216,52 @@ def test_http_client_before_http_runs_before_slot_and_timeout_and_classifies_pre
             transport=_SlowWireTransport(),
         )
         async with client:
-            # 1. before_http runs BEFORE acquiring HTTP slot and BEFORE policy timeout starts:
-            #    while request A is waiting in before_http (> policy.timeout_seconds),
-            #    request B can use the single HTTP slot without CONCURRENCY_EXCEEDED, and A still succeeds!
+            # 1. before_http runs AFTER acquiring HTTP slot and BEFORE wire send:
+            #    while a wire request occupies the single slot, a second caller gets
+            #    CONCURRENCY_EXCEEDED without invoking its before_http hook.
+            slot_held = asyncio.Event()
+            slot_release = asyncio.Event()
+
+            class _GateTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                    wire_hits.append(request.url.path)
+                    if request.url.path == "/hold-slot":
+                        slot_held.set()
+                        await slot_release.wait()
+                    elif request.url.path == "/slow-wire":
+                        await asyncio.sleep(1.0)
+                    return httpx.Response(200, json={"path": request.url.path})
+
+            gated_client = HttpClient(
+                "https://mes.internal",
+                policy=ExecutionPolicy(
+                    timeout_seconds=0.5,
+                    http_max_concurrency=1,
+                    queue_max_size=0,
+                    queue_timeout_ms=0,
+                ),
+                transport=_GateTransport(),
+            )
+            rejected_guard_calls = 0
+
+            async def rejected_guard(_sender, _request: httpx.Request) -> None:
+                nonlocal rejected_guard_calls
+                rejected_guard_calls += 1
+
+            async with gated_client:
+                holder = asyncio.create_task(gated_client.get("/hold-slot"))
+                await slot_held.wait()
+                with pytest.raises(DependencyError) as conc_err:
+                    with integration_call_context(run_id="r-conc", before_http=rejected_guard):
+                        await gated_client.get("/never-sent")
+                assert conc_err.value.code is DependencyErrorCode.CONCURRENCY_EXCEEDED
+                assert conc_err.value.execution_state is UpstreamExecutionState.NOT_SENT
+                assert rejected_guard_calls == 0
+                slot_release.set()
+                assert (await holder).status_code == 200
+
+            # 1b. Once slot is acquired, a slow before_http (> policy.timeout_seconds) does NOT
+            #     prematurely abort or consume the HTTP transport timeout.
             async def slow_guard(_sender, _request: httpx.Request) -> None:
                 guard_entered.set()
                 await guard_release.wait()
@@ -1230,15 +1273,10 @@ def test_http_client_before_http_runs_before_slot_and_timeout_and_classifies_pre
             task_a = asyncio.create_task(call_a())
             await guard_entered.wait()
             await asyncio.sleep(0.18)  # longer than policy.timeout_seconds (0.12s)
-
-            # Single concurrency slot is NOT occupied by task_a's before_http!
-            resp_b = await client.get("/from-b")
-            assert resp_b.status_code == 200
-
             guard_release.set()
             resp_a = await task_a
             assert resp_a.status_code == 200
-            assert wire_hits == ["/from-b", "/from-a"]
+            assert wire_hits == ["/hold-slot", "/from-a"]
 
             # 2. Pre-send deadline expiry before wire send -> DEPENDENCY_TIMEOUT / NOT_SENT.
             before_count = len(wire_hits)
@@ -1271,5 +1309,79 @@ def test_http_client_before_http_runs_before_slot_and_timeout_and_classifies_pre
             assert auth_err.value.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
             assert auth_err.value.execution_state is UpstreamExecutionState.NOT_SENT
             assert auth_hits == []
+
+    asyncio.run(exercise())
+
+
+def test_http_client_multimember_gzip_and_policy_response_byte_ceiling():
+    import gzip
+    import zlib
+    import httpx
+    from app.framework.integrations.errors import (
+        DependencyError,
+        DependencyErrorCode,
+        UpstreamExecutionState,
+    )
+    from app.framework.integrations.http import HttpClient
+    from app.framework.integrations.policy import ExecutionPolicy
+
+    # R05: max_response_bytes cannot exceed policy.http_max_response_bytes
+    tight_policy = ExecutionPolicy(http_max_response_bytes=64)
+    with pytest.raises(ValueError, match="max_response_bytes"):
+        HttpClient("https://fdc.internal", policy=tight_policy, max_response_bytes=65)
+
+    # R04: RFC 1952 concatenated multi-member gzip streams (valid, over-limit, truncated 2nd member)
+    member1 = gzip.compress(b"part-one-")
+    member2 = gzip.compress(b"part-two")
+    combined_ok = member1 + member2
+    combined_over = gzip.compress(b"A" * 40) + gzip.compress(b"B" * 40)
+    combined_trunc = member1 + member2[:-4]
+    deflate_trailing = zlib.compress(b"hello") + b"garbage"
+
+    class _ChunkedStream(httpx.AsyncByteStream):
+        def __init__(self, payload: bytes, step: int = 7) -> None:
+            self._payload = payload
+            self._step = step
+
+        async def __aiter__(self):
+            for idx in range(0, len(self._payload), self._step):
+                yield self._payload[idx:idx + self._step]
+
+    class _Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/multi-ok":
+                return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_ChunkedStream(combined_ok))
+            if request.url.path == "/multi-over":
+                return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_ChunkedStream(combined_over))
+            if request.url.path == "/multi-trunc":
+                return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_ChunkedStream(combined_trunc))
+            if request.url.path == "/deflate-trailing":
+                return httpx.Response(
+                    200,
+                    headers={"Content-Encoding": "deflate"},
+                    stream=_ChunkedStream(deflate_trailing),
+                )
+            return httpx.Response(404)
+
+    async def exercise() -> None:
+        client = HttpClient("https://fdc.internal", policy=tight_policy, transport=_Transport())
+        async with client:
+            resp = await client.get("/multi-ok")
+            assert resp.content == b"part-one-part-two"
+
+            with pytest.raises(DependencyError) as over_err:
+                await client.get("/multi-over")
+            assert over_err.value.code is DependencyErrorCode.RESPONSE_TOO_LARGE
+            assert over_err.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+            with pytest.raises(DependencyError) as trunc_err:
+                await client.get("/multi-trunc")
+            assert trunc_err.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+            assert trunc_err.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+            with pytest.raises(DependencyError) as trail_err:
+                await client.get("/deflate-trailing")
+            assert trail_err.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+            assert trail_err.value.execution_state is UpstreamExecutionState.UNKNOWN
 
     asyncio.run(exercise())

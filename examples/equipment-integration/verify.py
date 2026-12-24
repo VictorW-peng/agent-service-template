@@ -325,17 +325,17 @@ def main() -> None:
 
                     status_out = tool_outputs["get_equipment_status"]
                     assert status_out["device_id"] == "EQ-101", status_out
-                    assert status_out["meta"]["sources"][0]["code"] == source_code, status_out
-                    assert status_out["meta"]["data_time"] is not None, status_out
-                    assert len(status_out["meta"]["request_id"]) == 32, status_out
+                    assert status_out["result_meta"]["sources"][0]["code"] == source_code, status_out
+                    assert status_out["result_meta"]["data_time"] is not None, status_out
+                    assert len(status_out["result_meta"]["request_id"]) == 32, status_out
 
                     alarms_out = tool_outputs["list_equipment_alarms"]
                     assert alarms_out["count"] == 6, alarms_out
                     assert alarms_out["total"] == 6, alarms_out
                     assert alarms_out["truncated"] is False, alarms_out
                     assert alarms_out["truncation_reason"] is None, alarms_out
-                    assert alarms_out["meta"]["sources"][0]["code"] == source_code, alarms_out
-                    assert len(alarms_out["meta"]["request_id"]) == 32, alarms_out
+                    assert alarms_out["result_meta"]["sources"][0]["code"] == source_code, alarms_out
+                    assert len(alarms_out["result_meta"]["request_id"]) == 32, alarms_out
 
                 # Verify audit rows captured request_id and HTTP correlation headers propagated
                 audits = _read_sqlite_rows(db_path, "log_tool_audit")
@@ -493,7 +493,7 @@ def main() -> None:
                 ack_out = [e["output"] for e in run["tools"] if e["name"] == "acknowledge_equipment_alarm"][0]
                 assert ack_out["alarm_id"] == "ALM-1001", ack_out
                 assert ack_out["operation_id"], ack_out
-                assert len(ack_out["meta"]["request_id"]) == 32, ack_out
+                assert len(ack_out["result_meta"]["request_id"]) == 32, ack_out
 
                 # Check 5b: Write operation confirmation -> ambiguous timeout -> upstream receipt reconciliation
                 dataset.arm_timeout_fault("ALM-1002")
@@ -526,7 +526,7 @@ def main() -> None:
                 audits = _read_sqlite_rows(db_path, "log_tool_audit")
                 receipt_rows = [r for r in audits if r["tool_name"] == "lookup_receipt"]
                 assert len(receipt_rows) == 1 and receipt_rows[0]["evidence_source"] == "receipt", receipt_rows
-                assert ack2_out["meta"]["request_id"] == receipt_rows[0]["request_id"], (ack2_out["meta"], receipt_rows[0])
+                assert ack2_out["result_meta"]["request_id"] == receipt_rows[0]["request_id"], (ack2_out["result_meta"], receipt_rows[0])
                 print("[PASS] 5. Write confirmation + return receipt + timeout upstream receipt reconciliation verified")
 
                 # Check 6: Ordinary business route shares exact same managed resource instances with Agent tools

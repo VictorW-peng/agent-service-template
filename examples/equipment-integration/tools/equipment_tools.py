@@ -56,7 +56,7 @@ async def get_equipment_status(
         name=status.name,
         status=status.status,
         temperature_c=status.temperature_c,
-        meta=meta,
+        result_meta=meta,
     )
 
 
@@ -98,7 +98,7 @@ async def list_equipment_alarms(
         total=result.total,
         truncated=result.truncated,
         truncation_reason=TruncationReason.ROW_LIMIT if result.truncated else None,
-        meta=meta,
+        result_meta=meta,
     )
 
 
@@ -153,7 +153,7 @@ class AckAlarmReceipt:
                 "acknowledged_by": receipt.acknowledged_by,
                 "acknowledged_at": receipt.acknowledged_at.isoformat(),
                 "reconciled": True,
-                "meta": meta.model_dump(mode="json"),
+                "result_meta": meta.model_dump(mode="json"),
             },
         )
 
@@ -204,5 +204,5 @@ async def acknowledge_equipment_alarm(
         acknowledged_by=receipt.acknowledged_by,
         acknowledged_at=receipt.acknowledged_at,
         reconciled=False,
-        meta=meta,
+        result_meta=meta,
     )

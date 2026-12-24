@@ -147,8 +147,8 @@ class ListResult(BaseModel, Generic[T]):
     truncated: bool
     total: int | None = None
     truncation_reason: TruncationReason | None = None
-    page: PageInfo | None = None
-    meta: ResultMeta
+    page_info: PageInfo | None = None
+    result_meta: ResultMeta
 
     @field_validator("count", mode="before")
     @classmethod
@@ -184,8 +184,8 @@ class ListResult(BaseModel, Generic[T]):
                 raise ValueError("full list requires total == count")
             if self.truncation_reason is not None:
                 raise ValueError("full list requires truncation_reason to be None")
-            if self.page is not None and self.page.has_next:
-                raise ValueError("full list cannot declare page.has_next=True")
+            if self.page_info is not None and self.page_info.has_next:
+                raise ValueError("full list cannot declare page_info.has_next=True")
         else:
             if self.truncation_reason is None:
                 raise ValueError("truncated list requires a valid truncation_reason")

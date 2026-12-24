@@ -19,7 +19,7 @@ class DeviceStatusResult(BaseModel):
     name: str
     status: str
     temperature_c: float
-    meta: ResultMeta
+    result_meta: ResultMeta
 
 
 class AlarmItem(BaseModel):
@@ -51,4 +51,4 @@ class AckResult(BaseModel):
     acknowledged_by: str
     acknowledged_at: datetime
     reconciled: bool = False
-    meta: ResultMeta
+    result_meta: ResultMeta

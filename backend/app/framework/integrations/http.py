@@ -233,7 +233,8 @@ class _IncrementalDecompressor:
 
     def __init__(self, coding: str) -> None:
         self._coding = coding
-        if coding in {"gzip", "x-gzip"}:
+        self._is_gzip = coding in {"gzip", "x-gzip"}
+        if self._is_gzip:
             self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
             self._allow_raw_fallback = False
         elif coding == "deflate":
@@ -246,17 +247,42 @@ class _IncrementalDecompressor:
         """Decompress chunk with output capped at max_length. Returns (data, exceeded)."""
         if not chunk:
             return b"", False
-        try:
-            out = self._decompressor.decompress(chunk, max_length)
-            self._allow_raw_fallback = False
-        except zlib.error:
-            if not self._allow_raw_fallback:
-                raise
-            self._allow_raw_fallback = False
-            self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
-            out = self._decompressor.decompress(chunk, max_length)
-        exceeded = bool(self._decompressor.unconsumed_tail)
-        return out, exceeded
+        out_parts: list[bytes] = []
+        produced = 0
+        pending = chunk
+        while pending:
+            if self._decompressor.eof:
+                if self._is_gzip:
+                    self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+                else:
+                    raise zlib.error("Unexpected trailing data after deflate stream")
+            remaining = max_length - produced
+            if remaining <= 0:
+                return b"".join(out_parts), True
+            try:
+                piece = self._decompressor.decompress(pending, remaining)
+                self._allow_raw_fallback = False
+            except zlib.error:
+                if not self._allow_raw_fallback:
+                    raise
+                self._allow_raw_fallback = False
+                self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
+                piece = self._decompressor.decompress(pending, remaining)
+            if piece:
+                out_parts.append(piece)
+                produced += len(piece)
+            if self._decompressor.unconsumed_tail:
+                return b"".join(out_parts), True
+            if self._decompressor.eof:
+                unused = self._decompressor.unused_data
+                if unused:
+                    if self._is_gzip:
+                        self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+                        pending = unused
+                        continue
+                    raise zlib.error("Unexpected trailing data after deflate stream")
+            pending = b""
+        return b"".join(out_parts), False
 
     @property
     def eof(self) -> bool:
@@ -291,8 +317,10 @@ class HttpClient:
             raise ValueError("propagate_correlation must be a bool")
 
         resolved_max_bytes = policy.http_max_response_bytes if max_response_bytes is None else max_response_bytes
-        if type(resolved_max_bytes) is not int or not 1 <= resolved_max_bytes <= MAX_HTTP_RESPONSE_BYTES:
-            raise ValueError(f"max_response_bytes must be an integer between 1 and {MAX_HTTP_RESPONSE_BYTES}")
+        if type(resolved_max_bytes) is not int or not 1 <= resolved_max_bytes <= policy.http_max_response_bytes:
+            raise ValueError(
+                f"max_response_bytes must be an integer between 1 and {policy.http_max_response_bytes}"
+            )
 
         parsed_url, fixed_origin, base_path = _validate_base_url(base_url)
         static_headers = _validate_static_headers(headers)
@@ -587,15 +615,6 @@ class HttpClient:
                 )
             raise CapabilityNotReadyError(self._name)
 
-        # Reject shutting-down or already-expired budgets BEFORE running before_http / claiming write permits.
-        self._runner._check_admission()
-        if self._runner.remaining_budget() <= 0:
-            raise DependencyError(
-                DependencyErrorCode.DEPENDENCY_TIMEOUT,
-                UpstreamExecutionState.NOT_SENT,
-                "调用执行预算已耗尽，请求未发出。",
-            )
-
         req = client.build_request(
             normalized_method,
             target_url,
@@ -607,13 +626,19 @@ class HttpClient:
         if _origin(req.url) != self._origin:
             raise ValueError("HTTP request URL escaped fixed Origin")
 
-        # Run before_http guard BEFORE acquiring HTTP concurrency slot or starting HTTP transport timeout.
-        if ctx is not None and ctx.before_http is not None:
-            await ctx.before_http(self, req)
-            if not ctx.active:
-                raise RuntimeError("Integration call context is no longer active")
-            if _origin(req.url) != self._origin:
-                raise ValueError("HTTP request URL escaped fixed Origin")
+        async def _before_send() -> None:
+            # Run before_http AFTER acquiring the HTTP concurrency slot and immediately before send,
+            # so concurrency rejection / queue timeout never consumes write permits or skips revocation checks.
+            live_ctx = current_integration_context()
+            if live_ctx is not None:
+                if not live_ctx.active:
+                    raise RuntimeError("Integration call context is no longer active")
+                if live_ctx.before_http is not None:
+                    await live_ctx.before_http(self, req)
+                    if not live_ctx.active:
+                        raise RuntimeError("Integration call context is no longer active")
+                    if _origin(req.url) != self._origin:
+                        raise ValueError("HTTP request URL escaped fixed Origin")
 
         wire_flag = [False]
 
@@ -660,7 +685,7 @@ class HttpClient:
                 await response.aclose()
 
         try:
-            return await self._runner.run_async(_execute)
+            return await self._runner.run_async(_execute, _pre_send=_before_send)
         except DependencyError as exc:
             if (
                 exc.code is DependencyErrorCode.DEPENDENCY_TIMEOUT
