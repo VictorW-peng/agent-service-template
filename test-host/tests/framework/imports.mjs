@@ -14,6 +14,11 @@ export function checkFixtures(check) {
     "../style.css", "../components/ChatPage", "../renderers", "../../test-host/src/main", "../index"]) {
     reject(core, 'import "' + name + '"');
   }
+  for (const file of [page, renderer, mod + "/index.ts"]) {
+    for (const banned of ["antd", "antd/es/input", "@ant-design/icons", "react-markdown"]) {
+      reject(file, 'import "' + banned + '"');
+    }
+  }
   for (const file of [host, core, page, renderer, "tests/framework/x.ts"]) {
     reject(file, 'export * from "../../../examples/demo"');
     reject(file, 'import.meta.glob("../../../examples/**/*.md")');

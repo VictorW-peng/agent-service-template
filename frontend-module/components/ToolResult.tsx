@@ -6,9 +6,9 @@ function DefaultOutput({ output }: { output: unknown }) {
 }
 
 function RenderOutput({ tool }: { tool: ToolCall }) {
-  const { initiator, source, name, status, output } = tool;
+  const { initiator, source, name, status, output, output_status } = tool;
   for (const render of useContext(ToolRenderers)) {
-    const view = render({ initiator, source, name, status, output: structuredClone(output) });
+    const view = render({ initiator, source, name, status, output: structuredClone(output), output_status });
     if (view != null) return view;
   }
   return <DefaultOutput output={output} />;

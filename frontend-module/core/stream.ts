@@ -45,6 +45,7 @@ function applyChange(run: Run, type: string, change: Change): Run {
       type === "tool.output" && typeof output === "string"
         ? (typeof previous?.output === "string" ? previous.output : "") + output
         : (output ?? previous?.output),
+    output_status: change.output_status !== undefined ? change.output_status : (previous?.output_status ?? null),
   };
   return {
     ...run,
@@ -134,7 +135,9 @@ export function createStream(snapshot: Session) {
       index = snapshot.runs.length;
       run = {
         session_id: sid, run_id, input, base_run_id, retry_of_run_id, original_run_id,
-        status: "accepted", answer: "", error: null, tools: [],
+        status: "accepted", answer: "", error: null,
+        output_type: null, structured_output: null, citations: [],
+        pending_confirmation: null, confirmations: [], tools: [],
       };
       through = 0;
       return { type: "accepted" };

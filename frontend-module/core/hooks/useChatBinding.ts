@@ -1,9 +1,8 @@
 import { useContext, useLayoutEffect } from "react";
 import { Bindings, Identity } from "../context";
+import type { ChatBindingSelection } from "../types";
 
-type Selection = { key: string; context?: object; sessionId?: string };
-
-export function useChatBinding({ key, context, sessionId }: Selection) {
+export function useChatBinding({ key, context, contextLabel, sessionId, outputType }: ChatBindingSelection) {
   const state = useContext(Bindings);
   if (!state) throw new Error("useChatBinding requires ChatProvider");
   const { viewer } = useContext(Identity)!;
@@ -45,7 +44,7 @@ export function useChatBinding({ key, context, sessionId }: Selection) {
       ? new Map(previous).set(key, { deleted: true, generation: generation + 1 })
       : previous);
   }
-  return { key, sid, generation, select, start, retry, pending: !!pending, deleted, invalidate };
+  return { key, sid, generation, contextLabel, outputType, select, start, retry, pending: !!pending, deleted, invalidate };
 }
 
 export type ChatBinding = ReturnType<typeof useChatBinding>;

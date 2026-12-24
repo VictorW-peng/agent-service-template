@@ -132,18 +132,84 @@ test("truncated responses stay readable and retries preserve their context", asy
   await expect(first.locator(".answer")).toHaveText("partial");
   const failed = await first.getAttribute("id");
   await first.getByRole("button", { name: "重试" }).click();
-  await expect(page.locator("article")).toHaveCount(2);
-  await expect(page.locator("article").last().getByRole("alert")).toContainText("未完整");
-  await page.locator("article").last().getByRole("button", { name: "运行详情" }).click();
+  await expect(page.locator("article")).toHaveCount(1);
+  const switcher = first.getByRole("group", { name: "重试版本切换" });
+  await expect(switcher).toContainText("2 / 2");
+  await expect(first.getByRole("alert")).toContainText("未完整");
+  const retried = await first.getAttribute("id");
+  expect(retried).not.toBe(failed);
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("1 / 2");
+  await expect(first).toHaveAttribute("id", failed!);
+  await switcher.getByRole("button", { name: "下一版本" }).click();
+  await expect(switcher).toContainText("2 / 2");
+  await expect(first).toHaveAttribute("id", retried!);
+  await first.getByRole("button", { name: "运行详情" }).click();
   const details = page.getByRole("complementary", { name: "运行详情" });
   await expect(details.getByText("重试来源").locator("..")).toContainText(failed!);
   await details.getByRole("button", { name: "关闭详情" }).click();
   await ask(page, "recall");
+  await expect(page.locator("article")).toHaveCount(2);
   await completed(page, "fresh");
   const sid = new URL(page.url()).pathname.split("/").at(-1);
   const view = await (await request.get("/api/agent/sessions/" + sid)).json();
   expect(view.runs.map((r: { status: string }) => r.status)).toEqual(["failed", "failed", "completed"]);
   expect(view.runs[2].base_run_id).toBeNull();
+});
+
+test("retrying groups attempts in-place with auto-focus while re-sending identical text appends a new turn", async ({ page, request }) => {
+  await page.goto("/");
+  await ask(page, "identical prompt");
+  await completed(page, "received identical prompt");
+  const turn = page.locator("article").first();
+  const firstId = await turn.getAttribute("id");
+
+  await turn.getByRole("button", { name: "重新生成" }).click();
+  await expect(page.locator("article")).toHaveCount(1);
+  const switcher = turn.getByRole("group", { name: "重试版本切换" });
+  await expect(switcher).toContainText("2 / 2");
+  await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
+  const secondId = await turn.getAttribute("id");
+  expect(secondId).not.toBe(firstId);
+
+  // Manually inspect attempt 1, then trigger regenerate -> newly accepted attempt auto-focuses 3 / 3.
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("1 / 2");
+  await expect(turn).toHaveAttribute("id", firstId!);
+  await turn.getByRole("button", { name: "重新生成" }).click();
+  await expect(switcher).toContainText("3 / 3");
+  await expect(turn.getByText("已完成", { exact: true })).toBeVisible();
+  await expect(page.locator("article")).toHaveCount(1);
+
+  // Sending identical text from the composer creates an independent second turn at the bottom.
+  await ask(page, "identical prompt");
+  await expect(page.locator("article")).toHaveCount(2);
+  await completed(page, "received identical prompt");
+  await expect(page.locator("article").last().getByRole("group", { name: "重试版本切换" })).toHaveCount(0);
+
+  const sid = new URL(page.url()).pathname.split("/").at(-1);
+  const view = await (await request.get("/api/agent/sessions/" + sid)).json();
+  expect(view.runs).toHaveLength(4);
+  expect(new Set(view.runs.slice(0, 3).map((r: { original_run_id: string }) => r.original_run_id)).size).toBe(1);
+  expect(view.runs[3].original_run_id).toBe(view.runs[3].run_id);
+  expect(view.runs[3].original_run_id).not.toBe(firstId);
+});
+
+test("subpath home deep-links survive reload and browser history navigation", async ({ page }) => {
+  await page.goto("/tools/chat/");
+  await ask(page, "subpath hello");
+  await completed(page, "received subpath hello");
+  await expect(page).toHaveURL(/\/tools\/chat\/[^/]+$/);
+  const sessionUrl = page.url();
+  await page.reload();
+  await completed(page, "received subpath hello");
+  await page.getByRole("button", { name: "开启新对话" }).click();
+  await expect(page).toHaveURL(/\/tools\/chat\/?$/);
+  await page.goBack();
+  await expect(page).toHaveURL(sessionUrl);
+  await completed(page, "received subpath hello");
+  await page.goForward();
+  await expect(page).toHaveURL(/\/tools\/chat\/?$/);
 });
 
 test("paired calls of the same tool retain distinct outputs after reopening", async ({ page, request }) => {

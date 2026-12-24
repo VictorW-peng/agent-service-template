@@ -1,5 +1,5 @@
 import { ApiError, createTransport, isAccessError, type Subscription } from "./transport";
-import type { Run, Session, SessionSummary } from "./types";
+import type { OutputTypeInfo, Run, Session, SessionSummary } from "./types";
 
 export interface AppInfo {
   viewer_key: string;
@@ -7,6 +7,7 @@ export interface AppInfo {
   welcome: string;
   suggestions: string[];
   tools: { name: string; description: string }[];
+  output_types?: OutputTypeInfo[];
 }
 
 export interface Health {
@@ -89,11 +90,15 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
         onAuthError: denied,
       });
     },
-    startRun(input: string, session_id?: string, context?: object) {
+    startRun(input: string, session_id?: string, context?: object, output_type?: string) {
+      const payload: Record<string, unknown> = { input };
+      if (session_id !== undefined) payload.session_id = session_id;
+      if (context !== undefined) payload.context = context;
+      if (output_type) payload.output_type = output_type;
       return send<{ session_id: string; run_id: string }>("runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input, session_id, context }),
+        body: JSON.stringify(payload),
       });
     },
     listSessions: () => send<SessionSummary[]>("sessions"),

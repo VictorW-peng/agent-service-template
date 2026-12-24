@@ -13,7 +13,23 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     define: { "import.meta.env.AGENT_PROXY_PREFIX": JSON.stringify(proxy) },
-    resolve: { dedupe: ["react", "react-dom", "antd", "react-markdown"] },
+    resolve: {
+      dedupe: [
+        "react",
+        "react-dom",
+        "clsx",
+        "lucide-react",
+        "mdast-util-find-and-replace",
+        "mdast-util-from-markdown",
+        "mdast-util-gfm",
+        "mdast-util-math",
+        "micromark-extension-gfm",
+        "micromark-extension-llm-math",
+        "prismjs",
+        "katex",
+        "mermaid",
+      ],
+    },
     server: {
       fs: { allow: [".", "../frontend-module"] },
       port,

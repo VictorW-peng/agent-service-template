@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { type ChatBinding } from "../core";
+import { useChatConfig, type ChatBinding } from "../core";
 import { ChatPanel } from "./ChatPanel";
 
 export function ChatDrawer({ binding, open, onClose }: {
@@ -7,6 +7,8 @@ export function ChatDrawer({ binding, open, onClose }: {
   open: boolean;
   onClose: () => void;
 }) {
+  const { resolveTheme } = useChatConfig();
+  const resolvedTheme = resolveTheme("embedded");
   const close = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -18,8 +20,10 @@ export function ChatDrawer({ binding, open, onClose }: {
   }, [open]);
   if (!open) return null;
   return (
-    <aside className="agent-chat-root chat-drawer" aria-label="对话助手">
-      <button ref={close} onClick={onClose}>收起助手</button>
+    <aside className="agent-chat-root chat-drawer" data-ag-theme={resolvedTheme} aria-label="对话助手">
+      <button type="button" ref={close} onClick={onClose}>
+        收起助手
+      </button>
       <ChatPanel binding={binding} />
     </aside>
   );
