@@ -21,7 +21,13 @@ from .framework.config import health, settings
 from .framework.config.health import CheckError
 from .framework.config.environment import CONFIG_KEYS, resolve_shutdown_timeout
 from .framework.config.paths import skills_directory, static_mcp_file, workspace_directory
-from .framework.integrations import AppResources, ExecutionPolicy, ResourceRegistry, load_execution_policy
+from .framework.integrations import (
+    AppResources,
+    ExecutionPolicy,
+    ExecutionSupervisor,
+    ResourceRegistry,
+    load_execution_policy,
+)
 from .framework.db.connection import parse_database_url
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
@@ -254,15 +260,18 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         runtime = _runtime_settings(app, business, debug_model_requests, catalog_factory)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
+        supervisor = ExecutionSupervisor(runtime.shutdown_timeout)
+        execution_policy = runtime.execution_policy.with_supervisor(supervisor)
         resources = AppResources()
         if business.resources is not None:
             registry = ResourceRegistry(
                 resources,
-                execution=runtime.execution_policy,
+                execution=execution_policy,
                 environment=settings.APP_ENV,
             )
             business.resources(registry)
             registry.freeze()
+        app.state.supervisor = supervisor
         app.state.resources = resources
         app.state.shutting_down = False
         await resources.start()
@@ -287,7 +296,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                               output_types=output_types, tool_results=tool_results, policies=policies,
                                               skills_dir=runtime.skills_dir, prompts=prompts,
                                               resources=resources,
-                                              execution_policy=runtime.execution_policy) as service:
+                                              execution_policy=execution_policy) as service:
                     app.state.app_id = service.agent_id
                     app.state.auth_mode = runtime.auth_mode
                     app.state.access_policy = business.access
@@ -303,9 +312,13 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                         yield
                     finally:
                         app.state.shutting_down = True
+                        supervisor.stop_admission()
+                        await supervisor.shutdown()
                         await runs.close()
         finally:
             app.state.shutting_down = True
+            supervisor.stop_admission()
+            await supervisor.shutdown()
             await resources.close()
 
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
@@ -314,6 +327,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))
     app.state.tool_policies = policies
+    app.state.supervisor = None
     app.state.resources = AppResources()
     app.state.shutting_down = False
     # Business routes can own SQLAlchemy operations outside the template store.
