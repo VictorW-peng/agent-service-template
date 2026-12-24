@@ -61,7 +61,7 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
   }, [side]);
 
   const [search, setSearch] = useState(false);
-  const { notice, setNotice, copy } = useCopy();
+  const { notice, tone, setNotice, notify, copy } = useCopy();
   const [listError, setListError] = useState("");
   const [deleting, setDeleting] = useState<SessionSummary>();
   const [deletePending, setDeletePending] = useState(false);
@@ -220,7 +220,8 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
           refresh={() => setRevision((n) => n + 1)}
           changed={loadList}
           copy={copy}
-          onNotice={setNotice}
+          onNotice={notify}
+          sourcesMode="side"
         />
       </main>
       {search && (
@@ -260,7 +261,7 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
           </div>
         </Modal>
       )}
-      <Toast message={notice} />
+      <Toast message={notice} tone={tone} />
     </div>
   );
 }

@@ -10,7 +10,7 @@ import {
   type WidgetLayout,
   useSession,
 } from "../core";
-import { useCopy } from "./useCopy";
+import { useCopy, type NoticeTone } from "./useCopy";
 import { renderAccess } from "./ChatAccess";
 import { Conversation } from "./Conversation";
 import { EmbeddedHeader } from "./EmbeddedHeader";
@@ -192,7 +192,7 @@ function EmbeddedWorkspace({
   const deleteLock = useRef(false);
   const listInFlight = useRef(false);
   const listRefreshQueued = useRef(false);
-  const { notice, setNotice, copy } = useCopy();
+  const { notice, tone, setNotice, notify, copy } = useCopy();
 
   useEffect(() => {
     onAppNameChange?.(app.name);
@@ -315,7 +315,7 @@ function EmbeddedWorkspace({
         app={app}
         binding={binding}
         copy={copy}
-        onNotice={setNotice}
+        onNotice={notify}
         onChanged={handleChanged}
         onTitleChange={setSessionTitle}
         onActivityChange={onActivityChange}
@@ -351,7 +351,7 @@ function EmbeddedWorkspace({
         </Modal>
       )}
 
-      <Toast message={notice} />
+      <Toast message={notice} tone={tone} />
     </div>
   );
 }
@@ -368,7 +368,7 @@ function EmbeddedSession({
   binding: ChatBinding;
   app: Viewer["app"];
   copy: (text: string) => void;
-  onNotice: (message: string) => void;
+  onNotice: (message: string, tone?: NoticeTone) => void;
   onChanged: () => void;
   onTitleChange: (title?: string) => void;
   onActivityChange?: (status: EmbeddedActivity) => void;
@@ -448,6 +448,7 @@ function EmbeddedSession({
       changed={onChanged}
       copy={copy}
       onNotice={onNotice}
+      sourcesMode="inline"
       toolbarSlot={contextToggle}
     />
   );

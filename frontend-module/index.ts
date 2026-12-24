@@ -7,6 +7,7 @@ export {
   getAppInfo,
   getHealth,
   ApiError,
+  CitationOriginalError,
   createTransport,
 } from "./core";
 export type {

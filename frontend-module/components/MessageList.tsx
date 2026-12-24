@@ -17,6 +17,10 @@ export interface MessageListProps {
   children: ReactNode;
   copy: (text: string) => void;
   retry: (id: string) => void;
+  openOriginal: (runId: string, citationNumber: number) => Promise<void> | void;
+  sourcesMode?: "side" | "inline";
+  activeSourcesRunId?: string | null;
+  toggleSideSources?: (run: Run, highlightNumber?: number) => void;
   decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
   disabled: boolean;
   beforeAnswer?: (run: Run) => ReactNode;
@@ -39,6 +43,10 @@ export function MessageList({
   children,
   copy,
   retry,
+  openOriginal,
+  sourcesMode = "inline",
+  activeSourcesRunId = null,
+  toggleSideSources,
   decideConfirmation,
   disabled,
   beforeAnswer,
@@ -71,9 +79,9 @@ export function MessageList({
   })();
 
   // Button actions must use the latest conversation even when a historical row is reused.
-  const actions = useRef<TurnActions>({ copy, retry, selectBranch, decideConfirmation });
+  const actions = useRef<TurnActions>({ copy, retry, selectBranch, openOriginal, toggleSideSources, decideConfirmation });
   useLayoutEffect(() => {
-    actions.current = { copy, retry, selectBranch, decideConfirmation };
+    actions.current = { copy, retry, selectBranch, openOriginal, toggleSideSources, decideConfirmation };
   });
 
   const jump = useCallback(
@@ -151,6 +159,8 @@ export function MessageList({
                 paused={paused}
                 confirming={group.selectedRun.run_id === activeConfirmRunId ? confirming : null}
                 disabled={disabled}
+                sourcesMode={sourcesMode}
+                activeSourcesRunId={activeSourcesRunId}
                 beforeAnswer={beforeAnswer}
                 afterAnswer={afterAnswer}
                 extraActions={extraActions}

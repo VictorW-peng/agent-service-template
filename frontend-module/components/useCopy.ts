@@ -1,14 +1,29 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+
+export type NoticeTone = "info" | "success" | "error";
 
 export function useCopy() {
-  const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState<{ message: string; tone: NoticeTone }>({
+    message: "",
+    tone: "info",
+  });
   useEffect(() => {
-    if (notice) {
-      const timer = setTimeout(() => setNotice(""), 3500);
+    if (toast.message) {
+      const duration = toast.tone === "error" ? 4500 : 3500;
+      const timer = setTimeout(() => setToast({ message: "", tone: "info" }), duration);
       return () => clearTimeout(timer);
     }
-  }, [notice]);
-  async function copy(text: string) {
+  }, [toast]);
+
+  const notify = useCallback((message: string, tone: NoticeTone = "info") => {
+    setToast({ message, tone });
+  }, []);
+
+  const setNotice = useCallback((message: string) => {
+    setToast({ message, tone: "info" });
+  }, []);
+
+  const copy = useCallback(async (text: string) => {
     try {
       if (navigator.clipboard) await navigator.clipboard.writeText(text);
       else {
@@ -22,10 +37,11 @@ export function useCopy() {
           field.remove();
         }
       }
-      setNotice("已复制");
+      setToast({ message: "已复制", tone: "info" });
     } catch {
-      setNotice("复制失败");
+      setToast({ message: "复制失败", tone: "error" });
     }
-  }
-  return { notice, setNotice, copy };
+  }, []);
+
+  return { notice: toast.message, tone: toast.tone, setNotice, notify, copy };
 }

@@ -1,4 +1,5 @@
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { CitationOriginalError } from "../api";
 import { Identity, type Viewer } from "../context";
 import { ApiError, isAccessError } from "../transport";
 import type { Session } from "../types";
@@ -13,7 +14,7 @@ export interface ConversationActions {
   refresh: () => void;
   onAccepted: (id: string) => void;
   changed: () => void;
-  onNotice?: (message: string) => void;
+  onNotice?: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 export interface ConfirmingState {
@@ -24,7 +25,8 @@ export interface ConfirmingState {
 export function useConversation({
   sid, start, retry, sending, session, navigate, refresh, changed, onAccepted, onNotice,
 }: ConversationActions) {
-  const { startRun, controlRun, decideConfirmation } = useContext(Identity)!.viewer!;
+  const viewer = useContext(Identity)!.viewer!;
+  const { startRun, controlRun, decideConfirmation } = viewer;
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -34,6 +36,10 @@ export function useConversation({
   const confirmingRef = useRef<string | null>(null);
   const [confirming, setConfirming] = useState<ConfirmingState | null>(null);
   const alive = useRef(true);
+  const noticeRef = useRef(onNotice);
+  useLayoutEffect(() => {
+    noticeRef.current = onNotice;
+  });
   useLayoutEffect(() => {
     alive.current = true;
     return () => {
@@ -139,12 +145,28 @@ export function useConversation({
       if (alive.current) setPending(false);
     }
   }
+  const openCitationOriginal = useCallback(async (runId: string, citationNumber: number) => {
+    try {
+      const url = await viewer.openCitationOriginal(runId, citationNumber);
+      if (!alive.current || viewer.signal.aborted) return;
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      if (!alive.current || viewer.signal.aborted) return;
+      if (e instanceof CitationOriginalError) {
+        noticeRef.current?.(e.message, "error");
+        return;
+      }
+      if (e instanceof Error && e.name !== "AbortError") {
+        noticeRef.current?.(e.message || "无法打开原文，请稍后再试。", "error");
+      }
+    }
+  }, [viewer]);
   const active = session?.active_run_id;
   const isStopping = !!active && (stopping === active || !!turns?.some((run) => run.status === "stopping"));
   const awaitingInput = awaitingRun ? accepted.input : undefined;
   return {
     draft, setDraft, pending: !!pending || awaitingRun, awaitingInput, error, sticky,
-    send, control, active, isStopping,
+    send, control, openCitationOriginal, active, isStopping,
     confirming: effectiveConfirming,
     decide,
   };

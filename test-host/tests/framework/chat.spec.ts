@@ -403,6 +403,121 @@ test("debug mode exposes copyable IDs while budget-exceeded runs preserve output
   }
 });
 
+test("UI07 E2E: strict-grounding waiting state, verified citations, live original auth, and single-doc 403/404/503 isolation", async ({
+  page,
+  context,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalUrls: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/citations/") && req.url().endsWith("/original")) {
+      originalUrls.push(req.url());
+    }
+  });
+
+  try {
+    // 1. Strict grounding hold (STRICT_HOLD): shows waiting indicator before release, never leaks unverified prefix.
+    await page.goto("/");
+    await ask(page, "STRICT_HOLD");
+    expect((await request.get("/model/strict/held")).status()).toBe(200);
+    const strictTurn = page.locator("article").first();
+    await expect(strictTurn.locator(".waiting-box")).toBeVisible();
+    await expect(strictTurn.locator(".answer")).toHaveCount(0);
+
+    await request.post("/model/strict/release");
+    await expect(strictTurn).toContainText("已完成");
+    await expect(strictTurn.locator(".waiting-box")).toHaveCount(0);
+    await expect(strictTurn.locator(".answer")).toContainText("强制依据核验结论");
+    await expect(strictTurn.locator(".cite-badge")).toHaveCount(1);
+    await expect(strictTurn.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+
+    // 2. Full citation showcase (CITE_DEMO): verified badges [1..4], code [0]/[1] untouched, hover & sources panel, zero prefetch.
+    await ask(page, "CITE_DEMO");
+    const citeTurn = page.locator("article").nth(1);
+    await expect(citeTurn).toContainText("已完成");
+    await expect(citeTurn.locator(".cite-badge")).toHaveCount(4);
+    await expect(citeTurn.locator("code .cite-badge")).toHaveCount(0);
+    await expect(citeTurn.locator("code.inline").nth(0)).toHaveText("arr[0]");
+    await expect(citeTurn.locator("code.inline").nth(1)).toHaveText("items[1]");
+
+    // Hover badge [1] -> preview card with doc title, library, formatted page location, open button.
+    await citeTurn.locator(".cite-badge").nth(0).hover();
+    const preview1 = page.getByRole("dialog", { name: /引用 1/ });
+    await expect(preview1).toBeVisible();
+    await expect(preview1).toContainText("A08 设备维护规程");
+    await expect(preview1).toContainText("safety");
+    await expect(preview1).toContainText("第 18 页");
+    await page.keyboard.press("Escape");
+    await expect(preview1).toHaveCount(0);
+
+    // Open side sources panel via summary pill.
+    await citeTurn.getByRole("button", { name: "已参考 4 份资料" }).click();
+    const panel = page.getByRole("complementary", { name: "参考资料" });
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText("A08 设备维护规程");
+    await expect(panel).toContainText("内部巡检细则");
+    await expect(panel).toContainText("离线归档说明");
+    await expect(panel).toContainText("外部工艺标准");
+    await expect(panel).toContainText("第 18 页");
+    await expect(panel).toContainText("第 3 节");
+    await expect(panel).toContainText("第 5 段");
+    await expect(panel).toContainText("参数表 第 2-4 行");
+
+    // Zero /original requests during render, hover, and panel open.
+    expect(originalUrls).toHaveLength(0);
+
+    // 3. Click [1] "打开原文" twice -> two fresh live requests, both open new tabs to real /mock-docs/doc-manual.
+    const open1 = panel.locator(".source-card").nth(0).getByRole("button", { name: "打开原文" });
+    const [tab1] = await Promise.all([context.waitForEvent("page"), open1.click()]);
+    await tab1.waitForLoadState("domcontentloaded");
+    await expect(tab1.locator("h1")).toContainText("原文文档：doc-manual");
+    await tab1.close();
+
+    const [tab2] = await Promise.all([context.waitForEvent("page"), open1.click()]);
+    await tab2.waitForLoadState("domcontentloaded");
+    await expect(tab2.locator("h1")).toContainText("原文文档：doc-manual");
+    await tab2.close();
+    expect(originalUrls.filter((u) => u.endsWith("/citations/1/original"))).toHaveLength(2);
+
+    // 4. Single-doc 403 (doc-restricted), 404 (doc-unconfigured), and 503 (doc-error):
+    // each shows local error Toast while keeping session, SSE, and public citations intact!
+    const open2 = panel.locator(".source-card").nth(1).getByRole("button", { name: "打开原文" });
+    const open3 = panel.locator(".source-card").nth(2).getByRole("button", { name: "打开原文" });
+    const open4 = panel.locator(".source-card").nth(3).getByRole("button", { name: "打开原文" });
+
+    await open2.click();
+    await expect(page.locator(".ag-toast-error")).toContainText("权限");
+    await expect(citeTurn).toBeVisible();
+    await expect(panel).toContainText("内部巡检细则");
+
+    await open3.click();
+    await expect(page.locator(".ag-toast-error")).toContainText("原文");
+    await expect(citeTurn).toBeVisible();
+
+    await open4.click();
+    await expect(page.locator(".ag-toast-error")).toContainText("核验");
+    await expect(citeTurn).toBeVisible();
+
+    // Re-check session still works normally (follow-up message succeeds) and reload preserves citations snapshot!
+    await ask(page, "继续追问验证会话保活");
+    await expect(page.locator("article").nth(2)).toContainText("received 继续追问验证会话保活");
+    await page.reload();
+    await expect(page.locator("article").nth(1).locator(".cite-badge")).toHaveCount(4);
+    await expect(page.locator("article").nth(1).getByRole("button", { name: "已参考 4 份资料" })).toBeVisible();
+
+    // 5. Contrast: global assistant admission revoked -> clicking [2] (403) verifies /app and closes assistant!
+    await page.locator("article").nth(1).getByRole("button", { name: "已参考 4 份资料" }).click();
+    const reopenedPanel = page.getByRole("complementary", { name: "参考资料" });
+    await request.post("/model/admission/deny");
+    await reopenedPanel.locator(".source-card").nth(1).getByRole("button", { name: "打开原文" }).click();
+    await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+  } finally {
+    await request.post("/model/admission/allow");
+    await request.post("/model/citation-rule/doc-restricted/deny");
+  }
+});
+
 test("UI08 standalone confirmation lifecycle: approve once, reject + read-only advice + retry fresh confirm, unknown, expire, and stop-before-dispatch", async ({ page, request }) => {
   await request.post("/model/work-orders/reset");
   try {
