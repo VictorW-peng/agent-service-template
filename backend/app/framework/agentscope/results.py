@@ -1,6 +1,7 @@
 """Bind tool result declarations to approved targets and project both outputs."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from collections.abc import AsyncGenerator, Generator, Mapping
@@ -10,17 +11,22 @@ from dataclasses import dataclass, field, replace
 from inspect import isawaitable, isfunction
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable
+from uuid import uuid4
 
 from agentscope.exception import DeveloperOrientedException
 from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolChunk
 
 from ..extensions import DirectCallError, SkillScripts, ToolResultRule, validate_result_rule
+from ..integrations import integration_call_context
 from ..runtime.errors import AuditUnavailable, OperationNotExecuted
 from ..tools.audit import publish_summary
 from .skills.package import valid_segment
 from .operations import controlled_function, dispatch_result
-from .tool_access import bind_arguments, check_result, finish_error, function_identity
+from .tool_access import (
+    bind_arguments, check_result, finish_error, function_identity, handle_integration_error,
+    lightweight_http_guard, tool_budget_context, write_dispatch_guard,
+)
 
 TRUNCATED_NOTICE = "\n\n[结果已截断，内容不完整。]"
 TOO_LARGE_NOTICE = "工具结果过大，无法完整提供。"
@@ -456,19 +462,43 @@ async def execute_local(attempt, function, invocation, arguments, definition, *,
 
             async def dispatch():
                 access = await permit.arm()
-                with function_identity(attempt, invocation, access):
+                request_id = uuid4().hex
+                invocation.request_id = request_id
+                guard = lightweight_http_guard(attempt, invocation, permit)
+                write_guard = write_dispatch_guard(attempt, permit)
+                with (
+                    function_identity(attempt, invocation, access),
+                    integration_call_context(
+                        run_id=attempt.run_id,
+                        invocation_id=invocation.invocation_id,
+                        request_id=request_id,
+                        operation_id=invocation.operation_id,
+                        before_http=guard,
+                        on_write_dispatch=write_guard,
+                    ),
+                    tool_budget_context(attempt),
+                ):
                     permit.claim(invocation.dispatch)
-                    result = function(**values)
-                    if isawaitable(result):
-                        result = await result
-                    if raw:
-                        result = await _local_raw(result)
-                    elif isinstance(result, (Generator, AsyncGenerator)):
-                        owner = _local_streams.get()
-                        owner.push_async_exit(stack.pop_all())
-                        owner.push_async_callback(invocation.finish, reason="cancelled")
-                        stream = checked_stream(attempt, result, access, invocation, permit)
-                        return await owner.enter_async_context(aclosing(stream))
+                    try:
+                        result = function(**values)
+                        if isawaitable(result):
+                            result = await result
+                        if raw:
+                            result = await _local_raw(result)
+                        elif isinstance(result, (Generator, AsyncGenerator)):
+                            owner = _local_streams.get()
+                            owner.push_async_exit(stack.pop_all())
+                            owner.push_async_callback(invocation.finish, reason="cancelled")
+                            stream = checked_stream(attempt, result, access, invocation, permit)
+                            return await owner.enter_async_context(aclosing(stream))
+                    except Exception as exc:
+                        if attempt.stopping:
+                            raise asyncio.CancelledError from None
+                        attempt.access.check_active()
+                        handled = handle_integration_error(invocation, permit, exc, request_id=request_id)
+                        if handled is not None:
+                            raise handled from None
+                        raise
                     if permit.write and not _terminal_state(result):
                         invocation.upstream_state = permit.classify(result)
                     invocation.record("failed" if _terminal_state(result) else "success")
@@ -492,18 +522,41 @@ async def checked_stream(attempt, stream, access, invocation, permit):
     evidence = [] if permit.write and permit.call.policy.receipt is not None else None
     done = object()
     failure = None
+    request_id = invocation.request_id or uuid4().hex
+    invocation.request_id = request_id
+    guard = lightweight_http_guard(attempt, invocation, permit)
+    write_guard = write_dispatch_guard(attempt, permit)
     try:
         while True:
             attempt.check_active()
             try:
-                with function_identity(attempt, invocation, access):
+                with (
+                    function_identity(attempt, invocation, access),
+                    integration_call_context(
+                        run_id=attempt.run_id,
+                        invocation_id=invocation.invocation_id,
+                        request_id=request_id,
+                        operation_id=invocation.operation_id,
+                        before_http=guard,
+                        on_write_dispatch=write_guard,
+                    ),
+                    tool_budget_context(attempt),
+                ):
                     item = await anext(stream, done) if isinstance(stream, AsyncGenerator) else next(stream, done)
                 if item is not done:
                     chunk = await _SDK_RESULT.call(value=item)
             except Exception as exc:
-                await finish_error(invocation, exc)
+                handled = handle_integration_error(invocation, permit, exc, request_id=request_id)
+                await finish_error(invocation, handled if handled is not None else exc)
                 attempt.check_active()
-                failure = ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
+                if handled is not None:
+                    denied = handled.kind == "denied"
+                    failure = ToolChunk(
+                        content=[TextBlock(text=str(handled))],
+                        state=ToolResultState.DENIED if denied else ToolResultState.ERROR,
+                    )
+                else:
+                    failure = ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
                 break
             if item is done:
                 if permit.write and invocation.status is None:
@@ -552,8 +605,6 @@ def authorized_local_tool(function, attempt, permission):
 
 
 async def run_local(attempt, function, invocation, arguments, definition):
-    import asyncio
-
     if invocation is None:
         return ToolChunk(content=[TextBlock(text=UNAVAILABLE_NOTICE)], state=ToolResultState.ERROR)
     rule = attempt.tool_rules.for_local(function) if attempt.tool_rules is not None else None
@@ -561,9 +612,10 @@ async def run_local(attempt, function, invocation, arguments, definition):
         attempt.check_active()
         raw = await execute_local(attempt, function, invocation, arguments, definition, raw=rule is not None)
     except DirectCallError as exc:
-        record_outcome(attempt, invocation, exc.kind)
+        record_outcome(attempt, invocation, direct_status(exc.kind))
         denied = exc.kind == "denied"
-        return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(exc))],
+        text = "无权调用该工具。" if (denied and exc.code is None) else str(exc)
+        return ToolChunk(content=[TextBlock(text=text)],
                          state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
     except OperationNotExecuted as exc:
         return operation_feedback(attempt, invocation, exc)

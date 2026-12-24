@@ -156,11 +156,13 @@ class _RuntimeSettings:
     knowledge: KnowledgeConfig | None
     execution_policy: ExecutionPolicy
     shutdown_timeout: float
+    supervisor: ExecutionSupervisor
+    resources: AppResources
 
 
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
-    from .framework.agentscope.tools import validate_internal_names
+    from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
 
@@ -171,8 +173,19 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     generation = resolve_generation(business, os.environ)
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
-    execution_policy = load_execution_policy(os.environ)
     shutdown_timeout = resolve_shutdown_timeout(os.environ)
+    supervisor = ExecutionSupervisor(shutdown_timeout)
+    execution_policy = load_execution_policy(os.environ).with_supervisor(supervisor)
+    resources = AppResources()
+    if business.resources is not None:
+        registry = ResourceRegistry(
+            resources,
+            execution=execution_policy,
+            environment=settings.APP_ENV,
+        )
+        business.resources(registry)
+        registry.freeze()
+    validate_tool_resources(business.local_tools, resources)
     app.state.missing = missing_settings()
     branding = business.branding
     suggestions = os.getenv("AGENT_SUGGESTIONS")
@@ -194,7 +207,8 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
                             token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
                             knowledge=knowledge, execution_policy=execution_policy,
-                            shutdown_timeout=shutdown_timeout)
+                            shutdown_timeout=shutdown_timeout, supervisor=supervisor,
+                            resources=resources)
 
 
 def check_production(expected_name, expected_version):
@@ -253,24 +267,21 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 raise ValueError(
                     f"app.business.application.local_tools[{index}] ({tool.__name__}): "
                     "name is reserved for structured output")
-    validate_local_tools(business.local_tools, tool_results, policies=policies)
+    validate_local_tools(
+        business.local_tools,
+        tool_results,
+        policies=policies,
+        declared_resources=frozenset() if business.resources is None else None,
+    )
 
     @asynccontextmanager
     async def lifespan(app):
         runtime = _runtime_settings(app, business, debug_model_requests, catalog_factory)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
-        supervisor = ExecutionSupervisor(runtime.shutdown_timeout)
-        execution_policy = runtime.execution_policy.with_supervisor(supervisor)
-        resources = AppResources()
-        if business.resources is not None:
-            registry = ResourceRegistry(
-                resources,
-                execution=execution_policy,
-                environment=settings.APP_ENV,
-            )
-            business.resources(registry)
-            registry.freeze()
+        supervisor = runtime.supervisor
+        execution_policy = runtime.execution_policy
+        resources = runtime.resources
         app.state.supervisor = supervisor
         app.state.resources = resources
         app.state.shutting_down = False
