@@ -8,8 +8,13 @@ import {
   type ConversationActions,
 } from "../core";
 import { Composer } from "./Composer";
+import { ResolvedConfirmationRow } from "./ConfirmCard";
 import { MessageList } from "./MessageList";
 import type { StepTraceEntry } from "./StepTrace";
+
+const defaultRenderConfirmation = (record: ConfirmationRecord) => (
+  <ResolvedConfirmationRow record={record} />
+);
 
 export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
@@ -41,10 +46,12 @@ export function Conversation(props: ConversationProps) {
     afterAnswer,
     extraActions,
     stepTraceEntries,
-    renderConfirmation,
+    renderConfirmation = defaultRenderConfirmation,
   } = props;
-  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } =
-    useConversation(props);
+  const {
+    draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky,
+    send, control, confirming, decide,
+  } = useConversation(props);
   const submitted = session ? awaitingInput : props.openingInput;
   const composer = (
     <Composer
@@ -93,10 +100,15 @@ export function Conversation(props: ConversationProps) {
           turns={session?.runs}
           name={app?.name}
           contextHeadRunId={session?.context_head_run_id ?? null}
+          activeRunId={active ?? null}
+          isStopping={isStopping}
+          paused={paused}
+          confirming={confirming}
           sticky={sticky}
           welcome={welcome}
           copy={copy}
           retry={(id) => void control(id, "retry")}
+          decideConfirmation={(rid, cid, decision) => void decide(rid, cid, decision)}
           disabled={paused || pending || !!active}
           beforeAnswer={beforeAnswer}
           afterAnswer={afterAnswer}

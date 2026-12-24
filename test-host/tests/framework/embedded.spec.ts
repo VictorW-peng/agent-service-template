@@ -638,3 +638,188 @@ test("embedded entries inherit host light/dark theme and --app-color-* tokens an
   await page.goto(host + "?widget&theme=dark");
   await expect(page.locator(".ag-launcher-fab")).toHaveAttribute("data-ag-theme", "dark");
 });
+
+test("UI08 embedded narrow widget & drawer keep host interactive during ConfirmCard and sync ChatWidget FAB badge", async ({ page, request }) => {
+  await request.post("/model/work-orders/reset");
+  try {
+    // 1. ChatWidget floating window: inline ConfirmCard never blocks host buttons and FAB badge tracks pending state.
+    await page.goto(host + "?widget&open=1");
+    await positionHost(page);
+    const widget = page.getByRole("complementary", { name: "对话助手" });
+    await widget.getByRole("textbox", { name: "本轮问题" }).fill("CONFIRM_WIDGET_APPROVE");
+    await widget.getByRole("button", { name: "发送", exact: true }).click();
+
+    const card = widget.getByRole("region", { name: "操作确认" });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("提交设备检修工单");
+    await expect(card.locator(".countdown-pill")).toContainText(/剩余 \d+s/);
+    expect(await widget.locator(".chat-panel").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+    // Host page button beside floating widget remains clickable (no full-screen modal).
+    await button(page, "Health").click();
+    await expect(button(page, "Health ok")).toBeVisible();
+
+    // Minimize widget to FAB -> badge immediately highlights 1 pending confirmation.
+    await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+    const fab = page.locator(".ag-launcher-fab");
+    await expect(fab).toBeVisible();
+    await expect(fab).toHaveAttribute("data-pending-confirmations", "1");
+    await expect(fab.locator(".fab-badge-confirm")).toHaveText("1");
+
+    // Reopen widget, approve -> resolves and clears FAB badge upon minimize.
+    await fab.click();
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "同意" }).click();
+    await expect(widget.locator("article").first()).toContainText("已完成");
+    await expect(widget.locator(".confirm-resolved-bar")).toContainText("已同意");
+    await expect(widget.locator(".confirm-resolved-bar")).toContainText("业务已完成");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+
+    await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+    await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+    await expect(fab.locator(".fab-badge-confirm")).toHaveCount(0);
+
+    // 2. Narrow ChatDrawer: host remains clickable during ConfirmCard; reject continues with read-only advice.
+    await page.goto(host + "?drawer");
+    await positionHost(page);
+    await button(page, "Open").click();
+    const drawer = page.getByRole("complementary", { name: "对话助手" });
+    await drawer.getByRole("textbox", { name: "本轮问题" }).fill("CONFIRM_DRAWER_REJECT");
+    await drawer.getByRole("button", { name: "发送", exact: true }).click();
+
+    const drawerCard = drawer.getByRole("region", { name: "操作确认" });
+    await expect(drawerCard).toBeVisible();
+    await button(page, "Health").click();
+    await expect(button(page, "Health ok")).toBeVisible();
+    await drawerCard.getByRole("button", { name: "拒绝" }).click();
+    await expect(drawer.locator("article").first()).toContainText("已完成");
+    await expect(drawer.locator(".confirm-resolved-bar")).toContainText("已拒绝");
+    await expect(drawer.locator(".confirm-resolved-bar")).toContainText("未发出");
+    await expect(drawer.locator(".answer").first()).toContainText("只读排查建议");
+    expect((await (await request.get("/model/work-orders")).json()).count).toBe(1);
+  } finally {
+    await request.post("/model/work-orders/reset");
+  }
+});
+
+for (const auth of ["cookie", "bearer"] as const) {
+  test(`UI09 ${auth} regression: resetChatIdentity, access.closed during pending confirmation, 403 object_denied, visibility re-verify, and zero audit/token leaks`, async ({ page, request }) => {
+    await request.post("/model/work-orders/reset");
+    const publicPayloads: string[] = [];
+    page.on("response", async (res) => {
+      if (res.url().includes("/api/agent/") && !res.url().includes("/events")) {
+        try {
+          publicPayloads.push(await res.text());
+        } catch {
+          // ignore non-text responses
+        }
+      }
+    });
+
+    try {
+      if (auth === "cookie") {
+        await page.addInitScript(() => {
+          document.cookie = "session=web-alice; Path=/";
+        });
+      }
+
+      // 1. resetChatIdentity() clears active ConfirmCard, draft, history overlay, and FAB badge.
+      await page.goto(host + `?widget&open=1&auth=${auth}`);
+      const widget = page.getByRole("complementary", { name: "对话助手" });
+      await widget.getByRole("textbox", { name: "本轮问题" }).fill("CONFIRM_RESET_LIVE");
+      await widget.getByRole("button", { name: "发送", exact: true }).click();
+      await expect(widget.getByRole("region", { name: "操作确认" })).toBeVisible();
+
+      // Open history overlay and verify FAB badge before identity reset.
+      await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+      const fab = page.locator(".ag-launcher-fab");
+      await expect(fab).toHaveAttribute("data-pending-confirmations", "1");
+      await fab.click();
+      await widget.getByRole("button", { name: "历史记录", exact: true }).click();
+      await expect(widget.getByRole("region", { name: "历史记录" })).toBeVisible();
+
+      await button(page, "Switch").click();
+      await expect(widget.getByRole("region", { name: "历史记录" })).toHaveCount(0);
+      await expect(widget.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+      await expect(widget.locator("article")).toHaveCount(0);
+      await expect(widget.getByRole("alert")).toContainText("身份已变更");
+      await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+      await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+      await expect(fab.locator(".fab-badge")).toHaveCount(0);
+
+      // Cleanly restore alice session for access.closed + object_denied + visibility checks.
+      if (auth === "cookie") {
+        await page.context().clearCookies();
+      }
+      await page.goto(host + `?widget&open=1&auth=${auth}`);
+      await widget.getByRole("textbox", { name: "本轮问题" }).fill("CONFIRM_REVOKE_LIVE");
+      await widget.getByRole("button", { name: "发送", exact: true }).click();
+      await expect(widget.getByRole("region", { name: "操作确认" })).toBeVisible();
+
+      // 2. access.closed during active pending confirmation immediately stops SSE & shows ChatAccess, restoring cleanly when access returns.
+      expect((await request.post("/model/admission/deny")).ok()).toBeTruthy();
+      await expect(widget.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+      await expect(widget.getByRole("alert")).toContainText("无权");
+      await expect(widget.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+
+      expect((await request.post("/model/admission/allow")).ok()).toBeTruthy();
+      await widget.getByRole("button", { name: "重新打开助手" }).click();
+      await expect(widget.getByRole("textbox", { name: "本轮问题" })).toBeVisible();
+
+      // Create an active conversation turn, then verify 403 object_denied preserves session.
+      await widget.getByRole("textbox", { name: "本轮问题" }).fill("keep session alive");
+      await widget.getByRole("button", { name: "发送", exact: true }).click();
+      await expect(widget.locator(".answer").last()).toHaveText("received keep session alive");
+      await expect(widget.locator("article").last()).toContainText("已完成");
+
+      let deniedOnce = false;
+      await page.route("**/api/agent/runs", async (route) => {
+        if (!deniedOnce && route.request().method() === "POST") {
+          deniedOnce = true;
+          return route.fulfill({
+            status: 403,
+            json: { code: "object_denied", detail: "无权访问该业务对象。" },
+          });
+        }
+        await route.continue();
+      });
+      await widget.getByRole("textbox", { name: "本轮问题" }).fill("forbidden object");
+      await widget.getByRole("button", { name: "发送", exact: true }).click();
+      await expect(widget.getByRole("alert")).toContainText("无权访问该业务对象");
+      await expect(widget.locator(".answer").last()).toHaveText("received keep session alive");
+
+      // 3. Returning to tab visibility re-verifies GET /app before resuming.
+      const appCheck = page.waitForRequest((req) => req.url().endsWith("/api/agent/app"));
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Object.defineProperty(document, "hidden", { value: false, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await appCheck;
+
+      // 4. Confidentiality boundary: zero token/audit/budget leaks in DOM and public HTTP responses.
+      const domText = await page.locator("body").innerText();
+      const combined = [domText, ...publicPayloads].join("\n");
+      for (const forbidden of [
+        "input_tokens",
+        "output_tokens",
+        "token_limit",
+        "model_calls",
+        "usage_state",
+        "budget_exceeded",
+        "internal_reason",
+        "owner_id",
+        "upstream_state",
+        "binding_digest",
+        "decider_id",
+      ]) {
+        expect(combined).not.toContain(forbidden);
+      }
+    } finally {
+      await request.post("/model/admission/allow");
+      await request.post("/model/work-orders/reset");
+      await page.context().clearCookies();
+    }
+  });
+}
