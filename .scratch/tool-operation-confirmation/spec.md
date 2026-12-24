@@ -1,6 +1,6 @@
 # MVP 任务 09 · 工具确认与人工介入
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -295,3 +295,13 @@ D05、I06 和 J01 的命令及脱敏记录见[工单 04](issues/04-mcp-confirmed
 | Q18、Q19 MCP 写入契约与签发 | 7 | A03、D05、J01 |
 | Q20 历史与独立审计 | 8 | B05、D04、E01、E02 |
 | Q27 必验与可选专项 | Testing Decisions | A01～J01，双库与 J01 均为必验 |
+
+## 收尾验证记录（2026-12-24）
+
+正式评审第 2/3 轮通过，R01～R06 全部复验通过，25/25 规格验收通过，无阻塞项。[评审记录](review.md) 保留原文，双库恢复与真实 MCP 服务联调沿用评审认可的专项证据。本次未重新连接外部服务、未执行真实业务写入。
+
+- 首轮全量的 8 个失败项单进程复跑后，7 个稳定失败来自旧测试夹具或把接口字段名误判为未交付数据。5 个测试文件调整为使用真实运行控制对象、明确 MCP 工具策略与独立回执工具、完整发现目录夹具及精确候选结果断言；保持原测试验证目标，未修改运行实现。关联复验 13 项通过（含首次失败的计时用例和 Nacos SDK 生命周期测试）。
+- Windows，本机当前特性分支及已评审的工作树（基线 `568ebb3`）运行 `uv run --locked --offline pytest -q -n 4 --dist worksteal --durations=15`：1,378 passed，21 skipped，446 subtests passed，4 warnings，335.11 秒，退出码 0。跳过项为专用 PostgreSQL、Linux、Docker 或 Windows 符号链接权限等环境条件；Nacos SDK Pydantic 弃用警告保留。
+- 模板仓库验证 `uv run --locked --offline pytest -q ../scripts/tests`：7 passed，12.31 秒，退出码 0。完整离线测试零失败。
+- 同步 README、当前 Agent 服务与网页对接说明、业务开发指南、部署迁移说明及 ADR 索引；SQLite 格式为 8，PostgreSQL 迁移修订为 `0009_tool_confirmation`。前端确认界面及原型变更仍属任务 10，不在本次实施范围。
+- 规格和评审归档于当前特性分支，不推送、不合入 main。

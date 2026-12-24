@@ -738,7 +738,7 @@ async def require_sample(run):
 
 业务代码拿到完整值，自行选择加入模型上下文的字段。省略 `summarize` 时只留脱敏调用日志。可选步骤可按 `error.kind` 区分 `denied`、`invalid_arguments`、`timeout`、`failed` 后继续。异步函数直接等待，同步函数在线程执行。默认单次 20 秒，装饰器的 `timeout` 可设为有限正秒数，仍受整轮时限约束。超时或停止后下游可能仍在执行，模板不会重试，重新操作前应先核实结果。
 
-要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者在 `BusinessApp.tool_results` 中为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
+要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者通过装饰器的 `result` / `BusinessApp.tool_results` 为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。应用可选用 `tool_results={query_sample: custom_rule}` 定制此目标的结果规则。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
 
 未启用 `ToolResultRule` 时，让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
 
@@ -756,14 +756,14 @@ mcp_result_meta_aliases={("equipment", "status"): "metadata"},
 
 该声明只改变审计取值位置。上例仅读取 `structuredContent.metadata.request_id`，缺失或非法时留空，既不回退到默认字段，也不使用 HTTP 请求号。若业务需补充工单号，可在 `RunHooks.audit_fields` 的 `finish` 阶段从通过结果复核的 `view.receipt.structured_content` 选择允许留存的标识，先检查 `view.receipt` 是否为空。
 
-返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按调用号向下游核实，模板不会自动重发。
+返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按操作标识和调用记录向下游核实，模板不会自动重发。
 
 #### 分别设置模型和公开工具结果
 
-普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置规则时沿用原有结果行为。需要分别控制模型可见结果和公开工具结果时，在 `BusinessApp(tool_results={...})` 中声明 `ToolResultRule`。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。`app.extensions` 导出 `ToolResultRule`。
+普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置结果规则时沿用原有结果行为，但仍须声明操作策略。需要分别控制模型可见结果与公开工具结果时，在本地 `@tool_policy(operation, result=...)` 或直连 `@direct_tool(operation=..., result=...)` 的定义处声明默认 `ToolResultRule`；MCP 和 Skill 可通过可信部署配置的 `result` 引用 `ToolAdapterSet(results=...)` 中业务注册的规则。`BusinessApp(tool_results={...})` 仍兼容已有映射，按目标整项替换默认规则。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。结果规则不授予权限；用户同意并不放宽结果可见性。`app.extensions` 导出 `ToolResultRule`。
 
 ```python
-from app.extensions import ToolResultRule
+from app.extensions import ReadOnly, ToolResultRule, tool_policy
 
 rule = ToolResultRule(
     model=lambda run, value: {"total": len(value)},
@@ -771,7 +771,12 @@ rule = ToolResultRule(
     model_max_chars=800,
     public_max_chars=200,
 )
-application = BusinessApp(..., local_tools=(records,), tool_results={records: rule})
+@tool_policy(ReadOnly(), result=rule)
+def records():
+    """查询示例记录。"""
+    return [{"id": 1}, {"id": 2}, {"id": 3}]
+
+application = BusinessApp(..., local_tools=(records,))
 ```
 
 - `model(run, value)` 必填，`public` 可为独立选择函数、`"same"` 或省略。省略（`None`）时公开结果隐藏；`"same"` 复用模型侧第一次转换的值，再分别按各自长度限制处理；独立函数分别调用一次。选择函数必须同步、接受 `run` 和原始结果两个参数、只做筛选或摘要，不做网络请求或业务写入；运行中返回非法类型按该侧转换失败处理。
