@@ -1,6 +1,6 @@
 # 04: 渐进式工具步骤条、五类结果展示状态、保密边界与可选调试模式
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: [01: 自包含主题底座、独立完整对话页与重试分支原地切换](01-standalone-chat-theme-and-retry-branches.md)
 
@@ -25,10 +25,13 @@ Blocked by: [01: 自包含主题底座、独立完整对话页与重试分支原
 
 本单完整承接 `UI04`，并完成 `UI09` 中单次用量预算上限失败与观测保密边界的端到端验证。
 
-- [ ] **UI04 普通用户去工程化与自动收起工具步骤条**：在浏览器验证未调用工具的普通问答不渲染步骤条，且默认界面无「运行详情」按钮／抽屉、DOM 中不暴露 `run_id`、`session_id`、`tool_call_id` 或 `invocation_id`；验证工具执行期间步骤条微光高亮当前进展，进入稳定正文输出或运行终态后自动收起为单行步骤摘要（存在失败或被拒调用时在摘要旁给出状态提示）。
-- [ ] **UI04 五类工具结果展示状态与自定义 `ToolRenderer` 错误边界**：扩展浏览器联调测试夹具构造五类 `output_status` 及空集合／渲染异常场景，在浏览器展开步骤条逐一验证：`available`（正常触发自定义 `ToolRenderer`、渲染器抛错自动回退默认展示、`[]` 与 `{}` 明确显示有效空结果）、`truncated`（展示截断内容并固定附带截断标记）、`hidden`（“结果已按业务规则隐藏”）、`too_large`（“结果数据量过大，未在对话中展示”）、`conversion_failed`（“公开结果转换失败，无法展示”）以及无公开输出的失败调用状态均准确无误。
-- [ ] **UI04 可选研发调试模式与 UI09 用量预算保密边界**：验证显式开启 `debug`（属性或开发态 `?debug=1`）后可在消息底部点开调试浮层查看并一键复制运行号、会话号、上下文起点指针与工具调用标识；构造触达单次用量预算上限失败的运行，验证页面展示友好公开错误提示并完整保留已保存正文与公开工具步骤，同时扫描常规态与 `debug` 态页面文本及网络公开响应确认零 Token 用量、模型调用次数、预算额度与内部审计泄露。
+- [x] **UI04 普通用户去工程化与自动收起工具步骤条**：在浏览器验证未调用工具的普通问答不渲染步骤条，且默认界面无「运行详情」按钮／抽屉、DOM 中不暴露 `run_id`、`session_id`、`tool_call_id` 或 `invocation_id`；验证工具执行期间步骤条微光高亮当前进展，进入稳定正文输出或运行终态后自动收起为单行步骤摘要（存在失败或被拒调用时在摘要旁给出状态提示）。（通过 `contract.spec.ts` 与 `chat.spec.ts` 端到端验证）
+- [x] **UI04 五类工具结果展示状态与自定义 `ToolRenderer` 错误边界**：扩展浏览器联调测试夹具构造五类 `output_status` 及空集合／渲染异常场景，在浏览器展开步骤条逐一验证：`available`（正常触发自定义 `ToolRenderer`、渲染器抛错自动回退默认展示、`[]` 与 `{}` 明确显示有效空结果）、`truncated`（展示截断内容并固定附带截断标记）、`hidden`（“结果已按业务规则隐藏”）、`too_large`（“结果数据量过大，未在对话中展示”）、`conversion_failed`（“公开结果转换失败，无法展示”）以及无公开输出的失败调用状态均准确无误。（通过 `browser_service.py` `OUTPUT_STATUS_MATRIX`、`chat.spec.ts`、`contract.spec.ts` 与 `embedded.spec.ts` 验证）
+- [x] **UI04 可选研发调试模式与 UI09 用量预算保密边界**：验证显式开启 `debug`（属性或开发态 `?debug=1`）后可在消息底部点开调试浮层查看并一键复制运行号、会话号、上下文起点指针与工具调用标识；构造触达单次用量预算上限失败的运行，验证页面展示友好公开错误提示并完整保留已保存正文与公开工具步骤，同时扫描常规态与 `debug` 态页面文本及网络公开响应确认零 Token 用量、模型调用次数、预算额度与内部审计泄露。（通过 `browser_service.py` `BUDGET_EXCEEDED`、`chat.spec.ts` 与 `contract.spec.ts` 验证）
 
 ## 验证记录
 
-待实施完成后按分级验证规范记录实际执行的构建命令、浏览器测试套件与结果证据。
+- 静态导入检查、TypeScript 类型检查与 Vite 生产构建：`npm run build`（`node scripts/check-imports.mjs && tsc --noEmit && vite build`）通过。
+- 契约浏览器测试：`BROWSER_PORT=18757 npm run test:contract`（`test-host/tests/framework/contract.spec.ts`）52/52 通过。
+- 完整页端到端浏览器测试：`BROWSER_PORT=18757 BROWSER_HOST_PORT=18758 npx playwright test tests/framework/chat.spec.ts` 13/13 通过（覆盖 `LOOKUP_PAIR` 微光进展与自动收起、`OUTPUT_STATUS_MATRIX` 五类 `output_status` + `[]`/`{}` + 自定义 `ToolRenderer` 正常与抛错回退、`BUDGET_EXCEEDED` 用量上限失败保留部分正文与工具且零 Token/审计泄露、`?debug=1` 调试浮层复制与普通模式零 ID 暴露）。
+- 关联回归测试：`BROWSER_PORT=18757 BROWSER_HOST_PORT=18758 npx playwright test tests/framework/embedded.spec.ts tests/framework/reading.spec.ts` 28/28 通过。

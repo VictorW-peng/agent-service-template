@@ -1,9 +1,15 @@
-import { useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Sparkles } from "lucide-react";
-import { type AppInfo, type Run, useConversation, type ConversationActions } from "../core";
+import {
+  type AppInfo,
+  type ConfirmationRecord,
+  type Run,
+  useConversation,
+  type ConversationActions,
+} from "../core";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
-import { RunDetails } from "./RunDetails";
+import type { StepTraceEntry } from "./StepTrace";
 
 export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
@@ -16,6 +22,8 @@ export interface ConversationProps extends ConversationActions {
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
+  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
+  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 export function Conversation(props: ConversationProps) {
@@ -32,17 +40,12 @@ export function Conversation(props: ConversationProps) {
     beforeAnswer,
     afterAnswer,
     extraActions,
+    stepTraceEntries,
+    renderConfirmation,
   } = props;
   const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } =
     useConversation(props);
   const submitted = session ? awaitingInput : props.openingInput;
-  const [detail, setDetail] = useState<string>();
-  const detailButton = useRef<HTMLButtonElement>(null);
-  function closeDetail() {
-    setDetail(undefined);
-    detailButton.current?.focus({ preventScroll: true });
-  }
-  const selected = session?.runs.find((r) => r.run_id === detail);
   const composer = (
     <Composer
       draft={draft}
@@ -89,6 +92,7 @@ export function Conversation(props: ConversationProps) {
         <MessageList
           turns={session?.runs}
           name={app?.name}
+          contextHeadRunId={session?.context_head_run_id ?? null}
           sticky={sticky}
           welcome={welcome}
           copy={copy}
@@ -97,10 +101,8 @@ export function Conversation(props: ConversationProps) {
           beforeAnswer={beforeAnswer}
           afterAnswer={afterAnswer}
           extraActions={extraActions}
-          showDetail={(id, button) => {
-            detailButton.current = button;
-            setDetail(id);
-          }}
+          stepTraceEntries={stepTraceEntries}
+          renderConfirmation={renderConfirmation}
         >
           {sid && (!session || submitted) && !deleted && !readError && !paused && (
             <div className="pending-turn">
@@ -144,22 +146,6 @@ export function Conversation(props: ConversationProps) {
         )}
         {session && !paused && <div className="composer-dock">{composer}</div>}
       </div>
-      {selected && (
-        <>
-          <button
-            type="button"
-            className="shade details-shade"
-            aria-label="收起详情"
-            onClick={closeDetail}
-          />
-          <RunDetails
-            run={selected}
-            head={session?.context_head_run_id ?? null}
-            close={closeDetail}
-            copy={copy}
-          />
-        </>
-      )}
     </div>
   );
 }

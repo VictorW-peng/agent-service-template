@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi.responses import StreamingResponse
 
 from app.bootstrap import application, create_app, postgres_database
-from app.extensions import BusinessFailure, Login, Principal, ReadOnly, RunHooks, tool_policy
+from app.extensions import BusinessFailure, Login, Principal, ReadOnly, RunHooks, ToolResultRule, tool_policy
 from app.framework.config.settings import api_prefix
 from support.access import TestAccess
 from support.http_fixture import sqlite_database
@@ -45,6 +45,51 @@ async def lookup(key: str) -> str:
     return key.upper()
 
 
+def _fail_public_projection(_run, _raw):
+    raise ValueError("private conversion error detail")
+
+
+@tool_policy(
+    ReadOnly(),
+    result=ToolResultRule(model=lambda _run, raw: raw, public="same", public_max_chars=24),
+)
+async def probe_public(mode: str):
+    """Return deterministic public outputs across available, truncated, too_large, and error modes."""
+    if mode == "custom_ok":
+        return "CUSTOM_OK"
+    if mode == "custom_throw":
+        return "CUSTOM_THROW"
+    if mode == "empty_list":
+        return []
+    if mode == "empty_obj":
+        return {}
+    if mode == "truncated":
+        return "PUBLIC_HEAD_1234567890_TRUNCATED_TAIL_XYZ"
+    if mode == "too_large":
+        return {"rows": ["alpha", "beta", "gamma", "delta"]}
+    if mode == "fail":
+        raise RuntimeError("private probe failure detail")
+    return mode
+
+
+@tool_policy(
+    ReadOnly(),
+    result=ToolResultRule(model=lambda _run, raw: raw, public=None),
+)
+async def probe_hidden() -> str:
+    """Return a model-only payload hidden from public conversation display."""
+    return "SECRET_INTERNAL_PAYLOAD"
+
+
+@tool_policy(
+    ReadOnly(),
+    result=ToolResultRule(model=lambda _run, raw: raw, public=_fail_public_projection),
+)
+async def probe_broken() -> str:
+    """Return a payload whose public projection intentionally fails."""
+    return "RAW_BROKEN_VALUE"
+
+
 class ArchiveUnconfirmed(BusinessFailure):
     code = "archive_unconfirmed"
     public_message = "报告归档未确认，请核对后重试"
@@ -67,6 +112,8 @@ def bind(run):
 
     if run.input == "ARCHIVE_HOLD":
         archive_release.clear()
+    if run.input == "BUDGET_EXCEEDED":
+        return RunHooks(after_saved=archive, token_limit=10)
     return RunHooks(after_saved=archive)
 
 
@@ -79,16 +126,35 @@ class BrowserAccess(TestAccess):
 
 
 auth = BrowserAccess()
-business = replace(application, local_tools=(lookup,), bind=bind, access=auth.policy)
+business = replace(
+    application,
+    local_tools=(lookup, probe_public, probe_hidden, probe_broken),
+    bind=bind,
+    access=auth.policy,
+)
 app = create_app(database=browser_database, business=business)
 release = asyncio.Event()
 probe = StreamProbe(app, api_prefix())
 
 
-def frame(delta, reason=None):
+def frame(delta, reason=None, usage=None):
     choice = {"index": 0, "delta": delta, "finish_reason": reason}
     chunk = {"id": "browser-test", "object": "chat.completion.chunk", "created": 1,
              "model": "browser-test", "choices": [choice]}
+    if usage is not None:
+        chunk["usage"] = usage
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+def usage_tail(prompt_tokens: int, completion_tokens: int):
+    chunk = {
+        "id": "browser-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "browser-test",
+        "choices": [],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
+    }
     return f"data: {json.dumps(chunk)}\n\n"
 
 
@@ -124,7 +190,68 @@ async def completion(payload: dict):
         return StreamingResponse(probe.chunks(frame), media_type="text/event-stream")
 
     async def chunks():
-        if question == "LOOKUP_PAIR" and any(m.get("tool_call_id") == "jade" for m in messages):
+        if question == "OUTPUT_STATUS_MATRIX" and any(m.get("tool_call_id") == "m_broken" for m in messages):
+            answer = "output status matrix verified"
+        elif question == "OUTPUT_STATUS_MATRIX":
+            tool_names = {t["function"]["name"] for t in payload["tools"]}
+            if not {"probe_public", "probe_hidden", "probe_broken"}.issubset(tool_names):
+                yield find_response("probe_public", "probe_hidden", "probe_broken").content
+                return
+            matrix_calls = [
+                ("m_custom_ok", "probe_public", {"mode": "custom_ok"}),
+                ("m_custom_throw", "probe_public", {"mode": "custom_throw"}),
+                ("m_empty_list", "probe_public", {"mode": "empty_list"}),
+                ("m_empty_obj", "probe_public", {"mode": "empty_obj"}),
+                ("m_truncated", "probe_public", {"mode": "truncated"}),
+                ("m_too_large", "probe_public", {"mode": "too_large"}),
+                ("m_fail", "probe_public", {"mode": "fail"}),
+                ("m_hidden", "probe_hidden", {}),
+                ("m_broken", "probe_broken", {}),
+            ]
+            calls = [
+                {
+                    "index": i,
+                    "id": cid,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+                for i, (cid, name, args) in enumerate(matrix_calls)
+            ]
+            yield frame({"role": "assistant", "tool_calls": calls}, "tool_calls")
+            yield "data: [DONE]\n\n"
+            return
+        elif question == "BUDGET_EXCEEDED":
+            tool_names = {t["function"]["name"] for t in payload["tools"]}
+            if "lookup" not in tool_names:
+                yield find_response("lookup").content
+                return
+            if not any(m.get("tool_call_id") == "budget_first" for m in messages):
+                calls = [
+                    {
+                        "index": 0,
+                        "id": "budget_first",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": json.dumps({"key": "jade"})},
+                    }
+                ]
+                yield frame({"role": "assistant", "tool_calls": calls}, "tool_calls")
+                yield usage_tail(2, 1)
+                yield "data: [DONE]\n\n"
+                return
+            calls = [
+                {
+                    "index": 0,
+                    "id": "budget_second",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": json.dumps({"key": "jade"})},
+                }
+            ]
+            yield frame({"role": "assistant", "content": "已保存的部分排查结论"})
+            yield frame({"tool_calls": calls}, "tool_calls")
+            yield usage_tail(8, 8)
+            yield "data: [DONE]\n\n"
+            return
+        elif question == "LOOKUP_PAIR" and any(m.get("tool_call_id") == "jade" for m in messages):
             answer = "tools finished"
         elif question == "LOOKUP_PAIR":
             if "lookup" not in {t["function"]["name"] for t in payload["tools"]}:

@@ -144,10 +144,7 @@ test("truncated responses stay readable and retries preserve their context", asy
   await switcher.getByRole("button", { name: "下一版本" }).click();
   await expect(switcher).toContainText("2 / 2");
   await expect(first).toHaveAttribute("id", retried!);
-  await first.getByRole("button", { name: "运行详情" }).click();
-  const details = page.getByRole("complementary", { name: "运行详情" });
-  await expect(details.getByText("重试来源").locator("..")).toContainText(failed!);
-  await details.getByRole("button", { name: "关闭详情" }).click();
+  await expect(page.getByRole("button", { name: "运行详情" })).toHaveCount(0);
   await ask(page, "recall");
   await expect(page.locator("article")).toHaveCount(2);
   await completed(page, "fresh");
@@ -215,19 +212,26 @@ test("subpath home deep-links survive reload and browser history navigation", as
 test("paired calls of the same tool retain distinct outputs after reopening", async ({ page, request }) => {
   const ids = await start(request, "LOOKUP_PAIR");
   await page.goto("/chat/" + ids.session_id);
-  await page.getByRole("button", { name: "运行详情" }).click();
-  const live = page.getByRole("complementary", { name: "运行详情" });
-  await expect(live.locator("section.tool").filter({ hasText: "jade · local" })).toContainText("JADE");
-  await expect(live.locator("section.tool").filter({ hasText: "amber · local" })).toContainText("执行中");
+  const trigger = page.locator("article .step-trace .step-trigger");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger.locator(".shimmer-text")).toContainText("lookup");
+  const liveTools = page.locator("article .step-trace .tool-item");
+  await expect(liveTools.filter({ hasText: "JADE" })).toContainText("成功");
+  await expect(liveTools.filter({ hasText: "执行中" })).toContainText("lookup");
+  // Ordinary user view never exposes internal call/run IDs.
+  await expect(page.locator("article .step-trace")).not.toContainText("amber");
+  await expect(page.locator("article .step-trace")).not.toContainText("jade");
   await page.reload();
   expect((await request.post("/model/release")).ok()).toBeTruthy();
   await completed(page, "tools finished");
-  await page.getByRole("button", { name: "运行详情" }).click();
-  const tools = page.getByRole("complementary", { name: "运行详情" }).locator("section.tool");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 2 项步骤");
+  await trigger.click();
+  const tools = page.locator("article .step-trace .tool-item");
   await expect(tools).toHaveCount(2);
-  for (const [id, output] of [["amber", "AMBER"], ["jade", "JADE"]]) {
-    const tool = tools.filter({ hasText: id + " · local" });
-    await expect(tool.locator("strong")).toHaveText("lookup");
+  for (const output of ["AMBER", "JADE"]) {
+    const tool = tools.filter({ hasText: output });
+    await expect(tool.locator(".tool-name")).toHaveText("lookup");
     await expect(tool.locator("pre")).toHaveText(output);
   }
 });
@@ -257,4 +261,144 @@ test("archive confirmation gates success and keeps failed answers readable", asy
   await completed(page, "received ARCHIVE_OPTIONAL");
   await ask(page, "recall");
   await completed(page, "ARCHIVE_HOLD / ARCHIVE_OPTIONAL");
+});
+
+test("ordinary chat omits engineering IDs and StepTrace displays all five output_status states and ToolRenderer error boundary", async ({ page, request }) => {
+  await page.goto("/");
+  await ask(page, "plain hello");
+  await completed(page, "received plain hello");
+  const plainTurn = page.locator("article").first();
+  await expect(plainTurn.locator(".step-trace")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "运行详情" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "调试信息" })).toHaveCount(0);
+
+  await ask(page, "OUTPUT_STATUS_MATRIX");
+  await completed(page, "output status matrix verified");
+  const sid = new URL(page.url()).pathname.split("/").at(-1)!;
+  const snap = await (await request.get("/api/agent/sessions/" + sid)).json();
+  const matrixRun = snap.runs[1];
+  const ordinaryText = await page.locator("body").innerText();
+  expect(ordinaryText).not.toContain(sid);
+  expect(ordinaryText).not.toContain(matrixRun.run_id);
+  for (const t of matrixRun.tools) {
+    expect(ordinaryText).not.toContain(t.tool_call_id);
+    if (t.invocation_id) expect(ordinaryText).not.toContain(t.invocation_id);
+  }
+
+  const matrixTurn = page.locator("article").nth(1);
+  const trigger = matrixTurn.locator(".step-trace .step-trigger");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 9 项步骤");
+  await expect(trigger).toContainText("含失败步骤");
+
+  await trigger.click();
+  const items = matrixTurn.locator(".step-trace .tool-item");
+  await expect(items).toHaveCount(9);
+
+  // available + custom ToolRenderer
+  await expect(items.nth(0).getByTestId("custom-tool-ok")).toHaveText("Custom probe (available)");
+  // available + throwing ToolRenderer falls back cleanly to <pre>
+  await expect(items.nth(1).locator("pre")).toHaveText("CUSTOM_THROW");
+  // available empty [] and {} explicitly displayed as valid empty results
+  await expect(items.nth(2)).toContainText("有效空结果");
+  await expect(items.nth(2).locator("pre")).toHaveText("[]");
+  await expect(items.nth(3)).toContainText("有效空结果");
+  await expect(items.nth(3).locator("pre")).toHaveText("{}");
+  // truncated displays fixed notice + truncated content (24 chars)
+  await expect(items.nth(4)).toContainText("内容已截断，仅展示部分公开结果");
+  await expect(items.nth(4).locator("pre")).toHaveText("PUBLIC_HEAD_1234567890_T");
+  // too_large never invokes ToolRenderer
+  await expect(items.nth(5)).toContainText("结果数据量过大，未在对话中展示");
+  // failed call with no public output shows execution status only (never hidden/empty-set)
+  await expect(items.nth(6)).toContainText("失败");
+  await expect(items.nth(6)).not.toContainText("结果已按业务规则隐藏");
+  await expect(items.nth(6)).not.toContainText("有效空结果");
+  await expect(items.nth(6)).not.toContainText("private probe failure detail");
+  // hidden never leaks raw value or invokes ToolRenderer
+  await expect(items.nth(7)).toContainText("结果已按业务规则隐藏");
+  await expect(items.nth(7)).not.toContainText("SECRET_INTERNAL_PAYLOAD");
+  // conversion_failed never leaks private error detail or invokes ToolRenderer
+  await expect(items.nth(8)).toContainText("公开结果转换失败，无法展示");
+  await expect(items.nth(8)).not.toContainText("RAW_BROKEN_VALUE");
+  await expect(items.nth(8)).not.toContainText("private conversion error detail");
+  await expect(matrixTurn.locator(".step-trace")).not.toContainText("SHOULD_NEVER_RENDER");
+});
+
+test("debug mode exposes copyable IDs while budget-exceeded runs preserve output with zero token/audit leakage", async ({ browser, request }) => {
+  const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  try {
+    const page = await context.newPage();
+    const publicPayloads: string[] = [];
+    page.on("response", async (res) => {
+      if (res.url().includes("/api/agent/") && !res.url().includes("/events")) {
+        try {
+          publicPayloads.push(await res.text());
+        } catch {
+          // ignore non-text responses
+        }
+      }
+    });
+
+    await page.goto("/?debug=1");
+    await ask(page, "BUDGET_EXCEEDED");
+    const turn = page.locator("article").first();
+    await expect(turn.getByRole("alert")).toContainText("本次任务已达到执行限制，请缩小问题范围后重试。");
+    await expect(turn.locator(".answer")).toHaveText("已保存的部分排查结论");
+
+    // Completed public tool step before budget exhaustion is preserved.
+    const stepTrigger = turn.locator(".step-trace .step-trigger");
+    await expect(stepTrigger).toHaveAttribute("aria-expanded", "false");
+    await stepTrigger.click();
+    await expect(turn.locator(".step-trace .tool-item").first()).toContainText("JADE");
+
+    // Retry lineage also inspectable in debug popover.
+    const firstId = await turn.getAttribute("id");
+    const sid = new URL(page.url()).pathname.split("/").at(-1)!;
+    const dbgBtn = turn.getByRole("button", { name: "调试信息" });
+    await expect(dbgBtn).toBeVisible();
+    await dbgBtn.click();
+
+    const dialog = page.getByRole("dialog", { name: "调试信息" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(firstId!);
+    await expect(dialog).toContainText(sid);
+    await expect(dialog).toContainText("failed");
+    await expect(dialog).toContainText("budget_first");
+
+    await dialog.getByRole("button", { name: "复制 run_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstId!);
+    await dialog.getByRole("button", { name: "复制 session_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sid);
+
+    // Scan BOTH debug UI text and all public HTTP responses (including direct run/session JSON) for confidentiality leaks.
+    const runJson = await (await request.get("/api/agent/runs/" + firstId)).text();
+    const sessionJson = await (await request.get("/api/agent/sessions/" + sid)).text();
+    const debugText = await page.locator("body").innerText();
+    const combined = [debugText, runJson, sessionJson, ...publicPayloads].join("\n");
+    for (const forbidden of [
+      "input_tokens",
+      "output_tokens",
+      "token_limit",
+      "model_calls",
+      "usage_state",
+      "budget_exceeded",
+      "internal_reason",
+      "owner_id",
+      "upstream_state",
+    ]) {
+      expect(combined).not.toContain(forbidden);
+    }
+
+    // Re-open the same session WITHOUT ?debug=1 -> debug button gone and ordinary DOM has zero IDs/tokens.
+    await page.goto("/chat/" + sid);
+    await expect(page.getByRole("button", { name: "调试信息" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "运行详情" })).toHaveCount(0);
+    const normalText = await page.locator("body").innerText();
+    expect(normalText).not.toContain(firstId!);
+    expect(normalText).not.toContain(sid);
+    expect(normalText).not.toContain("budget_first");
+    expect(normalText).not.toContain("token_limit");
+  } finally {
+    await context.close();
+  }
 });

@@ -127,12 +127,9 @@ for (const entry of ["page", "panel", "drawer"]) {
     await expect(last.locator(".answer")).toHaveText("first");
     await request.post("/model/release");
     await expect(last.locator(".answer")).toHaveText("first second");
-    await last.getByRole("button", { name: "运行详情" }).click();
-    const details = page.getByRole("complementary", { name: "运行详情" });
-    await expect(details.getByText("重试来源").locator("..")).toContainText(stopped!);
+    await expect(last.getByRole("button", { name: "运行详情" })).toHaveCount(0);
+    expect(stopped).toBeTruthy();
     if (entry !== "page") {
-      await expect(button(page, "关闭详情")).toBeFocused();
-      await button(page, "关闭详情").click();
       await expect(page).toHaveURL(url);
       await expect(page).toHaveTitle("Test host");
       expect(await page.evaluate(() => window.scrollY)).toBe(530);
@@ -171,10 +168,14 @@ test("an explicit session supports custom tool views and fallback after renderer
   const response = await request.post("/api/agent/runs", { data: { input: "LOOKUP_PAIR" } });
   const { session_id } = await response.json();
   await page.goto(host + "?sid=" + session_id);
-  await button(page, "运行详情").click();
+  const trigger = page.locator("article .step-trace .step-trigger");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByText("Custom jade")).toBeVisible();
   await request.post("/model/release");
-  await expect(page.locator("section.tool pre")).toHaveText("AMBER");
+  await expect(page.locator(".answer")).toHaveText("tools finished");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await trigger.click();
+  await expect(page.locator("article .step-trace .tool-item pre")).toHaveText("AMBER");
 });
 
 test("a manual reset defeats a late first acceptance and deleted sessions can start over", async ({ page, request }) => {
