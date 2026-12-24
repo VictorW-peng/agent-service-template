@@ -152,6 +152,19 @@ async def completion(payload: dict):
             yield frame({"content": "first"})
             await asyncio.wait_for(release.wait(), timeout=45)
             answer = " second"
+        elif question == "RICH_MEDIA_STREAM":
+            parts = [
+                "### 实时分析\n\n- [x] 数据采集完成\n- [ ] 人工复核\n\n",
+                "| 通道 | 数值 |\n| --- | --- |\n| CH1 | 98.6 |\n\n",
+                "```ts\nconst rate: number = 98.6;\n```\n\n",
+                "公式 $y = kx + b$：\n\n$$\n\\frac{a+b}{2}\n$$\n\n",
+                "```mermaid\nflowchart LR\n  A[采集] --> B[分析]\n```",
+            ]
+            for idx, part in enumerate(parts):
+                yield frame({"content": part}, "stop" if idx == len(parts) - 1 else None)
+                await asyncio.sleep(0.02)
+            yield "data: [DONE]\n\n"
+            return
         elif question == "recall":
             answer = " / ".join(questions[:-1]) or "fresh"
         else:
