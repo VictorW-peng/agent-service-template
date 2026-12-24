@@ -1039,7 +1039,7 @@ test("chat follows host tokens without styling the document or unrelated shell",
   await controlledStream(page);
   await page.goto("/");
   const root = page.locator("#root .shell");
-  await expect(root).toHaveCSS("color", "rgb(24, 46, 41)");
+  await expect(root).toHaveCSS("color", "rgb(15, 17, 21)");
   await page.evaluate(() => {
     const host = document.querySelector<HTMLElement>("#root")!;
     host.style.cssText = "--app-color-brand: blue; --app-color-text: red; --app-font-family-sans: monospace; --app-color-bg-container: beige;";
@@ -1050,7 +1050,134 @@ test("chat follows host tokens without styling the document or unrelated shell",
   await expect(root).toHaveCSS("font-family", "monospace");
   await expect(root.locator(".primary")).toHaveCSS("background-color", "rgb(0, 0, 255)");
   await expect(page.locator("#other")).toHaveCSS("display", "block");
-  await expect(page.locator("html")).toHaveCSS("--green", "");
+  await expect(page.locator("html")).toHaveCSS("--ag-brand", "");
+});
+
+test("static HTML prototypes open offline without console or script errors", async ({ page }) => {
+  for (const name of ["web-app.html", "chat-entries.html"]) {
+    const errors: string[] = [];
+    const onPageError = (err: Error) => errors.push(err.message);
+    const onConsole = (msg: { type: () => string; text: () => string }) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    };
+    page.on("pageerror", onPageError);
+    page.on("console", onConsole);
+    try {
+      const filePath = path.resolve("../docs/prototype", name).replaceAll("\\", "/");
+      await page.goto("file:///" + filePath);
+      await expect(page.locator("body")).not.toBeEmpty();
+      expect(errors).toEqual([]);
+    } finally {
+      page.off("pageerror", onPageError);
+      page.off("console", onConsole);
+    }
+  }
+});
+
+test("sidebar groups sessions by local day, refreshes across midnight, and blocks deleting active runs", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 24, 23, 59, 0) });
+  const sessions = [
+    { session_id: "S-today", title: "今日会话", updated_at: new Date(2026, 11, 24, 10, 0, 0).toISOString(), active_run_id: "R-live" },
+    { session_id: "S-yest", title: "昨日会话", updated_at: new Date(2026, 11, 23, 15, 0, 0).toISOString(), active_run_id: null },
+    { session_id: "S-week", title: "本周会话", updated_at: new Date(2026, 11, 20, 9, 0, 0).toISOString(), active_run_id: null },
+    { session_id: "S-old", title: "更早会话", updated_at: new Date(2026, 10, 1, 9, 0, 0).toISOString(), active_run_id: null },
+  ];
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/sessions", r => r.fulfill({ json: sessions }));
+  await page.goto("/");
+
+  const labels = page.locator(".session-group-label");
+  await expect(labels).toHaveText(["今天", "昨天", "7 天内", "更早"]);
+  await expect(page.getByRole("region", { name: "今天" })).toContainText("今日会话");
+  await expect(page.getByRole("region", { name: "昨天" })).toContainText("昨日会话");
+  await expect(page.getByRole("region", { name: "7 天内" })).toContainText("本周会话");
+  await expect(page.getByRole("region", { name: "更早" })).toContainText("更早会话");
+
+  // Active session cannot be deleted even on hover; idle session delete is enabled on hover.
+  const activeItem = page.locator(".session-item", { hasText: "今日会话" });
+  await activeItem.hover();
+  await expect(activeItem.getByRole("button", { name: "删除会话" })).toBeDisabled();
+  const idleItem = page.locator(".session-item", { hasText: "昨日会话" });
+  await idleItem.hover();
+  await expect(idleItem.getByRole("button", { name: "删除会话" })).toBeEnabled();
+
+  // Advance clock across midnight and trigger focus -> "今日会话" moves into "昨天".
+  await page.clock.setFixedTime(new Date(2026, 11, 25, 0, 1, 0));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(labels).toHaveText(["昨天", "7 天内", "更早"]);
+  await expect(page.getByRole("region", { name: "昨天" })).toContainText("今日会话");
+  await expect(page.getByRole("region", { name: "7 天内" })).toContainText("昨日会话");
+});
+
+test("standalone theme switches between light, dark, and system with localStorage persistence", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await controlledStream(page);
+  await page.goto("/");
+  const root = page.locator(".agent-chat-root.shell");
+  const themeGroup = page.getByRole("group", { name: "外观主题" });
+
+  // Default is system (auto) -> light
+  await expect(themeGroup.getByRole("button", { name: "系统" })).toHaveAttribute("aria-pressed", "true");
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  await expect(root).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+  // Switch to dark and reload to confirm persistence
+  await themeGroup.getByRole("button", { name: "深色" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+  await expect(root).toHaveCSS("background-color", "rgb(21, 21, 23)");
+  expect(await page.evaluate(() => localStorage.getItem("agent-chat-theme"))).toBe("dark");
+  await page.reload();
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+  await expect(themeGroup.getByRole("button", { name: "深色" })).toHaveAttribute("aria-pressed", "true");
+
+  // Switch back to system and emulate dark prefers-color-scheme
+  await themeGroup.getByRole("button", { name: "系统" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+
+  // Explicit light overrides dark system preference
+  await themeGroup.getByRole("button", { name: "浅色" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  expect(await page.evaluate(() => localStorage.getItem("agent-chat-theme"))).toBe("light");
+});
+
+test("collapsed narrow rail provides expand, search, and new chat actions", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await controlledStream(page);
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.goto("/chat/S1");
+
+  await page.getByRole("button", { name: "收起会话栏" }).click();
+  const rail = page.getByRole("toolbar", { name: "快捷导航" });
+  await expect(rail).toBeVisible();
+  await expect(rail.getByRole("button", { name: "展开会话栏" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "搜索会话" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "开启新对话" })).toBeVisible();
+
+  await rail.getByRole("button", { name: "搜索会话" }).click();
+  await expect(page.getByRole("dialog", { name: "搜索会话" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await rail.getByRole("button", { name: "开启新对话" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await rail.getByRole("button", { name: "展开会话栏" }).click();
+  await expect(page.getByRole("complementary", { name: "我的会话" })).toBeVisible();
+});
+
+test("waiting indicator renders while accepted or running with no output yet and clears on first chunk", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const emptyActive = { ...run, run_id: "R-wait", original_run_id: "R-wait", status: "running", answer: "", tools: [] };
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({
+    json: { ...snapshot, active_run_id: "R-wait", runs: [emptyActive] },
+  }));
+  await page.goto("/chat/S1");
+  await expect(page.locator(".waiting-box")).toBeVisible();
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-wait", through: 0 });
+  await emit("answer.preview", { run_id: "R-wait", n: 1, text: "已收到响应" });
+  await expect(page.locator(".answer")).toHaveText("已收到响应");
+  await expect(page.locator(".waiting-box")).toHaveCount(0);
 });
 
 for (const status of [401, 403, 409]) {

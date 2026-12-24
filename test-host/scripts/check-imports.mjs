@@ -11,6 +11,7 @@ const relative = file => path.relative(root, file).split(path.sep).join("/");
 const mod = "../frontend-module";
 const files = [mod, "src", "tests"].flatMap(folder => ts.sys.readDirectory(folder).map(relative));
 const examples = /(^|\/)examples(\/|$)/;
+const forbiddenPackages = /^(antd|@ant-design|react-markdown)(\/|$)/;
 
 function allowed(file, target, typeOnly) {
   if (examples.test(target)) return false;
@@ -119,8 +120,11 @@ function check(file, source, compilerOptions = options, aliases = vite.resolve.a
       const typeOnly = node.importClause?.isTypeOnly || node.isTypeOnly || ts.isImportTypeNode(node) ||
         (!node.importClause?.name && named?.elements?.length && named.elements.every(item => item.isTypeOnly));
       for (const target of targets) checkTarget(literal, target, typeOnly);
+      // Legacy UI and markdown wrappers are forbidden anywhere inside frontend-module.
+      if (!targets.length && file.startsWith(mod + "/") && forbiddenPackages.test(literal.text))
+        checkTarget(literal, literal.text);
       // The protocol core has no runtime dependencies outside React.
-      if (!targets.length && file.startsWith(mod + "/core/") && !["react", "react-dom"].includes(literal.text))
+      else if (!targets.length && file.startsWith(mod + "/core/") && !["react", "react-dom"].includes(literal.text))
         checkTarget(literal, literal.text);
     }
     ts.forEachChild(node, visit);

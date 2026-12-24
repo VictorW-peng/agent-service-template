@@ -1,22 +1,40 @@
-import { useRef, useState } from "react";
-import { type AppInfo, useConversation, type ConversationActions } from "../core";
-import { Icon } from "./Icon";
-import { MessageInput } from "./MessageInput";
+import { useRef, useState, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import { type AppInfo, type Run, useConversation, type ConversationActions } from "../core";
+import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { RunDetails } from "./RunDetails";
 
-interface Props extends ConversationActions {
+export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
   openingInput?: string;
   readError: string;
   deleted: boolean;
   paused: boolean;
   copy: (text: string) => void;
+  toolbarSlot?: ReactNode;
+  beforeAnswer?: (run: Run) => ReactNode;
+  afterAnswer?: (run: Run) => ReactNode;
+  extraActions?: (run: Run) => ReactNode;
 }
 
-export function Conversation(props: Props) {
-  const { app, sid, session, readError, deleted, paused, navigate, copy } = props;
-  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } = useConversation(props);
+export function Conversation(props: ConversationProps) {
+  const {
+    app,
+    sid,
+    session,
+    readError,
+    deleted,
+    paused,
+    navigate,
+    copy,
+    toolbarSlot,
+    beforeAnswer,
+    afterAnswer,
+    extraActions,
+  } = props;
+  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } =
+    useConversation(props);
   const submitted = session ? awaitingInput : props.openingInput;
   const [detail, setDetail] = useState<string>();
   const detailButton = useRef<HTMLButtonElement>(null);
@@ -26,7 +44,7 @@ export function Conversation(props: Props) {
   }
   const selected = session?.runs.find((r) => r.run_id === detail);
   const composer = (
-    <MessageInput
+    <Composer
       draft={draft}
       setDraft={setDraft}
       send={send}
@@ -34,29 +52,40 @@ export function Conversation(props: Props) {
       active={active}
       isStopping={isStopping}
       stop={(id) => void control(id, "stop")}
+      toolbarSlot={toolbarSlot}
     />
   );
   const welcome = sid ? null : (
-    <section className="welcome wrap">
-      <h1>
-        <span className="mark">
-          <Icon name="mark" />
-        </span>
-        {app?.welcome}
-      </h1>
-      {composer}
-      <div className="prompts">
-        {app?.suggestions.map((q) => (
-          <button key={q} disabled={pending} onClick={() => void send(q)}>
-            {q}
-          </button>
-        ))}
+    <section className="welcome welcome-stage wrap">
+      <div className="welcome-hero">
+        <h1>
+          <span className="mark brand-mark" aria-hidden="true">
+            <Sparkles size={18} />
+          </span>
+          {app?.welcome || app?.name}
+        </h1>
       </div>
+      {composer}
+      {!!app?.suggestions?.length && (
+        <div className="prompts suggestions">
+          {app.suggestions.map((q) => (
+            <button
+              type="button"
+              className="suggestion-chip"
+              key={q}
+              disabled={pending}
+              onClick={() => void send(q)}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
   return (
-    <div className="review">
-      <div className="conversation">
+    <div className="review workspace">
+      <div className="conversation chat-stage">
         <MessageList
           turns={session?.runs}
           name={app?.name}
@@ -65,35 +94,60 @@ export function Conversation(props: Props) {
           copy={copy}
           retry={(id) => void control(id, "retry")}
           disabled={paused || pending || !!active}
+          beforeAnswer={beforeAnswer}
+          afterAnswer={afterAnswer}
+          extraActions={extraActions}
           showDetail={(id, button) => {
             detailButton.current = button;
             setDetail(id);
           }}
         >
           {sid && (!session || submitted) && !deleted && !readError && !paused && (
-            <>
-              {submitted && <p className="question">{submitted}</p>}
-              <p role="status">{submitted ? "消息已发送，正在加载对话…" : "正在加载对话…"}</p>
-            </>
+            <div className="pending-turn">
+              {submitted && (
+                <div className="user-row">
+                  <p className="question user-bubble">{submitted}</p>
+                </div>
+              )}
+              <p role="status" className="waiting-box">
+                <span className="dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                {submitted ? "消息已发送，正在加载对话…" : "正在加载对话…"}
+              </p>
+            </div>
           )}
           {(deleted || readError) && (
-            <div role="alert">
+            <div role="alert" className="state-banner">
               <p>{deleted ? "会话不存在或已删除" : readError}</p>
-              {paused && <button onClick={props.refresh}>重新读取会话</button>}
-              {deleted && <button onClick={() => navigate()}>新建对话</button>}
+              <div className="state-actions">
+                {paused && (
+                  <button type="button" className="btn-secondary" onClick={props.refresh}>
+                    重新读取会话
+                  </button>
+                )}
+                {deleted && (
+                  <button type="button" className="btn-secondary" onClick={() => navigate()}>
+                    新建对话
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </MessageList>
         {error && (
-          <p role="alert" className="wrap">
+          <p role="alert" className="wrap error-banner">
             {error}
           </p>
         )}
-        {session && !paused && composer}
+        {session && !paused && <div className="composer-dock">{composer}</div>}
       </div>
       {selected && (
         <>
           <button
+            type="button"
             className="shade details-shade"
             aria-label="收起详情"
             onClick={closeDetail}

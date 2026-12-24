@@ -122,7 +122,8 @@ for (const entry of ["page", "panel", "drawer"]) {
     await button(page, "停止本轮").click();
     await expect(last).toContainText("已停止");
     await button(page, "重试").click();
-    await expect(page.locator("article")).toHaveCount(4);
+    await expect(page.locator("article")).toHaveCount(3);
+    await expect(last.getByRole("group", { name: "重试版本切换" })).toContainText("2 / 2");
     await expect(last.locator(".answer")).toHaveText("first");
     await request.post("/model/release");
     await expect(last.locator(".answer")).toHaveText("first second");
@@ -228,7 +229,9 @@ test("returning to an explicit session keeps its pending retry", async ({ page, 
   } finally {
     release();
   }
-  await expect(page.locator(".answer")).toHaveText(["received explicit", "received explicit"]);
+  await expect(page.locator("article")).toHaveCount(1);
+  await expect(page.locator(".answer")).toHaveText(["received explicit"]);
+  await expect(page.getByRole("group", { name: "重试版本切换" })).toContainText("2 / 2");
   await expect(retry.last()).toBeEnabled();
 });
 
@@ -255,7 +258,9 @@ test("reopening a drawer keeps a retry pending until acceptance", async ({ page 
   } finally {
     release();
   }
-  await expect(page.locator(".answer")).toHaveText(["received once", "received once"]);
+  await expect(page.locator("article")).toHaveCount(1);
+  await expect(page.locator(".answer")).toHaveText(["received once"]);
+  await expect(page.getByRole("group", { name: "重试版本切换" })).toContainText("2 / 2");
   await expect(retry.last()).toBeEnabled();
   expect(attempts).toBe(1);
 });

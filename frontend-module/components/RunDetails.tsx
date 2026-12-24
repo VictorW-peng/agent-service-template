@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { toolKey, type Run, type Status } from "../core";
 import { IconButton } from "./Icon";
-import { drawerKeys } from "./Navigation";
+import { drawerKeys } from "./Sider";
 import { ToolResult } from "./ToolResult";
 
 const statusLabels: Record<Status, string> = {
