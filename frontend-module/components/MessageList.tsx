@@ -1,36 +1,41 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useTurnBranches, type Run } from "../core";
+import { useTurnBranches, type ConfirmationRecord, type Run } from "../core";
 import { Outline } from "./Outline";
+import type { StepTraceEntry } from "./StepTrace";
 import { TurnItem, type TurnActions } from "./TurnItem";
 
 export interface MessageListProps {
   turns?: Run[];
   name?: string;
+  contextHeadRunId?: string | null;
   sticky: RefObject<boolean>;
   welcome?: ReactNode;
   children: ReactNode;
   copy: (text: string) => void;
   retry: (id: string) => void;
   disabled: boolean;
-  showDetail?: (id: string, button: HTMLButtonElement) => void;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
+  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
+  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 export function MessageList({
   turns,
   name,
+  contextHeadRunId = null,
   sticky,
   welcome,
   children,
   copy,
   retry,
   disabled,
-  showDetail,
   beforeAnswer,
   afterAnswer,
   extraActions,
+  stepTraceEntries,
+  renderConfirmation,
 }: MessageListProps) {
   const { groups, selectBranch } = useTurnBranches(turns);
   const [reading, setReading] = useState<string>();
@@ -42,9 +47,9 @@ export function MessageList({
   const count = groups.length;
 
   // Button actions must use the latest conversation even when a historical row is reused.
-  const actions = useRef<TurnActions>({ copy, retry, showDetail, selectBranch });
+  const actions = useRef<TurnActions>({ copy, retry, selectBranch });
   useLayoutEffect(() => {
-    actions.current = { copy, retry, showDetail, selectBranch };
+    actions.current = { copy, retry, selectBranch };
   });
 
   const jump = useCallback(
@@ -116,10 +121,13 @@ export function MessageList({
                 group={group}
                 actions={actions}
                 name={name}
+                contextHeadRunId={contextHeadRunId}
                 disabled={disabled}
                 beforeAnswer={beforeAnswer}
                 afterAnswer={afterAnswer}
                 extraActions={extraActions}
+                stepTraceEntries={stepTraceEntries}
+                renderConfirmation={renderConfirmation}
               />
             ))}
             {children}

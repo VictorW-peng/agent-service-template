@@ -181,12 +181,11 @@ test("tools, stopping and completion flush pending text without waiting for a fr
   await pause(page);
   await delta(page, "甲");
   await expect(answer).toHaveText("甲");
-  await page.getByRole("button", { name: "运行详情" }).last().click();
   await delta(page, "乙");
   await page.evaluate(() => window.emit("tool.started", {
     invocation_id: "I1", tool_call_id: "T1", source: "local", name: "lookup", status: "running",
   }));
-  await expect(page.getByRole("complementary", { name: "运行详情" })).toContainText("lookup");
+  await expect(page.locator("article").last().locator(".step-trace")).toContainText("lookup");
   await expect(answer).toHaveText("甲乙");
   await delta(page, "丙");
   await page.evaluate(() => window.emit("run.stopping", {}));

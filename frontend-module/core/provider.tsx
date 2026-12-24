@@ -37,8 +37,7 @@ function readSystemTheme(): ResolvedTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function resolveDebugFlag(explicit?: boolean): boolean {
-  if (typeof explicit === "boolean") return explicit;
+function readUrlDebugFlag(): boolean {
   if (typeof window === "undefined") return false;
   const local = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
   return local && new URLSearchParams(window.location.search).get("debug") === "1";
@@ -70,6 +69,7 @@ function Provider({
   const [error, setError] = useState("");
   const [standaloneTheme, setStandaloneState] = useState<StandaloneTheme>(readStoredTheme);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(readSystemTheme);
+  const [urlDebug] = useState<boolean>(readUrlDebugFlag);
   const current = useRef<AbortController>(undefined);
 
   const setStandaloneTheme = useCallback((next: StandaloneTheme) => {
@@ -104,13 +104,13 @@ function Provider({
   const configValue = useMemo(
     () => ({
       theme,
-      debug: resolveDebugFlag(debug),
+      debug: typeof debug === "boolean" ? debug : urlDebug,
       standaloneTheme,
       setStandaloneTheme,
       systemTheme,
       resolveTheme,
     }),
-    [theme, debug, standaloneTheme, setStandaloneTheme, systemTheme, resolveTheme],
+    [theme, debug, urlDebug, standaloneTheme, setStandaloneTheme, systemTheme, resolveTheme],
   );
 
   const reset = useCallback((reason: string) => {

@@ -666,22 +666,21 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(/\/chat\/S1$/);
     await page.getByRole("button", { name: "复制会话链接" }).click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
-    await page.getByRole("button", { name: "运行详情" }).first().click();
-    const details = page.getByRole("complementary", { name: "运行详情" });
-    await expect(details).toContainText("T1");
-    await expect(details).toContainText('"count": 3');
-    const detailButton = page.getByRole("button", { name: "运行详情" }).first();
+    const firstStep = page.locator("article").first().locator(".step-trace .step-trigger");
+    await expect(firstStep).toHaveAttribute("aria-expanded", "false");
+    await firstStep.click();
+    const firstTrace = page.locator("article").first().locator(".step-trace");
+    await expect(firstTrace).toContainText("lookup");
+    await expect(firstTrace).toContainText('"count": 3');
+    await expect(firstTrace).not.toContainText("T1");
+    await firstStep.click();
+    await expect(firstStep).toHaveAttribute("aria-expanded", "false");
     if (width < 600) {
-      await expect(page.getByRole("button", { name: "关闭详情" })).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(detailButton).toBeFocused();
       const expand = page.getByRole("button", { name: "展开会话栏" });
       await expand.click();
       await expect(page.getByRole("button", { name: "收起会话栏" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(expand).toBeFocused();
-    } else {
-      await page.getByRole("button", { name: "关闭详情" }).click();
     }
     await page.getByRole("button", { name: "复制回答" }).first().click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(run.answer);
@@ -739,7 +738,7 @@ test("failed run retries explicitly and stopping targets only the new attempt", 
     return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2", status: "stopping" } });
   });
   await page.goto("/chat/S1");
-  await expect(page.getByRole("alert")).toContainText("模型流截断 · R1");
+  await expect(page.getByRole("alert")).toHaveText("模型流截断");
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(page.locator("article")).toHaveCount(2);
   await page.getByRole("button", { name: "停止本轮" }).click();
@@ -859,10 +858,14 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     }),
   );
   await page.goto("/chat/S1");
-  await page.getByRole("button", { name: "运行详情" }).first().click();
-  await expect(page.locator(".details")).toContainText("本轮没有工具调用");
-  await page.getByRole("button", { name: "运行详情" }).last().click();
-  const calls = page.locator(".details .tool");
+  await expect(page.locator("article").first().locator(".step-trace")).toHaveCount(0);
+  const secondTrace = page.locator("article").last().locator(".step-trace");
+  const trigger = secondTrace.locator(".step-trigger");
+  await expect(trigger).toBeVisible();
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+    await trigger.click();
+  }
+  const calls = secondTrace.locator(".tool-item");
   await expect(calls).toHaveCount(2);
   await expect(calls.first()).toContainText("C1 result");
   await expect(calls.first()).toContainText("成功");
@@ -919,24 +922,26 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
     return r.fulfill({ contentType: "text/event-stream", body });
   });
   await page.goto("/chat/S1");
-  await page.getByRole("button", { name: "运行详情" }).click();
-  const cards = page.locator(".details .tool");
+  const stepTrigger = page.locator("article .step-trace .step-trigger");
+  if ((await stepTrigger.getAttribute("aria-expanded")) !== "true") {
+    await stepTrigger.click();
+  }
+  const cards = page.locator(".step-trace .tool-item");
   async function check(expected: string) {
     await expect(cards).toHaveCount(5);
     await expect(cards.nth(3).locator("pre")).toHaveText("c");
     const check = cards.filter({ hasText: "业务预查" });
-    await expect(check).toContainText("call_1 · mcp");
+    await expect(check).toContainText("mcp");
     await expect(check.locator("pre")).toContainText('"state": "idle"');
     const blocked = cards.filter({ hasText: "调用被拒绝" });
-    await expect(blocked).toContainText("call_1 · unknown");
+    await expect(blocked).toContainText("unknown");
     await expect(blocked).toContainText("模型");
     await expect(blocked.locator("pre")).toHaveText("forbidden");
     const a = cards.filter({ hasText: "local" });
-    await expect(a).toContainText("call_1 · local");
     await expect(a).toContainText("成功");
     await expect(a.locator("pre")).toHaveText("ab");
     const b = cards.filter({ hasText: "search" });
-    await expect(b).toContainText("call_1 · mcp");
+    await expect(b).toContainText("mcp");
     await expect(b).toContainText("失败");
     await expect(b.locator("pre")).toHaveText(expected);
   }
@@ -948,7 +953,7 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await check("saved");
   expect(cursors).toContain("S1:9");
   await page.reload();
-  await page.getByRole("button", { name: "运行详情" }).click();
+  await stepTrigger.click();
   await check("saved");
   await expect.poll(() => cursors).toContain("S1:10");
 });
@@ -1196,6 +1201,345 @@ for (const status of [401, 403, 409]) {
     await page.clock.runFor(10_000);
     await expect(page.locator("article")).toHaveCount(0);
     expect(attempts).toBe(1);
+  });
+}
+
+test("ordinary view omits RunDetails and internal IDs; StepTrace shimmers while running and auto-collapses", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const plainRun = {
+    ...run,
+    run_id: "RUN_SECRET_PLAIN",
+    original_run_id: "RUN_SECRET_PLAIN",
+    base_run_id: "BASE_SECRET_0",
+    retry_of_run_id: "RETRY_SECRET_0",
+    input: "普通提问",
+    answer: "直接回答",
+    status: "failed",
+    error: "一般性失败提示",
+    tools: [],
+  };
+  const activeRun = {
+    ...run,
+    run_id: "RUN_SECRET_TOOL",
+    original_run_id: "RUN_SECRET_TOOL",
+    base_run_id: "BASE_SECRET_1",
+    input: "需要工具",
+    answer: "",
+    status: "running",
+    tools: [
+      {
+        invocation_id: "INV_SECRET_1",
+        tool_call_id: "TC_SECRET_1",
+        initiator: "model",
+        name: "device_probe",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+    ],
+  };
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        session_id: "S1",
+        context_head_run_id: "HEAD_SECRET_9",
+        active_run_id: "RUN_SECRET_TOOL",
+        runs: [plainRun, activeRun],
+      },
+    }),
+  );
+  await page.goto("/chat/S1");
+
+  // No RunDetails button/drawer and no Debug button in ordinary mode.
+  await expect(page.getByRole("button", { name: "运行详情" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "调试信息" })).toHaveCount(0);
+
+  // Plain turn with 0 tools renders no StepTrace.
+  const firstTurn = page.locator("article").first();
+  await expect(firstTurn.locator(".step-trace")).toHaveCount(0);
+  await expect(firstTurn.getByRole("alert")).toHaveText("一般性失败提示");
+
+  // Active tool turn shows expanded shimmering StepTrace while running with no answer yet.
+  const secondTurn = page.locator("article").nth(1);
+  const trigger = secondTurn.locator(".step-trace .step-trigger");
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger.locator(".shimmer-text")).toContainText("device_probe");
+
+  // Ordinary visible text must NEVER leak internal IDs.
+  const bodyText = await page.locator("body").innerText();
+  for (const secret of [
+    "RUN_SECRET_PLAIN",
+    "RUN_SECRET_TOOL",
+    "BASE_SECRET_0",
+    "BASE_SECRET_1",
+    "RETRY_SECRET_0",
+    "HEAD_SECRET_9",
+    "INV_SECRET_1",
+    "TC_SECRET_1",
+  ]) {
+    expect(bodyText).not.toContain(secret);
+  }
+
+  // Finish tool with failure + start stable answer -> StepTrace auto-collapses with failure badge.
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "RUN_SECRET_TOOL", through: 0 });
+  await emit(
+    "tool.finished",
+    {
+      run_id: "RUN_SECRET_TOOL",
+      invocation_id: "INV_SECRET_1",
+      tool_call_id: "TC_SECRET_1",
+      name: "device_probe",
+      source: "local",
+      status: "error",
+      output: null,
+      output_status: null,
+    },
+    4,
+  );
+  await emit("answer.preview", { run_id: "RUN_SECRET_TOOL", n: 1, text: "已根据工具结果整理回答" });
+  await expect(secondTurn.locator(".answer")).toHaveText("已根据工具结果整理回答");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 1 项步骤");
+  await expect(trigger).toContainText(/失败|异常/);
+
+  // Expanding shows execution status without mislabeling failed empty output as hidden or empty set.
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const item = secondTurn.locator(".step-trace .tool-item");
+  await expect(item).toContainText("device_probe");
+  await expect(item).toContainText("失败");
+  await expect(item).not.toContainText("结果已按业务规则隐藏");
+  await expect(item).not.toContainText("有效空结果");
+  await expect(item).not.toContainText("TC_SECRET_1");
+  await expect(item).not.toContainText("INV_SECRET_1");
+});
+
+test("StepTrace renders all five output_status states, empty collections, and ToolRenderer isolation across SSE", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const runningToolRun = {
+    ...run,
+    run_id: "R-matrix",
+    original_run_id: "R-matrix",
+    input: "检查五类输出状态",
+    answer: "",
+    status: "running",
+    tools: [
+      {
+        invocation_id: "inv-ok",
+        tool_call_id: "tc-ok",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-throw",
+        tool_call_id: "tc-throw",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-empty-arr",
+        tool_call_id: "tc-empty-arr",
+        initiator: "model",
+        name: "probe_empty_arr",
+        source: "local",
+        status: "success",
+        output: [],
+        output_status: "available",
+      },
+      {
+        invocation_id: "inv-empty-obj",
+        tool_call_id: "tc-empty-obj",
+        initiator: "model",
+        name: "probe_empty_obj",
+        source: "local",
+        status: "success",
+        output: {},
+        output_status: "available",
+      },
+      {
+        invocation_id: "inv-trunc",
+        tool_call_id: "tc-trunc",
+        initiator: "model",
+        name: "probe_trunc",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-hidden",
+        tool_call_id: "tc-hidden",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: "transient-preview",
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-large",
+        tool_call_id: "tc-large",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-conv",
+        tool_call_id: "tc-conv",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+    ],
+  };
+
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: { ...snapshot, active_run_id: "R-matrix", runs: [runningToolRun] },
+    }),
+  );
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-matrix", through: 0 });
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-ok", tool_call_id: "tc-ok",
+    name: "probe_public", source: "local", status: "success",
+    output: "CUSTOM_OK", output_status: "available",
+  }, 4);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-throw", tool_call_id: "tc-throw",
+    name: "probe_public", source: "local", status: "success",
+    output: "CUSTOM_THROW", output_status: "available",
+  }, 5);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-trunc", tool_call_id: "tc-trunc",
+    name: "probe_trunc", source: "local", status: "success",
+    output: "PARTIAL_TRUNCATED_TEXT", output_status: "truncated",
+  }, 6);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-hidden", tool_call_id: "tc-hidden",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "hidden",
+  }, 7);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-large", tool_call_id: "tc-large",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "too_large",
+  }, 8);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-conv", tool_call_id: "tc-conv",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "conversion_failed",
+  }, 9);
+  await emit("answer.preview", { run_id: "R-matrix", n: 1, text: "全部工具核对完毕" });
+
+  const trigger = page.locator("article .step-trace .step-trigger");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 8 项步骤");
+  await trigger.click();
+
+  const items = page.locator("article .step-trace .tool-item");
+  await expect(items).toHaveCount(8);
+  // 1. available + custom ToolRenderer
+  await expect(items.nth(0).getByTestId("custom-tool-ok")).toHaveText("Custom probe (available)");
+  // 2. available + throwing ToolRenderer falls back to default <pre>
+  await expect(items.nth(1).locator("pre")).toHaveText("CUSTOM_THROW");
+  // 3 & 4. available empty [] and {} explicitly displayed as valid empty results
+  await expect(items.nth(2)).toContainText("有效空结果");
+  await expect(items.nth(2).locator("pre")).toHaveText("[]");
+  await expect(items.nth(3)).toContainText("有效空结果");
+  await expect(items.nth(3).locator("pre")).toHaveText("{}");
+  // 5. truncated shows fixed notice + truncated content
+  await expect(items.nth(4)).toContainText("内容已截断，仅展示部分公开结果");
+  await expect(items.nth(4).locator("pre")).toHaveText("PARTIAL_TRUNCATED_TEXT");
+  // 6, 7, 8. hidden / too_large / conversion_failed show exact notices and NEVER invoke ToolRenderer
+  await expect(items.nth(5)).toContainText("结果已按业务规则隐藏");
+  await expect(items.nth(5)).not.toContainText("transient-preview");
+  await expect(items.nth(6)).toContainText("结果数据量过大，未在对话中展示");
+  await expect(items.nth(7)).toContainText("公开结果转换失败，无法展示");
+  await expect(page.locator("article .step-trace")).not.toContainText("SHOULD_NEVER_RENDER");
+});
+
+for (const mode of ["1", "prop"]) {
+  test("DebugPopover mounts only when debug is enabled (?debug=" + mode + ") and copies IDs without leaking usage/audit", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const debugRun = {
+      ...run,
+      run_id: "R_DBG_2",
+      original_run_id: "R_DBG_1",
+      base_run_id: "R_BASE_0",
+      retry_of_run_id: "R_DBG_1",
+      status: "completed",
+      tools: [
+        {
+          invocation_id: "INV_DBG_77",
+          tool_call_id: "TC_DBG_88",
+          initiator: "model",
+          name: "lookup",
+          source: "local",
+          status: "success",
+          output: "OK",
+          output_status: "available",
+        },
+      ],
+    };
+    await page.route("**/api/agent/app", (r) =>
+      r.fulfill({ json: { viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    );
+    await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+    await page.route("**/api/agent/sessions/S1", (r) =>
+      r.fulfill({
+        json: { ...snapshot, context_head_run_id: "R_HEAD_9", runs: [debugRun] },
+      }),
+    );
+    await page.route("**/events?*", (r) =>
+      r.fulfill({ contentType: "text/event-stream", body: ": ping\n\n" }),
+    );
+
+    await page.goto("/chat/S1?debug=" + mode);
+    const dbgBtn = page.getByRole("button", { name: "调试信息" });
+    await expect(dbgBtn).toBeVisible();
+    await dbgBtn.click();
+
+    const dialog = page.getByRole("dialog", { name: "调试信息" });
+    await expect(dialog).toBeVisible();
+    for (const val of ["R_DBG_2", "S1", "completed", "R_BASE_0", "R_HEAD_9", "R_DBG_1", "TC_DBG_88", "local", "INV_DBG_77"]) {
+      await expect(dialog).toContainText(val);
+    }
+
+    // Strict confidentiality boundary (ADR 0024): zero token/budget/audit fields.
+    const text = await dialog.innerText();
+    for (const forbidden of ["input_tokens", "output_tokens", "token_limit", "model_calls", "usage_state", "budget_exceeded", "internal_reason", "owner_id", "upstream_state"]) {
+      expect(text).not.toContain(forbidden);
+    }
+
+    // One-click copy works for run_id and tool_call_id.
+    await dialog.getByRole("button", { name: "复制 run_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("R_DBG_2");
+    await dialog.getByRole("button", { name: "复制 session_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("S1");
+    await dialog.getByRole("button", { name: "复制 tool_call_id TC_DBG_88" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("TC_DBG_88");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(dbgBtn).toBeFocused();
   });
 }
 

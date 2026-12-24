@@ -1,24 +1,28 @@
 import { memo, type ReactNode, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
-import type { Run, TurnBranchGroup } from "../core";
+import type { ConfirmationRecord, Run, TurnBranchGroup } from "../core";
 import { Answer } from "./Answer";
-import { statusLabel } from "./RunDetails";
+import { DebugPopover } from "./DebugPopover";
+import { StepTrace, type StepTraceEntry } from "./StepTrace";
+import { statusLabel } from "./status";
 
 export interface TurnActions {
   copy: (text: string) => void;
   retry: (id: string) => void;
-  showDetail?: (id: string, button: HTMLButtonElement) => void;
   selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
 }
 
 export interface TurnItemProps {
   group: TurnBranchGroup;
   name?: string;
+  contextHeadRunId?: string | null;
   disabled: boolean;
   actions: RefObject<TurnActions>;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
+  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
+  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 function isWaitingForOutput(run: Run): boolean {
@@ -34,11 +38,14 @@ function isWaitingForOutput(run: Run): boolean {
 export const TurnItem = memo(function TurnItem({
   group,
   name,
+  contextHeadRunId = null,
   disabled,
   actions,
   beforeAnswer,
   afterAnswer,
   extraActions,
+  stepTraceEntries,
+  renderConfirmation,
 }: TurnItemProps) {
   const { selectedRun: r, selectedIndex, attempts, original_run_id } = group;
   const streaming = r.status === "running" || r.status === "stopping";
@@ -59,6 +66,11 @@ export const TurnItem = memo(function TurnItem({
             <span>{name}</span>
           </div>
         )}
+        <StepTrace
+          run={r}
+          extraEntries={stepTraceEntries?.(r)}
+          renderConfirmation={renderConfirmation}
+        />
         {beforeAnswer?.(r)}
         {waiting && (
           <div className="waiting-box" role="status" aria-live="polite">
@@ -74,7 +86,7 @@ export const TurnItem = memo(function TurnItem({
         {afterAnswer?.(r)}
         {r.error && (
           <p role="alert" className="error-banner">
-            {r.error} · {r.run_id}
+            {r.error}
           </p>
         )}
         <div className="actions turn-footer">
@@ -102,15 +114,6 @@ export const TurnItem = memo(function TurnItem({
             </div>
           )}
           <small className="turn-status">{statusLabel(r)}</small>
-          {actions.current.showDetail && (
-            <button
-              type="button"
-              className="action-btn"
-              onClick={(e) => actions.current.showDetail?.(r.run_id, e.currentTarget)}
-            >
-              运行详情
-            </button>
-          )}
           {r.answer && (
             <button
               type="button"
@@ -132,6 +135,11 @@ export const TurnItem = memo(function TurnItem({
               {r.status === "completed" ? "重新生成" : "重试"}
             </button>
           )}
+          <DebugPopover
+            run={r}
+            contextHeadRunId={contextHeadRunId}
+            copy={(text) => actions.current.copy(text)}
+          />
           {extraActions?.(r)}
         </div>
       </div>

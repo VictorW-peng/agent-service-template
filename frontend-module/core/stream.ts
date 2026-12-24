@@ -31,10 +31,11 @@ function applyChange(run: Run, type: string, change: Change): Run {
   if (!change.tool_call_id) return run;
   const key = toolKey(change);
   const previous = run.tools.find((tool) => toolKey(tool) === key);
-  const output = change.output ?? change.text;
+  const hasOutput = change.output !== undefined || change.text !== undefined;
+  const output = change.output !== undefined ? change.output : change.text;
   const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
-    invocation_id: change.invocation_id,
+    invocation_id: change.invocation_id ?? previous?.invocation_id,
     initiator: identity?.initiator ?? fallback?.initiator,
     reply_id: change.reply_id ?? previous?.reply_id,
     tool_call_id: change.tool_call_id,
@@ -44,7 +45,7 @@ function applyChange(run: Run, type: string, change: Change): Run {
     output:
       type === "tool.output" && typeof output === "string"
         ? (typeof previous?.output === "string" ? previous.output : "") + output
-        : (output ?? previous?.output),
+        : (hasOutput ? output : previous?.output),
     output_status: change.output_status !== undefined ? change.output_status : (previous?.output_status ?? null),
   };
   return {
