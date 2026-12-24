@@ -1,6 +1,43 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+
+test("production build splits katex and mermaid into separate async chunks outside main entry", () => {
+  const assetsDir = path.resolve(process.cwd(), "dist", "assets");
+  expect(existsSync(assetsDir)).toBe(true);
+  const files = readdirSync(assetsDir);
+  const entryJs = files.find(f => /^index-.*\.js$/.test(f));
+  expect(entryJs).toBeTruthy();
+  expect(files.some(f => /^katex-.*\.js$/i.test(f))).toBe(true);
+  expect(files.some(f => /^katex-.*\.css$/i.test(f))).toBe(true);
+  expect(files.some(f => /mermaid.*\.js$/i.test(f))).toBe(true);
+  const entrySource = readFileSync(path.join(assetsDir, entryJs!), "utf8");
+  expect(entrySource).not.toContain("katex-mathml");
+  expect(entrySource).not.toContain("suppressErrorRendering");
+});
+
+test("streams rich markdown end-to-end over real backend SSE (table, task list, code, KaTeX, Mermaid)", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.addInitScript(() => { document.cookie = "session=web-alice; Path=/"; });
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("RICH_MEDIA_STREAM");
+  await page.getByRole("button", { name: "发送" }).click();
+
+  const answer = page.locator(".answer").last();
+  await expect(page.locator("article").last()).toContainText("已完成", { timeout: 20_000 });
+  await expect(answer.locator('input[type="checkbox"]')).toHaveCount(2);
+  await expect(answer.locator(".table-wrap table tbody td")).toContainText(["CH1", "98.6"]);
+  await expect(answer.locator('.code-card[data-lang="typescript"] pre code .token')).not.toHaveCount(0);
+  await expect(answer.locator(".math-inline .katex")).toHaveCount(1);
+  await expect(answer.locator(".math-display .katex")).toHaveCount(1);
+  await expect(answer.locator('.code-card[data-lang="mermaid"] .mermaid-stage svg')).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole("button", { name: "复制回答" }).last().click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain("```mermaid");
+  expect(copied).toContain("\\frac{a+b}{2}");
+});
 
 for (const auth of ["cookie", "bearer"]) for (const lost of [false, true]) {
   test(auth + " revoked streaming access stops after " + (lost ? "lost close frame" : "close frame"), async ({ page, request }) => {
