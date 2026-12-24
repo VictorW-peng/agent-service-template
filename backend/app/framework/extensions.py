@@ -26,6 +26,8 @@ from .runtime.contracts import (
 )
 from .db.declarations import BusinessSchema, TableGrant
 from .integrations import (
+    BlockingExecutor,
+    CallRunner,
     CapabilityDisabledError,
     CapabilityNotReadyError,
     CapabilityStartupError,
@@ -34,6 +36,7 @@ from .integrations import (
     DependencyError,
     DependencyErrorCode,
     ExecutionPolicy,
+    HttpClient,
     ManagedClient,
     PublicErrorCode,
     ResourceRegistry,
