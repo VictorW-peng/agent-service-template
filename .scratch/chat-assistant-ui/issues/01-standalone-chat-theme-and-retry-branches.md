@@ -1,6 +1,6 @@
 # 01: 自包含主题底座、独立完整对话页与重试分支原地切换
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: None (can start immediately)
 

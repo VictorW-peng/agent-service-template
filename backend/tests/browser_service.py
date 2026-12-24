@@ -327,22 +327,29 @@ business = replace(
 app = create_app(database=browser_database, business=business)
 
 
-@app.middleware("http")
-async def _simulate_retired_output_type(request: Request, call_next):
-    prefix = api_prefix()
-    if (
-        retired_output_types
-        and request.method == "POST"
-        and request.url.path.startswith(f"{prefix}/runs/")
-        and request.url.path.endswith("/retry")
-    ):
-        rid = request.url.path[len(f"{prefix}/runs/") : -len("/retry")]
-        if run_output_types.get(rid) in retired_output_types:
-            return JSONResponse(
-                {"detail": "原输出类型已下线或不可用，请重新选择输出类型。"},
-                status_code=409,
-            )
-    return await call_next(request)
+class _RetiredOutputTypeMiddleware:
+    """Pure ASGI middleware to avoid BaseHTTPMiddleware buffering/canceling SSE streams."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and retired_output_types and scope.get("method") == "POST":
+            prefix = api_prefix()
+            path = scope.get("path", "")
+            if path.startswith(f"{prefix}/runs/") and path.endswith("/retry"):
+                rid = path[len(f"{prefix}/runs/") : -len("/retry")]
+                if run_output_types.get(rid) in retired_output_types:
+                    response = JSONResponse(
+                        {"detail": "原输出类型已下线或不可用，请重新选择输出类型。"},
+                        status_code=409,
+                    )
+                    await response(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_RetiredOutputTypeMiddleware)
 release = asyncio.Event()
 probe = StreamProbe(app, api_prefix())
 
