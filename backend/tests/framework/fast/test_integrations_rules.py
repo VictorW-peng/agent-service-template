@@ -314,3 +314,648 @@ def test_resource_name_validation_rules():
             validate_resource_name(invalid)  # type: ignore[arg-type]
 
 
+def test_public_error_codes_complete_15_values():
+    assert {code.value for code in PublicErrorCode} == {
+        "ACCESS_DENIED",
+        "INVALID_ARGUMENTS",
+        "LIMIT_EXCEEDED",
+        "CONCURRENCY_EXCEEDED",
+        "DEPENDENCY_TIMEOUT",
+        "DEPENDENCY_UNAVAILABLE",
+        "DEPENDENCY_REJECTED",
+        "DEPENDENCY_INVALID_RESPONSE",
+        "BUSINESS_ERROR",
+        "CONFIRMATION_REQUIRED",
+        "CONFIRMATION_INVALID",
+        "OPERATION_NOT_EXECUTED",
+        "RATE_LIMITED",
+        "SERVICE_UNAVAILABLE",
+        "INTERNAL_ERROR",
+    }
+
+
+def test_business_error_validates_code_message_and_state():
+    from app.framework.integrations.errors import BusinessError
+
+    err = BusinessError(
+        business_code="EQUIPMENT_LOCKED_01",
+        public_message="  设备已锁定，无法继续派单。  ",
+        execution_state=UpstreamExecutionState.REJECTED,
+    )
+    assert err.business_code == "EQUIPMENT_LOCKED_01"
+    assert err.public_message == "设备已锁定，无法继续派单。"
+    assert err.execution_state is UpstreamExecutionState.REJECTED
+    assert str(err) == "设备已锁定，无法继续派单。"
+
+    # Must be keyword-only
+    with pytest.raises(TypeError):
+        BusinessError("EQUIPMENT_LOCKED", "msg", UpstreamExecutionState.REJECTED)  # type: ignore[misc]
+
+    # Boundary lengths: 2 chars and 64 chars are valid
+    assert BusinessError(
+        business_code="AB",
+        public_message="a" * 300,
+        execution_state=UpstreamExecutionState.NOT_SENT,
+    ).business_code == "AB"
+    assert BusinessError(
+        business_code="A" + "B" * 63,
+        public_message="ok",
+        execution_state=UpstreamExecutionState.COMPLETED,
+    ).business_code == "A" + "B" * 63
+
+    # Invalid business_code
+    for bad_code in ("", "A", "aB", "1A", "_AB", "AB-CD", "AB.CD", "A" + "B" * 64, 123):
+        with pytest.raises(ValueError):
+            BusinessError(
+                business_code=bad_code,  # type: ignore[arg-type]
+                public_message="ok",
+                execution_state=UpstreamExecutionState.REJECTED,
+            )
+
+    # Invalid public_message
+    for bad_msg in ("", "   ", "bad\x00msg", "a" * 301):
+        with pytest.raises(ValueError):
+            BusinessError(
+                business_code="VALID_CODE",
+                public_message=bad_msg,
+                execution_state=UpstreamExecutionState.REJECTED,
+            )
+
+    # Invalid execution_state
+    with pytest.raises(ValueError):
+        BusinessError(
+            business_code="VALID_CODE",
+            public_message="ok",
+            execution_state="rejected",  # type: ignore[arg-type]
+        )
+
+
+def test_classify_integration_error_maps_all_dependency_business_and_capability_errors():
+    from app.framework.integrations.errors import (
+        BusinessError,
+        IntegrationFailure,
+        classify_integration_error,
+    )
+
+    assert classify_integration_error(ValueError("raw internal secret")) is None
+    assert classify_integration_error(RuntimeError("boom")) is None
+
+    dependency_cases = [
+        (
+            DependencyErrorCode.QUERY_SCOPE_DENIED,
+            UpstreamExecutionState.NOT_SENT,
+            PublicErrorCode.ACCESS_DENIED,
+            "denied",
+            "access_denied",
+            "denied",
+        ),
+        (
+            DependencyErrorCode.QUERY_LIMIT_EXCEEDED,
+            UpstreamExecutionState.NOT_SENT,
+            PublicErrorCode.LIMIT_EXCEEDED,
+            "failed",
+            "limit_exceeded",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.RESPONSE_TOO_LARGE,
+            UpstreamExecutionState.UNKNOWN,
+            PublicErrorCode.LIMIT_EXCEEDED,
+            "unknown",
+            "limit_exceeded",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.CONCURRENCY_EXCEEDED,
+            UpstreamExecutionState.NOT_SENT,
+            PublicErrorCode.CONCURRENCY_EXCEEDED,
+            "failed",
+            "concurrency_exceeded",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_TIMEOUT,
+            UpstreamExecutionState.NOT_SENT,
+            PublicErrorCode.DEPENDENCY_TIMEOUT,
+            "timeout",
+            "dependency_timeout",
+            "timeout",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_TIMEOUT,
+            UpstreamExecutionState.UNKNOWN,
+            PublicErrorCode.DEPENDENCY_TIMEOUT,
+            "timeout",
+            "dependency_timeout",
+            "timeout",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_UNAVAILABLE,
+            UpstreamExecutionState.UNKNOWN,
+            PublicErrorCode.DEPENDENCY_UNAVAILABLE,
+            "unknown",
+            "dependency_unavailable",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_CONNECTION_FAILED,
+            UpstreamExecutionState.NOT_SENT,
+            PublicErrorCode.DEPENDENCY_UNAVAILABLE,
+            "failed",
+            "dependency_unavailable",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_REJECTED,
+            UpstreamExecutionState.REJECTED,
+            PublicErrorCode.DEPENDENCY_REJECTED,
+            "failed",
+            "dependency_rejected",
+            "failed",
+        ),
+        (
+            DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE,
+            UpstreamExecutionState.UNKNOWN,
+            PublicErrorCode.DEPENDENCY_INVALID_RESPONSE,
+            "unknown",
+            "dependency_invalid_response",
+            "failed",
+        ),
+    ]
+    for dep_code, state, pub_code, audit_status, audit_reason, direct_kind in dependency_cases:
+        failure = classify_integration_error(DependencyError(dep_code, state, "上游返回异常"))
+        assert isinstance(failure, IntegrationFailure)
+        assert failure.public_code is pub_code
+        assert failure.audit_status == audit_status
+        assert failure.audit_reason == audit_reason
+        assert failure.direct_kind == direct_kind
+        assert failure.upstream_state is state
+        if state is UpstreamExecutionState.UNKNOWN:
+            assert "执行结果未知，请勿自动重试。" in failure.public_message
+        else:
+            assert failure.public_message == "上游返回异常"
+            assert "请勿自动重试" not in failure.public_message
+
+    # Unknown message already containing warning should not duplicate it
+    already_warned = classify_integration_error(
+        DependencyError(
+            DependencyErrorCode.DEPENDENCY_TIMEOUT,
+            UpstreamExecutionState.UNKNOWN,
+            "超时。执行结果未知，请勿自动重试。",
+        )
+    )
+    assert already_warned is not None
+    assert already_warned.public_message.count("执行结果未知，请勿自动重试。") == 1
+
+    # BusinessError mapping (rejected vs unknown)
+    biz_rejected = classify_integration_error(
+        BusinessError(
+            business_code="ORDER_CLOSED",
+            public_message="工单已关闭，无法派发。",
+            execution_state=UpstreamExecutionState.REJECTED,
+        )
+    )
+    assert biz_rejected == IntegrationFailure(
+        public_code=PublicErrorCode.BUSINESS_ERROR,
+        audit_status="failed",
+        audit_reason="business_error",
+        direct_kind="failed",
+        upstream_state=UpstreamExecutionState.REJECTED,
+        public_message="工单已关闭，无法派发。",
+        business_code="ORDER_CLOSED",
+    )
+
+    biz_unknown = classify_integration_error(
+        BusinessError(
+            business_code="ORDER_STATE_UNCERTAIN",
+            public_message="工单提交中断",
+            execution_state=UpstreamExecutionState.UNKNOWN,
+        )
+    )
+    assert biz_unknown is not None
+    assert biz_unknown.public_code is PublicErrorCode.BUSINESS_ERROR
+    assert biz_unknown.audit_status == "unknown"
+    assert biz_unknown.audit_reason == "business_error"
+    assert biz_unknown.direct_kind == "failed"
+    assert biz_unknown.upstream_state is UpstreamExecutionState.UNKNOWN
+    assert biz_unknown.public_message == "工单提交中断。执行结果未知，请勿自动重试。"
+
+    # CapabilityUnavailableError subclasses always use fixed generic message and never leak resource name
+    for cls in (
+        CapabilityUnavailableError,
+        CapabilityDisabledError,
+        CapabilityNotReadyError,
+        CapabilityStartupError,
+    ):
+        err = cls("secret.mes.pool", public_message="custom secret.mes.pool leak")
+        mapped = classify_integration_error(err)
+        assert mapped == IntegrationFailure(
+            public_code=PublicErrorCode.DEPENDENCY_UNAVAILABLE,
+            audit_status="failed",
+            audit_reason="capability_unavailable",
+            direct_kind="failed",
+            upstream_state=UpstreamExecutionState.NOT_SENT,
+            public_message="依赖暂不可用，无法完成本次操作。",
+        )
+        assert "secret.mes.pool" not in mapped.public_message
+
+
+def test_query_limits_validation_and_validate_requested():
+    from app.framework.integrations.query import QueryLimits
+
+    limits = QueryLimits()
+    assert limits.max_rows == 100
+    assert limits.overflow_mode == "truncate"
+    assert limits.validate_requested(1) == 1
+    assert limits.validate_requested(100) == 100
+
+    with pytest.raises(DependencyError) as exc_info:
+        limits.validate_requested(101)
+    assert exc_info.value.code is DependencyErrorCode.QUERY_LIMIT_EXCEEDED
+    assert exc_info.value.execution_state is UpstreamExecutionState.NOT_SENT
+
+    for bad_req in (0, -5, True, False, 1.5, "10"):
+        with pytest.raises(ValueError):
+            limits.validate_requested(bad_req)  # type: ignore[arg-type]
+
+    for bad_max in (0, -1, 1001, True, 10.0, "10"):
+        with pytest.raises(ValueError):
+            QueryLimits(max_rows=bad_max)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        QueryLimits(max_rows=10, overflow_mode="drop")  # type: ignore[arg-type]
+
+
+def test_query_limits_select_and_apply_truncate_and_reject():
+    from app.framework.integrations.query import QueryLimits, QueryWindow
+
+    trunc = QueryLimits(max_rows=3, overflow_mode="truncate")
+    exact = trunc.select(["a", "b", "c"], has_more=False, total=3)
+    assert exact == QueryWindow(items=("a", "b", "c"), truncated=False, total=3)
+
+    # Alias apply behaves identically
+    sliced = trunc.apply(["a", "b", "c", "d"], has_more=False, total=4)
+    assert sliced == QueryWindow(items=("a", "b", "c"), truncated=True, total=4)
+
+    partial = trunc.select(["a", "b"], has_more=True)
+    assert partial == QueryWindow(items=("a", "b"), truncated=True, total=None)
+
+    reject = QueryLimits(max_rows=3, overflow_mode="reject")
+    assert reject.select(["a", "b", "c"], has_more=False) == QueryWindow(
+        items=("a", "b", "c"), truncated=False, total=None
+    )
+    for items, has_more in ((["a", "b", "c", "d"], False), (["a", "b"], True), (["a", "b", "c"], True)):
+        with pytest.raises(DependencyError) as exc_info:
+            reject.select(items, has_more=has_more)
+        assert exc_info.value.code is DependencyErrorCode.QUERY_LIMIT_EXCEEDED
+        assert exc_info.value.execution_state is not UpstreamExecutionState.UNKNOWN
+
+    # Invalid has_more or contradictory total -> DEPENDENCY_INVALID_RESPONSE / UNKNOWN
+    for bad_has_more in (None, 0, 1, "false", []):
+        with pytest.raises(DependencyError) as exc_info:
+            trunc.select(["a"], has_more=bad_has_more)  # type: ignore[arg-type]
+        assert exc_info.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+        assert exc_info.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+    for items, has_more, total in (
+        (["a", "b"], False, 1),
+        (["a", "b"], False, 3),
+        (["a", "b"], True, 2),
+        (["a"], False, True),
+        (["a"], False, -1),
+    ):
+        with pytest.raises(DependencyError) as exc_info:
+            trunc.select(items, has_more=has_more, total=total)  # type: ignore[arg-type]
+        assert exc_info.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+        assert exc_info.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+
+def test_query_limits_collect_pagination_and_integrity_checks():
+    import asyncio
+    from app.framework.integrations.query import QueryLimits, QueryPage, QueryWindow
+
+    async def run():
+        # 1. Full multi-page collection
+        pages = {
+            None: QueryPage(items=[1, 2], has_more=True, next_cursor="c1", total=5),
+            "c1": QueryPage(items=[3, 4], has_more=True, next_cursor="c2", total=5),
+            "c2": QueryPage(items=[5], has_more=False, next_cursor=None, total=5),
+        }
+        seen_cursors: list[str | None] = []
+
+        async def fetch_full(cursor: str | None) -> QueryPage[int]:
+            seen_cursors.append(cursor)
+            return pages[cursor]
+
+        window = await QueryLimits(max_rows=10, overflow_mode="reject").collect(fetch_full)
+        assert window == QueryWindow(items=(1, 2, 3, 4, 5), truncated=False, total=5)
+        assert seen_cursors == [None, "c1", "c2"]
+
+        # 2. Truncate mode stops at exact boundary without extra fetch
+        calls = 0
+
+        async def fetch_exact_boundary(cursor: str | None) -> QueryPage[int]:
+            nonlocal calls
+            calls += 1
+            if cursor is None:
+                return QueryPage(items=[1, 2], has_more=True, next_cursor="c1", total=6)
+            return QueryPage(items=[3, 4], has_more=True, next_cursor="c2", total=6)
+
+        truncated = await QueryLimits(max_rows=4, overflow_mode="truncate").collect(fetch_exact_boundary)
+        assert truncated == QueryWindow(items=(1, 2, 3, 4), truncated=True, total=6)
+        assert calls == 2
+
+        # 3. Truncate mode slices overflowing page
+        overflow_trunc = await QueryLimits(max_rows=3, overflow_mode="truncate").collect(fetch_exact_boundary)
+        assert overflow_trunc == QueryWindow(items=(1, 2, 3), truncated=True, total=6)
+
+        # 4. Reject mode rejects exact boundary with has_more=True and overflowing page
+        for limit_rows in (3, 4):
+            with pytest.raises(DependencyError) as exc_info:
+                await QueryLimits(max_rows=limit_rows, overflow_mode="reject").collect(fetch_exact_boundary)
+            assert exc_info.value.code is DependencyErrorCode.QUERY_LIMIT_EXCEEDED
+            assert exc_info.value.execution_state is not UpstreamExecutionState.UNKNOWN
+
+        # 5. All invalid response shapes -> DEPENDENCY_INVALID_RESPONSE / UNKNOWN
+        invalid_fetchers = [
+            # non-bool has_more
+            lambda c: QueryPage(items=[1], has_more="yes", next_cursor="c1"),  # type: ignore[arg-type]
+            # missing cursor when has_more=True
+            lambda c: QueryPage(items=[1], has_more=True, next_cursor=None),
+            # blank cursor when has_more=True
+            lambda c: QueryPage(items=[1], has_more=True, next_cursor="   "),
+            # empty page claiming has_more=True
+            lambda c: QueryPage(items=[], has_more=True, next_cursor="c1"),
+            # repeated cursor
+            lambda c: QueryPage(items=[1], has_more=True, next_cursor="loop"),
+            # conflicting total across pages
+            lambda c: (
+                QueryPage(items=[1], has_more=True, next_cursor="c1", total=3)
+                if c is None
+                else QueryPage(items=[2], has_more=False, total=2)
+            ),
+            # total < len
+            lambda c: QueryPage(items=[1, 2, 3], has_more=False, total=2),
+            # has_more=False with total > len
+            lambda c: QueryPage(items=[1, 2], has_more=False, total=5),
+            # has_more=True with total == len
+            lambda c: QueryPage(items=[1, 2], has_more=True, next_cursor="c1", total=2),
+            # string items
+            lambda c: QueryPage(items="abc", has_more=False),  # type: ignore[arg-type]
+        ]
+        for fetcher in invalid_fetchers:
+            with pytest.raises(DependencyError) as exc_info:
+                await QueryLimits(max_rows=10, overflow_mode="truncate").collect(fetcher)
+            assert exc_info.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+            assert exc_info.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+    asyncio.run(run())
+
+
+def test_result_meta_and_build_result_meta_invariants():
+    import contextvars
+    from datetime import UTC, datetime, timedelta, timezone
+    from pydantic import ValidationError
+
+    from app.framework.integrations.context import integration_call_context
+    from app.framework.integrations.results import ResultMeta, ResultSource, build_result_meta
+
+    # Outside active context -> RuntimeError
+    with pytest.raises(RuntimeError):
+        build_result_meta(sources=[ResultSource(code="MES", name="制造执行系统")], data_time=None)
+
+    tz8 = timezone(timedelta(hours=8))
+    data_ts = datetime(2026, 6, 1, 10, 30, 0, tzinfo=tz8)
+
+    copied: contextvars.Context | None = None
+    with integration_call_context(run_id="r1", invocation_id="i1", request_id="req-meta-1") as ctx:
+        meta = build_result_meta(
+            sources=[ResultSource(code="MES", name="制造执行系统")],
+            data_time=data_ts,
+            source_ref="line-A",
+        )
+        assert meta.request_id == ctx.request_id == "req-meta-1"
+        assert meta.data_time == data_ts
+        assert meta.generated_at.tzinfo == UTC
+        assert meta.source_ref == "line-A"
+
+        meta_null_time = build_result_meta(
+            sources=[ResultSource(code="FDC", name="故障检测")],
+            data_time=None,
+        )
+        assert meta_null_time.data_time is None
+        assert meta_null_time.generated_at.tzinfo == UTC
+        copied = contextvars.copy_context()
+
+    # Revoked context in copied subtask -> RuntimeError
+    assert copied is not None
+    with pytest.raises(RuntimeError):
+        copied.run(
+            build_result_meta,
+            sources=[ResultSource(code="MES", name="制造执行系统")],
+            data_time=None,
+        )
+
+    # Reject empty sources, naive datetimes, blank source_ref, and extra fields
+    with pytest.raises(ValidationError):
+        ResultMeta(sources=[], data_time=None, generated_at=datetime.now(UTC), request_id="req-1")
+    with pytest.raises(ValidationError):
+        ResultMeta(
+            sources=[ResultSource(code="MES", name="MES")],
+            data_time=datetime(2026, 6, 1, 10, 0, 0),  # naive
+            generated_at=datetime.now(UTC),
+            request_id="req-1",
+        )
+    with pytest.raises(ValidationError):
+        ResultMeta(
+            sources=[ResultSource(code="MES", name="MES")],
+            data_time=None,
+            generated_at=datetime(2026, 6, 1, 10, 0, 0),  # naive
+            request_id="req-1",
+        )
+    with pytest.raises(ValidationError):
+        ResultMeta(
+            sources=[ResultSource(code="MES", name="MES")],
+            data_time=None,
+            generated_at=datetime.now(UTC),
+            request_id="req-1",
+            source_ref="   ",
+        )
+    with pytest.raises(ValidationError):
+        ResultMeta(
+            sources=[ResultSource(code="MES", name="MES")],
+            data_time=None,
+            generated_at=datetime.now(UTC),
+            request_id="req-1",
+            extra_field="nope",  # type: ignore[call-arg]
+        )
+    with pytest.raises(ValidationError):
+        ResultSource(code="MES", name="MES", extra="nope")  # type: ignore[call-arg]
+
+
+def test_list_result_and_page_info_invariants():
+    from datetime import UTC, datetime
+    from pydantic import BaseModel, ValidationError
+
+    from app.framework.integrations.results import (
+        ListResult,
+        PageInfo,
+        ResultMeta,
+        ResultSource,
+        TruncationReason,
+    )
+
+    class Item(BaseModel):
+        id: str
+
+    meta = ResultMeta(
+        sources=[ResultSource(code="MES", name="MES")],
+        data_time=None,
+        generated_at=datetime.now(UTC),
+        request_id="req-list-1",
+    )
+
+    assert {r.value for r in TruncationReason} == {"row_limit", "size_limit", "pagination"}
+
+    # Authorized empty full list
+    empty = ListResult[Item](items=[], count=0, total=0, truncated=False, meta=meta)
+    assert empty.count == 0 and empty.total == 0 and empty.truncation_reason is None
+
+    # Full non-empty list + JSON round-trip
+    full = ListResult[Item](items=[Item(id="1"), Item(id="2")], count=2, total=2, truncated=False, meta=meta)
+    restored = ListResult[Item].model_validate_json(full.model_dump_json())
+    assert restored == full
+
+    # Truncated by row_limit (unknown total & known total > count)
+    t1 = ListResult[Item](
+        items=[Item(id="1")],
+        count=1,
+        total=None,
+        truncated=True,
+        truncation_reason=TruncationReason.ROW_LIMIT,
+        meta=meta,
+    )
+    assert t1.truncation_reason is TruncationReason.ROW_LIMIT
+
+    t2 = ListResult[Item](
+        items=[Item(id="1")],
+        count=1,
+        total=5,
+        truncated=True,
+        truncation_reason=TruncationReason.SIZE_LIMIT,
+        meta=meta,
+    )
+    assert t2.total == 5
+
+    # Truncated by pagination
+    paged = ListResult[Item](
+        items=[Item(id="1")],
+        count=1,
+        total=1,
+        truncated=True,
+        truncation_reason=TruncationReason.PAGINATION,
+        page=PageInfo(has_next=True, next_cursor="c2"),
+        meta=meta,
+    )
+    assert paged.page == PageInfo(has_next=True, next_cursor="c2")
+
+    # Invalid PageInfo
+    with pytest.raises(ValidationError):
+        PageInfo(has_next=False, next_cursor="c2")
+    with pytest.raises(ValidationError):
+        PageInfo(has_next=True, next_cursor="   ")
+    with pytest.raises(ValidationError):
+        PageInfo(has_next=True, extra="nope")  # type: ignore[call-arg]
+
+    # Invalid ListResult cases
+    invalid_kwargs = [
+        # count != len(items)
+        dict(items=[Item(id="1")], count=2, total=2, truncated=False, meta=meta),
+        # full list missing total
+        dict(items=[Item(id="1")], count=1, total=None, truncated=False, meta=meta),
+        # full list total != count
+        dict(items=[Item(id="1")], count=1, total=2, truncated=False, meta=meta),
+        # full list with truncation_reason
+        dict(items=[Item(id="1")], count=1, total=1, truncated=False, truncation_reason=TruncationReason.ROW_LIMIT, meta=meta),
+        # full list with page.has_next=True
+        dict(items=[Item(id="1")], count=1, total=1, truncated=False, page=PageInfo(has_next=True, next_cursor="c1"), meta=meta),
+        # truncated without reason
+        dict(items=[Item(id="1")], count=1, total=5, truncated=True, truncation_reason=None, meta=meta),
+        # non-pagination truncation with total == count
+        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.ROW_LIMIT, meta=meta),
+        # non-pagination truncation with total == count (size_limit)
+        dict(items=[Item(id="1")], count=1, total=1, truncated=True, truncation_reason=TruncationReason.SIZE_LIMIT, meta=meta),
+        # pagination truncation with total < count
+        dict(items=[Item(id="1"), Item(id="2")], count=2, total=1, truncated=True, truncation_reason=TruncationReason.PAGINATION, meta=meta),
+        # extra field forbidden
+        dict(items=[], count=0, total=0, truncated=False, meta=meta, unexpected=1),
+    ]
+    for kwargs in invalid_kwargs:
+        with pytest.raises(ValidationError):
+            ListResult[Item](**kwargs)  # type: ignore[arg-type]
+
+
+def test_public_extensions_export_query_results_and_business_error():
+    import app.extensions as ext
+    import app.framework.integrations as integ
+
+    public_names = {
+        "QueryLimits",
+        "QueryPage",
+        "QueryWindow",
+        "ResultSource",
+        "ResultMeta",
+        "build_result_meta",
+        "PageInfo",
+        "TruncationReason",
+        "ListResult",
+        "BusinessError",
+    }
+    assert public_names <= set(ext.__all__)
+    assert public_names <= set(integ.__all__)
+    assert {"IntegrationFailure", "classify_integration_error"} <= set(integ.__all__)
+    for name in public_names:
+        assert getattr(ext, name) is getattr(integ, name)
+
+
+def test_direct_tool_resource_declaration_and_direct_call_error_compatibility():
+    from app.extensions import DirectCallError, ReadOnly, direct_tool
+
+    # Backward compatible DirectCallError(kind)
+    legacy = DirectCallError("denied")
+    assert legacy.kind == "denied"
+    assert str(legacy) == "工具不可用。"
+    assert legacy.code is None
+    assert legacy.execution_state is None
+    with pytest.raises(KeyError):
+        DirectCallError("unknown_kind")
+
+    # Extended DirectCallError(kind, message, code=..., execution_state=...)
+    extended = DirectCallError(
+        "failed",
+        "业务规则拒绝。",
+        code="BUSINESS_ERROR",
+        execution_state="rejected",
+    )
+    assert extended.kind == "failed"
+    assert str(extended) == "业务规则拒绝。"
+    assert extended.code == "BUSINESS_ERROR"
+    assert extended.execution_state == "rejected"
+
+    # @direct_tool(resource=...) validation
+    with pytest.raises(ValueError):
+        direct_tool(http=lambda: None, resource="mes.http")
+    with pytest.raises(ValueError):
+        direct_tool(resource="Invalid-Name")
+
+    @direct_tool(resource="mes.http", operation=ReadOnly(), public_result=str)
+    async def fetch(client, /, item: str):
+        return item
+
+    assert fetch.__direct_tool__.resource == "mes.http"
+    assert fetch.__direct_tool__.http is None
+
+
+
+
+
+

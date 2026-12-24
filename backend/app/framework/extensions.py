@@ -27,6 +27,7 @@ from .runtime.contracts import (
 from .db.declarations import BusinessSchema, TableGrant
 from .integrations import (
     BlockingExecutor,
+    BusinessError,
     CallRunner,
     CapabilityDisabledError,
     CapabilityNotReadyError,
@@ -37,11 +38,21 @@ from .integrations import (
     DependencyErrorCode,
     ExecutionPolicy,
     HttpClient,
+    ListResult,
     ManagedClient,
+    PageInfo,
     PublicErrorCode,
+    QueryLimits,
+    QueryPage,
+    QueryWindow,
     ResourceRegistry,
+    ResultMeta,
+    ResultSource,
+    TruncationReason,
     UpstreamExecutionState,
+    build_result_meta,
     current_resource,
+    validate_resource_name,
 )
 from .prompts.declarations import BusinessPrompts
 
@@ -357,15 +368,20 @@ class DirectTool:
     http: Callable | None
     timeout: float
     public_result: Callable | None
+    resource: str | None = None
 
 
-def direct_tool(*, http=None, timeout=20, public_result=None, operation=None, result=None):
+def direct_tool(*, http=None, resource=None, timeout=20, public_result=None, operation=None, result=None):
     if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("direct_tool timeout must be a finite positive number")
+    if http is not None and resource is not None:
+        raise ValueError("direct_tool cannot specify both http and resource")
+    if resource is not None:
+        validate_resource_name(resource)
 
     def decorate(fn):
         tool_policy(operation, result=result)(fn)
-        fn.__direct_tool__ = DirectTool(http, timeout, public_result)
+        fn.__direct_tool__ = DirectTool(http, timeout, public_result, resource=resource)
         return fn
     return decorate
 
@@ -462,14 +478,28 @@ def http_request_kind(extensions):
 
 
 class DirectCallError(Exception):
-    def __init__(self, kind: str):
+    _DEFAULT_MESSAGES = {
+        "denied": "工具不可用。",
+        "invalid_arguments": "工具参数无效。",
+        "timeout": "工具调用超时，结果未知。",
+        "failed": "工具调用失败。",
+    }
+
+    def __init__(
+        self,
+        kind: str,
+        message: str | None = None,
+        *,
+        code: str | None = None,
+        execution_state: str | None = None,
+    ):
+        if kind not in self._DEFAULT_MESSAGES:
+            raise KeyError(kind)
         self.kind = kind
-        super().__init__({
-            "denied": "工具不可用。",
-            "invalid_arguments": "工具参数无效。",
-            "timeout": "工具调用超时，结果未知。",
-            "failed": "工具调用失败。",
-        }[kind])
+        self.code = code
+        self.execution_state = execution_state
+        text = self._DEFAULT_MESSAGES[kind] if message is None else message
+        super().__init__(text)
 
 
 Summarizer = Callable[[CallToolResult], str | dict | None]

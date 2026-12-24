@@ -10,6 +10,7 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, RegisteredTool, ToolBase, ToolChoice, ToolChunk, Toolkit, ToolResponse
 
+from ..integrations import validate_resource_name
 from ..knowledge.run import select_all, validate_search
 from ..runtime.contracts import canonical_json
 from ..runtime.errors import OperationNotExecuted
@@ -108,7 +109,25 @@ def local_tool(function, attempt=None):
     return FunctionTool(function, permission=permission)
 
 
-def validate_local_tools(functions, tool_results=None, *, policies=None):
+def validate_tool_resources(functions, declared_resources):
+    for index, function in enumerate(functions):
+        rule = getattr(function, "__direct_tool__", None)
+        if rule is None or rule.resource is None:
+            continue
+        validate_resource_name(rule.resource)
+        if rule.http is not None:
+            raise ValueError(
+                f"app.business.application.local_tools[{index}] ({function.__name__}): "
+                "direct_tool cannot specify both http and resource"
+            )
+        if rule.resource not in declared_resources:
+            raise ValueError(
+                f"app.business.application.local_tools[{index}] ({function.__name__}): "
+                f"references undeclared resource {rule.resource!r}"
+            )
+
+
+def validate_local_tools(functions, tool_results=None, *, policies=None, declared_resources=None):
     sources = set()
     for index, function in enumerate(functions):
         source = local_source(function)
@@ -116,6 +135,18 @@ def validate_local_tools(functions, tool_results=None, *, policies=None):
             raise ValueError("Ambiguous local tool source")
         sources.add(source)
         rule = getattr(function, "__direct_tool__", None)
+        if rule is not None and rule.resource is not None:
+            validate_resource_name(rule.resource)
+            if rule.http is not None:
+                raise ValueError(
+                    f"app.business.application.local_tools[{index}] ({function.__name__}): "
+                    "direct_tool cannot specify both http and resource"
+                )
+            if declared_resources is not None and rule.resource not in declared_resources:
+                raise ValueError(
+                    f"app.business.application.local_tools[{index}] ({function.__name__}): "
+                    f"references undeclared resource {rule.resource!r}"
+                )
         if (rule is not None and (policies is None or policies.for_local(function) is not None)
                 and not callable(rule.public_result)
                 and not (tool_results is not None and tool_results.has_local(function))):
