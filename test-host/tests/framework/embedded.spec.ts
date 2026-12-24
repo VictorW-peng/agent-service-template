@@ -312,3 +312,328 @@ for (const auth of ["cookie", "bearer"]) {
     await expect(page.getByRole("alert")).toContainText("会话不存在或已删除");
   });
 }
+
+test("embedded header shows AI identity, history overlay supports search/switch/delete with active-run guard, and drawer supports drag resize", async ({ page, request }) => {
+  const alphaTitle = "alpha-topic-" + Date.now();
+  const first = await request.post("/api/agent/runs", { data: { input: alphaTitle } });
+  const { session_id: sid1 } = await first.json();
+  const second = await request.post("/api/agent/runs", { data: { input: "HOLD_STREAM" } });
+  const { session_id: sid2 } = await second.json();
+
+  try {
+    await page.goto(host + "?drawer&sid=" + sid1);
+    await positionHost(page);
+    await button(page, "Open").click();
+
+    const drawer = page.getByRole("complementary", { name: "对话助手" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator(".emb-header .agent-name")).toBeVisible();
+    await expect(drawer.locator(".emb-header .agent-subtitle")).toContainText(alphaTitle);
+
+    // Verify left-edge drag resize changes drawer width without mutating host URL/title.
+    const initialBox = (await drawer.boundingBox())!;
+    expect(initialBox.width).toBeGreaterThanOrEqual(455);
+    const resizer = drawer.getByRole("separator", { name: "拖拽调整侧栏宽度" });
+    const resizerBox = (await resizer.boundingBox())!;
+    await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + resizerBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(resizerBox.x - 80, resizerBox.y + resizerBox.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const resizedBox = (await drawer.boundingBox())!;
+    expect(resizedBox.width).toBeGreaterThan(initialBox.width + 50);
+
+    // Open slide-out history overlay, verify time grouping, search, active-run delete guard, switching, and delete confirmation.
+    await drawer.getByRole("button", { name: "历史记录", exact: true }).click();
+    const history = drawer.getByRole("region", { name: "历史记录" });
+    await expect(history).toBeVisible();
+    await expect(history.getByText("今天", { exact: true })).toBeVisible();
+    await expect(history.getByText(alphaTitle)).toBeVisible();
+
+    const holdRow = history.locator(".hist-row", { hasText: "HOLD_STREAM" }).filter({ hasText: "运行中" }).first();
+    await expect(holdRow).toBeVisible();
+    await expect(holdRow.getByRole("button", { name: "删除会话" })).toBeDisabled();
+
+    // Instant search filters list
+    const searchBox = history.getByRole("searchbox", { name: "搜索历史会话" });
+    await searchBox.fill(alphaTitle);
+    await expect(history.locator(".hist-row")).toHaveCount(1);
+    await expect(history.getByText(alphaTitle)).toBeVisible();
+    await searchBox.fill("");
+
+    // Switch to active HOLD_STREAM session from history
+    await holdRow.locator(".hist-pick").click();
+    await expect(history).toHaveCount(0);
+    await expect(drawer.locator(".answer")).toHaveText("first");
+
+    // Release active run so HOLD_STREAM finishes cleanly
+    await request.post("/model/release");
+    await expect(drawer.locator(".answer")).toHaveText("first second");
+    await expect(drawer.locator("article")).toContainText("已完成");
+
+    // Reopen history and delete alpha session with confirmation modal
+    await drawer.getByRole("button", { name: "历史记录", exact: true }).click();
+    const alphaRow = history.locator(".hist-row", { hasText: alphaTitle });
+    await expect(alphaRow.getByRole("button", { name: "删除会话" })).toBeEnabled();
+    await alphaRow.getByRole("button", { name: "删除会话" }).click();
+    const dialog = page.getByRole("dialog", { name: "删除会话" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "确认删除" }).click();
+    await expect(history.getByText(alphaTitle)).toHaveCount(0);
+
+    // New chat button in header resets to empty welcome view without changing host URL/title
+    await drawer.getByRole("button", { name: "新建对话", exact: true }).click();
+    await expect(history).toHaveCount(0);
+    await expect(drawer.locator("article")).toHaveCount(0);
+    await expect(page).toHaveURL(host + "?drawer&sid=" + sid1);
+    await expect(page).toHaveTitle("Test host");
+    expect(sid2).toBeTruthy();
+  } finally {
+    await request.post("/model/release");
+  }
+});
+
+test("ChatWidget opens from circular AI FAB, toggles floating/drawer layouts, and keeps SSE stream alive while minimized", async ({ page, request }) => {
+  try {
+    await page.goto(host + "?widget");
+    await positionHost(page);
+
+    const fab = page.locator(".ag-launcher-fab");
+    await expect(fab).toBeVisible();
+    const fabBox = (await fab.boundingBox())!;
+    expect(Math.abs(fabBox.width - fabBox.height)).toBeLessThanOrEqual(2);
+    await expect(page.getByRole("complementary", { name: "对话助手" })).toBeHidden();
+
+    // Open floating window (~472px wide)
+    await fab.click();
+    const widget = page.getByRole("complementary", { name: "对话助手" });
+    await expect(widget).toBeVisible();
+    await expect(fab).toBeHidden();
+    const floatingBox = (await widget.boundingBox())!;
+    expect(floatingBox.width).toBeGreaterThanOrEqual(460);
+    expect(floatingBox.width).toBeLessThanOrEqual(480);
+
+    // Send HOLD_STREAM and verify floating <-> drawer toggle keeps conversation alive
+    await ask(page, "HOLD_STREAM");
+    await expect(widget.locator(".answer")).toHaveText("first");
+
+    await widget.getByRole("button", { name: "切换为侧边栏停靠", exact: true }).click();
+    await expect(widget.getByRole("separator", { name: "拖拽调整侧栏宽度" })).toBeVisible();
+    await expect(widget.locator(".answer")).toHaveText("first");
+
+    await widget.getByRole("button", { name: "切换为悬浮窗", exact: true }).click();
+    await expect(widget.getByRole("separator", { name: "拖拽调整侧栏宽度" })).toHaveCount(0);
+    await expect(widget.locator(".answer")).toHaveText("first");
+
+    // Minimize back to FAB: restores focus, keeps SSE alive, shows active-run indicator
+    await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+    await expect(widget).toBeHidden();
+    await expect(fab).toBeVisible();
+    await expect(fab).toBeFocused();
+    await expect(fab).toHaveAttribute("data-active-runs", "1");
+    await expect(fab.locator(".fab-badge-running")).toBeVisible();
+
+    // Complete run in background while minimized
+    await request.post("/model/release");
+    await expect(fab).toHaveAttribute("data-active-runs", "0");
+    await expect(fab.locator(".fab-badge-running")).toHaveCount(0);
+
+    // Re-expand and verify completed answer is already rendered seamlessly
+    await fab.click();
+    await expect(widget).toBeVisible();
+    await expect(widget.locator(".answer")).toHaveText("first second");
+    await expect(widget.locator("article")).toContainText("已完成");
+
+    // Host URL, title, and scroll position untouched
+    await expect(page).toHaveURL(host + "?widget");
+    await expect(page).toHaveTitle("Test host");
+    expect(await page.evaluate(() => window.scrollY)).toBe(530);
+  } finally {
+    await request.post("/model/release");
+  }
+});
+
+test("ChatWidget FAB surfaces pending-confirmation badge and resetChatIdentity clears overlays, badges and drafts", async ({ page }) => {
+  await page.route("**/api/agent/sessions/S_CFM", (route) =>
+    route.fulfill({
+      json: {
+        session_id: "S_CFM",
+        title: "待确认会话",
+        updated_at: new Date().toISOString(),
+        context_head_run_id: null,
+        cursor: "S_CFM:1",
+        active_run_id: "R_CFM",
+        runs: [
+          {
+            session_id: "S_CFM",
+            run_id: "R_CFM",
+            input: "执行检修操作",
+            answer: "请确认以下操作",
+            status: "running",
+            error: null,
+            base_run_id: null,
+            retry_of_run_id: null,
+            original_run_id: "R_CFM",
+            tools: [],
+            pending_confirmation: {
+              confirmation_id: "cfm_1",
+              action: "提交工单",
+              target: "设备 A08",
+              parameters: { priority: "P1" },
+              impact: "暂停派工",
+              requested_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+            },
+            confirmations: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions/S_CFM/events?*", (route) =>
+    route.fulfill({
+      headers: { "Content-Type": "text/event-stream" },
+      body: ": heartbeat\n\n",
+    }),
+  );
+
+  await page.goto(host + "?widget&sid=S_CFM");
+  const fab = page.locator(".ag-launcher-fab");
+  await expect(fab).toBeVisible();
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "1");
+  await expect(fab.locator(".fab-badge-confirm")).toHaveText("1");
+
+  // Open widget, open history overlay, type a draft, then trigger resetChatIdentity via Switch
+  await fab.click();
+  const widget = page.getByRole("complementary", { name: "对话助手" });
+  await widget.getByRole("textbox", { name: "本轮问题" }).fill("unsent draft");
+  await widget.getByRole("button", { name: "历史记录", exact: true }).click();
+  await expect(widget.getByRole("region", { name: "历史记录" })).toBeVisible();
+
+  await button(page, "Switch").click();
+  await expect(widget.getByRole("region", { name: "历史记录" })).toHaveCount(0);
+  await expect(widget.locator("article")).toHaveCount(0);
+  await widget.getByRole("button", { name: "收起助手", exact: true }).click();
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+  await expect(fab).toHaveAttribute("data-active-runs", "0");
+  await expect(fab.locator(".fab-badge")).toHaveCount(0);
+  await page.context().clearCookies();
+});
+
+test("a single session continues seamlessly across HTTP API, ChatWidget, ChatDrawer, ChatPanel, and standalone ChatPage", async ({ page, request }) => {
+  const created = await request.post("/api/agent/runs", { data: { input: "from api" } });
+  const { session_id: sid } = await created.json();
+
+  // Continue in ChatWidget
+  await page.goto(host + "?widget&sid=" + sid);
+  await page.locator(".ag-launcher-fab").click();
+  await expect(page.locator(".answer").first()).toHaveText("received from api");
+  await ask(page, "from widget");
+  await expect(page.locator(".answer").last()).toHaveText("received from widget");
+  await expect(page.locator("article").last()).toContainText("已完成");
+
+  // Continue in ChatDrawer
+  await page.goto(host + "?drawer&sid=" + sid);
+  await button(page, "Open").click();
+  await expect(page.locator("article")).toHaveCount(2);
+  await ask(page, "from drawer");
+  await expect(page.locator(".answer").last()).toHaveText("received from drawer");
+  await expect(page.locator("article").last()).toContainText("已完成");
+
+  // Continue in ChatPanel
+  await page.goto(host + "?panel&sid=" + sid);
+  await expect(page.locator("article")).toHaveCount(3);
+  await ask(page, "from panel");
+  await expect(page.locator(".answer").last()).toHaveText("received from panel");
+  await expect(page.locator("article").last()).toContainText("已完成");
+
+  // Continue in standalone ChatPage
+  await page.goto("/chat/" + sid);
+  await expect(page.locator("article")).toHaveCount(4);
+  await expect(page.locator(".answer")).toHaveText([
+    "received from api",
+    "received from widget",
+    "received from drawer",
+    "received from panel",
+  ]);
+});
+
+test("composer context toggle controls whether POST /runs carries host context and resets on key switch", async ({ page }) => {
+  const bodies: Array<Record<string, unknown>> = [];
+  await page.route("**/api/agent/runs", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    bodies.push(body);
+    // Strip context before forwarding because browser_service uses default ContextPolicy(None).
+    const forwarded = { ...body };
+    delete forwarded.context;
+    const response = await route.fetch({ postData: JSON.stringify(forwarded) });
+    await route.fulfill({ response });
+  });
+
+  await page.goto(host + "?panel&context=1");
+  const toggle = page.getByRole("button", { name: /携带页面|不携带页面对象/ });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toContainText("携带页面：设备 A");
+
+  // Send with context enabled -> POST /runs carries context
+  await ask(page, "first with context");
+  await expect(page.locator(".answer").last()).toHaveText("received first with context");
+  await expect(page.locator("article").last()).toContainText("已完成");
+  expect(bodies[0]).toMatchObject({ input: "first with context", context: { device_id: "A" } });
+
+  // Toggle off -> POST /runs omits context
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toContainText("不携带页面对象");
+  await ask(page, "second without context");
+  await expect(page.locator(".answer").last()).toHaveText("received second without context");
+  await expect(page.locator("article").last()).toContainText("已完成");
+  expect(bodies[1].input).toBe("second without context");
+  expect("context" in bodies[1]).toBe(false);
+
+  // Switch binding key to B -> isolates session and resets toggle to enabled
+  await button(page, "B").click();
+  await expect(page.locator("article")).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toContainText("携带页面：设备 B");
+  await ask(page, "b turn");
+  await expect(page.locator(".answer").last()).toHaveText("received b turn");
+  expect(bodies[2]).toMatchObject({ input: "b turn", context: { device_id: "B" } });
+
+  // Switch back to A -> restores A's session and resets toggle to enabled
+  await button(page, "A").click();
+  await expect(page.locator("article")).toHaveCount(2);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toContainText("携带页面：设备 A");
+});
+
+test("embedded entries inherit host light/dark theme and --app-color-* tokens and respect explicit ChatProvider theme override", async ({ page }) => {
+  // Default inherit: follows host data-theme="dark" and --app-color-brand
+  await page.goto(host + "?panel&hostTheme=dark&hostBrand=%230d946b");
+  const panel = page.locator(".agent-chat-root.chat-panel");
+  await expect(panel).toHaveAttribute("data-ag-theme", "dark");
+  await expect(panel.locator(".primary")).toHaveCSS("background-color", "rgb(13, 148, 107)");
+
+  // Dynamic host theme change -> embedded panel reacts automatically
+  await page.evaluate(() => {
+    document.documentElement.setAttribute("data-theme", "light");
+    document.querySelectorAll("[data-theme]").forEach((el) => el.setAttribute("data-theme", "light"));
+  });
+  await expect(panel).toHaveAttribute("data-ag-theme", "light");
+
+  // Host .dark class -> embedded panel follows dark
+  await page.evaluate(() => {
+    document.documentElement.removeAttribute("data-theme");
+    document.querySelectorAll("[data-theme]").forEach((el) => el.removeAttribute("data-theme"));
+    document.documentElement.classList.add("dark");
+  });
+  await expect(panel).toHaveAttribute("data-ag-theme", "dark");
+
+  // Explicit ChatProvider theme="light" overrides dark host
+  await page.goto(host + "?panel&hostTheme=dark&theme=light");
+  await expect(page.locator(".agent-chat-root.chat-panel")).toHaveAttribute("data-ag-theme", "light");
+
+  // Explicit ChatProvider theme="dark" overrides light host on ChatWidget too
+  await page.goto(host + "?widget&theme=dark");
+  await expect(page.locator(".ag-launcher-fab")).toHaveAttribute("data-ag-theme", "dark");
+});

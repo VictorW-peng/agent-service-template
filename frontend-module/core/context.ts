@@ -1,7 +1,17 @@
 import { createContext, type Dispatch, type SetStateAction } from "react";
 import type { OutputRenderer, ThemeMode, ToolRenderer } from "./types";
 
-export type Entries = Map<string, { sid?: string; pending?: symbol; deleted?: boolean; generation?: number }>;
+export type Entries = Map<
+  string,
+  {
+    sid?: string;
+    pending?: symbol;
+    deleted?: boolean;
+    generation?: number;
+    includeContext?: boolean;
+    outputType?: string;
+  }
+>;
 
 export const Bindings = createContext<[Entries, Dispatch<SetStateAction<Entries>>] | null>(null);
 export const ToolRenderers = createContext<readonly ToolRenderer[]>([]);

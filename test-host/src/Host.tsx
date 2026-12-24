@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
-  ChatDrawer, ChatPanel, createTransport, getHealth, resetChatIdentity, useChatBinding,
-  type ChatTransportConfig, type ToolRenderer,
+  ChatDrawer, ChatPanel, ChatWidget, createTransport, getHealth, resetChatIdentity, useChatBinding,
+  type ChatTransportConfig, type ToolRenderer, type WidgetLayout,
 } from "../../frontend-module";
 
 const query = new URLSearchParams(location.search);
@@ -28,9 +28,18 @@ export function Host() {
   const [key, setKey] = useState("A");
   const [open, setOpen] = useState(false);
   const [health, setHealth] = useState("");
-  const binding = useChatBinding({ key, sessionId: key === "A" ? query.get("sid") ?? undefined : undefined });
+  const withContext = query.get("context") === "1";
+  const hostTheme = query.get("hostTheme") ?? undefined;
+  const hostBrand = query.get("hostBrand") ?? undefined;
+  const binding = useChatBinding({
+    key,
+    sessionId: key === "A" ? query.get("sid") ?? undefined : undefined,
+    ...(withContext && { context: { device_id: key }, contextLabel: "设备 " + key }),
+  });
+  const hostStyle: Record<string, string | number> = { paddingTop: 600, paddingBottom: 800 };
+  if (hostBrand) hostStyle["--app-color-brand"] = hostBrand;
   return (
-    <div style={{ paddingTop: 600, paddingBottom: 800 }}>
+    <div data-theme={hostTheme} style={hostStyle}>
       <button onClick={() => setKey("A")}>A</button>
       <button onClick={() => setKey("B")}>B</button>
       <button onClick={() => setKey(crypto.randomUUID())}>Fresh</button>
@@ -41,13 +50,21 @@ export function Host() {
         else document.cookie = "session=web-bob; Path=/";
       }}>Switch</button>
       <button onClick={async () => setHealth((await getHealth(transport)).status)}>Health {health}</button>
-      {query.has("drawer") ? (
+      {query.has("widget") ? (
+        <ChatWidget
+          binding={binding}
+          defaultLayout={(query.get("layout") === "drawer" ? "drawer" : "floating") as WidgetLayout}
+          defaultOpen={query.get("open") === "1"}
+        />
+      ) : query.has("drawer") ? (
         <>
           <button onClick={() => setOpen(true)}>Open</button>
           <ChatDrawer binding={binding} open={open} onClose={() => setOpen(false)} />
         </>
       ) : (
-        <div style={{ width: 340, height: 460 }}><ChatPanel binding={binding} /></div>
+        <div style={{ width: query.get("wide") === "1" ? 480 : 340, height: query.get("wide") === "1" ? 600 : 460 }}>
+          <ChatPanel binding={binding} />
+        </div>
       )}
     </div>
   );
