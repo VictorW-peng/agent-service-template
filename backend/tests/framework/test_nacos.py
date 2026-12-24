@@ -312,7 +312,9 @@ class SDKLifecycleTests(unittest.IsolatedAsyncioTestCase):
             if request.get_request_type() == "ConfigBatchListenRequest":
                 return ConfigChangeBatchListenResponse()
             if request.get_request_type() == "ConfigQueryRequest":
-                return ConfigQueryResponse(content='{"equipment":"1.3"}')
+                return ConfigQueryResponse(content=json.dumps({
+                    "equipment": {"version": "1.3", "tools": "*", "policies": {"status": {"operation": "query"}}},
+                }))
             self.queries += 1
             return QueryMcpServerResponse(mcpServerDetailInfo={
                 "name": "equipment", "namespaceId": "plant", "versionDetail": {"version": "1.3"},

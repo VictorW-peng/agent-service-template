@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 
-from ..runtime.errors import AgentStopped, Missing, StorageError
+from ..runtime.errors import AgentStopped, Missing, OperationNotExecuted, StorageError
 from .schema import audits, confirmation_audits as log, confirmations as requests, runs, writes
 
 
@@ -125,17 +125,30 @@ class OperationTransaction:
             self.current, requests.c.resolution == "approved", requests.c.execution == "pending",
             requests.c.consumed_at.is_(None),
         ).values(execution="not_sent", invalid_reason=reason, updated_at=sa.func.now()))
-        # A consumed approval can outlive a rolled-back settlement. Keep the
+        # Both reads and writes consume approval at dispatch. Keep the
         # reservation intact for a late settlement or an authorized receipt.
         await self.conn.execute(requests.update().where(
             self.current, requests.c.resolution == "approved", requests.c.execution == "pending",
-            requests.c.consumed_at.is_not(None), requests.c.operation_id.is_not(None),
+            requests.c.consumed_at.is_not(None),
         ).values(execution="unknown", updated_at=sa.func.now()))
         return self.session
 
     async def unverified(self):
         if self.run["status"] != 2:
             raise AgentStopped()
+        if self.run["original_run_id"] is not None:
+            # Before 0009 there was neither a read/write classification nor a
+            # receipt key. Never treat an empty operations table as proof of no handoff.
+            legacy = sa.select(audits.c.id).join(runs, runs.c.run_no == audits.c.run_no).where(
+                runs.c.created_by == self.app, runs.c.session_id == self.session["id"],
+                sa.func.coalesce(runs.c.original_run_id, runs.c.id) == self.original,
+                runs.c.id != self.run["id"], audits.c.created_by == self.app, audits.c.agent_id == self.app,
+                audits.c.owner_kind == self.owner["owner_kind"], audits.c.owner_id == self.owner["owner_id"],
+                audits.c.effect.is_(None), audits.c.operation_id.is_(None),
+                audits.c.dispatch != "not_sent", audits.c.upstream_state.is_distinct_from("not_sent"),
+            )
+            if await self.conn.scalar(sa.select(legacy.exists())):
+                raise OperationNotExecuted("unknown")
         query = sa.select(writes).where(self.scope, writes.c.state.in_(("armed", "unknown")))
         return [dict(row) for row in (await self.conn.execute(query.order_by(writes.c.id))).mappings()]
 

@@ -61,10 +61,15 @@ class DirectTests(TestCase):
 
         with with_model(respond, business=replace(application, local_tools=(reserve,))) as client:
             run = execute(client)
+            events = replay(client, run["session_id"])
         self.assertFalse(sent)
         self.assertIn("目标已达成，无需再执行。", str(messages[-1]))
         self.assertNotIn("OperationNotExecuted", str(messages[-1]))
         self.assertEqual(run["status"], "completed", run)
+        self.assertNotIn("tool.output", [event["type"] for event in events])
+        tool, = run["tools"]
+        self.assertIsNone(tool["output"])
+        self.assertIsNone(tool["output_status"])
 
     def test_only_one_marked_write_can_follow_preflight_on_a_reused_client(self):
         sent, blocked, stale = [], [], []

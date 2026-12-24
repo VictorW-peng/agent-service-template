@@ -1,10 +1,11 @@
 """Bind approved tools to the run's operation coordinator."""
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 
 from ..extensions import DirectCallError
 from ..runtime.contracts import BoundCall
-from .tool_access import authorize, check_result, finish_error, local_source, lookup_receipt, recheck
+from .tool_access import authorize, check_result, finish_error, function_revision, local_source, lookup_receipt, recheck
 
 
 async def dispatch_result(attempt, invocation, permit, dispatch, *, audit_receipt=True, streaming=False):
@@ -42,7 +43,7 @@ async def controlled(attempt, invocation, policy, source, arguments, *, authoriz
         arguments=arguments, policy=policy, authorize=authorize, revalidate=revalidate,
         version=version, check_active=attempt.check_active,
         on_error=lambda exc: finish_error(invocation, exc),
-        lookup=lambda row: lookup_receipt(attempt, invocation, policy, source, version, row),
+        lookup=partial(lookup_receipt, attempt, invocation),
     )
     try:
         async with attempt.operations.execute(call) as permit:
@@ -74,4 +75,4 @@ def controlled_function(attempt, invocation, fn, arguments, *, delegated=False):
 
     return controlled(attempt, invocation, policy, source, arguments,
                       authorize=lambda: validate(authorize), revalidate=lambda: validate(recheck),
-                      version=invocation.audit.ref.tool_version)
+                      version=function_revision(attempt, invocation, fn))

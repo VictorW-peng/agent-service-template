@@ -188,7 +188,9 @@ class PolicyTests(TestCase):
         from app.extensions import RunHooks
         from app.framework.tools.mcp_transport import ToolCallError
 
-        remote = endpoint("plant", "alarm", "missing", "repair", "submit")
+        remote = endpoint("plant", "alarm", "missing", "repair", "submit", "receipt")
+        remote.schemas["receipt"] = {"type": "object", "properties": {"operation_id": {"type": "string"}},
+                                     "required": ["operation_id"]}
         listed = [Tool(name=name, input_schema=schema, annotations={"readOnlyHint": True})
                   for name, schema in remote.schemas.items()]
         requests, sent, denied = [], [], []
@@ -219,10 +221,11 @@ class PolicyTests(TestCase):
             return RunHooks(after_saved=saved)
 
         transport = SimpleNamespace(list_tools=AsyncMock(return_value=listed), call=call)
-        binding = Binding("plant", "v1", None, None, "Plant", policies={
-            "alarm": PolicyRef("query", "summary"), "repair": PolicyRef("write"),
-            "submit": PolicyRef("write", write_contract="mcp-05", audience="plant", receipt_tool="alarm"),
-        })
+        binding = Binding("plant", "v1", None, frozenset({"alarm", "missing", "repair", "submit"}), "Plant",
+                          policies={"alarm": PolicyRef("query", "summary"), "repair": PolicyRef("write"),
+                                    "submit": PolicyRef("write", write_contract="mcp-05", audience="plant",
+                                                        receipt_tool="receipt"),
+                                    "receipt": PolicyRef("query")})
         registry = Registry("tools", {"tools": {"plant": binding}}, {"plant/v1": [remote]})
         factory = catalog_factory(registry, transport=transport)
         summary = ToolResultRule(model=lambda run, raw: {"count": raw.structured_content["total"]}, public="same")
@@ -234,7 +237,7 @@ class PolicyTests(TestCase):
             self.fail("unregistered alias")
         with with_model(respond, catalog_factory=factory, business=business) as client:
             tools = client.portal.call(client.app.state.catalog.for_run, "test")
-            self.assertEqual(set(tools.targets), {("plant", "alarm")})
+            self.assertEqual(set(tools.targets), {("plant", "alarm"), ("plant", "receipt")})
             self.assertEqual(set(tools.model_targets), {"alarm"})
             self.assertEqual([t["name"] for t in client.get("/api/app").json()["tools"]], ["alarm"])
             ids = client.post("/api/runs", json={"input": "go"}).json()

@@ -84,6 +84,49 @@ def test_confirmed_write_signs_after_approval_and_records_source_result(source):
         assert "private-proof" not in str(row)
 
 
+@pytest.mark.parametrize("withdrawal", ["notified", "silent", "registration", "during_signing"])
+def test_nacos_approval_cannot_dispatch_a_withdrawn_binding(withdrawal):
+    signed, sent, errors = [], [], []
+
+    class Signer:
+        async def sign(self, grant):
+            signed.append(grant)
+            if withdrawal == "during_signing":
+                registry.policies[registry.data_id] = {}
+            return "private-proof"
+
+    async def call_tool(name, arguments, *, meta):
+        sent.append(name)
+        return CallToolResult(content=[])
+
+    def bind(run):
+        async def saved(result):
+            try:
+                await run.call_mcp("equipment", "ack", {"id": 7})
+            except ToolCallError as exc:
+                errors.append(exc.kind)
+        return RunHooks(after_result=saved)
+
+    with write_agent(bind, call_tool, signer=Signer(), source="nacos") as client:
+        registry = client.app.state.catalog.registry
+        rid = client.post("/api/runs", json={"input": "investigate"}).json()["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        if withdrawal == "registration":
+            registry.endpoints.clear()
+        elif withdrawal in ("silent", "notified"):
+            registry.policies[registry.data_id] = {}
+            if withdrawal == "notified":
+                client.portal.call(registry.listeners[registry.data_id])
+        client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+        run = wait_run(client, rid)
+        row, = audit_rows(client)
+    assert len(signed) == int(withdrawal == "during_signing") and sent == []
+    assert run["status"] == "completed" and errors == ["denied"]
+    item, = run["confirmations"]
+    assert (item["resolution"], item["execution"]) == ("approved", "not_sent")
+    assert row["dispatch"] == "not_sent" and row["authorization"] == "denied"
+
+
 @pytest.mark.parametrize("name, args", [("ack", {"id": 7}), ("get_operation_receipt", {"operation_id": "x"})])
 def test_public_access_cannot_authorize_direct_writes_or_their_receipts(name, args):
     calls, errors = [], []
@@ -147,6 +190,8 @@ def test_model_sees_safe_failure_without_dispatch_or_credential_leak(behavior, c
     assert not sent and len(signed) == int(decision == "approve")
     assert row["dispatch"] == "not_sent"
     assert ("用户已拒绝" if behavior == "reject" else "无法核实本次操作") in str(messages[-1])
+    tool, = run["tools"]
+    assert tool["output"] is None and tool["output_status"] is None
     for marker in ("OperationNotExecuted", "private-signing-error"):
         assert marker not in str((messages, run, row, caplog.text))
 

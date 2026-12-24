@@ -57,7 +57,7 @@ class WriteReconciliationTests(unittest.IsolatedAsyncioTestCase):
         async def allowed():
             pass
 
-        async def lookup(row):
+        async def lookup(call, row, namespace):
             self.queries.append(row["operation_id"])
             self.origins.append((row["source_ref"], row["rule_ref"]))
             query = replace(audit, invocation_id=uuid4().hex, effect="read", operation_id=row["operation_id"],
@@ -94,6 +94,44 @@ class WriteReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 await permit.reconcile()
                 return permit.result
             return permit.operation_id
+
+    async def legacy_attempt(self, *, dispatch="dispatched", outcome="unknown", upstream_state=None):
+        audit = AuditRecord(
+            run_id=self.rid, session_id=self.sid, app_name="app", app_version=None, agent_id="app",
+            invocation_id=uuid4().hex, initiator="business", source="local", tool_name="report",
+            authorization="allowed", basis="ok", dispatch="uncertain", outcome="pending",
+        )
+        await self.store.prepare_audit(audit)
+        await self.store.finish_audit(replace(audit, dispatch=dispatch, outcome=outcome, upstream_state=upstream_state))
+        await self.start(retry=True)
+
+    async def test_legacy_handoff_blocks_retry_and_archive_but_not_reads_or_new_questions(self):
+        await self.legacy_attempt()
+        for _ in range(2):
+            with self.assertRaises(OperationNotExecuted) as caught:
+                await self.invoke("A")
+            self.assertEqual(caught.exception.kind, "unknown")
+            async with self.ops.transaction(readonly=True):
+                pass
+            with self.assertRaises(OperationNotExecuted) as archive:
+                async with self.ops.transaction(readonly=False):
+                    self.fail("unresolved legacy handoff")
+            self.assertEqual(archive.exception.kind, "write_blocked")
+            with self.assertRaises(OperationNotExecuted) as later:
+                await self.invoke("B")
+            self.assertEqual(later.exception.kind, "write_blocked")
+            await self.start(retry=True)
+        self.assertEqual((self.sent, self.queries), ([], []))
+        await self.store.finish(self.rid, "failed")
+        await self.start()
+        await self.invoke("A")
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_legacy_unsent_is_not_a_handoff(self):
+        await self.legacy_attempt(dispatch="not_sent", outcome="not_executed")
+        await self.legacy_attempt(outcome="failed", upstream_state="not_sent")
+        await self.invoke("A")
+        self.assertEqual(len(self.sent), 1)
 
     async def test_completed_writes_are_independent_of_call_order_and_question_text(self):
         first = await self.invoke("A")
@@ -191,7 +229,7 @@ class WriteReconciliationTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke("A", tool="new")
         self.assertEqual(caught.exception.kind, "already_completed")
         source = ("local", "new")
-        self.assertEqual(self.origins, [(operation_digest(source), operation_digest(source, None))])
+        self.assertEqual(self.origins, [(operation_digest(source), operation_digest(source, None, "report"))])
 
     async def test_a_later_local_abort_cannot_erase_an_earlier_remote_binding(self):
         await self.invoke("A", state="not_sent")

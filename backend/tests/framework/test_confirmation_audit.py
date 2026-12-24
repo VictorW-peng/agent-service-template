@@ -1,12 +1,13 @@
 """Compare the business handoff, independent logs and user-facing snapshots."""
 from dataclasses import replace
 from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 
 from app.bootstrap import application
 from app.extensions import (
-    OperationKey, Preview, RunHooks, WriteEvidence, WriteOperation, current_tool_call, tool_policy,
+    OperationKey, Preview, ReadOnly, RunHooks, WriteEvidence, WriteOperation, current_tool_call, tool_policy,
 )
 from app.framework.db.schema import confirmation_audits
 from support.access import TestAccess
@@ -168,6 +169,41 @@ def test_failed_dispatch_reservation_rolls_back_consumption_and_blocks_execution
         assert decision["resolution"] == "approved" and decision["consumed_at"] is None
         audit, = audit_rows(client)
         assert audit["dispatch_reserved_at"] is None and audit["dispatch"] == "not_sent"
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_uncommitted_confirmed_read_is_unknown_in_both_snapshots_before_restart(status):
+    from app.framework.runtime.errors import StorageError
+
+    calls = []
+
+    @tool_policy(ReadOnly(confirmation="confirm", describe=lambda ctx: Preview("inspect", "A", {}, "read")))
+    async def inspect_alarm():
+        calls.append("read")
+        return "done"
+
+    def bind(run):
+        async def after_result(result):
+            await run.call_local(inspect_alarm)
+            if status == "failed":
+                raise RuntimeError("post-processing failed")
+        return RunHooks(after_result=after_result)
+
+    business = replace(application, local_tools=(inspect_alarm,), bind=bind)
+    with with_model(lambda req: model_stream({"content": "ok"}, "stop"), business=business) as client:
+        ids = client.post("/api/runs", json={"input": "inspect"}).json()
+        rid = ids["run_id"]
+        cid = wait_confirmation(client, rid)["confirmation_id"]
+        with patch("app.framework.db.operations.settle", side_effect=StorageError()) as settle:
+            client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).raise_for_status()
+            run = wait_run(client, rid)
+            settle.assert_awaited_once()
+        assert calls == ["read"] and run["status"] == status
+        item, = run["confirmations"]
+        assert (item["resolution"], item["execution"]) == ("approved", "unknown")
+        assert client.get("/api/sessions/" + ids["session_id"]).json()["runs"][0]["confirmations"] == [item]
+        audit, = audit_rows(client)
+        assert audit["operation_id"] is None and audit["dispatch_reserved_at"] and audit["outcome"] == "pending"
 
 
 @pytest.mark.parametrize("confirm", [False, True])

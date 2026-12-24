@@ -18,7 +18,7 @@ from ..tools.audit import public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.runtime import pause_transport_timeout
 from .operations import controlled_function, dispatch_result
-from .results import direct_status, filtered_chunk, record_outcome
+from .results import direct_status, filtered_chunk, operation_feedback, record_outcome
 from .tool_access import TRANSPORT_ERRORS, bind_arguments, finish_error, function_identity
 
 
@@ -207,8 +207,7 @@ def model_tool(fn, attempt, permission):
                 raise DirectCallError("denied")
             output = await execute(attempt, fn, arguments, invocation)
         except OperationNotExecuted as error:
-            record_outcome(attempt, invocation, "error")
-            return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+            return operation_feedback(attempt, invocation, error)
         except DirectCallError as error:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(error.kind))

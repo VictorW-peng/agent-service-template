@@ -11,7 +11,7 @@ from inspect import iscoroutine, signature
 import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
-from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json, operation_digest, valid_write_evidence
+from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json, operation_digest, receipt_rule_ref, valid_write_evidence
 from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.policy import authorized, checked_validator
 from ..tools.runtime import remote_source
@@ -23,6 +23,11 @@ TRANSPORT_ERRORS = (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolErr
 def local_source(fn):
     kind = "direct" if hasattr(fn, "__direct_tool__") else "local"
     return kind, fn.__module__, fn.__qualname__
+
+
+def function_revision(attempt, invocation, fn):
+    # A business-only closure must never resolve through a registered sibling.
+    return operation_digest(fn in attempt.policies.local, fn.__name__, invocation.audit.versions.get(fn))
 
 
 def tool_available(catalog, source):
@@ -262,20 +267,20 @@ def bind_remote_access(attempt, business):
     attempt.tools.execute_remote = partial(execute_remote, attempt)
 
 
-def receipt_binding(attempt, invocation, policy, source, version, row):
+def receipt_binding(attempt, invocation, call, row, namespace):
     """Only the original, currently bound rule may look up this operation."""
     from .mcp_operations import remote_version
 
     def matches(candidate, revision):
         return (operation_digest(candidate) == row["source_ref"]
-                and operation_digest(candidate, revision) == row["rule_ref"])
+                and receipt_rule_ref(candidate, revision, namespace) == row["rule_ref"])
 
-    if matches(source, version):
-        return source, policy
+    if matches(call.source, call.version):
+        return call.source, call.policy
     candidates = []
     for fn in attempt.policies.local:
         origin = local_source(fn)
-        if matches(origin, invocation.audit.versions.get(fn)):
+        if matches(origin, function_revision(attempt, invocation, fn)):
             candidates.append((origin, attempt.policies.for_local(fn)))
     for (name, script), binding in attempt.bound_scripts.items():
         origin = ("skill", name, script)
@@ -289,9 +294,9 @@ def receipt_binding(attempt, invocation, policy, source, version, row):
     return candidates[0] if len(candidates) == 1 else (None, None)
 
 
-async def lookup_receipt(attempt, invocation, policy, source, version, row):
+async def lookup_receipt(attempt, invocation, call, row, namespace):
     """A receipt is an independent read, even on a retry of an approved write."""
-    origin, rule = receipt_binding(attempt, invocation, policy, source, version, row)
+    origin, rule = receipt_binding(attempt, invocation, call, row, namespace)
     if origin and origin[0] in ("static", "nacos"):
         from .mcp_receipts import lookup_receipt as lookup_mcp
         return await lookup_mcp(attempt, attempt.tools.targets[origin[1], origin[3]], row)

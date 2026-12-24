@@ -660,7 +660,7 @@ class RunTests(unittest.TestCase):
 
         @asynccontextmanager
         async def catalog():
-            yield SimpleNamespace(for_run=stalled)
+            yield SimpleNamespace(for_run=stalled, allow_tool=None, services={})
 
         with with_model(lambda _: self.fail("model reached"), catalog_factory=catalog,
                         RUN_TIMEOUT_SECONDS="0.3") as client, self.assertLogs("app.framework.runtime.observation_log") as log:

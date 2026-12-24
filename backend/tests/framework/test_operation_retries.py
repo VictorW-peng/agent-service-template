@@ -425,6 +425,59 @@ def test_source_rejection_requires_receipt_permission_and_another_confirmation()
     assert tickets == ["A"] and attempts == [attempts[0]] * 2 and queries == [attempts[0]] * 3
 
 
+@pytest.mark.parametrize("registered_sibling", [False, True])
+def test_business_direct_factory_does_not_borrow_another_namespace_receipt(registered_sibling):
+    sent, queries, blocked = [], [], []
+
+    def make_tool(namespace):
+        class Receipt:
+            def classify(self, ctx, result):
+                return WriteEvidence("completed", "return")
+
+            async def lookup(self, subject, operation_id):
+                queries.append((namespace, operation_id))
+                if namespace == "notify":
+                    return WriteEvidence("not_sent", "receipt")
+
+        @direct_tool(public_result=lambda value: value,
+                     operation=WriteOperation(identify=lambda ctx: OperationKey(namespace, "A"),
+                                              confirmation="direct", low_risk=True, receipt=Receipt()))
+        async def execute():
+            sent.append((namespace, current_tool_call().operation_id))
+            if namespace == "repair":
+                raise TimeoutError
+            return "ok"
+
+        return execute
+
+    repair, notify = make_tool("repair"), make_tool("notify")
+
+    @direct_tool(operation=WriteOperation(identify=lambda ctx: OperationKey("repair", "B"),
+                                           confirmation="direct", low_risk=True))
+    async def another_repair():
+        sent.append(("other", current_tool_call().operation_id))
+        return "ok"
+
+    retry_tool = another_repair if registered_sibling else notify
+
+    def bind(run):
+        async def saved(result):
+            try:
+                await run.call_direct(repair if run.run_id == run.original_run_id else retry_tool)
+            except OperationNotExecuted as error:
+                blocked.append(error.kind)
+
+        return RunHooks(after_saved=saved)
+
+    app = replace(application, bind=bind, local_tools=(notify,) if registered_sibling else ())
+    with with_model(answer, business=app) as client:
+        first = client.post("/api/runs", json={"input": "repair"}).json()["run_id"]
+        assert wait_run(client, first)["status"] == "completed"
+        assert wait_run(client, retry(client, first))["status"] == "completed"
+    assert blocked == ["unknown", "unknown"]
+    assert len(sent) == 1 and queries == sent
+
+
 def test_verified_completion_without_restoration_returns_only_the_allowed_receipt():
     messages, receipts, calls = [], [], []
 

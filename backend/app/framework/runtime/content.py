@@ -66,6 +66,9 @@ def project(run, events, final_blocks):
                     output = tool.get("output", "") + output
                 tool["output"] = output
             if kind == "tool.finished":
+                if data.get("result_source") == "public_event":
+                    # A model-only outcome revokes the start's SDK merge permission.
+                    started_payload.pop(key, None)
                 tool["status"] = data.get("status", "succeeded")
                 if "output" in data:
                     tool["output"] = data["output"]

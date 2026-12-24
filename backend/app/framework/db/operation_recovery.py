@@ -12,9 +12,12 @@ async def recover(conn, app_id):
         runs.c.created_by == app_id, runs.c.run_no == c.run_no, ~active, runs.c.finished_at.is_not(None),
         sessions.c.created_by == app_id, sessions.c.owner_kind == c.owner_kind, sessions.c.owner_id == c.owner_id,
     ).exists()
+    # Purge removes only finished runs. While the globally unique run still
+    # exists, require the full terminal and owner match above.
+    purged = ~sa.select(runs.c.id).where(runs.c.run_no == c.run_no).exists()
     # Legacy audits and direct reads never required a durable dispatch reservation.
     pending = audits.update().where(
-        c.created_by == app_id, c.agent_id == app_id, c.outcome == "pending", terminal,
+        c.created_by == app_id, c.agent_id == app_id, c.outcome == "pending", terminal | purged,
         sa.or_(c.effect == "write", c.confirmation_mode == "confirm"),
     ).values(reason="interrupted", updated_at=sa.func.now())
     await conn.execute(pending.where(c.dispatch_reserved_at.is_(None)).values(

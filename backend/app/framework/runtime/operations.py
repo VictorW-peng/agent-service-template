@@ -14,7 +14,7 @@ from .access import access_timeout
 from .contracts import (
     BoundCall, Changed, ConfirmationResult, OperationContext, OperationKey, Preview, Proceed, Unnecessary,
     WriteEvidence, canonical_json,
-    operation_digest as digest, valid_write_evidence,
+    operation_digest as digest, receipt_rule_ref, valid_write_evidence,
 )
 from .errors import AgentStopped, OperationNotExecuted, valid_public_text
 
@@ -48,6 +48,7 @@ class DispatchPermit:
         self.write = call.policy.kind == "write"
         self.bound_digest = digest(call.source, call.version, context.arguments)
         self.operation_id = self.confirmation_id = self.binding_digest = None
+        self.namespace = None
         self.retry_rejected = None
         self.claimed = self.armed = self.closed = False
         self.evidence = None
@@ -137,7 +138,7 @@ class DispatchPermit:
             return None
         try:
             async with access_timeout(min(self.ops.access_limit, self.ops.deadline - monotonic())):
-                evidence = await self.call.lookup(row)
+                evidence = await self.call.lookup(self.call, row, self.namespace)
         except Exception:
             self.check()
             return None
@@ -269,25 +270,35 @@ class RunOperations:
                 except Exception:
                     self.blocked = True
 
+    async def unverified_writes(self):
+        try:
+            return await self.store.unverified_writes(self.rid)
+        except OperationNotExecuted:
+            # Legacy handoffs have no operation ID to look up.
+            self.blocked = True
+            raise
+
     async def verify_pending(self, permit):
         permit.check()
         verified = {}
-        for previous in await self.store.unverified_writes(self.rid):
+        for previous in await self.unverified_writes():
             verified[previous["operation_id"]] = await permit.lookup(previous)
-        if verified and await self.store.unverified_writes(self.rid):
+        if verified and await self.unverified_writes():
             self.blocked = True
             raise OperationNotExecuted("unknown")
         return verified
 
     async def reserve(self, permit):
         ctx = permit.context
-        verified = await self.verify_pending(permit)
         key = await self.hook(permit.call.policy.identify, ctx)
         if not isinstance(key, OperationKey) or not all(valid_public_text(k) for k in (key.namespace, key.reference)):
             raise OperationNotExecuted("verification_failed")
+        permit.namespace = key.namespace
+        verified = await self.verify_pending(permit)
         key_digest = digest(ctx.app_id, self.access.owner.kind, ctx.principal.user_id, key.namespace, key.reference)
         row = await self.store.reserve_write(self.rid, ctx.invocation_id, key_digest=key_digest,
-                                             source_ref=digest(ctx.source), rule_ref=digest(ctx.source, permit.call.version))
+                                             source_ref=digest(ctx.source),
+                                             rule_ref=receipt_rule_ref(ctx.source, permit.call.version, key.namespace))
         permit.operation_id = row["operation_id"]
         permit.context = replace(ctx, operation_id=permit.operation_id)
         if row["bound_digest"] not in (None, permit.bound_digest):
@@ -377,7 +388,7 @@ class RunOperations:
                 raise OperationNotExecuted("nested")
         async with self.queue if not readonly and not current else nullcontext():
             self.check(not readonly)
-            if not readonly and not current and await self.store.unverified_writes(self.rid):
+            if not readonly and not current and await self.unverified_writes():
                 self.blocked = True
                 raise OperationNotExecuted("unknown")
             token = self.in_transaction.set("open")

@@ -11,10 +11,11 @@ from alembic import command
 
 from app.framework.db.connection import create_engine
 from app.framework.db.migrations import migration_config
+from app.framework.db.operations import OperationTransaction
 from app.framework.db.schema import observations, steps
 from app.framework.db.store import Store
 from app.framework.runtime.contracts import ObservationSnapshot, ObservationStep, Owner
-from app.framework.runtime.errors import Missing, StorageError
+from app.framework.runtime.errors import Missing, OperationNotExecuted, StorageError
 
 
 @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires a dedicated PostgreSQL test database")
@@ -76,6 +77,32 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
         async with engine.connect() as conn:
             await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
             await conn.run_sync(self.knowledge_path, name)
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    async def test_upgrade_preserves_unverified_legacy_handoff(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_legacy_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            config = await conn.run_sync(self.isolated_config, name)
+            await conn.run_sync(lambda _: command.upgrade(config, "0008_knowledge_delivery"))
+            await conn.exec_driver_sql(f"""INSERT INTO {name}.t_run
+                (session_id, run_no, input, input_msg_id, reply_ids, status, created_by, updated_by)
+                VALUES (1, 'old', 'report', 'message', '[]', 5, 'test', 'test')""")
+            await conn.exec_driver_sql(f"""INSERT INTO {name}.log_tool_audit
+                (created_by, updated_by, app_name, agent_id, run_no, invocation_id, owner_kind, owner_id,
+                 initiator, source, "authorization", dispatch, outcome)
+                VALUES ('test','test','test','test','old','original','user','alice',
+                        'business','local','allowed','dispatched','unknown')""")
+            await conn.run_sync(lambda _: command.upgrade(config, "0009_tool_confirmation"))
+            original = await conn.scalar(sa.text(f"SELECT id FROM {name}.t_run WHERE run_no='old'"))
+            retry = OperationTransaction(conn, dict(id=1), dict(id=original + 1, original_run_id=original, status=2),
+                                         dict(owner_kind="user", owner_id="alice"), dict(created_by="test"), None)
+            with self.assertRaises(OperationNotExecuted) as caught:
+                await retry.unverified()
+            self.assertEqual(caught.exception.kind, "unknown")
             await conn.rollback()
             self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
 

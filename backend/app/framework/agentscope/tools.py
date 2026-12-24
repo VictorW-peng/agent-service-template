@@ -23,7 +23,7 @@ from .skills.package import parse_object
 from .skills.runner import RunSkillScript
 from .results import (
     ToolResultUnavailable, authorized_local_tool, budget_for, direct_status, local_scope,
-    filtered_chunk, record_outcome,
+    filtered_chunk, operation_feedback, record_outcome,
 )
 from .tool_access import local_source
 
@@ -76,9 +76,7 @@ class ModelTool(ToolBase):
         try:
             result = await self.run.call_model(self.name, arguments, invocation)
         except OperationNotExecuted as exc:
-            if rule is not None and invocation is not None:
-                record_outcome(attempt, invocation, "error")
-            return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
+            return operation_feedback(attempt, invocation, exc)
         except ToolCallError as exc:
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(exc.kind))

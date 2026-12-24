@@ -2,7 +2,6 @@
 from dataclasses import asdict
 
 from ..extensions import DirectCallError
-from ..runtime.access import access_timeout
 from ..runtime.contracts import WriteEvidence, operation_digest
 from ..runtime.errors import OperationNotExecuted
 from ..tools.declarations import valid_text
@@ -48,6 +47,12 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
         await check_registration()
         return await validate(authorize)
 
+    async def revalidate_binding():
+        # A listener can miss a withdrawal while waiting for approval or signing.
+        if policy.confirmation == "confirm" or policy.recheck is not None:
+            await check_registration()
+        return await validate(recheck)
+
     async def send():
         current = await permit.arm()
         meta = {"app/run_id": invocation.run_id, "app/invocation_id": invocation.invocation_id}
@@ -55,14 +60,9 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
             meta["app/operation_id"] = permit.operation_id
             if permit.confirmation_id:
                 grant = confirmation_grant(binding, name, attempt.access.owner, permit.operation_id, arguments)
-                try:
-                    async with access_timeout(attempt.access.access.timeout):
-                        token = await attempt.policies.signer.sign(grant)
-                        if type(token) is not str or not valid_text(token):
-                            raise ValueError
-                except Exception:
-                    attempt.check_active()
-                    raise OperationNotExecuted("verification_failed") from None
+                token = await attempt.operations.hook(attempt.policies.signer.sign, grant)
+                if type(token) is not str or not valid_text(token):
+                    raise OperationNotExecuted("verification_failed")
                 meta["app/confirmation"] = token
                 current = await permit.revalidate()
         if not current.public:
@@ -83,7 +83,7 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
             permit.evidence = WriteEvidence(invocation.upstream_state or "unknown", "response")
 
     async with controlled(attempt, invocation, policy, source, arguments,
-                          authorize=authorize_binding, revalidate=lambda: validate(recheck),
+                          authorize=authorize_binding, revalidate=revalidate_binding,
                           version=remote_version(target)) as permit:
         if permit.write and not permit.restored:
             receipt = attempt.tools.targets.get((binding.name, target.endpoint.receipt_tool))

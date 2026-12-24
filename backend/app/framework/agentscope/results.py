@@ -199,6 +199,14 @@ def record_outcome(attempt, invocation, status: str, output_status: str | None =
     attempt.tool_outcomes[invocation.invocation_id] = ToolOutcome(status, output_status, output)
 
 
+def operation_feedback(attempt, invocation, error: OperationNotExecuted) -> ToolChunk:
+    """Return the reason to the model without publishing it as a tool result."""
+    if attempt is not None and invocation is not None:
+        attempt.filtered_invocations.add(invocation.invocation_id)
+        record_outcome(attempt, invocation, "error")
+    return ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+
+
 @dataclass(frozen=True)
 class ResultBudget:
     """Token budget for the final model-side text of one tool result."""
@@ -521,7 +529,7 @@ async def checked_stream(attempt, stream, access, invocation, permit):
     try:
         await permit.reconcile()
     except OperationNotExecuted as error:
-        yield ToolChunk(content=[TextBlock(text=str(error))], state=ToolResultState.ERROR)
+        yield operation_feedback(attempt, invocation, error)
     else:
         if permit.restored:
             value = await _local_raw(permit.result)
@@ -558,8 +566,7 @@ async def run_local(attempt, function, invocation, arguments, definition):
         return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(exc))],
                          state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
     except OperationNotExecuted as exc:
-        record_outcome(attempt, invocation, "error")
-        return ToolChunk(content=[TextBlock(text=str(exc))], state=ToolResultState.ERROR)
+        return operation_feedback(attempt, invocation, exc)
     except _TerminalChunk as exc:
         status = _state_status(exc.state)
         record_outcome(attempt, invocation, status)

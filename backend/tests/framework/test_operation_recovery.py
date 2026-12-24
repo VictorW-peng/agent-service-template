@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -79,8 +80,8 @@ async def restricted(app, table, audit):
 
 class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "app.db"
-        engine = await self.enterAsyncContext(database(path))
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "app.db"
+        engine = await self.enterAsyncContext(database(self.path))
         self.app = Store(engine, "recover-" + uuid4().hex)
         self.addAsyncCleanup(cleanup, self.app)
         self.store = owner(self.app)
@@ -141,6 +142,26 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["executed_at"], "2026-01-02T08:30:00+00:00")
         self.assertEqual(item["result_summary"], "已提交，待审批")
 
+    async def test_read_approval_only_becomes_unknown_after_consumption(self):
+        for invocation in ("consumed", "unused"):
+            audit = replace(self.audit, invocation_id=invocation, effect="read")
+            await self.store.prepare_audit(audit)
+            cid = await request(self.store, audit, None)
+            await self.store.resolve_confirmation(self.rid, cid, "approve")
+            if invocation == "consumed":
+                await arm(self.store, audit, None, cid)
+        await self.store.finish(self.rid, "failed")
+        run, _ = await self.store.run_snapshot(self.rid)
+        self.assertEqual([item["execution"] for item in run["confirmations"]], ["unknown", "not_sent"])
+        final = replace(self.audit, invocation_id="consumed", effect="read", dispatch="dispatched", outcome="success")
+        await self.store.finish_audit(final)
+        await self.store.finish_audit(replace(final, outcome="failed"))
+        for _ in range(2):
+            await self.app.recover()
+            run, _ = await self.store.run_snapshot(self.rid)
+            self.assertEqual([item["execution"] for item in run["confirmations"]], ["completed", "not_sent"])
+            self.assertEqual([item["resolution"] for item in run["confirmations"]], ["approved", "approved"])
+
     async def test_concurrent_matching_decisions_consume_one_permit(self):
         await self.race("approve")
 
@@ -177,6 +198,33 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.consumed_at is not None, winner == "approved")
         self.assertEqual(writes_received, [self.op] if winner == "approved" else [])
 
+    async def test_restart_after_purge_closes_rolled_back_settlement(self):
+        cid = await request(self.store, self.audit, self.op)
+        await self.store.resolve_confirmation(self.rid, cid, "approve")
+        await arm(self.store, self.audit, self.op, cid)
+        final = replace(self.audit, dispatch="dispatched", outcome="success", upstream_state="completed")
+        with patch("app.framework.db.operations.settle", side_effect=StorageError()), self.assertRaises(StorageError):
+            await self.store.finish_audit(final)
+        await self.store.finish(self.rid, "failed")
+        await self.store.delete(self.audit.session_id)
+        await self.app.purge(self.audit.session_id)
+        before = await restricted(self.app, audits, self.audit)
+        self.assertEqual((before.dispatch, before.outcome), ("uncertain", "pending"))
+        decision = await restricted(self.app, confirmation_audits, self.audit)
+        self.assertEqual((decision.confirmation_id, decision.decider_id, decision.resolution), (cid, "alice", "approved"))
+        self.assertIsNotNone(decision.consumed_at)
+        for _ in range(2):
+            async with database(self.path) as engine:
+                app = Store(engine, self.app.app_id)
+                await app.recover()
+                row = await restricted(app, audits, self.audit)
+                self.assertEqual((row.dispatch, row.outcome, row.upstream_state), ("uncertain", "unknown", None))
+                self.assertEqual((row.owner_id, row.run_no, row.operation_id), ("alice", self.rid, self.op))
+                self.assertEqual(row.dispatch_reserved_at, before.dispatch_reserved_at)
+                self.assertEqual(await restricted(app, confirmation_audits, self.audit), decision)
+                with self.assertRaises(Missing):
+                    await owner(app).snapshot(self.audit.session_id)
+
     async def test_purge_racing_late_receipt_preserves_only_matching_audits(self):
         cid = await request(self.store, self.audit, self.op)
         await self.store.resolve_confirmation(self.rid, cid, "approve")
@@ -192,6 +240,7 @@ class OperationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Missing):
             await self.store.finish_audit(replace(final, run_id="different"))
         await asyncio.gather(self.app.purge(sid), self.store.finish_audit(final))
+        await self.app.recover()
         await self.store.finish_audit(replace(final, outcome="failed"))
         with self.assertRaises(Missing):
             await self.store.retry(self.rid)

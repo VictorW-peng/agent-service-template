@@ -134,6 +134,13 @@ def operation_digest(*parts):
     return sha256(canonical_json(parts).encode()).hexdigest()
 
 
+def receipt_rule_ref(source, version, namespace):
+    # A factory can give unrelated functions the same module and qualified name.
+    if source[0] in ("local", "direct"):
+        return operation_digest(source, version, namespace)
+    return operation_digest(source, version)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReadTarget:
     session_id: str
@@ -436,7 +443,7 @@ class BoundCall:
     check_active: Callable[[], None]
     version: str | None = None
     on_error: Callable[[BaseException], Awaitable[None]] | None = None
-    lookup: Callable[[dict], Awaitable[WriteEvidence | None]] | None = None
+    lookup: Callable[["BoundCall", dict, str], Awaitable[WriteEvidence | None]] | None = None
 
 
 class RunStore(Protocol):

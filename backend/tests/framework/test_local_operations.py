@@ -3,6 +3,8 @@ import json
 from dataclasses import replace
 from threading import Event
 
+import pytest
+
 from app.bootstrap import application
 from app.extensions import (
     OperationKey, OperationNotExecuted, Preview, RunHooks, ToolResultRule, WriteEvidence, WriteOperation,
@@ -47,20 +49,25 @@ def describe(ctx):
     return Preview("申请维修", ctx.arguments["alarm"], {"priority": ctx.arguments["priority"]}, "创建一张工单")
 
 
-def ask_model(name, messages):
+def ask_model(name, messages, *, alarms=("A1",)):
     @find_first(name)
     def respond(request):
         messages.append(json.loads(request.content)["messages"])
-        if len(messages) == 1:
-            fn = dict(name=name, arguments=json.dumps({"alarm": "A1", "internal": "private-args"}))
-            tool = dict(index=0, id="call-1", type="function", function=fn)
+        if len(messages) <= len(alarms):
+            alarm = alarms[len(messages) - 1]
+            fn = dict(name=name, arguments=json.dumps({"alarm": alarm, "internal": "private-args"}))
+            tool = dict(index=0, id=f"call-{len(messages)}", type="function", function=fn)
             return model_stream({"role": "assistant", "tool_calls": [tool]}, "tool_calls")
         return model_stream({"content": "ok"}, "stop")
 
     return respond
 
 
-def test_model_rejection_is_explained_and_blocks_a_different_business_write():
+@pytest.mark.parametrize("resolution, message", [
+    ("rejected", "用户已拒绝本次操作。"),
+    ("expired", "本次操作确认已过期。"),
+])
+def test_model_rejection_is_explained_and_blocks_a_different_business_write(resolution, message):
     messages, writes, blocked = [], [], []
 
     @tool_policy(WriteOperation(identify=key, describe=describe))
@@ -74,26 +81,42 @@ def test_model_rejection_is_explained_and_blocks_a_different_business_write():
     def bind(run):
         async def saved(answer):
             try:
-                await run.call_local(reserve, alarm="A2")
+                await run.call_local(reserve, alarm="A3")
             except OperationNotExecuted as exc:
                 blocked.append(exc.kind)
 
         return RunHooks(after_saved=saved)
 
     business = replace(application, local_tools=(submit, reserve), bind=bind)
-    with with_model(ask_model("submit", messages), business=business) as client:
+    timeout = "0.45" if resolution == "expired" else "10"
+    with with_model(ask_model("submit", messages, alarms=("A1", "A2")), business=business,
+                    AGENT_CONFIRMATION_TIMEOUT_SECONDS=timeout) as client:
         ids = client.post("/api/runs", json={"input": "go"}).json()
         rid = ids["run_id"]
         pending = wait_confirmation(client, rid)
         assert pending["target"] == "A1" and pending["parameters"] == {"priority": 2}
         assert not writes
         url = f"/api/runs/{rid}/confirmations/{pending['confirmation_id']}"
-        assert client.post(url, json={"decision": "reject"}).status_code == 200
+        if resolution == "rejected":
+            assert client.post(url, json={"decision": "reject"}).status_code == 200
         run = wait_run(client, rid)
-        assert "private-args" not in str((pending, run, replay(client, ids["session_id"])))
-    assert "用户已拒绝本次操作。" in str(messages[-1])
+        events = replay(client, ids["session_id"])
+        assert client.get("/api/sessions/" + ids["session_id"]).json()["runs"] == [run]
+    assert "private-args" not in str((pending, run, events))
+    assert message in str(messages[1]) and "本轮已禁止后续业务写入。" in str(messages[2])
     assert run["status"] == "completed"
     assert blocked == ["write_blocked"] and not writes
+    history, = run["confirmations"]
+    assert (history["resolution"], history["execution"]) == (resolution, "not_sent")
+    decision, = [e["confirmation"] for e in events if e["type"] == "confirmation.resolved"]
+    assert decision["resolution"] == resolution
+    assert not any(e["type"] == "tool.output" for e in events)
+    finished = [e for e in events if e["type"] == "tool.finished"]
+    for tools in (run["tools"], finished):
+        assert [tool["tool_call_id"] for tool in tools] == ["call-1", "call-2"]
+        for tool in tools:
+            assert tool["status"] == "error"
+            assert tool["output"] is None and tool["output_status"] is None
 
 
 def test_model_stream_settles_only_after_all_raw_values_and_closes_before_next_write():
@@ -130,7 +153,10 @@ def test_model_stream_settles_only_after_all_raw_values_and_closes_before_next_w
         assert not events
         assert client.post(f"/api/runs/{rid}/confirmations/{cid}", json={"decision": "approve"}).status_code == 200
         run = wait_run(client, rid)
+        deltas = [e["output"] for e in replay(client, run["session_id"]) if e["type"] == "tool.output"]
     assert events[0] and events[1:] == ["closed", ("first", {"result": "second"}), "A2"]
+    assert deltas[0] == "first" and "second" in deltas[1]
+    assert run["tools"][0]["output"] == "".join(deltas)
     assert run["confirmations"][0]["execution"] == "completed"
     assert run["status"] == "completed"
     assert "first" in str(messages[-1]) and "second" in str(messages[-1])

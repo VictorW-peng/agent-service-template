@@ -341,9 +341,14 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             emit = AsyncMock()
             access = for_run(Access.development("test"), session_id=SID, run_id="r", context=None, permit=None)
             from app.framework.runtime.observation import RunObservation
-            obs = RunObservation(AsyncMock(), app_name="test", app_version=None, template_version=None,
+            from app.framework.runtime.operations import RunOperations
+            from time import monotonic
+            store = AsyncMock()
+            obs = RunObservation(store, app_name="test", app_version=None, template_version=None,
                                  agent_id="test", session_id=SID, run_id="r")
-            accepted = AcceptedRun("r", None, None, access=access, observation=obs)
+            operations = RunOperations(store, access, "r", "r", None, monotonic() + 60, 10, 5, 1,
+                                       lambda: False, lambda: None, store.open_confirmation)
+            accepted = AcceptedRun("r", None, None, access=access, observation=obs, operations=operations)
             await service.execute(SID, "r", "test", "i", None, emit, accepted=accepted)
             await obs.end("completed")
             self.assertEqual([t["function"]["name"] for t in requests[0]["tools"]], ["lookup", "discover_capabilities"])
