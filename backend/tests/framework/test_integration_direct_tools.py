@@ -587,10 +587,10 @@ def test_integration_errors_map_to_audit_and_sanitized_model_feedback():
     assert rows["err_timeout_unknown"]["outcome"] == "unknown"
     assert "MES 接口查询超时。执行结果未知，请勿自动重试。" in joined_feedback
 
-    # 3. CONCURRENCY_EXCEEDED (via plain @tool_policy local tool -> not_executed)
+    # 3. CONCURRENCY_EXCEEDED (via plain @tool_policy local tool -> dispatched failure with not_sent)
     assert rows["err_concurrency"]["reason"] == "concurrency_exceeded"
     assert rows["err_concurrency"]["upstream_state"] == "not_sent"
-    assert rows["err_concurrency"]["outcome"] == "not_executed"
+    assert rows["err_concurrency"]["outcome"] == "failed"
     assert rows["err_concurrency"]["request_id"]
     assert "下游并发已满，请稍后再试。" in joined_feedback
 
@@ -748,7 +748,7 @@ def test_write_tool_integration_errors_settle_ledger_confirmation_and_reconcilia
     elif scenario == "not_sent_allows_next":
         assert first_audit["reason"] == "dependency_unavailable"
         assert first_audit["upstream_state"] == "not_sent"
-        assert first_audit["outcome"] == "not_executed"
+        assert first_audit["outcome"] == "failed"
         assert lookup_calls == []
         assert first_write["state"] == "unsent"
         assert first_conf["execution"] == "not_sent"

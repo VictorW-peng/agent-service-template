@@ -170,16 +170,14 @@ class InvocationAudit:
         if self.input_uncertain:
             outcome = "unknown"
         elif call.dispatched:
-            if status == "success":
-                outcome = "success"
+            if status in ("success", "failed", "unknown"):
+                outcome = status
             elif call.upstream_state == "not_sent":
                 outcome = "not_executed"
             elif call.upstream_state in ("rejected", "completed"):
                 outcome = "failed"
-            elif call.upstream_state == "unknown":
-                outcome = "unknown"
             else:
-                outcome = status if status in ("failed", "unknown") else "unknown"
+                outcome = "unknown"
         evidence = "response" if call.upstream_state and self.ref.effect == "write" else None
         if self.ref.related_invocation_id:
             evidence = "receipt"
