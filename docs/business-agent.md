@@ -93,12 +93,21 @@ backend/
 │   ├── db/errors.py                  历史修订需要的异常导出
 │   ├── business/                     受保护，初始只提供通用聊天助手
 │   │   ├── __init__.py               导出 application
-│   │   ├── agent.py                  AgentData、BusinessApp、展示配置
-│   │   ├── prompts/system.md         Agent 专属指令
+│   │   ├── agent.py                  AgentData、BusinessPrompts、BusinessApp、展示配置
+│   │   ├── prompts/
+│   │   │   ├── README.md             业务提示词目录约定
+│   │   │   └── agent.md              Agent 专属指令
 │   │   └── db/versions/.gitkeep      为业务数据库修订保留目录
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
 │       ├── outputs.py                编译和校验业务声明的输出类型
+│       ├── prompts/                  平台提示词资产、声明、渲染与段落构建（零 SDK 依赖）
+│       │   ├── declarations.py       BusinessPrompts 声明
+│       │   ├── template.py           {{key}} 严格渲染与路径安全读取
+│       │   ├── loader.py             框架模板校验与业务提示词编译
+│       │   ├── sections.py           六段系统提示词纯文本构建与运行期文案格式化
+│       │   ├── system/               框架系统提示词 .md 模板
+│       │   └── runtime/              框架运行期辅助文案 .md 模板
 │       ├── config/
 │       │   ├── environment.py        校验示例配置，按 APP_ENV 加载单份私有配置
 │       │   ├── paths.py              服务根、清单、应用和资源路径
@@ -134,8 +143,6 @@ backend/
 │       ├── agentscope/
 │       │   ├── service.py            SDK 生命周期、排队、执行、停止与保存确认
 │       │   ├── agent.py              组装原生子类、中间件与每轮绑定
-│       │   ├── prompt.py             组合通用约束和助手专属指令
-│       │   ├── common.md             框架通用约束
 │       │   ├── generation.py         校验应用与部署环境的生成参数
 │       │   ├── model.py              模型客户端、分阶段超时、流式分片和模型异常
 │       │   ├── events.py             RunBus、Attempt 和 SDK 事件转换
@@ -146,10 +153,11 @@ backend/
 │       │   ├── tool_access.py        工具参数、身份与委托绑定
 │       │   ├── results.py            工具结果规则与输出投影
 │       │   ├── structured.py         结构化输出适配
-│       │   ├── history_access.py     重建历史时按窗口保留完整轮次
 │       │   ├── context/
 │       │   │   ├── __init__.py       准备本轮模型上下文
+│       │   │   ├── prompt.py         系统提示词中间件、SystemMsg 编排与临时消息适配
 │       │   │   ├── history.py        历史消息分组与工具调用配对
+│       │   │   ├── history_access.py 重建历史时按窗口保留完整轮次
 │       │   │   ├── readback.py       回读当前分支的历史工具结果
 │       │   │   ├── retention.py      选择保留的历史和证据
 │       │   │   └── window.py         计算实际请求的上下文预算
@@ -332,7 +340,7 @@ sequenceDiagram
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
 | 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
-| 改角色、欢迎语或推荐问题 | `prompts/system.md`、`agent.py` | [AgentData 与 Branding](#定义助手) |
+| 改角色、欢迎语或推荐问题 | `prompts/agent.md`、`agent.py` | [BusinessPrompts 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
 | 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
@@ -383,26 +391,24 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 ### 定义助手
 
-只改回答风格时，编辑 [prompts/system.md](../backend/app/business/prompts/system.md) 并重启后端。需要定制展示或能力时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
+只改回答风格时，编辑 [prompts/agent.md](../backend/app/business/prompts/agent.md) 并重启后端。目录规范见 [prompts/README.md](../backend/app/business/prompts/README.md)。需要定制展示、多文件拆分指令、注册动态要求模板或自定义历史压缩提示词时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
 
 ```python
-from pathlib import Path
-
 from agentscope.app.storage import AgentData
-from app.extensions import Branding, BusinessApp
+from app.extensions import Branding, BusinessApp, BusinessPrompts
 
-prompt = (Path(__file__).parent / "prompts/system.md").read_text(encoding="utf-8").strip()
 application = BusinessApp(
-    agent=AgentData(name="assistant", system_prompt=prompt),
+    agent=AgentData(name="assistant"),
+    prompts=BusinessPrompts(instructions=("agent.md",)),
     branding=Branding(welcome="有什么可以帮你？", suggestions=("帮我整理一份提纲",)),
 )
 ```
 
-`AgentData` 定义角色，`Branding` 控制页面展示。`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
+`BusinessPrompts` 声明业务维护的 `Agent 专属指令`（`instructions`，支持单文件或多文件按序组合）、可选命名 `要求模板`（`requirements`）与可选压缩提示词（`compression`），框架会自动加载平台段落并完成启动校验。未声明 `prompts` 时仍兼容直接传入 `AgentData(system_prompt=...)`。`Branding` 控制页面展示，`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
 
 ### 提供本次要求和业务数据
 
-角色写在 `prompts/system.md`。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、可用能力的顺序组成一条系统提示词。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
+角色写在 `prompts/agent.md`（或 `BusinessPrompts.instructions` 声明的多个文件）。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、知识检索与引用（启用时）、可用能力的顺序组成一条系统提示词。运行期如需复用模板，可在 `BusinessPrompts.requirements` 注册后通过 `run.render_prompt(name, **params)` 渲染，再交给 `run.update_prompt(requirements=..., data=...)` 生效。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
 
 `discover_capabilities` 和 `search_knowledge` 是模板保留名称。升级前请为同名本地工具或静态 MCP 模型工具改名，关闭检索也会检查重名。业务中间件按名称过滤原生工具列表时，如需自动发现，请保留该入口和允许检索的目标。`ToolChoice(mode="auto", tools=...)` 限定候选范围。`none` 禁止发现，指定工具与 `required` 沿用强制选择语义。脚本和业务工具仍须在执行时通过权限检查。
 

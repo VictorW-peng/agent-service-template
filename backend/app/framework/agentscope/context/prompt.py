@@ -1,18 +1,53 @@
-"""Six-section system prompt orchestration and base prompt middleware."""
+"""Thin AgentScope adapter for prompt compilation, system message assembly, and context messages."""
 from dataclasses import dataclass
+from pathlib import Path
 
-from agentscope.message import SystemMsg
+from agentscope.agent import ContextConfig
+from agentscope.app.storage import AgentData
+from agentscope.message import AssistantMsg, SystemMsg, UserMsg
 from agentscope.middleware import MiddlewareBase
 
-from ...discovery import DiscoverCapabilities
-from ...structured import INTERNAL_TOOL_NAME
-from .sections import (
+from ...extensions import BusinessApp
+from ...prompts.loader import CompiledPrompts, compile_prompts
+from ...prompts.sections import (
     build_base_sections,
     build_capabilities_section,
     build_environment_section,
     build_knowledge_section,
     build_requirements_section,
+    format_business_data,
+    format_history_evidence,
+    format_history_references,
+    format_knowledge_fragments,
 )
+from ..discovery import DiscoverCapabilities
+from ..structured import INTERNAL_TOOL_NAME
+
+
+def compile_business_prompts(
+    business: BusinessApp,
+    *,
+    business_root: Path | None = None,
+    templates_root: Path | None = None,
+) -> CompiledPrompts:
+    """Compile BusinessApp prompt declarations against AgentScope model defaults."""
+    context_config = business.agent.chat_config.context_config
+    default_system = AgentData.model_fields["system_prompt"].default
+    default_compression = ContextConfig.model_fields["compression_prompt"].default
+    return compile_prompts(
+        business.prompts,
+        fallback_instructions=business.agent.system_prompt,
+        instructions_explicit=(
+            "system_prompt" in business.agent.model_fields_set
+            or business.agent.system_prompt != default_system
+        ),
+        compression_explicit=(
+            "compression_prompt" in context_config.model_fields_set
+            or context_config.compression_prompt != default_compression
+        ),
+        business_root=business_root,
+        templates_root=templates_root,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -85,3 +120,30 @@ def assemble_system_message(attempt, messages, tools, *, estimate_only=False) ->
         # The business requirements can change during nested compression or authorization.
         attempt.prompt_versions[system_msg.id] = metadata
     return SystemPromptAssembly(message=system_msg, metadata=metadata)
+
+
+def business_data_message(data_json: str) -> UserMsg:
+    """Wrap temporary non-instruction business data as a user message."""
+    return UserMsg("business", format_business_data(data_json))
+
+
+def with_business_data(system_msg, rest_messages, data_json: str) -> list:
+    """Compose the leading system message, optional temporary business data, and remaining messages."""
+    if data_json:
+        return [system_msg, business_data_message(data_json), *rest_messages]
+    return [system_msg, *rest_messages]
+
+
+def knowledge_fragments_message(items, notice) -> UserMsg:
+    """Wrap temporary knowledge fragments for the current model step."""
+    return UserMsg("knowledge", format_knowledge_fragments(items, notice))
+
+
+def history_references_message(rows) -> UserMsg:
+    """Wrap the private history readback reference directory."""
+    return UserMsg("history", format_history_references(rows))
+
+
+def history_evidence_message(agent_name: str, rows) -> AssistantMsg:
+    """Wrap retained historical evidence facts for follow-up reasoning."""
+    return AssistantMsg(agent_name, format_history_evidence(rows))

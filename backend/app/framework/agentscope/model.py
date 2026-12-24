@@ -18,8 +18,7 @@ from openai import (
 from ..runtime.errors import (
     BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
 )
-from .context.prompts.system import assemble_system_message
-from .context.prompts.wrappers import with_business_data
+from .context.prompt import assemble_system_message, with_business_data
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
 

@@ -1,17 +1,15 @@
-"""Load and validate framework prompt templates and business prompt declarations."""
+"""Load and validate framework prompt assets and business prompt declarations."""
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 
-from agentscope.agent import ContextConfig
-from agentscope.app.storage import AgentData
+from ..config import paths
+from .declarations import BusinessPrompts
+from .template import read_prompt_file, render_template, template_placeholders
 
-from ....config import paths
-from ....extensions import BusinessApp, BusinessPrompts, read_prompt_file, render_template, template_placeholders
-
-TEMPLATES_ROOT = Path(__file__).resolve().parent / "templates"
+PROMPTS_ROOT = Path(__file__).resolve().parent
 
 FRAMEWORK_TEMPLATE_SCHEMA: Mapping[str, frozenset[str]] = MappingProxyType({
     "system/common.md": frozenset(),
@@ -47,7 +45,7 @@ class FrameworkTemplates:
 
 def load_framework_templates(root: Path | None = None) -> FrameworkTemplates:
     """Read and validate all required framework prompt templates from disk."""
-    base = TEMPLATES_ROOT if root is None else root
+    base = PROMPTS_ROOT if root is None else root
     loaded: dict[str, str] = {}
     for relative, expected_keys in FRAMEWORK_TEMPLATE_SCHEMA.items():
         text = read_prompt_file(base, relative).strip()
@@ -71,7 +69,7 @@ def _cached_framework_templates(root: Path) -> FrameworkTemplates:
 
 
 def framework_templates() -> FrameworkTemplates:
-    return _cached_framework_templates(TEMPLATES_ROOT)
+    return _cached_framework_templates(PROMPTS_ROOT)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -88,31 +86,33 @@ class CompiledPrompts:
         return render_template(template, params)
 
 
-def compile_prompts(business: BusinessApp, *, business_root: Path | None = None,
-                    templates_root: Path | None = None) -> CompiledPrompts:
-    """Validate framework templates and business prompt declarations at startup/preflight."""
+def compile_prompts(
+    declaration: BusinessPrompts | None,
+    *,
+    fallback_instructions: str,
+    instructions_explicit: bool = False,
+    compression_explicit: bool = False,
+    business_root: Path | None = None,
+    templates_root: Path | None = None,
+) -> CompiledPrompts:
+    """Validate framework templates and business prompt declarations without SDK coupling."""
     load_framework_templates(templates_root)
-    declaration = business.prompts
     if declaration is not None and not isinstance(declaration, BusinessPrompts):
         raise ValueError("app.business.application.prompts must be BusinessPrompts")
 
-    context_config = business.agent.chat_config.context_config
-    default_compression = ContextConfig.model_fields["compression_prompt"].default
-
     if declaration is None:
-        raw_role = business.agent.system_prompt
-        if not isinstance(raw_role, str) or "\x00" in raw_role or not raw_role.strip():
+        if (not isinstance(fallback_instructions, str)
+                or "\x00" in fallback_instructions
+                or not fallback_instructions.strip()):
             raise ValueError("app.business.application.agent.system_prompt must not be blank")
         return CompiledPrompts(
-            instructions=raw_role.strip(),
+            instructions=fallback_instructions.strip(),
             requirements=MappingProxyType({}),
             compression=None,
-            custom_compression=context_config.compression_prompt != default_compression,
+            custom_compression=compression_explicit,
         )
 
-    default_system = AgentData.model_fields["system_prompt"].default
-    if ("system_prompt" in business.agent.model_fields_set
-            or business.agent.system_prompt != default_system):
+    if instructions_explicit:
         raise ValueError("app.business.application.prompts conflicts with AgentData.system_prompt")
 
     root = paths.BUSINESS_PROMPTS_ROOT if business_root is None else business_root
@@ -139,8 +139,7 @@ def compile_prompts(business: BusinessApp, *, business_root: Path | None = None,
 
     compression: str | None = None
     if declaration.compression is not None:
-        if ("compression_prompt" in context_config.model_fields_set
-                or context_config.compression_prompt != default_compression):
+        if compression_explicit:
             raise ValueError(
                 "app.business.application.prompts.compression conflicts with ContextConfig.compression_prompt"
             )
@@ -152,7 +151,7 @@ def compile_prompts(business: BusinessApp, *, business_root: Path | None = None,
             raise ValueError("app.business.application.prompts.compression must not be blank")
         custom_compression = True
     else:
-        custom_compression = context_config.compression_prompt != default_compression
+        custom_compression = compression_explicit
 
     return CompiledPrompts(
         instructions=instructions,

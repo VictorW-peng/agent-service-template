@@ -22,8 +22,10 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/knowledge/run.py", "from ..runtime.contracts import Documents"),
             ("app/framework/api/knowledge.py", "from ..knowledge.weknora import WeKnora"),
             ("app/framework/agentscope/service.py", "from ..knowledge.run import RunKnowledge"),
-            ("app/framework/agentscope/context/prompts/assets.py", "from ....extensions import BusinessPrompts"),
-            ("app/framework/agentscope/context/prompts/assets.py", "from ....config import paths"),
+            ("app/framework/prompts/loader.py", "from ..config import paths"),
+            ("app/framework/prompts/declarations.py", "from ..runtime.errors import valid_public_text"),
+            ("app/framework/extensions.py", "from .prompts.declarations import BusinessPrompts"),
+            ("app/framework/agentscope/context/prompt.py", "from ...prompts.loader import compile_prompts"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import BusinessPrompts, Run"),
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
@@ -43,7 +45,14 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/knowledge/run.py", "from ..agentscope import service"),
             ("app/framework/knowledge/run.py", "from ..runtime import runs"),
             ("app/framework/knowledge/run.py", "from ...business import application"),
-            ("app/framework/extensions.py", "from .agentscope.context.prompts import assets"),
+            ("app/framework/prompts/loader.py", "import agentscope"),
+            ("app/framework/prompts/loader.py", "import fastapi"),
+            ("app/framework/prompts/loader.py", "from ..extensions import BusinessApp"),
+            ("app/framework/prompts/loader.py", "from ..agentscope import service"),
+            ("app/framework/prompts/loader.py", "from ..db import store"),
+            ("app/framework/prompts/loader.py", "from ...business import application"),
+            ("app/framework/extensions.py", "from .prompts import loader"),
+            ("app/framework/extensions.py", "from .agentscope.context import prompt"),
             ("app/framework/extensions.py", "from .config import paths"),
             ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
@@ -155,10 +164,11 @@ CONTRACTS = ("runtime.contracts", "runtime.errors")
 DEPENDENCIES = {
     "runtime": (),
     "config": (),
-    "extensions": (*CONTRACTS, "db.declarations"),
+    "prompts": (*CONTRACTS, "config"),
+    "extensions": (*CONTRACTS, "db.declarations", "prompts.declarations"),
     "knowledge": (*CONTRACTS, "config"),
     "api": ("runtime", "extensions", "knowledge"),
-    "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge"),
+    "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge", "prompts"),
     "tools": ("config",),
     "db": (*CONTRACTS, "config"),
     "outputs": ("runtime", "extensions"),
@@ -181,7 +191,7 @@ def allowed(file, target):
     if file.startswith("app/framework/runtime/") and target.partition(".")[0] in sys.stdlib_module_names:
         return True
     if not under(target, "app"):
-        if file.startswith("app/framework/knowledge/"):
+        if file.startswith(("app/framework/knowledge/", "app/framework/prompts/")):
             return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic")
         if file.startswith(("app/framework/api/", "app/framework/tools/", "app/framework/db/")):
             return not under(target, "agentscope")

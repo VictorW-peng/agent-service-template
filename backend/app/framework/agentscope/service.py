@@ -21,17 +21,17 @@ from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
     OutputTypeUnavailable, RequiredKnowledgeUnavailable,
 )
+from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import KnowledgeMemory, RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
-from .history_access import RebuiltState
+from .context.history_access import RebuiltState
+from .context.prompt import compile_business_prompts
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results, call_local, compile_tool_results
 from .policies import compile_policies
 from .storage import SessionStorage
 from .structured import delivered_text, same_json, snapshot
-from .context.prompts.assets import compile_prompts
-from .context.prompts.wrappers import format_history_citations
 from .context.retention import Retention
 from .context.readback import RunOffloader, knowledge_turn_tools
 from .skills.catalog import joined, open_skills, recover_skills
@@ -197,7 +197,7 @@ class AgentService(SessionStorage):
     async def initialize(self, business, window):
         self.business = business
         if self.prompts is None:
-            self.prompts = compile_prompts(business)
+            self.prompts = compile_business_prompts(business)
         await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
@@ -483,7 +483,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     if tool_results is None:
         tool_results = compile_tool_results(business)
     if prompts is None:
-        prompts = compile_prompts(business)
+        prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
                            tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts)

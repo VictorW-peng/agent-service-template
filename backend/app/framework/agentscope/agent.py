@@ -5,7 +5,7 @@ from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .context import window
-from .context.prompts.system import BasePrompt, assemble_system_message
+from .context.prompt import BasePrompt, assemble_system_message
 from .context.readback import knowledge_turn_tools
 from .events import active_attempt
 from .results import ToolResultUnavailable, record_outcome

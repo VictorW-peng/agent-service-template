@@ -9,8 +9,8 @@ from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
 from ..discovery import DiscoverCapabilities, SearchKnowledge
 from ..results import budget_for
+from ...prompts.sections import follow_up_prefix
 from .history import largest
-from .prompts.wrappers import follow_up_prefix
 from .retention import whole_sources
 
 SEGMENT = 4096

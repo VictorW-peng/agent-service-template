@@ -13,7 +13,7 @@ from ...tools.runtime import remote_source
 from ..results import TRUNCATED_NOTICE
 from ..structured import prepare_follow_up
 from ..tool_access import local_source
-from .prompts.wrappers import history_evidence_message
+from .prompt import history_evidence_message
 
 logger = logging.getLogger(__name__)
 

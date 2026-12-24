@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from ..extensions import select
 from ..runtime.errors import IncompleteModelReply
 from ..runtime.contracts import canonical_json
-from .context.prompts.wrappers import format_follow_up_structured
+from ..prompts.sections import format_follow_up_structured
 
 INTERNAL_TOOL_NAME = _GenerateStructuredOutput.name
 _CALL_PARAMETERS = inspect.signature(_GenerateStructuredOutput.call).parameters

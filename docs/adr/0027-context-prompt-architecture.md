@@ -6,11 +6,11 @@ status: accepted
 
 随着能力发现、历史压缩与外部知识检索的演进，模板原有的提示词实现逐渐分散：`common.md` 裸放在适配器代码目录中，运行环境、能力发现、知识引用和历史压缩等提示词以字符串拼接硬编码在多个业务模块里；系统提示词拼装与临时业务数据消息注入耦合在同一函数中；业务侧也缺乏清晰骨架与校验入口，只能手写文件读取。本决策延续 [ADR 0012](0012-system-prompt-ownership.md) 的归属边界，将其细化为归属上下文管理的文码分离架构与声明式业务接入模型。
 
-## 归属上下文管理，代码与文案彻底分离
+## 框架提示词独立成层，文码分离与上下文薄适配
 
-提示词与临时上下文消息包装都是模型输入上下文的组成部分。框架侧的所有提示词资产统一归入 `backend/app/framework/agentscope/context/prompts/`，内部将 Python 编排代码与纯文本模板目录（`templates/system/` 与 `templates/runtime/`）严格分离，消除 `.py` 与 `.md` 混放和业务代码中硬编码成段提示词的做法。
+参照 `framework/tools/`、`framework/knowledge/` 与 `framework/db/declarations.py` 的现行分层原则，将所有与 AgentScope SDK 无关的提示词资产、声明类型、严格渲染与纯文本拼装提升为一级框架层 `backend/app/framework/prompts/`，内部以 `system/` 与 `runtime/` 直接存放纯文本 `.md` 模板，与受升级保护的 `backend/app/business/prompts/`（[ADR 0021](0021-split-delivery-and-subtree-mounting.md)）形成镜像对称，消除 `.py` 与 `.md` 混放、过深嵌套目录和业务代码中硬编码成段提示词的问题。
 
-沿用 [ADR 0021](0021-split-delivery-and-subtree-mounting.md) 的升级保护边界，框架侧提示词资产参与三方合并升级，业务侧提示词资产统一保留在受保护的 `backend/app/business/prompts/`。依赖方向仍保持单向：纯声明与加载原语放在公共扩展层，运行期编排与框架文案留在上下文管理包内，不产生反向依赖。
+`backend/app/framework/prompts/` 保持零 `agentscope`、零 Web/ORM 依赖，其 `declarations.py` 仅经公共扩展层重导出 `BusinessPrompts`。与 AgentScope 消息对象、中间件和上下文窗口直接耦合的薄适配代码集中于 `backend/app/framework/agentscope/context/prompt.py`，与 `window.py`、`history.py`、`history_access.py`、`retention.py`、`readback.py` 共同构成上下文管理子系统，依赖方向严格单向。
 
 ## 六段显式系统提示词与运行期包装解耦
 
@@ -27,7 +27,7 @@ status: accepted
 
 平台维护的段落始终由框架默认自动加载并在固定位置组装，业务不手动引入框架提示词。启用知识检索时，观测步骤的 `prompt_sources` 补充记录 `knowledge` 对应的模板版本（补充 [ADR 0023](0023-knowledge-retrieval-and-citations.md) 与 [ADR 0024](0024-run-usage-and-tool-audit.md)）；未启用时省略该键，保持既有观测兼容。业务中间件的 `on_system_prompt` 钩子保留在静态基础段落（第 1、2 段）之后执行，用于高级定制兼容。
 
-非系统提示词的运行期框架文案——包括历史压缩补充指令，以及业务数据、知识片段、历史引用、历史依据、历史出处与上一轮结构化结果等临时上下文消息包装——统一收口至 `templates/runtime/` 与包装层，避免散落在 `history.py`、`window.py`、`retention.py` 等模块中。
+非系统提示词的运行期框架文案——包括历史压缩补充指令，以及业务数据、知识片段、历史引用、历史依据、历史出处与上一轮结构化结果等临时上下文消息包装——统一收口至 `backend/app/framework/prompts/runtime/` 与文本格式化/上下文薄适配层，避免散落在 `history.py`、`window.py`、`retention.py` 等模块中。
 
 ## 业务侧声明式接入与去歧义命名
 

@@ -242,8 +242,7 @@ def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_p
 
 
 def test_token_estimation_matches_assembled_six_section_prompt_and_business_data(deployment, weknora):
-    from app.framework.agentscope.context.prompts.system import assemble_system_message
-    from app.framework.agentscope.context.prompts.wrappers import with_business_data
+    from app.framework.agentscope.context.prompt import assemble_system_message, with_business_data
     from app.framework.agentscope.events import active_attempt
 
     configure(deployment)

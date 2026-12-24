@@ -9,7 +9,7 @@ from agentscope.model import FinishedReason
 from agentscope.tool import ToolChoice
 
 from ..model import RequestSize, SummaryBatch, summary_calls
-from .prompts.wrappers import compression_prompt, follow_up_prefix
+from ...prompts.sections import compression_prompt, follow_up_prefix
 
 
 def groups(message):

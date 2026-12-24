@@ -31,7 +31,7 @@ from .framework.extensions import (
 from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
 from .framework.knowledge.weknora import open_knowledge
-from .framework.agentscope.context.prompts.assets import compile_prompts
+from .framework.agentscope.context.prompt import compile_business_prompts
 from .framework.agentscope.results import compile_tool_results
 from .framework.agentscope.policies import compile_policies
 
@@ -221,7 +221,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     prefix = configured_api_prefix(api_prefix)
     validate_business(business)
-    prompts = compile_prompts(business)
+    prompts = compile_business_prompts(business)
     output_types = compile_output_types(business.output_types)
     policies = compile_policies(business)
     tool_results = compile_tool_results(business)

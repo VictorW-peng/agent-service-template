@@ -5,10 +5,11 @@ from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
 from ...runtime.errors import ContextCapacityExceeded
-from ..history_access import fit_rebuilt_history
 from .history import groups, largest, rebuild, summarize
-from .prompts.system import assemble_system_message
-from .prompts.wrappers import history_references_message, knowledge_fragments_message, with_business_data
+from .history_access import fit_rebuilt_history
+from .prompt import (
+    assemble_system_message, history_references_message, knowledge_fragments_message, with_business_data,
+)
 from .readback import ReadContext
 from .retention import object_bound
 
