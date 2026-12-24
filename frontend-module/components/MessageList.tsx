@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useTurnBranches, type ConfirmationRecord, type Run } from "../core";
+import { useTurnBranches, type ConfirmationRecord, type ConfirmingState, type Run } from "../core";
 import { Outline } from "./Outline";
 import type { StepTraceEntry } from "./StepTrace";
 import { TurnItem, type TurnActions } from "./TurnItem";
@@ -8,11 +8,16 @@ export interface MessageListProps {
   turns?: Run[];
   name?: string;
   contextHeadRunId?: string | null;
+  activeRunId?: string | null;
+  isStopping?: boolean;
+  paused?: boolean;
+  confirming?: ConfirmingState | null;
   sticky: RefObject<boolean>;
   welcome?: ReactNode;
   children: ReactNode;
   copy: (text: string) => void;
   retry: (id: string) => void;
+  decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
   disabled: boolean;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
@@ -25,11 +30,16 @@ export function MessageList({
   turns,
   name,
   contextHeadRunId = null,
+  activeRunId = null,
+  isStopping = false,
+  paused = false,
+  confirming = null,
   sticky,
   welcome,
   children,
   copy,
   retry,
+  decideConfirmation,
   disabled,
   beforeAnswer,
   afterAnswer,
@@ -46,10 +56,24 @@ export function MessageList({
   const latest = groups.at(-1)?.selectedRun.run_id;
   const count = groups.length;
 
+  // At most one active ConfirmCard is expanded at a time.
+  const activeConfirmRunId = (() => {
+    const activeMatch = activeRunId
+      ? groups.find((g) => g.selectedRun.run_id === activeRunId && g.selectedRun.pending_confirmation != null)
+      : undefined;
+    if (activeMatch) return activeMatch.selectedRun.run_id;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].selectedRun.pending_confirmation != null) {
+        return groups[i].selectedRun.run_id;
+      }
+    }
+    return null;
+  })();
+
   // Button actions must use the latest conversation even when a historical row is reused.
-  const actions = useRef<TurnActions>({ copy, retry, selectBranch });
+  const actions = useRef<TurnActions>({ copy, retry, selectBranch, decideConfirmation });
   useLayoutEffect(() => {
-    actions.current = { copy, retry, selectBranch };
+    actions.current = { copy, retry, selectBranch, decideConfirmation };
   });
 
   const jump = useCallback(
@@ -122,6 +146,10 @@ export function MessageList({
                 actions={actions}
                 name={name}
                 contextHeadRunId={contextHeadRunId}
+                showConfirmCard={group.selectedRun.run_id === activeConfirmRunId}
+                isStopping={isStopping && group.selectedRun.run_id === activeRunId}
+                paused={paused}
+                confirming={group.selectedRun.run_id === activeConfirmRunId ? confirming : null}
                 disabled={disabled}
                 beforeAnswer={beforeAnswer}
                 afterAnswer={afterAnswer}

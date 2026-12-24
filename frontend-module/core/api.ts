@@ -107,5 +107,14 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     getRun: (rid: string, signal: AbortSignal) => send<Run>(runUrl(rid), { signal }),
     controlRun: (rid: string, action: "retry" | "stop") =>
       send<{ run_id: string }>(runUrl(rid) + "/" + action, { method: "POST" }),
+    decideConfirmation: (rid: string, cid: string, decision: "approve" | "reject") =>
+      send<{ run_id: string; confirmation_id: string; decision: "approve" | "reject"; resolved_at: string }>(
+        runUrl(rid) + "/confirmations/" + encodeURIComponent(cid),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        },
+      ),
   };
 }

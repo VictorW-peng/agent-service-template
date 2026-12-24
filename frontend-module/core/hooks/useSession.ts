@@ -109,6 +109,18 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           }
         }
 
+        async function syncConfirmations(runId: string) {
+          try {
+            const latest = await getRun(runId, signal);
+            if (signal.aborted || closed || !latest.confirmations?.length) return;
+            if (stream.mergeConfirmations(runId, latest.confirmations)) {
+              painter.flush();
+            }
+          } catch {
+            // Best-effort mid-run refresh; run.ended performs authoritative sync.
+          }
+        }
+
         viewer.subscribe(sessionId, snapshot.cursor, {
           signal: feed.signal,
           onError: retry,
@@ -125,6 +137,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             if (action.type === "answer") return painter.answer(action.runId);
             painter.flush();
             if (action.type === "ended") void finish(action.runId);
+            else if (action.type === "update" && action.syncRunId) void syncConfirmations(action.syncRunId);
           },
         });
       } catch (e) {

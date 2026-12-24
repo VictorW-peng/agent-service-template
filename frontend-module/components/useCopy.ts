@@ -4,7 +4,7 @@ export function useCopy() {
   const [notice, setNotice] = useState("");
   useEffect(() => {
     if (notice) {
-      const timer = setTimeout(() => setNotice(""), 2200);
+      const timer = setTimeout(() => setNotice(""), 3500);
       return () => clearTimeout(timer);
     }
   }, [notice]);

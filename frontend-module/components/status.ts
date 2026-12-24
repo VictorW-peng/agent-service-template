@@ -11,6 +11,7 @@ const statusLabels: Record<Status, string> = {
 };
 
 export function statusLabel(run: Run): string {
+  if (run.status === "running" && run.pending_confirmation) return "等待操作确认";
   return run.status === "running" && run.answer ? "执行中，结果尚未确认" : statusLabels[run.status];
 }
 

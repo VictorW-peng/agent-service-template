@@ -200,10 +200,11 @@ export function StepTrace({ run, extraEntries, renderConfirmation }: StepTracePr
   const isExecuting = isActiveRun && Boolean(runningTool);
   const hasStableAnswer = run.answer.trim().length > 0;
   const phase = isExecuting && !hasStableAnswer ? "executing" : "settled";
-  const defaultOpen = phase === "executing";
+  const hasConfirmations = confirmationEntries.length > 0;
+  const defaultOpen = phase === "executing" || hasConfirmations;
 
   const [manual, setManual] = useState<{ key: string; open: boolean } | null>(null);
-  const phaseKey = `${run.run_id}:${phase}`;
+  const phaseKey = `${run.run_id}:${phase}:${hasConfirmations ? 1 : 0}`;
   const open = manual && manual.key === phaseKey ? manual.open : defaultOpen;
 
   if (totalCount === 0) return null;

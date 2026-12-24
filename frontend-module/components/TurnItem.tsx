@@ -1,7 +1,8 @@
 import { memo, type ReactNode, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
-import type { ConfirmationRecord, Run, TurnBranchGroup } from "../core";
+import type { ConfirmationRecord, ConfirmingState, Run, TurnBranchGroup } from "../core";
 import { Answer } from "./Answer";
+import { ConfirmCard } from "./ConfirmCard";
 import { DebugPopover } from "./DebugPopover";
 import { StepTrace, type StepTraceEntry } from "./StepTrace";
 import { statusLabel } from "./status";
@@ -10,6 +11,7 @@ export interface TurnActions {
   copy: (text: string) => void;
   retry: (id: string) => void;
   selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
+  decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
 }
 
 export interface TurnItemProps {
@@ -18,6 +20,10 @@ export interface TurnItemProps {
   contextHeadRunId?: string | null;
   disabled: boolean;
   actions: RefObject<TurnActions>;
+  showConfirmCard?: boolean;
+  isStopping?: boolean;
+  paused?: boolean;
+  confirming?: ConfirmingState | null;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
@@ -41,6 +47,10 @@ export const TurnItem = memo(function TurnItem({
   contextHeadRunId = null,
   disabled,
   actions,
+  showConfirmCard = false,
+  isStopping = false,
+  paused = false,
+  confirming = null,
   beforeAnswer,
   afterAnswer,
   extraActions,
@@ -51,6 +61,7 @@ export const TurnItem = memo(function TurnItem({
   const streaming = r.status === "running" || r.status === "stopping";
   const waiting = isWaitingForOutput(r);
   const terminal = !["accepted", "running", "stopping"].includes(r.status);
+  const activeConfirmation = showConfirmCard ? r.pending_confirmation ?? null : null;
 
   return (
     <article id={r.run_id} className="turn">
@@ -84,6 +95,20 @@ export const TurnItem = memo(function TurnItem({
         )}
         <Answer text={r.answer} streaming={streaming} />
         {afterAnswer?.(r)}
+        {activeConfirmation && (
+          <ConfirmCard
+            confirmation={activeConfirmation}
+            runStatus={r.status}
+            isStopping={isStopping}
+            paused={paused}
+            submittingDecision={
+              confirming?.id === activeConfirmation.confirmation_id ? confirming.decision : null
+            }
+            onDecide={(decision) =>
+              actions.current.decideConfirmation?.(r.run_id, activeConfirmation.confirmation_id, decision)
+            }
+          />
+        )}
         {r.error && (
           <p role="alert" className="error-banner">
             {r.error}
