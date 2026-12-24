@@ -16,12 +16,13 @@ resolve_process_paths() {
   local project_name
   project_name="$("$VENV_PYTHON" -I -B "$SERVICE_ROOT/scripts/service_identity.py")" || return 1
   PID_FILE="${RUNTIME_DIR}/${project_name}.pid"
+  WAIT_FILE="${RUNTIME_DIR}/${project_name}.wait-seconds"
   PROCESS_LOG_FILE="${RUNTIME_DIR}/${project_name}.log"
 }
 
 set_process_paths() {
   resolve_process_paths
-  check_process_records "${PID_FILE}"
+  check_process_records "${PID_FILE}" "${WAIT_FILE}"
 }
 
 show_logs() {
@@ -73,14 +74,83 @@ report_readiness() {
 
 check_process_records() {
   local record
-  for record in "${RUNTIME_DIR}"/*.pid "${RUNTIME_DIR}"/*.pid.next "${RUNTIME_DIR}"/windows/service*.json; do
+  for record in "${RUNTIME_DIR}"/*.pid "${RUNTIME_DIR}"/*.pid.next \
+                "${RUNTIME_DIR}"/*.wait-seconds "${RUNTIME_DIR}"/*.wait-seconds.next \
+                "${RUNTIME_DIR}"/windows/service*.json; do
     [ -e "${record}" ] || [ -L "${record}" ] || continue
-    if [ -L "${record}" ] || [ "${record}" != "${1:-}" ] || [ ! -f "${record}" ] ||
+    if [ -L "${record}" ] ||
+       { [ "${record}" != "${1:-}" ] && [ "${record}" != "${2:-}" ]; } ||
+       [ ! -f "${record}" ] ||
        ! [[ "$(<"${record}")" =~ ^[1-9][0-9]*$ ]]; then
       echo "Conflicting or invalid process record: ${record}. Use its original lifecycle entrypoint." >&2
       return 1
     fi
   done
+}
+
+compute_wait_seconds() {
+  local raw="${1:-}" int_part frac_part extra=0 int_val first
+  [[ "${raw}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  if [[ "${raw}" == *.* ]]; then
+    int_part="${raw%%.*}"
+    frac_part="${raw#*.}"
+  else
+    int_part="${raw}"
+    frac_part=""
+  fi
+  while [[ "${int_part}" == 0?* ]]; do
+    int_part="${int_part#0}"
+  done
+  while [[ "${frac_part}" == *0 ]]; do
+    frac_part="${frac_part%0}"
+  done
+  if (( ${#int_part} > 2 )); then
+    return 1
+  fi
+  int_val=$((10#${int_part}))
+  if (( int_val == 0 )) && [ -z "${frac_part}" ]; then
+    return 1
+  fi
+  if (( int_val > 60 )) || { (( int_val == 60 )) && [ -n "${frac_part}" ]; }; then
+    return 1
+  fi
+  if [ -n "${frac_part}" ]; then
+    first="${frac_part:0:1}"
+    if [ "${frac_part}" = "5" ] || (( first < 5 )); then
+      extra=1
+    else
+      extra=2
+    fi
+  fi
+  echo $(( 2 * int_val + extra + 15 ))
+}
+
+write_wait_seconds() {
+  [ ! -L "${WAIT_FILE}" ] && [ ! -L "${WAIT_FILE}.next" ] || { echo "Refusing linked wait-seconds file." >&2; exit 1; }
+  printf '%s\n' "${WAIT_SECONDS}" > "${WAIT_FILE}.next"
+  mv "${WAIT_FILE}.next" "${WAIT_FILE}"
+}
+
+read_wait_seconds() {
+  local value
+  if [ -L "${WAIT_FILE}" ]; then
+    echo "Refusing linked wait-seconds file: ${WAIT_FILE}" >&2
+    return 1
+  fi
+  if [ ! -e "${WAIT_FILE}" ]; then
+    echo 45
+    return 0
+  fi
+  if [ ! -f "${WAIT_FILE}" ]; then
+    echo "Invalid wait-seconds record: ${WAIT_FILE}" >&2
+    return 1
+  fi
+  value="$(<"${WAIT_FILE}")"
+  if ! [[ "${value}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid wait-seconds record: ${WAIT_FILE}" >&2
+    return 1
+  fi
+  echo "${value}"
 }
 
 lock_runtime() {
@@ -109,24 +179,34 @@ require_stopped() {
 }
 
 stop_service() {
-  if [ ! -f "${PID_FILE}" ]; then echo "Agent service is not running."; return 0; fi
+  if [ ! -f "${PID_FILE}" ]; then
+    rm -f -- "${WAIT_FILE}"
+    echo "Agent service is not running."; return 0
+  fi
   PROCESS_PID="$(<"${PID_FILE}")"
   [[ "${PROCESS_PID}" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PID file; refusing to stop." >&2; exit 1; }
   if ! process_alive "${PROCESS_PID}"; then
-    rm -f -- "${PID_FILE}"
+    rm -f -- "${PID_FILE}" "${WAIT_FILE}"
     echo "Removed stale Agent PID file."; return 0
   fi
   managed_process "${PROCESS_PID}" || { echo "PID identity mismatch; refusing to signal process." >&2; exit 1; }
+  local wait_seconds elapsed=0
+  wait_seconds="$(read_wait_seconds)" || exit 1
   # Signal the isolated session to let the Agent server pre-drain SSE streams.
   kill -TERM -- "-${PROCESS_PID}"
-  for _ in {1..30}; do
+  while (( elapsed < wait_seconds )); do
     if ! kill -0 -- "-${PROCESS_PID}" 2>/dev/null; then
-      rm -f -- "${PID_FILE}"
+      rm -f -- "${PID_FILE}" "${WAIT_FILE}"
       echo "Agent service and its process group stopped."; return 0
     fi
     sleep 1
+    elapsed=$((elapsed + 1))
   done
-  echo "Process group still exists after 30 seconds; retained PID file for diagnosis." >&2
+  if ! kill -0 -- "-${PROCESS_PID}" 2>/dev/null; then
+    rm -f -- "${PID_FILE}" "${WAIT_FILE}"
+    echo "Agent service and its process group stopped."; return 0
+  fi
+  echo "Process group still exists after ${wait_seconds} seconds; retained PID file for diagnosis." >&2
   exit 1
 }
 
@@ -168,8 +248,14 @@ prepare_start() {
   elif [ "$action" != start ]; then
     check_lock
   fi
+  local shutdown_seconds=10
   mapfile -t LISTENER < <("${VENV_PYTHON}" -m scripts.listener "${SERVER_ARGS[@]}")
-  [ "${#LISTENER[@]}" -eq 3 ] || { echo "Invalid listener configuration." >&2; exit 1; }
+  if [ "${#LISTENER[@]}" -eq 4 ]; then
+    shutdown_seconds="${LISTENER[3]}"
+  elif [ "${#LISTENER[@]}" -ne 3 ]; then
+    echo "Invalid listener configuration." >&2; exit 1
+  fi
+  WAIT_SECONDS="$(compute_wait_seconds "${shutdown_seconds}")" || { echo "Invalid listener configuration." >&2; exit 1; }
   SERVER_COMMAND=("$VENV_PYTHON" -u -m app.serve --host "${LISTENER[0]}" --port "${LISTENER[1]}" "${SERVER_ARGS[@]}")
 }
 
@@ -195,6 +281,7 @@ start_service() {
   pid="$!"
   printf '%s\n' "$pid" > "$PID_FILE.next"
   mv "$PID_FILE.next" "$PID_FILE"
+  write_wait_seconds
   wait_for_start "$pid" "$offset" <"$PROCESS_LOG_FILE"
 }
 

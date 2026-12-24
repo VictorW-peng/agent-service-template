@@ -1,6 +1,7 @@
 """Exercise real Uvicorn signal handling while a client keeps an SSE socket open."""
 import asyncio
 import multiprocessing
+import os
 import signal
 import socket
 import unittest
@@ -109,9 +110,10 @@ class ShutdownTests(unittest.TestCase):
                 self.assertIn(b'"type": "stream.ready"', stream.read())
 
     def test_stalled_upload_cannot_block_lifespan_cleanup(self):
-        with self.running_server() as (port, _, pipe, process):
-            with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
-                client.sendall(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nx")
-                self.assertTrue(pipe.poll(10))
-                self.assertEqual(pipe.recv(), "reading")
-                self.interrupt(pipe, process)
+        with patch.dict(os.environ, {"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "2"}):
+            with self.running_server() as (port, _, pipe, process):
+                with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+                    client.sendall(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nx")
+                    self.assertTrue(pipe.poll(10))
+                    self.assertEqual(pipe.recv(), "reading")
+                    self.interrupt(pipe, process)
