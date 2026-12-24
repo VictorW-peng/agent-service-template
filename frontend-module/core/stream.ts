@@ -26,6 +26,7 @@ interface Change extends Partial<ToolCall> {
   original_run_id?: string;
   base_run_id?: string | null;
   retry_of_run_id?: string | null;
+  output_type?: string | null;
   active_run_id?: string | null;
   cursor?: string;
   n?: number;
@@ -99,6 +100,7 @@ export function createStream(snapshot: Session) {
   let ready = false;
   let through = 0;
   const pending: string[] = [];
+  const hintedOutputTypes = new Map<string, string>();
   let published: { run?: Run; index: number; seq: number } = { run, index, seq };
 
   // Only the active run can change. Keep the committed answer separate from
@@ -157,16 +159,20 @@ export function createStream(snapshot: Session) {
     if (next !== seq + 1) return { type: "reset" };
     seq = next;
     if (type === "run.accepted") {
-      const { run_id, input, base_run_id, retry_of_run_id, original_run_id } = data;
+      const { run_id, input, base_run_id, retry_of_run_id, original_run_id, output_type } = data;
       // Older servers omit run relationships. Recover those from a snapshot.
       if (run || !identifier(run_id) || typeof input !== "string" || !identifier(original_run_id) ||
           (base_run_id !== null && !identifier(base_run_id)) ||
           (retry_of_run_id !== null && !identifier(retry_of_run_id))) return { type: "reset" };
+      const resolvedOutputType = identifier(output_type)
+        ? output_type
+        : hintedOutputTypes.get(run_id) ??
+          (retry_of_run_id ? snapshot.runs.find((r) => r.run_id === retry_of_run_id)?.output_type ?? null : null);
       index = snapshot.runs.length;
       run = {
         session_id: sid, run_id, input, base_run_id, retry_of_run_id, original_run_id,
         status: "accepted", answer: "", error: null,
-        output_type: null, structured_output: null, citations: [],
+        output_type: resolvedOutputType, structured_output: null, citations: [],
         pending_confirmation: null, confirmations: [], tools: [],
       };
       through = 0;
@@ -225,9 +231,19 @@ export function createStream(snapshot: Session) {
     return true;
   }
 
+  function seedOutputType(runId: string, outputType: string | null): boolean {
+    if (!identifier(outputType)) return false;
+    hintedOutputTypes.set(runId, outputType);
+    if (run && run.run_id === runId && !run.output_type) {
+      run = { ...run, output_type: outputType };
+      return true;
+    }
+    return false;
+  }
+
   function follows(id: string) {
     return ready || run?.run_id === id || snapshot.runs.some(r => r.run_id === id);
   }
 
-  return { accept, view, publishedPrefix, follows, mergeConfirmations };
+  return { accept, view, publishedPrefix, follows, mergeConfirmations, seedOutputType };
 }

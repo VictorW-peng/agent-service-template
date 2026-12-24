@@ -13,7 +13,7 @@ export interface ConversationActions {
   session?: Session;
   navigate: (id?: string, replace?: boolean, input?: string) => void;
   refresh: () => void;
-  onAccepted: (id: string) => void;
+  onAccepted: (id: string, outputType?: string | null) => void;
   changed: () => void;
   onNotice?: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -94,12 +94,14 @@ export function useConversation({
     posting.current = true;
     setPending(true);
     setError("");
+    const retriedOutputType =
+      action === "retry" ? (turns?.find((r) => r.run_id === id)?.output_type ?? null) : null;
     try {
       const result = await (action === "retry" && retry ? retry(id) : controlRun(id, action));
       if (alive.current) {
         if (action === "retry") {
           setAccepted({ id: result.run_id });
-          onAccepted(result.run_id);
+          onAccepted(result.run_id, retriedOutputType);
           sticky.current = true;
         } else {
           setStopping(id);
@@ -142,7 +144,7 @@ export function useConversation({
         if (!start) navigate(result.session_id, true, input);
       } else {
         setAccepted({ id: result.run_id, input });
-        onAccepted(result.run_id);
+        onAccepted(result.run_id, selectedOutputType || null);
       }
     } catch (e) {
       if (alive.current) {

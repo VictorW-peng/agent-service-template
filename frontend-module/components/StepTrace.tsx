@@ -1,4 +1,4 @@
-import { Component, useContext, useState, type ReactNode } from "react";
+import { useContext, useState } from "react";
 import clsx from "clsx";
 import {
   AlertTriangle,
@@ -13,23 +13,15 @@ import {
 import {
   ToolRenderers,
   toolKey,
-  type ConfirmationRecord,
   type Run,
   type ToolCall,
 } from "../core";
+import { ResolvedConfirmationRow } from "./ConfirmCard";
 import { toolStatusMeta } from "./status";
-
-export interface StepTraceEntry {
-  key: string;
-  node: ReactNode;
-}
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 
 export interface StepTraceProps {
   run: Run;
-  /** Optional chronological extra trace entries (e.g. resolved confirmations from Ticket 07). */
-  extraEntries?: readonly StepTraceEntry[];
-  /** Optional renderer for resolved confirmations on run.confirmations (Ticket 07 slot). */
-  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 function isEmptyCollection(value: unknown): "array" | "object" | null {
@@ -83,43 +75,6 @@ function RenderCustomToolOutput({ tool }: { tool: ToolCall }) {
   return <DefaultToolOutput output={output} />;
 }
 
-interface ToolBoundaryProps {
-  tool: ToolCall;
-  resetKey: string;
-}
-
-interface ToolBoundaryState {
-  failed: boolean;
-  resetKey: string;
-}
-
-class ToolOutputBoundary extends Component<ToolBoundaryProps, ToolBoundaryState> {
-  state: ToolBoundaryState = { failed: false, resetKey: this.props.resetKey };
-
-  static getDerivedStateFromError(): Partial<ToolBoundaryState> {
-    return { failed: true };
-  }
-
-  static getDerivedStateFromProps(
-    props: ToolBoundaryProps,
-    state: ToolBoundaryState,
-  ): Partial<ToolBoundaryState> | null {
-    if (props.resetKey !== state.resetKey) {
-      return { failed: false, resetKey: props.resetKey };
-    }
-    return null;
-  }
-
-  render() {
-    const { tool } = this.props;
-    return this.state.failed ? (
-      <DefaultToolOutput output={tool.output} />
-    ) : (
-      <RenderCustomToolOutput tool={tool} />
-    );
-  }
-}
-
 function ToolPublicBody({ tool }: { tool: ToolCall }) {
   const outputStatus = tool.output_status ?? null;
   const hasPublicOutput = tool.output !== null && tool.output !== undefined;
@@ -159,7 +114,11 @@ function ToolPublicBody({ tool }: { tool: ToolCall }) {
           <Scissors size={13} aria-hidden="true" />
           <span>内容已截断，仅展示部分公开结果</span>
         </div>
-        {hasPublicOutput && <ToolOutputBoundary tool={tool} resetKey={resetKey} />}
+        {hasPublicOutput && (
+          <ErrorBoundary resetKey={resetKey} fallback={<DefaultToolOutput output={tool.output} />}>
+            <RenderCustomToolOutput tool={tool} />
+          </ErrorBoundary>
+        )}
       </div>
     );
   }
@@ -167,7 +126,11 @@ function ToolPublicBody({ tool }: { tool: ToolCall }) {
   if (outputStatus === "available" || (outputStatus === null && hasPublicOutput)) {
     if (!hasPublicOutput) return null;
     const resetKey = JSON.stringify([tool.output_status, tool.output]);
-    return <ToolOutputBoundary tool={tool} resetKey={resetKey} />;
+    return (
+      <ErrorBoundary resetKey={resetKey} fallback={<DefaultToolOutput output={tool.output} />}>
+        <RenderCustomToolOutput tool={tool} />
+      </ErrorBoundary>
+    );
   }
 
   return null;
@@ -181,18 +144,9 @@ function originLabel(tool: ToolCall): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-export function StepTrace({ run, extraEntries, renderConfirmation }: StepTraceProps) {
-  const confirmationEntries: StepTraceEntry[] = [];
-  if (renderConfirmation && run.confirmations?.length) {
-    for (const record of run.confirmations) {
-      const node = renderConfirmation(record);
-      if (node != null) {
-        confirmationEntries.push({ key: "confirm:" + record.confirmation_id, node });
-      }
-    }
-  }
-  const mergedExtras = [...(extraEntries ?? []), ...confirmationEntries];
-  const totalCount = run.tools.length + mergedExtras.length;
+export function StepTrace({ run }: StepTraceProps) {
+  const confirmations = run.confirmations ?? [];
+  const totalCount = run.tools.length + confirmations.length;
 
   const isActiveRun =
     run.status === "accepted" || run.status === "running" || run.status === "stopping";
@@ -200,7 +154,7 @@ export function StepTrace({ run, extraEntries, renderConfirmation }: StepTracePr
   const isExecuting = isActiveRun && Boolean(runningTool);
   const hasStableAnswer = run.answer.trim().length > 0;
   const phase = isExecuting && !hasStableAnswer ? "executing" : "settled";
-  const hasConfirmations = confirmationEntries.length > 0;
+  const hasConfirmations = confirmations.length > 0;
   const defaultOpen = phase === "executing" || hasConfirmations;
 
   const [manual, setManual] = useState<{ key: string; open: boolean } | null>(null);
@@ -289,9 +243,9 @@ export function StepTrace({ run, extraEntries, renderConfirmation }: StepTracePr
               </div>
             );
           })}
-          {mergedExtras.map((entry) => (
-            <div className="step-extra-item" key={entry.key}>
-              {entry.node}
+          {confirmations.map((record) => (
+            <div className="step-extra-item" key={"confirm:" + record.confirmation_id}>
+              <ResolvedConfirmationRow record={record} />
             </div>
           ))}
         </div>

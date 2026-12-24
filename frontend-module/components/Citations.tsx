@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { BookOpen, ExternalLink, X } from "lucide-react";
 import type { Citation, ResolvedTheme } from "../core";
 import { AnchoredLayer } from "./ui/AnchoredLayer";
+import { getAnchorTheme } from "./ui/theme";
 
 let activeBadgeClose: (() => void) | null = null;
 
@@ -39,12 +40,6 @@ export function formatCitationLocation(location?: Citation["location"]): string 
   const entries = Object.entries(record).filter(([, value]) => value !== undefined && value !== null && value !== "");
   if (entries.length === 0) return null;
   return entries.map(([k, v]) => `${k}: ${v}`).join(" · ");
-}
-
-function detectTheme(el: HTMLElement | null, explicit?: ResolvedTheme): ResolvedTheme {
-  if (explicit) return explicit;
-  const attr = el?.closest("[data-ag-theme]")?.getAttribute("data-ag-theme");
-  return attr === "dark" ? "dark" : "light";
 }
 
 export interface CitationBadgeProps {
@@ -125,7 +120,7 @@ export function CitationBadge({
     }
   };
 
-  const resolvedTheme = detectTheme(buttonRef.current, theme);
+  const resolvedTheme = getAnchorTheme(buttonRef.current, theme);
   const locationText = formatCitationLocation(citation.location);
 
   return (

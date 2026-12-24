@@ -42,6 +42,15 @@ export interface SessionGroup {
   items: SessionSummary[];
 }
 
+function parseSessionTimestamp(raw: string): number {
+  const trimmed = raw.trim();
+  // SQLite CURRENT_TIMESTAMP emits naive UTC ("YYYY-MM-DD HH:MM:SS") without a timezone suffix.
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)) {
+    return Date.parse(trimmed.replace(" ", "T") + "Z");
+  }
+  return Date.parse(trimmed);
+}
+
 export function groupSessionsByDate(sessions: readonly SessionSummary[], now = new Date()): SessionGroup[] {
   const year = now.getFullYear();
   const month = now.getMonth();
@@ -58,7 +67,7 @@ export function groupSessionsByDate(sessions: readonly SessionSummary[], now = n
   };
 
   for (const item of sessions) {
-    const ts = Date.parse(item.updated_at);
+    const ts = parseSessionTimestamp(item.updated_at);
     if (Number.isNaN(ts)) {
       buckets["更早"].push(item);
     } else if (ts >= todayStart) {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 import { useChatConfig, type ResolvedTheme } from "../core";
 
 function parseColorLuminance(color: string): number | null {
@@ -62,11 +62,14 @@ export function detectHostDark(anchor: HTMLElement | null): boolean {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
 }
 
-export function useEmbeddedTheme(anchorRef: RefObject<HTMLElement | null>): ResolvedTheme {
+export function useEmbeddedTheme(
+  anchorRef: RefObject<HTMLElement | null>,
+  refreshKey?: unknown,
+): ResolvedTheme {
   const { resolveTheme } = useChatConfig();
   const [hostDark, setHostDark] = useState<boolean>(() => detectHostDark(null));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const update = () => setHostDark(detectHostDark(anchorRef.current));
     update();
 
@@ -98,7 +101,7 @@ export function useEmbeddedTheme(anchorRef: RefObject<HTMLElement | null>): Reso
       observer.disconnect();
       mq?.removeEventListener("change", update);
     };
-  }, [anchorRef]);
+  }, [anchorRef, refreshKey]);
 
   return resolveTheme("embedded", hostDark);
 }

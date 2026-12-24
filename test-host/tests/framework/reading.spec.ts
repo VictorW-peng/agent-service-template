@@ -236,7 +236,7 @@ test("old frames cannot replace a different session after navigation", async ({ 
   await expect(answer).toHaveText("另一会话");
 });
 
-test("closing and reopening the drawer drops its pending frame and keeps host focus", async ({ page }) => {
+test("closing and reopening the drawer keeps its live session and host focus, while switching binding drops pending frames", async ({ page }) => {
   const answer = await open(page, "drawer");
   await pause(page);
   await delta(page, "旧");
@@ -245,10 +245,16 @@ test("closing and reopening the drawer drops its pending frame and keeps host fo
   await page.getByRole("button", { name: "收起助手" }).click();
   const trigger = page.getByRole("button", { name: "Open" });
   await expect(trigger).toBeFocused();
+  await expect(page.getByRole("complementary", { name: "对话助手" })).toBeHidden();
+  await trigger.click();
+  await page.clock.runFor(16);
+  await expect(answer).toHaveText("旧末段");
+  await delta(page, "待丢弃");
   await page.route("**/api/agent/sessions/S", r => r.fulfill({
     json: { ...snapshot, runs: [{ ...active, answer: "重新打开" }], cursor: "S:102" },
   }));
-  await trigger.click();
+  await page.getByRole("button", { name: "B", exact: true }).click();
+  await page.getByRole("button", { name: "A", exact: true }).click();
   await expect(answer).toHaveText("重新打开");
   await page.clock.runFor(150);
   await expect(answer).toHaveText("重新打开");

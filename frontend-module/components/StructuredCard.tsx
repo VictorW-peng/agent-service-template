@@ -1,4 +1,4 @@
-import { Component, useContext, useMemo, type ReactNode } from "react";
+import { useContext, useMemo } from "react";
 import clsx from "clsx";
 import { Braces, Copy } from "lucide-react";
 import {
@@ -8,6 +8,7 @@ import {
   type OutputTypeInfo,
 } from "../core";
 import { CitationBadge } from "./Citations";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 
 export interface StructuredCardProps {
   runId: string;
@@ -301,39 +302,6 @@ function RenderCustomOutput({
   );
 }
 
-interface OutputBoundaryProps {
-  resetKey: string;
-  fallback: ReactNode;
-  children: ReactNode;
-}
-
-interface OutputBoundaryState {
-  failed: boolean;
-  resetKey: string;
-}
-
-class StructuredOutputBoundary extends Component<OutputBoundaryProps, OutputBoundaryState> {
-  state: OutputBoundaryState = { failed: false, resetKey: this.props.resetKey };
-
-  static getDerivedStateFromError(): Partial<OutputBoundaryState> {
-    return { failed: true };
-  }
-
-  static getDerivedStateFromProps(
-    props: OutputBoundaryProps,
-    state: OutputBoundaryState,
-  ): Partial<OutputBoundaryState> | null {
-    if (props.resetKey !== state.resetKey) {
-      return { failed: false, resetKey: props.resetKey };
-    }
-    return null;
-  }
-
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
-
 export function StructuredCard({
   runId,
   outputType,
@@ -389,7 +357,7 @@ export function StructuredCard({
           <span>复制 JSON</span>
         </button>
       </header>
-      <StructuredOutputBoundary resetKey={resetKey} fallback={fallback}>
+      <ErrorBoundary resetKey={resetKey} fallback={fallback}>
         <RenderCustomOutput
           outputType={outputType}
           output={output}
@@ -398,7 +366,7 @@ export function StructuredCard({
           onOpenOriginal={onOpenOriginal}
           onSelectSource={onSelectSource}
         />
-      </StructuredOutputBoundary>
+      </ErrorBoundary>
     </section>
   );
 }

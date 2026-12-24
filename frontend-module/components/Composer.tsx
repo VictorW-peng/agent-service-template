@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowUp, Check, ChevronDown, FileJson, Square } from "lucide-react";
-import type { OutputTypeInfo, ResolvedTheme } from "../core";
+import type { OutputTypeInfo } from "../core";
 import { AnchoredLayer } from "./ui/AnchoredLayer";
+import { getAnchorTheme } from "./ui/theme";
 
 export interface ComposerProps {
   draft: string;
@@ -20,11 +21,6 @@ export interface ComposerProps {
 }
 
 const MAX_HEIGHT = 160;
-
-function detectTheme(el: HTMLElement | null): ResolvedTheme {
-  const attr = el?.closest("[data-ag-theme]")?.getAttribute("data-ag-theme");
-  return attr === "dark" ? "dark" : "light";
-}
 
 export function Composer({
   draft,
@@ -118,7 +114,7 @@ export function Composer({
                 placement="top"
                 align="start"
                 offset={8}
-                theme={detectTheme(formatBtnRef.current)}
+                theme={getAnchorTheme(formatBtnRef.current)}
                 onClose={() => closeFormatMenu(true)}
                 className="format-popover"
                 role="listbox"

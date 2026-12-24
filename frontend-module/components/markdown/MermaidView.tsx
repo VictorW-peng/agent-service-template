@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { ResolvedTheme } from "../../core";
+import { getAnchorTheme } from "../ui/theme";
 
 type MermaidApi = typeof import("mermaid")["default"];
 
@@ -64,11 +65,6 @@ async function renderOnce(mermaid: MermaidApi, source: string, theme: ResolvedTh
   }
 }
 
-function readAncestorTheme(el: HTMLElement | null): ResolvedTheme {
-  const root = el?.closest<HTMLElement>("[data-ag-theme]");
-  return root?.getAttribute("data-ag-theme") === "dark" ? "dark" : "light";
-}
-
 export interface MermaidViewProps {
   code: string;
   streaming: boolean;
@@ -87,10 +83,10 @@ export const MermaidView = memo(function MermaidView({ code, streaming, onSwitch
     const el = containerRef.current;
     if (!el) return;
     const root = el.closest<HTMLElement>("[data-ag-theme]");
-    setTheme(readAncestorTheme(el));
+    setTheme(getAnchorTheme(el));
     if (!root || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(() => {
-      setTheme(root.getAttribute("data-ag-theme") === "dark" ? "dark" : "light");
+      setTheme(getAnchorTheme(el));
     });
     observer.observe(root, { attributes: true, attributeFilter: ["data-ag-theme"] });
     return () => observer.disconnect();

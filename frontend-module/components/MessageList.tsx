@@ -1,17 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import {
-  useTurnBranches,
-  type ConfirmationRecord,
-  type ConfirmingState,
-  type OutputTypeInfo,
-  type Run,
+import type {
+  ConfirmingState,
+  OutputTypeInfo,
+  Run,
+  TurnBranchGroup,
 } from "../core";
 import { Outline } from "./Outline";
-import type { StepTraceEntry } from "./StepTrace";
 import { TurnItem, type TurnActions } from "./TurnItem";
 
 export interface MessageListProps {
-  turns?: Run[];
+  groups: readonly TurnBranchGroup[];
+  selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
   name?: string;
   outputTypes?: readonly OutputTypeInfo[];
   contextHeadRunId?: string | null;
@@ -30,15 +29,11 @@ export interface MessageListProps {
   toggleSideSources?: (run: Run, highlightNumber?: number) => void;
   decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
   disabled: boolean;
-  beforeAnswer?: (run: Run) => ReactNode;
-  afterAnswer?: (run: Run) => ReactNode;
-  extraActions?: (run: Run) => ReactNode;
-  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
-  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 export function MessageList({
-  turns,
+  groups,
+  selectBranch,
   name,
   outputTypes,
   contextHeadRunId = null,
@@ -57,13 +52,7 @@ export function MessageList({
   toggleSideSources,
   decideConfirmation,
   disabled,
-  beforeAnswer,
-  afterAnswer,
-  extraActions,
-  stepTraceEntries,
-  renderConfirmation,
 }: MessageListProps) {
-  const { groups, selectBranch } = useTurnBranches(turns);
   const [reading, setReading] = useState<string>();
   const [atEnd, setAtEnd] = useState(true);
   const scroll = useRef<HTMLDivElement>(null);
@@ -170,11 +159,6 @@ export function MessageList({
                 disabled={disabled}
                 sourcesMode={sourcesMode}
                 activeSourcesRunId={activeSourcesRunId}
-                beforeAnswer={beforeAnswer}
-                afterAnswer={afterAnswer}
-                extraActions={extraActions}
-                stepTraceEntries={stepTraceEntries}
-                renderConfirmation={renderConfirmation}
               />
             ))}
             {children}

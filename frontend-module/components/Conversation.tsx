@@ -2,22 +2,16 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import {
   type AppInfo,
-  type ConfirmationRecord,
   type Run,
   useConversation,
+  useTurnBranches,
   type ConversationActions,
 } from "../core";
 import { SourcesPanel } from "./Citations";
 import { Composer } from "./Composer";
-import { ResolvedConfirmationRow } from "./ConfirmCard";
 import { MessageList } from "./MessageList";
-import type { StepTraceEntry } from "./StepTrace";
 import { Toast } from "./ui/Toast";
 import type { NoticeTone } from "./useCopy";
-
-const defaultRenderConfirmation = (record: ConfirmationRecord) => (
-  <ResolvedConfirmationRow record={record} />
-);
 
 export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
@@ -31,11 +25,6 @@ export interface ConversationProps extends ConversationActions {
   toolbarSlot?: ReactNode;
   outputType?: string;
   onOutputTypeChange?: (next: string) => void;
-  beforeAnswer?: (run: Run) => ReactNode;
-  afterAnswer?: (run: Run) => ReactNode;
-  extraActions?: (run: Run) => ReactNode;
-  stepTraceEntries?: (run: Run) => readonly StepTraceEntry[] | undefined;
-  renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
 export function Conversation(props: ConversationProps) {
@@ -53,11 +42,6 @@ export function Conversation(props: ConversationProps) {
     toolbarSlot,
     outputType: controlledOutputType,
     onOutputTypeChange,
-    beforeAnswer,
-    afterAnswer,
-    extraActions,
-    stepTraceEntries,
-    renderConfirmation = defaultRenderConfirmation,
   } = props;
   const [localToast, setLocalToast] = useState<{ message: string; tone: NoticeTone }>({
     message: "",
@@ -114,20 +98,32 @@ export function Conversation(props: ConversationProps) {
     decide,
   } = useConversation({ ...props, outputType: effectiveOutputType, onNotice: emitNotice });
 
-  const [sideSources, setSideSources] = useState<{ runId: string; highlight: number | null } | null>(null);
+  const { groups: turnGroups, selectBranch } = useTurnBranches(session?.runs);
+  const [sideSources, setSideSources] = useState<{
+    originalRunId: string;
+    highlight: number | null;
+    highlightRunId: string | null;
+  } | null>(null);
   const toggleSideSources = useCallback((run: Run, highlightNumber?: number) => {
+    const originalRunId = run.original_run_id || run.run_id;
     setSideSources((prev) => {
-      if (prev?.runId === run.run_id && highlightNumber === undefined) return null;
-      return { runId: run.run_id, highlight: highlightNumber ?? null };
+      if (prev?.originalRunId === originalRunId && highlightNumber === undefined) return null;
+      return { originalRunId, highlight: highlightNumber ?? null, highlightRunId: run.run_id };
     });
   }, []);
 
   const sideRun =
     sourcesMode === "side" && sideSources
-      ? session?.runs.find((item) => item.run_id === sideSources.runId)
+      ? turnGroups.find((group) => group.original_run_id === sideSources.originalRunId)?.selectedRun
       : undefined;
   const sideCitations = sideRun?.citations ?? [];
   const activeSideRunId = sideRun && sideCitations.length > 0 ? sideRun.run_id : null;
+
+  useEffect(() => {
+    if (sideSources && !activeSideRunId) {
+      setSideSources(null);
+    }
+  }, [sideSources, activeSideRunId]);
   const submitted = session ? awaitingInput : props.openingInput;
   const composer = (
     <Composer
@@ -176,7 +172,8 @@ export function Conversation(props: ConversationProps) {
     <div className="review workspace">
       <div className="conversation chat-stage">
         <MessageList
-          turns={session?.runs}
+          groups={turnGroups}
+          selectBranch={selectBranch}
           name={app?.name}
           outputTypes={availableOutputTypes}
           contextHeadRunId={session?.context_head_run_id ?? null}
@@ -194,11 +191,6 @@ export function Conversation(props: ConversationProps) {
           toggleSideSources={sourcesMode === "side" ? toggleSideSources : undefined}
           decideConfirmation={(rid, cid, decision) => void decide(rid, cid, decision)}
           disabled={paused || pending || !!active}
-          beforeAnswer={beforeAnswer}
-          afterAnswer={afterAnswer}
-          extraActions={extraActions}
-          stepTraceEntries={stepTraceEntries}
-          renderConfirmation={renderConfirmation}
         >
           {sid && (!session || submitted) && !deleted && !readError && !paused && (
             <div className="pending-turn">
@@ -246,7 +238,9 @@ export function Conversation(props: ConversationProps) {
         <SourcesPanel
           runId={activeSideRunId}
           citations={sideCitations}
-          highlightedNumber={sideSources?.highlight ?? null}
+          highlightedNumber={
+            sideSources?.highlightRunId === activeSideRunId ? (sideSources.highlight ?? null) : null
+          }
           variant="side"
           onOpenOriginal={openCitationOriginal}
           onClose={() => setSideSources(null)}

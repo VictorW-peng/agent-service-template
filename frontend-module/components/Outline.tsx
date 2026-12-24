@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useRef, useState } from "react";
 import type { TurnBranchGroup } from "../core";
 
 interface Props {
-  groups: TurnBranchGroup[];
+  groups: readonly TurnBranchGroup[];
   current: string | undefined;
   jump: (id: string) => void;
 }

@@ -5,7 +5,6 @@ import {
   ChatGate,
   type ChatBinding,
   type ResolvedTheme,
-  type SessionSummary,
   type Viewer,
   type WidgetLayout,
   useSession,
@@ -15,9 +14,9 @@ import { renderAccess } from "./ChatAccess";
 import { Conversation } from "./Conversation";
 import { EmbeddedHeader } from "./EmbeddedHeader";
 import { HistoryOverlay } from "./HistoryOverlay";
-import { Modal } from "./ui/Modal";
 import { Toast } from "./ui/Toast";
 import { useEmbeddedTheme } from "./useEmbeddedTheme";
+import { SessionDeleteModal, useSessionActions } from "./useSessionActions";
 
 export interface EmbeddedActivity {
   activeRunCount: number;
@@ -42,7 +41,7 @@ export function ChatPanel({ binding }: { binding: ChatBinding }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const resolvedTheme = useEmbeddedTheme(hostRef);
   return (
-    <div ref={hostRef} className="emb-panel-host">
+    <div ref={hostRef} className="agent-chat-root emb-panel-host" data-ag-theme={resolvedTheme}>
       <EmbeddedSurface
         binding={binding}
         resolvedTheme={resolvedTheme}
@@ -181,18 +180,31 @@ function EmbeddedWorkspace({
   onActivityChange?: (status: EmbeddedActivity) => void;
   onAppNameChange?: (name: string) => void;
 }) {
-  const { app, listSessions, deleteSession } = viewer;
+  const { app } = viewer;
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [listLoading, setListLoading] = useState(false);
-  const [listError, setListError] = useState("");
-  const [deleting, setDeleting] = useState<SessionSummary>();
-  const [deletePending, setDeletePending] = useState(false);
   const [sessionTitle, setSessionTitle] = useState<string>();
-  const deleteLock = useRef(false);
-  const listInFlight = useRef(false);
-  const listRefreshQueued = useRef(false);
   const { notice, tone, setNotice, notify, copy } = useCopy();
+  const {
+    sessions,
+    listLoading,
+    listError,
+    loadList,
+    deleting,
+    setDeleting,
+    deletePending,
+    confirmDelete,
+    cancelDelete,
+  } = useSessionActions({
+    viewer,
+    listErrorMessage: "历史记录加载失败",
+    onDeleted: (deletedSession) => {
+      if (binding.sid === deletedSession.session_id) {
+        setSessionTitle(undefined);
+        binding.select();
+      }
+    },
+    onDeleteError: (e) => setNotice(e.message),
+  });
 
   useEffect(() => {
     onAppNameChange?.(app.name);
@@ -205,27 +217,6 @@ function EmbeddedWorkspace({
   useEffect(() => {
     if (!open) setHistoryOpen(false);
   }, [open]);
-
-  const loadList = useCallback(async () => {
-    if (viewer.signal.aborted) return;
-    if (listInFlight.current) {
-      listRefreshQueued.current = true;
-      return;
-    }
-    listInFlight.current = true;
-    setListLoading(true);
-    do {
-      listRefreshQueued.current = false;
-      try {
-        setSessions(await listSessions());
-        setListError("");
-      } catch {
-        setListError("历史记录加载失败");
-      }
-    } while (!viewer.signal.aborted && listRefreshQueued.current);
-    listInFlight.current = false;
-    setListLoading(false);
-  }, [viewer, listSessions]);
 
   const handleChanged = useCallback(() => {
     if (historyOpen) void loadList();
@@ -252,26 +243,6 @@ function EmbeddedWorkspace({
     },
     [binding],
   );
-
-  async function confirmDelete() {
-    if (!deleting || deleteLock.current) return;
-    deleteLock.current = true;
-    setDeletePending(true);
-    try {
-      await deleteSession(deleting.session_id);
-      if (binding.sid === deleting.session_id) {
-        setSessionTitle(undefined);
-        binding.select();
-      }
-    } catch (e) {
-      setNotice((e as Error).message);
-    } finally {
-      deleteLock.current = false;
-      setDeletePending(false);
-      setDeleting(undefined);
-      void loadList();
-    }
-  }
 
   const sessionKey = JSON.stringify([binding.key, binding.sid, binding.generation]);
   const subtitle = binding.deleted
@@ -321,35 +292,13 @@ function EmbeddedWorkspace({
         onActivityChange={onActivityChange}
       />
 
-      {deleting && (
-        <Modal
-          title="删除会话"
-          theme={resolvedTheme}
-          close={() => {
-            if (!deletePending) setDeleting(undefined);
-          }}
-        >
-          <p className="modal-desc">删除「{deleting.title}」会移除该会话的历史记录和运行详情。</p>
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={deletePending}
-              onClick={() => setDeleting(undefined)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn-danger"
-              disabled={deletePending}
-              onClick={() => void confirmDelete()}
-            >
-              确认删除
-            </button>
-          </div>
-        </Modal>
-      )}
+      <SessionDeleteModal
+        session={deleting}
+        theme={resolvedTheme}
+        pending={deletePending}
+        onCancel={cancelDelete}
+        onConfirm={() => void confirmDelete()}
+      />
 
       <Toast message={notice} tone={tone} />
     </div>
