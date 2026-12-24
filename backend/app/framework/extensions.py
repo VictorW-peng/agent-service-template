@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from inspect import isasyncgenfunction, iscoroutinefunction, isfunction, signature
 from types import MappingProxyType
-from typing import Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -25,6 +25,21 @@ from .runtime.contracts import (
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
+from .integrations import (
+    CapabilityDisabledError,
+    CapabilityNotReadyError,
+    CapabilityStartupError,
+    CapabilityStatus,
+    CapabilityUnavailableError,
+    DependencyError,
+    DependencyErrorCode,
+    ExecutionPolicy,
+    ManagedClient,
+    PublicErrorCode,
+    ResourceRegistry,
+    UpstreamExecutionState,
+    current_resource,
+)
 from .prompts.declarations import BusinessPrompts
 
 
@@ -478,6 +493,14 @@ class Run[C]:
     _call_local: Callable | None = field(default=None, repr=False, compare=False)
     _search_knowledge: Callable | None = field(default=None, repr=False, compare=False)
     _render_prompt: Callable[[str, Mapping[str, str]], str] | None = field(default=None, repr=False, compare=False)
+    _get_resource: Callable[[str], Any] | None = field(default=None, repr=False, compare=False)
+
+    def resource(self, name: str) -> Any:
+        """Read a managed external resource registered on this application."""
+        self._check_active()
+        if self._get_resource is None:
+            raise CapabilityNotReadyError(name)
+        return self._get_resource(name)
 
     def render_prompt(self, name: str, /, **params: str) -> str:
         """Render a registered business requirement template with strict literal placeholders."""
@@ -567,6 +590,14 @@ def principal_for(request: Request) -> Principal:
     if access is None:
         raise RuntimeError("Request has no authenticated principal")
     return access.principal
+
+
+def resource_for(request: Request, name: str) -> Any:
+    """Read a managed external resource registered on this application."""
+    resources = getattr(request.app.state, "resources", None)
+    if resources is None:
+        raise CapabilityNotReadyError(name)
+    return resources.get(name)
 
 
 def run_for(agent: Agent) -> Run:
@@ -690,6 +721,7 @@ class BusinessApp[C]:
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
     memory: Callable[[Owner], MiddlewareBase] | None = None
     knowledge: KnowledgePlan | None = None
+    resources: Callable[[ResourceRegistry], None] | None = None
     # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
     open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 
