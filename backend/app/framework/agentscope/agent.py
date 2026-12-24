@@ -5,9 +5,9 @@ from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 
 from .context import window
+from .context.prompt import BasePrompt, assemble_system_message
 from .context.readback import knowledge_turn_tools
 from .events import active_attempt
-from .prompt import BasePrompt, model_messages
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, KnowledgeOutput, StructuredRun
 from .tools import RunToolkit
@@ -90,7 +90,7 @@ class RunToolBinding(MiddlewareBase):
             skills.pending.clear()
             if skills.sent_selected != candidates:
                 tools, choice = self.toolkit.model_input(tools, choice)
-                messages[0] = model_messages(self.attempt, input_kwargs["messages"], tools)[0]
+                messages[0] = assemble_system_message(self.attempt, input_kwargs["messages"], tools).message
         if self.attempt.knowledge:
             messages = await window.include_knowledge(agent, self.attempt, messages, tools, choice)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)

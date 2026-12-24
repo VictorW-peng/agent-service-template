@@ -5,6 +5,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[2]
 ROOT = APP.parent
 BUSINESS_ROOT = APP / "business"
+BUSINESS_PROMPTS_ROOT = BUSINESS_ROOT / "prompts"
 TEMPLATE_FILE = ROOT / "template.json"
 APPLICATION_FILE = ROOT / "application.json"
 

@@ -18,9 +18,9 @@ from openai import (
 from ..runtime.errors import (
     BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
 )
+from .context.prompt import assemble_system_message, with_business_data
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
-from .prompt import model_messages
 
 active_request = ContextVar("model_request")
 summary_calls = ContextVar("summary_calls", default=None)
@@ -118,14 +118,15 @@ def model_call(attempt, model_name, messages, tools):
         return obs.model(meta, parent_step_id=batch.parent_step_id)
     prompt = attempt.prompt_versions.get(messages[0].id)
     if prompt is not None:
-        revision, has_requirements, candidates = prompt
-        if candidates:
-            meta["skill_candidates"] = candidates
+        if prompt.skill_candidates:
+            meta["skill_candidates"] = list(prompt.skill_candidates)
         sources = dict(common=obs.template_version, agent=obs.app_version,
                        environment=obs.template_version, capabilities=obs.template_version)
-        if has_requirements:
+        if prompt.has_requirements:
             sources["requirements"] = obs.app_version
-        meta.update(prompt_sources=sources, prompt_revision=revision)
+        if prompt.has_knowledge:
+            sources["knowledge"] = obs.template_version
+        meta.update(prompt_sources=sources, prompt_revision=prompt.revision)
     supplied = [tool["function"]["name"] for tool in tools or ()
                 if tool["function"]["name"] in (attempt.sent_tools or ())]
     purpose = "inference"
@@ -341,7 +342,8 @@ class EnvironmentModel(OpenAIChatModel):
             if names is None:
                 names = {DiscoverCapabilities.name}
             tools = [t for t in tools or () if t["function"]["name"] in names]
-            messages = model_messages(self.attempt, messages, tools, estimate_only=True)
+            system = assemble_system_message(self.attempt, messages, tools, estimate_only=True).message
+            messages = with_business_data(system, messages[1:], self.attempt.data_json)
         return await super().count_tokens(messages, tools)
 
     async def request_tokens(self, messages, tools, tool_choice):

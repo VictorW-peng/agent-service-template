@@ -25,6 +25,7 @@ from .runtime.contracts import (
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
+from .prompts.declarations import BusinessPrompts
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -476,6 +477,16 @@ class Run[C]:
     _authorize_data: Callable | None = field(default=None, repr=False, compare=False)
     _call_local: Callable | None = field(default=None, repr=False, compare=False)
     _search_knowledge: Callable | None = field(default=None, repr=False, compare=False)
+    _render_prompt: Callable[[str, Mapping[str, str]], str] | None = field(default=None, repr=False, compare=False)
+
+    def render_prompt(self, name: str, /, **params: str) -> str:
+        """Render a registered business requirement template with strict literal placeholders."""
+        self._check_active()
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Prompt template name must be a non-empty string")
+        if self._render_prompt is None:
+            raise KeyError(f"Unknown requirement prompt template: {name}")
+        return self._render_prompt(name, params)
 
     async def search_knowledge(self, query: str, *, libraries: tuple[str, ...] | list[str] | None = None,
                                for_model: Callable[[KnowledgeResult], Iterable[int]] | None = None) -> KnowledgeResult:
@@ -660,6 +671,7 @@ class BusinessApp[C]:
     agent: AgentData
     _: KW_ONLY
     branding: Branding
+    prompts: BusinessPrompts | None = None
     local_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
     context: ContextPolicy[C] | None = None

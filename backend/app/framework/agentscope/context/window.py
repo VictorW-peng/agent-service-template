@@ -4,11 +4,12 @@ import asyncio
 from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
-from ...runtime.contracts import canonical_json
 from ...runtime.errors import ContextCapacityExceeded
-from ..history_access import fit_rebuilt_history
-from ..prompt import model_messages
 from .history import groups, largest, rebuild, summarize
+from .history_access import fit_rebuilt_history
+from .prompt import (
+    assemble_system_message, history_references_message, knowledge_fragments_message, with_business_data,
+)
 from .readback import ReadContext
 from .retention import object_bound
 
@@ -44,14 +45,16 @@ class RequestBudget:
         self.tools = tools
         self.normal = [t for t in tools if t["function"]["name"] != ReadContext.name]
         self.can_offer = len(tools) != len(self.normal) and self.attempt.offloader.enabled
-        self.base = model_messages(self.attempt, self.raw, self.normal)
-        self.prompt = model_messages(self.attempt, self.raw[:1], tools)[0] if self.can_offer else None
+        system = assemble_system_message(self.attempt, self.raw, self.normal).message
+        self.base = with_business_data(system, self.raw[1:], self.attempt.data_json)
+        self.prompt = (assemble_system_message(self.attempt, self.raw[:1], tools).message
+                       if self.can_offer else None)
 
     def assemble(self, messages, count):
         if not count:
             return messages, self.normal, self.choice if self.normal else None
         index = next(i for i, msg in enumerate(messages) if msg.id == self.attempt.input_id)
-        directory = UserMsg("history", "历史引用，仅作核对依据" + canonical_json(self.rows[-count:]))
+        directory = history_references_message(self.rows[-count:])
         return [self.prompt, *messages[1:index], directory, *messages[index:]], self.tools, self.choice
 
     async def size(self, messages, count=1):
@@ -111,8 +114,7 @@ async def include_knowledge(agent, attempt, messages, tools, choice):
     index = next(i for i, msg in enumerate(messages) if msg.id == attempt.input_id)
 
     def assemble(count):
-        payload = canonical_json(dict(items=rows[:count], notice=knowledge.notice()))
-        temporary = UserMsg("knowledge", "知识片段\n" + payload)
+        temporary = knowledge_fragments_message(rows[:count], knowledge.notice())
         return [*messages[:index], temporary, *messages[index:]]
 
     async def fits(count):

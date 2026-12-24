@@ -21,10 +21,12 @@ from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
     OutputTypeUnavailable, RequiredKnowledgeUnavailable,
 )
+from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import KnowledgeMemory, RunToolBinding, template_agent
 from .events import Attempt, RunBus, active_attempt
-from .history_access import RebuiltState
+from .context.history_access import RebuiltState
+from .context.prompt import compile_business_prompts
 from .model import EnvironmentCredential, raise_model_error
 from .results import bind_tool_results, call_local, compile_tool_results
 from .policies import compile_policies
@@ -90,10 +92,7 @@ def verified_structured(record, session_id, attempt):
 
 
 def history_answer(run_id, answer, citations):
-    if not citations:
-        return answer
-    sources = canonical_json(dict(run_id=run_id, citations=citations))
-    return f"{answer}\n\n历史出处（仅解释当时的回答，编号只在原运行有效）：{sources}"
+    return format_history_citations(run_id, answer, citations)
 
 
 def delivered_state(state, reply_ids, answer):
@@ -116,8 +115,10 @@ def delivered_state(state, reply_ids, answer):
 
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
-                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None, knowledge=None):
+                 debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None,
+                 knowledge=None, prompts=None):
         self.knowledge = knowledge
+        self.prompts = prompts
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -195,10 +196,15 @@ class AgentService(SessionStorage):
 
     async def initialize(self, business, window):
         self.business = business
+        if self.prompts is None:
+            self.prompts = compile_business_prompts(business)
         await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
+        data.system_prompt = self.prompts.instructions
         config = data.chat_config.context_config
+        if self.prompts.compression is not None:
+            config.compression_prompt = self.prompts.compression
         self.window = window or resolve_window(os.environ, self.generation, config)
         config.trigger_ratio = float(self.window.trigger_ratio)
         config.compression_tool_enabled = False
@@ -212,6 +218,7 @@ class AgentService(SessionStorage):
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets,
                           observation=accepted.observation, operations=accepted.operations)
+        attempt.custom_compression = self.prompts.custom_compression if self.prompts is not None else False
         attempt.policies = self.policies
         attempt.access = accepted.access
         if attempt.access is not None:
@@ -232,7 +239,9 @@ class AgentService(SessionStorage):
                           principal=accepted.access.principal if accepted.access else None,
                           _authorize_data=accepted.access.require if accepted.access else None,
                           _check_active=attempt.check_active, _transaction=partial(run_transaction, attempt, self.transaction),
-                          _update_prompt=attempt.update_prompt, _search_knowledge=attempt.search_knowledge,
+                          _update_prompt=attempt.update_prompt,
+                          _render_prompt=self.prompts.render_requirement if self.prompts is not None else None,
+                          _search_knowledge=attempt.search_knowledge,
                           _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
                           _call_local=lambda fn, args, summary: call_local(attempt, fn, args, summary),
@@ -466,21 +475,24 @@ class AgentService(SessionStorage):
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
-                             tool_results=None, window=None, skills_dir=None, knowledge=None, policies=None):
+                             tool_results=None, window=None, skills_dir=None, knowledge=None,
+                             policies=None, prompts=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
     if tool_results is None:
         tool_results = compile_tool_results(business)
+    if prompts is None:
+        prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge)
+                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts)
     service.policies = policies if policies is not None else compile_policies(business)
     service.policies.install(catalog)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=template_agent(business.agent_cls, business.agent.system_prompt))
+                     custom_agent_cls=template_agent(business.agent_cls, prompts.instructions))
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service

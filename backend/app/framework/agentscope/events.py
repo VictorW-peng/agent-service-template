@@ -80,6 +80,7 @@ class Attempt:
         self.requirements = ""
         self.prompt_revision = 0
         self.prompt_versions = {}
+        self.custom_compression = False
         self.data_json = ""
 
     async def search_knowledge(self, query, *, libraries, for_model):

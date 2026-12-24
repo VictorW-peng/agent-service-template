@@ -9,7 +9,7 @@ from ...extensions import tokens
 from ...runtime.contracts import Fragment, canonical_json
 from ..discovery import DiscoverCapabilities, SearchKnowledge
 from ..results import budget_for
-from ..structured import FOLLOW_UP_PREFIX
+from ...prompts.sections import follow_up_prefix
 from .history import largest
 from .retention import whole_sources
 
@@ -206,7 +206,7 @@ class RunOffloader:
         """Store only the delivered text or object, with its original authorization lineage."""
         record = self.retention.history.get(msg.id, {})
         if origin := self.output_origin(msg, block):
-            value = json.loads(block.text.removeprefix(FOLLOW_UP_PREFIX))
+            value = json.loads(block.text.removeprefix(follow_up_prefix()))
         elif block.text and (origin := record.get("message")):
             value = block.text
         else:

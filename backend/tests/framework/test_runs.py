@@ -318,6 +318,8 @@ class RunTests(unittest.TestCase):
                 self.assertEqual([(e["name"], e["source"]) for e in a], [("lookup", "local")] * 2)
 
     def test_default_prompt_describes_actual_scope(self):
+        from app.framework.config.paths import BUSINESS_PROMPTS_ROOT
+
         requests = []
 
         def respond(request):
@@ -328,10 +330,11 @@ class RunTests(unittest.TestCase):
             run = client.post("/api/runs", json={"input": "hello"}).json()
             self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
         prompt, = [m["content"][0]["text"] for m in requests[0]["messages"] if m["role"] == "system"]
+        default_agent = (BUSINESS_PROMPTS_ROOT / "agent.md").read_text(encoding="utf-8").strip()
         self.assertIn("事实", prompt)
-        self.assertIn(application.agent.system_prompt.strip(), prompt)
+        self.assertIn(default_agent, prompt)
         self.assertIn("无可用工具", prompt)
-        for unwanted in ("本次业务要求", "README", "workspace"):
+        for unwanted in ("本次业务要求", "知识检索与引用", "README", "workspace"):
             self.assertNotIn(unwanted, prompt)
 
     def test_create_and_read(self):

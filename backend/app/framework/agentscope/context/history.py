@@ -9,6 +9,7 @@ from agentscope.model import FinishedReason
 from agentscope.tool import ToolChoice
 
 from ..model import RequestSize, SummaryBatch, summary_calls
+from ...prompts.sections import compression_prompt, follow_up_prefix
 
 
 def groups(message):
@@ -56,7 +57,7 @@ def splittable(part):
     if part.role != "assistant" or len(part.content) != 1 or part.content[0].type != "text":
         return False
     # Never split a restored object or JSON-like assistant output.
-    return not part.content[0].text.lstrip().startswith(("上一轮结构化结果：", "{", "["))
+    return not part.content[0].text.lstrip().startswith((follow_up_prefix(), "{", "["))
 
 
 def fragment(part, text):
@@ -67,10 +68,8 @@ async def summarize(agent, attempt, parts, config, instructions, previous, *, pa
     """Return the new summary and unconsumed groups. No mutation until a valid reply."""
     injection = agent.injection_config
     now = datetime.now(_resolve_timezone(injection.timezone))
-    prompt = config.compression_prompt.replace(
-        "{current_time}", f"{now.strftime(injection.time_format)} ({injection.timezone})")
-    prompt += ("\n按时间顺序整理用户目标、约束和修正，以最新有效要求为准。"
-               "分别记录进展、已核实的观测、分析推断、证据编号和待核事项。")
+    current_time = f"{now.strftime(injection.time_format)} ({injection.timezone})"
+    prompt = compression_prompt(config.compression_prompt, current_time)
     prefix = [UserMsg("user", previous)] if previous else []
     suffix = []
     if instructions is not None:
@@ -92,7 +91,8 @@ async def summarize(agent, attempt, parts, config, instructions, previous, *, pa
         raise RuntimeError("SDK bypassed summary sizing")
 
     # SDK storage round-trips defaults as explicit fields, so compare the effective prompt.
-    custom = config.compression_prompt != ContextConfig.model_fields["compression_prompt"].default
+    custom = (attempt.custom_compression
+              or config.compression_prompt != ContextConfig.model_fields["compression_prompt"].default)
     token = summary_calls.set(SummaryBatch(parent_step_id, custom_prompt=custom))
     try:
         count = await largest(len(parts), lambda n: fits(parts[:n]))

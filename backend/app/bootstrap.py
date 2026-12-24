@@ -26,11 +26,12 @@ from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
 from .framework.extensions import (
-    AccessPolicy, Branding, BusinessApp, BusinessSchema, ContextPolicy, OutputType, knowledge_plan,
+    AccessPolicy, Branding, BusinessApp, BusinessPrompts, BusinessSchema, ContextPolicy, OutputType, knowledge_plan,
 )
 from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
 from .framework.knowledge.weknora import open_knowledge
+from .framework.agentscope.context.prompt import compile_business_prompts
 from .framework.agentscope.results import compile_tool_results
 from .framework.agentscope.policies import compile_policies
 
@@ -49,6 +50,8 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application must be a BusinessApp")
     if not isinstance(business.agent, AgentData):
         raise ValueError("app.business.application.agent must be AgentData")
+    if business.prompts is not None and not isinstance(business.prompts, BusinessPrompts):
+        raise ValueError("app.business.application.prompts must be BusinessPrompts")
     branding = business.branding
     if not isinstance(branding, Branding):
         raise ValueError("app.business.application.branding must be Branding")
@@ -218,6 +221,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     prefix = configured_api_prefix(api_prefix)
     validate_business(business)
+    prompts = compile_business_prompts(business)
     output_types = compile_output_types(business.output_types)
     policies = compile_policies(business)
     tool_results = compile_tool_results(business)
@@ -253,7 +257,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                           window=runtime.window, knowledge=knowledge,
                                           debug_model_requests=debug_model_requests,
                                           output_types=output_types, tool_results=tool_results, policies=policies,
-                                          skills_dir=runtime.skills_dir) as service:
+                                          skills_dir=runtime.skills_dir, prompts=prompts) as service:
                 app.state.app_id = service.agent_id
                 app.state.auth_mode = runtime.auth_mode
                 app.state.access_policy = business.access

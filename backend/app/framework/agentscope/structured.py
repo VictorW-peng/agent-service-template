@@ -16,9 +16,9 @@ from pydantic import BaseModel, ConfigDict
 from ..extensions import select
 from ..runtime.errors import IncompleteModelReply
 from ..runtime.contracts import canonical_json
+from ..prompts.sections import format_follow_up_structured
 
 INTERNAL_TOOL_NAME = _GenerateStructuredOutput.name
-FOLLOW_UP_PREFIX = "上一轮结构化结果："
 _CALL_PARAMETERS = inspect.signature(_GenerateStructuredOutput.call).parameters
 RESERVED_ARGUMENTS = frozenset(name for name in _CALL_PARAMETERS if name != "kwargs")
 
@@ -170,7 +170,7 @@ def is_structured_hint(block):
 
 
 def delivered_text(value):
-    return FOLLOW_UP_PREFIX + canonical_json(value)
+    return format_follow_up_structured(value)
 
 
 def prepare_follow_up(state):
