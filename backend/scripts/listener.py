@@ -1,11 +1,19 @@
 """Resolve one launch with the same configuration and auth checks as app.serve."""
 import argparse
+from decimal import Decimal
 import os
 import socket
 from urllib.parse import urlsplit
 
+from app.framework.config.environment import resolve_integration_settings, resolve_shutdown_timeout
 from app.framework.config.health import CheckError, check_health
 from app.framework.config.settings import api_prefix, auth_mode, run_token_limit, server_listener
+
+
+def _format_shutdown_seconds(value: float) -> str:
+    if value.is_integer():
+        return str(int(value))
+    return format(Decimal(str(value)), "f").rstrip("0").rstrip(".")
 
 
 def check_bind(host, port):
@@ -42,10 +50,12 @@ if __name__ == "__main__":
         if os.getenv("AGENT_KNOWLEDGE_CONFIG"):
             from app.framework.knowledge.config import load_config
             load_config()
+        resolve_integration_settings(os.environ)
+        shutdown_seconds = resolve_shutdown_timeout(os.environ)
     except ValueError as error:
         raise SystemExit(str(error)) from None
     host, port = server_listener()
     target = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     if ":" in target:
         target = f"[{target}]"
-    print(host, port, f"http://{target}:{port}{api_prefix()}/health", sep="\n")
+    print(host, port, f"http://{target}:{port}{api_prefix()}/health", _format_shutdown_seconds(shutdown_seconds), sep="\n")

@@ -23,9 +23,10 @@ try {
     $job = New-Object TemplateProcessJob
     $log = Assert-SafePath (Join-Path $script:Runtime 'service.log')
     $job.Start($spec.file, [string[]]$spec.arguments, $script:Root, $log)
+    $budgets = Get-ShutdownBudgets $state
     $stop = Assert-SafePath (Join-Path $script:Runtime ($Token + '.stop'))
     while ($job.IsRunning()) {
-        if (Test-Path -LiteralPath $stop) { $job.Stop(); break }
+        if (Test-Path -LiteralPath $stop) { $job.Stop($budgets.InnerWaitMs); break }
         Start-Sleep -Milliseconds 150
     }
 } catch {

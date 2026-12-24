@@ -47,8 +47,17 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
             $env:APP_ENV = $Environment
             $debugArgs = @()
             if ($ShowModelRequests) { $debugArgs += '--show-model-requests' }
-            $details = (Invoke-Tool $script:Python (@('-m', 'scripts.listener') + $debugArgs) -Capture) -split "\r?\n"
-            if (@($details).Count -ne 3) { throw 'Invalid listener configuration.' }
+            $details = @((Invoke-Tool $script:Python (@('-m', 'scripts.listener') + $debugArgs) -Capture) -split "\r?\n")
+            if ($details.Count -lt 3 -or $details.Count -gt 4) { throw 'Invalid listener configuration.' }
+            $shutdownSeconds = 10.0
+            if ($details.Count -eq 4) {
+                $parsed = 0.0
+                if (-not [double]::TryParse($details[3], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or
+                    [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -le 0 -or $parsed -gt 60) {
+                    throw 'Invalid listener configuration.'
+                }
+                $shutdownSeconds = $parsed
+            }
             $argsList = @('-u', '-m', 'app.serve', '--host', $details[0], '--port', $details[1]) + $debugArgs
             if ($Action -eq 'run') {
                 # Inherit the console so Python receives Ctrl+C and streams both outputs.
@@ -57,7 +66,7 @@ function Invoke-ProjectAction([string]$Action, [string]$Environment, [switch]$Sh
             }
             $projectName = Invoke-Tool $script:Python @('-I', 'scripts/service_identity.py') -Capture
             if ($Action -eq 'restart') { Stop-OwnedService }
-            Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName
+            Start-OwnedService $script:Python $argsList $details[0] $details[1] $details[2] $Environment $projectName $shutdownSeconds
         }
         'clean' {
             Remove-Outputs @('.pytest_cache', '.ruff_cache', '.mypy_cache')

@@ -369,7 +369,7 @@ def test_service_restart_preserves_service_until_preflight_succeeds(running_serv
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell entrypoints")
-@pytest.mark.parametrize("name", ["Project", "RepeatedStart"])
+@pytest.mark.parametrize("name", ["Project", "RepeatedStart", "ShutdownBudget"])
 def test_windows_project_scripts(service, name):
     script = Path(f"scripts/windows/tests/{name}.Tests.ps1")
     (service / script).parent.mkdir()
@@ -446,14 +446,14 @@ def test_listener_uses_only_the_selected_file_or_process(service):
         return subprocess.run([sys.executable, "-m", "scripts.listener"], cwd=service,
                               env=env, text=True, capture_output=True, check=True).stdout.splitlines()
 
-    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/health"]
+    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/health", "10"]
     (service / ".env.test").write_text("AGENT_API_PREFIX=/api/test\nSERVER_PORT=1234\nAGENT_RUN_TOKEN_LIMIT=private-value\n")
     with pytest.raises(subprocess.CalledProcessError) as failure:
         listener()
     assert "AGENT_RUN_TOKEN_LIMIT" in failure.value.stderr
     assert "private-value" not in failure.value.stderr
     env["AGENT_RUN_TOKEN_LIMIT"] = "42"
-    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/test/health"]
+    assert listener() == ["127.0.0.1", "15432", "http://127.0.0.1:15432/api/test/health", "10"]
 
 
 @pytest.mark.parametrize("action", ["run", "start", "restart"])

@@ -2,19 +2,28 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from ..config.environment import resolve_shutdown_timeout
+from ..config.environment import (
+    INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES,
+    INTEGRATION_MAX_ASYNC_CONCURRENCY,
+    INTEGRATION_MAX_BLOCKING_WORKERS,
+    INTEGRATION_MAX_HTTP_CONCURRENCY,
+    INTEGRATION_MAX_HTTP_RESPONSE_BYTES,
+    INTEGRATION_MAX_QUERY_ROWS,
+    INTEGRATION_MAX_TIMEOUT_SECONDS,
+    resolve_integration_settings,
+    resolve_shutdown_timeout,
+)
 
-MAX_TIMEOUT_SECONDS = 60.0
-MAX_HTTP_CONCURRENCY = 100
-MAX_ASYNC_CONCURRENCY = 100
-MAX_BLOCKING_WORKERS = 32
-MAX_QUERY_ROWS = 1000
-DEFAULT_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
-MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+MAX_TIMEOUT_SECONDS = INTEGRATION_MAX_TIMEOUT_SECONDS
+MAX_HTTP_CONCURRENCY = INTEGRATION_MAX_HTTP_CONCURRENCY
+MAX_ASYNC_CONCURRENCY = INTEGRATION_MAX_ASYNC_CONCURRENCY
+MAX_BLOCKING_WORKERS = INTEGRATION_MAX_BLOCKING_WORKERS
+MAX_QUERY_ROWS = INTEGRATION_MAX_QUERY_ROWS
+DEFAULT_HTTP_RESPONSE_BYTES = INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES
+MAX_HTTP_RESPONSE_BYTES = INTEGRATION_MAX_HTTP_RESPONSE_BYTES
 
 _PUBLIC_POLICY_FIELDS = frozenset({
     "timeout_seconds",
@@ -28,8 +37,6 @@ _PUBLIC_POLICY_FIELDS = frozenset({
     "query_max_rows",
     "http_max_response_bytes",
 })
-
-_NON_NEGATIVE_INT_RE = re.compile(r"[0-9]+")
 
 
 def _validate_float(name: str, value: object, *, maximum: float) -> float:
@@ -120,111 +127,9 @@ class ExecutionPolicy:
         return replace(self, _supervisor=supervisor)
 
 
-def _parse_env_float(environ: Mapping[str, str], key: str, default: float, *, maximum: float) -> float:
-    raw = environ.get(key, "").strip()
-    if not raw:
-        return default
-    if "_" not in raw and raw.isascii():
-        try:
-            value = float(raw)
-        except ValueError:
-            pass
-        else:
-            if math.isfinite(value) and 0 < value <= maximum:
-                return value
-    raise ValueError(f"{key} must be a finite number in (0, {maximum:g}]")
-
-
-def _parse_env_int(
-    environ: Mapping[str, str],
-    key: str,
-    default: int,
-    *,
-    minimum: int,
-    maximum: int | None = None,
-) -> int:
-    raw = environ.get(key, "").strip()
-    if not raw:
-        return default
-    if raw.isascii() and _NON_NEGATIVE_INT_RE.fullmatch(raw) and len(raw) <= 19:
-        value = int(raw)
-        if value >= minimum and (maximum is None or value <= maximum):
-            return value
-    if maximum is None:
-        raise ValueError(f"{key} must be an integer >= {minimum}")
-    raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
-
-
 def load_execution_policy(environ: Mapping[str, str]) -> ExecutionPolicy:
     """Parse and validate the application default ExecutionPolicy from environment variables."""
-    defaults = ExecutionPolicy()
-    return ExecutionPolicy(
-        timeout_seconds=_parse_env_float(
-            environ,
-            "AGENT_INTEGRATION_TIMEOUT_SECONDS",
-            defaults.timeout_seconds,
-            maximum=MAX_TIMEOUT_SECONDS,
-        ),
-        http_connect_timeout_seconds=_parse_env_float(
-            environ,
-            "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
-            defaults.http_connect_timeout_seconds,
-            maximum=MAX_TIMEOUT_SECONDS,
-        ),
-        http_read_timeout_seconds=_parse_env_float(
-            environ,
-            "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
-            defaults.http_read_timeout_seconds,
-            maximum=MAX_TIMEOUT_SECONDS,
-        ),
-        http_max_concurrency=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
-            defaults.http_max_concurrency,
-            minimum=1,
-            maximum=MAX_HTTP_CONCURRENCY,
-        ),
-        async_max_concurrency=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
-            defaults.async_max_concurrency,
-            minimum=1,
-            maximum=MAX_ASYNC_CONCURRENCY,
-        ),
-        blocking_max_workers=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
-            defaults.blocking_max_workers,
-            minimum=1,
-            maximum=MAX_BLOCKING_WORKERS,
-        ),
-        queue_max_size=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
-            defaults.queue_max_size,
-            minimum=0,
-        ),
-        queue_timeout_ms=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
-            defaults.queue_timeout_ms,
-            minimum=0,
-        ),
-        query_max_rows=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_QUERY_MAX_ROWS",
-            defaults.query_max_rows,
-            minimum=1,
-            maximum=MAX_QUERY_ROWS,
-        ),
-        http_max_response_bytes=_parse_env_int(
-            environ,
-            "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
-            defaults.http_max_response_bytes,
-            minimum=1,
-            maximum=MAX_HTTP_RESPONSE_BYTES,
-        ),
-    )
+    return ExecutionPolicy(**resolve_integration_settings(environ))
 
 
 __all__ = [
