@@ -11,6 +11,7 @@ from inspect import iscoroutine, signature
 import httpx
 
 from ..extensions import DirectCallError, ToolAuditView, ToolCallRef, tool_identity
+from ..integrations.context import app_resources_context
 from ..runtime.contracts import ToolOutcome, ToolRef, canonical_json, operation_digest, receipt_rule_ref, valid_write_evidence
 from ..runtime.errors import AccessDenied, AccessUnavailable, AuditUnavailable, OperationNotExecuted
 from ..tools.policy import authorized, checked_validator
@@ -227,10 +228,16 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     return await recheck(attempt, invocation, source, arguments, delegated=delegated)
 
 
+@contextmanager
 def function_identity(attempt, invocation, permit):
     call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id,
                        operation_id=invocation.operation_id)
-    return tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call)
+    with tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call):
+        if attempt.resources is not None:
+            with app_resources_context(attempt.resources):
+                yield
+        else:
+            yield
 
 
 async def finish_error(invocation, exc):
@@ -325,9 +332,15 @@ async def lookup_receipt(attempt, invocation, call, row, namespace):
         attempt.check_active()
         call = ToolCallRef(run_id=attempt.run_id, invocation_id=ref.invocation_id, operation_id=operation_id)
         with tool_identity(access.principal, None, attempt.check_active, call):
-            audit.dispatched()
-            dispatch, outcome = "dispatched", "failed"
-            evidence = await lookup(access.principal, operation_id)
+            if attempt.resources is not None:
+                with app_resources_context(attempt.resources):
+                    audit.dispatched()
+                    dispatch, outcome = "dispatched", "failed"
+                    evidence = await lookup(access.principal, operation_id)
+            else:
+                audit.dispatched()
+                dispatch, outcome = "dispatched", "failed"
+                evidence = await lookup(access.principal, operation_id)
         if evidence is not None:
             if not valid_write_evidence(evidence) or type(evidence.resubmission_allowed) is not bool:
                 return None

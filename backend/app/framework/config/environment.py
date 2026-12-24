@@ -1,4 +1,5 @@
 """Shared by the runtime and the dependency-free source packager."""
+import math
 import os
 import re
 from collections.abc import Mapping, MutableMapping
@@ -18,6 +19,17 @@ CONFIG_KEYS = {
     "MODEL_CONNECT_TIMEOUT_SECONDS", "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
     "MODEL_STREAM_IDLE_TIMEOUT_SECONDS", "MCP_CALL_TIMEOUT_SECONDS", "RUN_TIMEOUT_SECONDS",
     "AGENT_CONFIRMATION_TIMEOUT_SECONDS",
+    "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+    "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+    "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+    "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+    "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+    "AGENT_INTEGRATION_QUERY_MAX_ROWS",
+    "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
     "NACOS_BASE_URL", "NACOS_NAMESPACE_ID", "NACOS_CONFIG_GROUP", "NACOS_MCP_POLICY_DATA_ID",
     "NACOS_AUTH_MODE", "NACOS_USERNAME", "NACOS_PASSWORD",
     "NACOS_QUERY_TIMEOUT_SECONDS", "MCP_DISCOVERY_TIMEOUT_SECONDS",
@@ -102,3 +114,22 @@ def resolve_api_prefix(environ: Mapping[str, str]) -> str:
     if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)+", prefix):
         raise ValueError("AGENT_API_PREFIX must be an absolute path with non-empty segments")
     return prefix
+
+
+SHUTDOWN_TIMEOUT_DEFAULT_SECONDS = 10.0
+SHUTDOWN_TIMEOUT_MAX_SECONDS = 60.0
+
+
+def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
+    raw = environ.get("AGENT_SHUTDOWN_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return SHUTDOWN_TIMEOUT_DEFAULT_SECONDS
+    if "_" not in raw and raw.isascii():
+        try:
+            value = float(raw)
+        except ValueError:
+            pass
+        else:
+            if math.isfinite(value) and 0 < value <= SHUTDOWN_TIMEOUT_MAX_SECONDS:
+                return value
+    raise ValueError("AGENT_SHUTDOWN_TIMEOUT_SECONDS must be a finite number in (0, 60]")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
 
-from .environment import load_environment, resolve_api_prefix, resolve_server_listener
+from .environment import load_environment, resolve_api_prefix, resolve_server_listener, resolve_shutdown_timeout
 from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
 APP_ENV = load_environment(ROOT)
@@ -29,6 +29,10 @@ def server_listener(host: str | None = None, port: str | None = None) -> tuple[s
     if port is not None:
         overrides["SERVER_PORT"] = port
     return resolve_server_listener(ChainMap(overrides, os.environ))
+
+
+def shutdown_timeout() -> float:
+    return resolve_shutdown_timeout(os.environ)
 
 
 def valid_token_limit(value: int) -> bool:
