@@ -1,6 +1,6 @@
 # 06: 输出类型选择、结构化终稿直出与受保护业务终稿渲染扩展
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: [02: 嵌入式三态对话入口、右下角 AI 悬浮球与跨入口会话接续](02-embedded-entries-widget-and-host-binding.md), [05: 知识引用角标、悬停出处预览与单文档原文两段式鉴权隔离](05-knowledge-citations-and-original-auth.md)
 
@@ -25,10 +25,20 @@ Blocked by: [02: 嵌入式三态对话入口、右下角 AI 悬浮球与跨入�
 
 本单完整承接 `UI06`，并闭环 `UI07` 的结构化终稿字段路径引用验收。
 
-- [ ] **UI06 输出类型胶囊显隐、手动选择、宿主绑定预设与下线重试 `409` 提示**：对比验证未注册 `output_types` 时输入舱不显示格式控件，注册后可查看类型描述并在「普通回答」与目标类型间切换；在嵌入式宿主测试页验证 `useChatBinding({ outputType })` 默认选中预设类型且支持手动改选；模拟原输出类型下线后重试返回 `409`，确认界面展示清晰的不可重试原因提示。
-- [ ] **UI06 结构化终稿直出、纯结构化空正文运行与未完成／失败防伪隔离**：扩展浏览器联调测试夹具验证「说明正文 + 结构化终稿」与 `answer === ""` 纯结构化运行均直接渲染分层字段卡片（含空数组／空对象／布尔值展示与一键复制格式化 JSON）；构造普通正文输出 JSON 字符串但运行失败（`FAKE_JSON_FAIL`）或尚未完成的场景，确认界面绝不将其渲染为结构化终稿卡片。
-- [ ] **UI06 自定义 `OutputRenderer` 错误边界回退与 UI07 字段级 `paths` 引用角标**：验证包含根路径 `""` 与嵌套 JSON Pointer 字段路径的 `citations` 在默认 `StructuredCard` 对应标题／字段旁准确渲染 `[n]` 角标并复用悬停预览与实时原文鉴权；分别注册正常渲染与故意抛错的 `OutputRenderer`（同时核验受保护 `renderers/` 导入门禁通过），确认正常接管专属视图且保留引用汇总，抛错时平滑回退到默认通用字段卡片而不影响整轮对话。
+- [x] **UI06 输出类型胶囊显隐、手动选择、宿主绑定预设与下线重试 `409` 提示**：对比验证未注册 `output_types` 时输入舱不显示格式控件，注册后可查看类型描述并在「普通回答」与目标类型间切换；在嵌入式宿主测试页验证 `useChatBinding({ outputType })` 默认选中预设类型且支持手动改选；模拟原输出类型下线后重试返回 `409`，确认界面展示清晰的不可重试原因提示。
+- [x] **UI06 结构化终稿直出、纯结构化空正文运行与未完成／失败防伪隔离**：扩展浏览器联调测试夹具验证「说明正文 + 结构化终稿」与 `answer === ""` 纯结构化运行均直接渲染分层字段卡片（含空数组／空对象／布尔值展示与一键复制格式化 JSON）；构造普通正文输出 JSON 字符串但运行失败（`FAKE_JSON_FAIL`）或尚未完成的场景，确认界面绝不将其渲染为结构化终稿卡片。
+- [x] **UI06 自定义 `OutputRenderer` 错误边界回退与 UI07 字段级 `paths` 引用角标**：验证包含根路径 `""` 与嵌套 JSON Pointer 字段路径的 `citations` 在默认 `StructuredCard` 对应标题／字段旁准确渲染 `[n]` 角标并复用悬停预览与实时原文鉴权；分别注册正常渲染与故意抛错的 `OutputRenderer`（同时核验受保护 `renderers/` 导入门禁通过），确认正常接管专属视图且保留引用汇总，抛错时平滑回退到默认通用字段卡片而不影响整轮对话。
 
 ## 验证记录
 
-待实施完成后按分级验证规范记录实际执行的构建命令、浏览器测试套件与结果证据。
+2026-12-24 在 `wt-06`（分支 `feat/chat-assistant-ui-06`，预留端口 `BROWSER_PORT=18761`、`BROWSER_HOST_PORT=18762`）完成以下分级验证：
+
+1. **静态导入门禁、TypeScript 编译与 Vite 生产构建**：
+   - 命令：`npm run build`（执行 `node scripts/check-imports.mjs && tsc --noEmit && vite build`）
+   - 结果：通过（含 `renderers/index.ts` 仅 `import type { OutputRenderer, ToolRenderer } from "../core"` 门禁校验与 `katex`/`mermaid` 独立分包产出）。
+2. **协议与交互契约套件（`contract.spec.ts`）**：
+   - 命令：`BROWSER_PORT=18761 npx playwright test --config playwright.contract.config.ts tests/framework/contract.spec.ts`
+   - 结果：`62 passed`（新增验证空 `output_types` 隐藏格式胶囊、非空选择与切回、嵌入式 `useChatBinding({ outputType })` 预设/改选/切 key 与 `resetChatIdentity()` 复位、下线输出类型重试无请求体 `409` Toast 提示、混合与纯结构化空正文终稿、RFC 6901 根路径 `""` 与转义路径 `/layers/0/a~1b~0` 字段引用角标及单文档 `403` 隔离、失败/运行中伪 JSON 防伪与目标格式标记、`OutputRenderer` `structuredClone` 隔离及抛错回退）。
+3. **真实后端浏览器端到端套件（`chat.spec.ts` + `embedded.spec.ts`）**：
+   - 命令：`BROWSER_PORT=18761 BROWSER_HOST_PORT=18762 npx playwright test tests/framework/chat.spec.ts tests/framework/embedded.spec.ts`
+   - 结果：`41 passed`（扩展 `backend/tests/browser_service.py` 注册 `OutputType(name="risk_analysis", description="设备风险评估", schema=RiskAnalysisModel)` 与 `after_result`，端到端覆盖 `TEXT_AND_STRUCTURED`、`PURE_STRUCTURED` 嵌套字段/空集合/布尔值与真实字段级引用及 `/original` 两段式鉴权、`FAKE_JSON_FAIL`、`STRUCTURED_CUSTOM`、`STRUCTURED_THROW`、模拟下线类型重试 `409`，以及嵌入式 340px 面板预设输出类型与页面上下文胶囊并存零横向溢出）。

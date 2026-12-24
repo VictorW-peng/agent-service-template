@@ -680,3 +680,114 @@ test("UI08 two tabs on the same session handle 409 conflict with auto-sync + Toa
     await request.post("/model/work-orders/reset");
   }
 });
+
+test("UI06 + UI07 E2E: output type selection, text+structured, PURE_STRUCTURED field citations, FAKE_JSON_FAIL guard, retired 409, and OutputRenderer fallback", async ({
+  browser,
+  request,
+}) => {
+  const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await page.goto("/");
+
+    // 1. Format selector capsule discovers risk_analysis with description and switches from 普通回答.
+    const formatBtn = page.getByRole("button", { name: /回答格式/ });
+    await expect(formatBtn).toBeVisible();
+    await expect(formatBtn).toContainText("普通回答");
+    await formatBtn.click();
+    const listbox = page.getByRole("listbox", { name: "选择回答格式" });
+    await expect(listbox).toContainText("risk_analysis");
+    await expect(listbox).toContainText("设备风险评估");
+    await listbox.getByRole("option", { name: /risk_analysis/ }).click();
+    await expect(formatBtn).toContainText("risk_analysis");
+
+    // 2. Text + structured output run
+    await ask(page, "TEXT_AND_STRUCTURED");
+    const turn1 = page.locator("article").nth(0);
+    await expect(turn1).toContainText("已完成");
+    await expect(turn1.locator(".answer")).toContainText("已完成设备 A08 风险初评");
+    await expect(turn1.locator(".struct-card")).toBeVisible();
+    await expect(turn1.locator(".struct-card")).toContainText("medium");
+
+    // 3. PURE_STRUCTURED (answer === "") + nested objects/arrays/empty {}/[]/booleans + real field-level citations & /original auth
+    await ask(page, "PURE_STRUCTURED");
+    const turn2 = page.locator("article").nth(1);
+    await expect(turn2).toContainText("已完成");
+    await expect(turn2.locator(".answer")).toHaveCount(0);
+    const pureCard = turn2.locator(".struct-card");
+    await expect(pureCard).toBeVisible();
+    await expect(pureCard).toContainText("high");
+    await expect(pureCard).toContainText("true");
+    await expect(pureCard).toContainText("false");
+    await expect(pureCard).toContainText("{}");
+    await expect(pureCard).toContainText("[]");
+    await expect(pureCard).toContainText("立即停机复核主轴");
+
+    // Field-level citation badges matched via RFC 6901 paths (/risk_level -> [1], /layers/0/action -> [2])
+    const riskBadge = pureCard.locator('[data-json-pointer="/risk_level"] .cite-badge');
+    const actionBadge = pureCard.locator('[data-json-pointer="/layers/0/action"] .cite-badge');
+    await expect(riskBadge).toHaveText(["1"]);
+    await expect(actionBadge).toHaveText(["2"]);
+
+    // Hover field badge [1] -> Ticket 05 preview card + real /original new tab
+    await riskBadge.hover();
+    const preview1 = page.getByRole("dialog", { name: /引用 1/ });
+    await expect(preview1).toBeVisible();
+    await expect(preview1).toContainText("A08 设备维护规程");
+    const popupPromise = context.waitForEvent("page");
+    await preview1.getByRole("button", { name: "打开原文" }).click();
+    const popup = await popupPromise;
+    await popup.waitForLoadState("domcontentloaded");
+    await expect(popup.locator("body")).toContainText("doc-manual");
+    await popup.close();
+
+    // Hover field badge [2] (doc-restricted -> 403) -> single-doc isolation via Toast, card remains intact
+    await actionBadge.hover();
+    const preview2 = page.getByRole("dialog", { name: /引用 2/ });
+    await expect(preview2).toBeVisible();
+    await expect(preview2).toContainText("内部巡检细则");
+    await preview2.getByRole("button", { name: "打开原文" }).click();
+    await expect(page.locator(".ag-toast-error")).toContainText("暂无该篇文档的原文访问权限");
+    await expect(pureCard).toBeVisible();
+
+    // Bottom footer Copy JSON for pure structured run
+    await turn2.locator(".turn-footer").getByRole("button", { name: "复制 JSON" }).click();
+    const copiedPure = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+    expect(copiedPure.risk_level).toBe("high");
+    expect(copiedPure.empty_map).toEqual({});
+    expect(copiedPure.empty_list).toEqual([]);
+
+    // 4. FAKE_JSON_FAIL: JSON string in answer text + failed status -> NEVER rendered as StructuredCard
+    await ask(page, "FAKE_JSON_FAIL");
+    const turn3 = page.locator("article").nth(2);
+    await expect(turn3).toContainText("失败");
+    await expect(turn3.locator(".struct-card")).toHaveCount(0);
+    await expect(turn3).toContainText("目标格式：risk_analysis");
+    await expect(turn3.locator(".answer")).toContainText('"risk_level":"fake_high"');
+
+    // 5. Custom OutputRenderer takeover & throwing OutputRenderer ErrorBoundary fallback
+    await ask(page, "STRUCTURED_CUSTOM");
+    const turn4 = page.locator("article").nth(3);
+    await expect(turn4).toContainText("已完成");
+    await expect(turn4.getByTestId("custom-output-card")).toContainText("Custom Risk Card: A08");
+    await turn4.locator(".struct-card").getByRole("button", { name: "复制 JSON" }).click();
+    expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).device).toBe("A08");
+
+    await ask(page, "STRUCTURED_THROW");
+    const turn5 = page.locator("article").nth(4);
+    await expect(turn5).toContainText("已完成");
+    await expect(turn5.locator(".struct-card")).toBeVisible();
+    await expect(turn5.getByTestId("custom-output-card")).toHaveCount(0);
+    await expect(turn5.locator(".struct-card")).toContainText("critical");
+
+    // 6. Retired output type retry -> HTTP 409 shows Toast without breaking session
+    expect((await request.post("/model/retire-output-type/risk_analysis")).ok()).toBeTruthy();
+    await turn1.getByRole("button", { name: "重新生成" }).click();
+    await expect(page.locator(".ag-toast-error")).toContainText("原输出类型已下线或不可用");
+    await expect(turn1.locator(".struct-card")).toBeVisible();
+  } finally {
+    await request.post("/model/restore-output-types");
+    await context.close();
+  }
+});

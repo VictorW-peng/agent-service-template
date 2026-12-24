@@ -1,5 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useTurnBranches, type ConfirmationRecord, type ConfirmingState, type Run } from "../core";
+import {
+  useTurnBranches,
+  type ConfirmationRecord,
+  type ConfirmingState,
+  type OutputTypeInfo,
+  type Run,
+} from "../core";
 import { Outline } from "./Outline";
 import type { StepTraceEntry } from "./StepTrace";
 import { TurnItem, type TurnActions } from "./TurnItem";
@@ -7,6 +13,7 @@ import { TurnItem, type TurnActions } from "./TurnItem";
 export interface MessageListProps {
   turns?: Run[];
   name?: string;
+  outputTypes?: readonly OutputTypeInfo[];
   contextHeadRunId?: string | null;
   activeRunId?: string | null;
   isStopping?: boolean;
@@ -33,6 +40,7 @@ export interface MessageListProps {
 export function MessageList({
   turns,
   name,
+  outputTypes,
   contextHeadRunId = null,
   activeRunId = null,
   isStopping = false,
@@ -153,6 +161,7 @@ export function MessageList({
                 group={group}
                 actions={actions}
                 name={name}
+                outputTypes={outputTypes}
                 contextHeadRunId={contextHeadRunId}
                 showConfirmCard={group.selectedRun.run_id === activeConfirmRunId}
                 isStopping={isStopping && group.selectedRun.run_id === activeRunId}

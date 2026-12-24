@@ -1,5 +1,8 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
+import { ArrowUp, Check, ChevronDown, FileJson, Square } from "lucide-react";
+import type { OutputTypeInfo, ResolvedTheme } from "../core";
+import { AnchoredLayer } from "./ui/AnchoredLayer";
 
 export interface ComposerProps {
   draft: string;
@@ -10,10 +13,18 @@ export interface ComposerProps {
   isStopping: boolean;
   stop: (id: string) => void;
   toolbarSlot?: ReactNode;
+  outputTypes?: readonly OutputTypeInfo[];
+  outputType?: string;
+  onOutputTypeChange?: (next: string) => void;
   placeholder?: string;
 }
 
 const MAX_HEIGHT = 160;
+
+function detectTheme(el: HTMLElement | null): ResolvedTheme {
+  const attr = el?.closest("[data-ag-theme]")?.getAttribute("data-ag-theme");
+  return attr === "dark" ? "dark" : "light";
+}
 
 export function Composer({
   draft,
@@ -24,9 +35,20 @@ export function Composer({
   isStopping,
   stop,
   toolbarSlot,
+  outputTypes,
+  outputType = "",
+  onOutputTypeChange,
   placeholder = "输入你的问题…",
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const formatBtnRef = useRef<HTMLButtonElement>(null);
+  const [formatOpen, setFormatOpen] = useState(false);
+
+  const hasOutputTypes = Boolean(outputTypes && outputTypes.length > 0);
+  const selectedType = hasOutputTypes
+    ? outputTypes!.find((item) => item.name === outputType)
+    : undefined;
+  const formatDisabled = pending || !!active;
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -34,6 +56,16 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`;
   }, [draft]);
+
+  const closeFormatMenu = (restoreFocus = false) => {
+    setFormatOpen(false);
+    if (restoreFocus) formatBtnRef.current?.focus();
+  };
+
+  const selectFormat = (next: string) => {
+    onOutputTypeChange?.(next);
+    closeFormatMenu(true);
+  };
 
   return (
     <form
@@ -61,6 +93,76 @@ export function Composer({
       />
       <footer className="composer-bar">
         <div className="composer-toggles">
+          {hasOutputTypes && (
+            <>
+              <button
+                ref={formatBtnRef}
+                type="button"
+                className={clsx("format-pill", Boolean(selectedType) && "selected")}
+                aria-label={`回答格式：${selectedType ? selectedType.name : "普通回答"}`}
+                aria-haspopup="listbox"
+                aria-expanded={formatOpen && !formatDisabled}
+                disabled={formatDisabled}
+                title={selectedType ? selectedType.description : "切换本次回答的输出格式"}
+                onClick={() => setFormatOpen((prev) => !prev)}
+              >
+                <FileJson size={13} aria-hidden="true" />
+                <span className="format-pill-label">
+                  回答格式：{selectedType ? selectedType.name : "普通回答"}
+                </span>
+                <ChevronDown size={13} aria-hidden="true" />
+              </button>
+              <AnchoredLayer
+                anchor={formatBtnRef.current}
+                open={formatOpen && !formatDisabled}
+                placement="top"
+                align="start"
+                offset={8}
+                theme={detectTheme(formatBtnRef.current)}
+                onClose={() => closeFormatMenu(true)}
+                className="format-popover"
+                role="listbox"
+                ariaLabel="选择回答格式"
+              >
+                <div className="format-menu">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!selectedType}
+                    className={clsx("format-option", !selectedType && "active")}
+                    onClick={() => selectFormat("")}
+                  >
+                    <div className="format-option-head">
+                      <span className="format-option-name">普通回答</span>
+                      {!selectedType && <Check size={14} aria-hidden="true" />}
+                    </div>
+                    <small className="format-option-desc">自然语言自由回答（默认）</small>
+                  </button>
+                  {outputTypes!.map((item) => {
+                    const activeOption = selectedType?.name === item.name;
+                    return (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="option"
+                        aria-selected={activeOption}
+                        className={clsx("format-option", activeOption && "active")}
+                        onClick={() => selectFormat(item.name)}
+                      >
+                        <div className="format-option-head">
+                          <span className="format-option-name">{item.name}</span>
+                          {activeOption && <Check size={14} aria-hidden="true" />}
+                        </div>
+                        {item.description && (
+                          <small className="format-option-desc">{item.description}</small>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </AnchoredLayer>
+            </>
+          )}
           {toolbarSlot}
           <small className="composer-hint">Enter 发送 · Shift + Enter 换行</small>
         </div>

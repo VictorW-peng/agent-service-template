@@ -6,8 +6,9 @@ import type { Session } from "../types";
 
 export interface ConversationActions {
   sid?: string;
-  start?: (input: string) => ReturnType<Viewer["startRun"]>;
+  start?: (input: string, options?: { outputType?: string }) => ReturnType<Viewer["startRun"]>;
   retry?: (id: string) => ReturnType<Viewer["controlRun"]>;
+  outputType?: string;
   sending?: boolean;
   session?: Session;
   navigate: (id?: string, replace?: boolean, input?: string) => void;
@@ -23,7 +24,7 @@ export interface ConfirmingState {
 }
 
 export function useConversation({
-  sid, start, retry, sending, session, navigate, refresh, changed, onAccepted, onNotice,
+  sid, start, retry, outputType, sending, session, navigate, refresh, changed, onAccepted, onNotice,
 }: ConversationActions) {
   const viewer = useContext(Identity)!.viewer!;
   const { startRun, controlRun, decideConfirmation } = viewer;
@@ -107,6 +108,12 @@ export function useConversation({
       }
     } catch (e) {
       if (alive.current) {
+        if (e instanceof ApiError && isAccessError(e)) return;
+        if (action === "retry" && e instanceof ApiError && e.status === 409) {
+          noticeRef.current?.(e.message || "原输出类型已下线或不可用，请重新选择输出类型。", "error");
+          refresh();
+          return;
+        }
         setError((e as Error).message);
         refresh();
       }
@@ -122,8 +129,11 @@ export function useConversation({
     posting.current = true;
     setPending(true);
     setError("");
+    const selectedOutputType = outputType?.trim() || "";
     try {
-      const result = await (start ? start(input) : startRun(input, sid));
+      const result = await (start
+        ? start(input, { outputType: selectedOutputType })
+        : startRun(input, sid, undefined, selectedOutputType || undefined));
       changed();
       if (!alive.current) return;
       setDraft("");

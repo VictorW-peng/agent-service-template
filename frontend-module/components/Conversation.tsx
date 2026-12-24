@@ -29,6 +29,8 @@ export interface ConversationProps extends ConversationActions {
   notify?: (message: string, tone?: NoticeTone) => void;
   sourcesMode?: "side" | "inline";
   toolbarSlot?: ReactNode;
+  outputType?: string;
+  onOutputTypeChange?: (next: string) => void;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
@@ -49,6 +51,8 @@ export function Conversation(props: ConversationProps) {
     notify,
     sourcesMode = "inline",
     toolbarSlot,
+    outputType: controlledOutputType,
+    onOutputTypeChange,
     beforeAnswer,
     afterAnswer,
     extraActions,
@@ -77,6 +81,23 @@ export function Conversation(props: ConversationProps) {
     [noticeHandler],
   );
 
+  const [localOutputType, setLocalOutputType] = useState("");
+  const availableOutputTypes = app?.output_types ?? [];
+  const rawOutputType =
+    onOutputTypeChange !== undefined ? (controlledOutputType ?? "") : localOutputType;
+  const effectiveOutputType =
+    availableOutputTypes.length > 0 &&
+    availableOutputTypes.some((item) => item.name === rawOutputType)
+      ? rawOutputType
+      : "";
+  const handleOutputTypeChange = useCallback(
+    (next: string) => {
+      if (onOutputTypeChange) onOutputTypeChange(next);
+      else setLocalOutputType(next);
+    },
+    [onOutputTypeChange],
+  );
+
   const {
     draft,
     setDraft,
@@ -91,7 +112,7 @@ export function Conversation(props: ConversationProps) {
     openCitationOriginal,
     confirming,
     decide,
-  } = useConversation({ ...props, onNotice: emitNotice });
+  } = useConversation({ ...props, outputType: effectiveOutputType, onNotice: emitNotice });
 
   const [sideSources, setSideSources] = useState<{ runId: string; highlight: number | null } | null>(null);
   const toggleSideSources = useCallback((run: Run, highlightNumber?: number) => {
@@ -118,6 +139,9 @@ export function Conversation(props: ConversationProps) {
       isStopping={isStopping}
       stop={(id) => void control(id, "stop")}
       toolbarSlot={toolbarSlot}
+      outputTypes={availableOutputTypes}
+      outputType={effectiveOutputType}
+      onOutputTypeChange={handleOutputTypeChange}
     />
   );
   const welcome = sid ? null : (
@@ -154,6 +178,7 @@ export function Conversation(props: ConversationProps) {
         <MessageList
           turns={session?.runs}
           name={app?.name}
+          outputTypes={availableOutputTypes}
           contextHeadRunId={session?.context_head_run_id ?? null}
           activeRunId={active ?? null}
           isStopping={isStopping}

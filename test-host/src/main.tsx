@@ -1,5 +1,13 @@
 import { createRoot } from "react-dom/client";
-import { ChatPage, ChatProvider, businessToolRenderers, type ThemeMode, type ToolRenderer } from "../../frontend-module";
+import {
+  ChatPage,
+  ChatProvider,
+  businessOutputRenderers,
+  businessToolRenderers,
+  type OutputRenderer,
+  type ThemeMode,
+  type ToolRenderer,
+} from "../../frontend-module";
 import { Host, render, config } from "./Host";
 import "./base.css";
 
@@ -31,13 +39,46 @@ const probeRenderer: ToolRenderer = ({ name, output, output_status }) => {
   return null;
 };
 
+const testOutputRenderer: OutputRenderer = ({ output_type, output, citations, openOriginal }) => {
+  if (output_type !== "risk_analysis") return null;
+  if (output.mode === "throw_card") {
+    throw new Error("Simulated custom OutputRenderer failure");
+  }
+  if (output.mode === "custom_card") {
+    const device = String(output.device ?? "unknown");
+    const riskLevel = String(output.risk_level ?? "");
+    // Mutate cloned payload to verify StructuredCard passes a structuredClone isolated copy.
+    output.device = "MUTATED_BY_RENDERER";
+    return (
+      <div data-testid="custom-output-card">
+        <strong>Custom Risk Card: {device}</strong>
+        <span> ({riskLevel})</span>
+        {citations.length > 0 && (
+          <button type="button" onClick={() => openOriginal(citations[0].number)}>
+            自定义卡片查看原文
+          </button>
+        )}
+      </div>
+    );
+  }
+  return null;
+};
+
 const renderers = embedded
   ? [...businessToolRenderers, render, probeRenderer]
   : [...businessToolRenderers, probeRenderer];
 
+const outputRenderers = [...businessOutputRenderers, testOutputRenderer];
+
 if (embedded) document.title = "Test host";
 createRoot(document.getElementById("root")!).render(
-  <ChatProvider {...config} theme={providerTheme} debug={debugProp} renderers={renderers}>
+  <ChatProvider
+    {...config}
+    theme={providerTheme}
+    debug={debugProp}
+    renderers={renderers}
+    outputRenderers={outputRenderers}
+  >
     {embedded ? <Host /> : <ChatPage home={home} />}
   </ChatProvider>,
 );

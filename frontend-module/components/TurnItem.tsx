@@ -1,11 +1,19 @@
 import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
-import { ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
-import type { Citation, ConfirmationRecord, ConfirmingState, Run, TurnBranchGroup } from "../core";
+import { Braces, ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
+import type {
+  Citation,
+  ConfirmationRecord,
+  ConfirmingState,
+  OutputTypeInfo,
+  Run,
+  TurnBranchGroup,
+} from "../core";
 import { Answer } from "./Answer";
 import { CitationBadge, CitationSummaryPill, SourcesPanel } from "./Citations";
 import { ConfirmCard } from "./ConfirmCard";
 import { DebugPopover } from "./DebugPopover";
 import { StepTrace, type StepTraceEntry } from "./StepTrace";
+import { StructuredCard } from "./StructuredCard";
 import { statusLabel } from "./status";
 
 export interface TurnActions {
@@ -20,6 +28,7 @@ export interface TurnActions {
 export interface TurnItemProps {
   group: TurnBranchGroup;
   name?: string;
+  outputTypes?: readonly OutputTypeInfo[];
   contextHeadRunId?: string | null;
   disabled: boolean;
   actions: RefObject<TurnActions>;
@@ -52,6 +61,7 @@ function getWaitingMessage(run: Run): string | null {
 export const TurnItem = memo(function TurnItem({
   group,
   name,
+  outputTypes,
   contextHeadRunId = null,
   disabled,
   actions,
@@ -72,6 +82,8 @@ export const TurnItem = memo(function TurnItem({
   const waitingMessage = getWaitingMessage(r);
   const terminal = !["accepted", "running", "stopping"].includes(r.status);
   const citations = r.citations ?? [];
+  const hasStructuredOutput = r.status === "completed" && r.structured_output != null;
+  const showTargetFormatBadge = Boolean(r.output_type) && !hasStructuredOutput;
   const activeConfirmation = showConfirmCard ? r.pending_confirmation ?? null : null;
 
   const [inlineSources, setInlineSources] = useState<{ runId: string; highlight: number | null } | null>(null);
@@ -123,6 +135,16 @@ export const TurnItem = memo(function TurnItem({
           renderConfirmation={renderConfirmation}
         />
         {beforeAnswer?.(r)}
+        {showTargetFormatBadge && (
+          <div className="target-format-row">
+            <span className="target-format-badge">
+              <Braces size={12} aria-hidden="true" />
+              <span>目标格式：{r.output_type}</span>
+              <span className="target-format-sep" aria-hidden="true">·</span>
+              <span>{statusLabel(r)}</span>
+            </span>
+          </div>
+        )}
         {waitingMessage && (
           <div className="waiting-box" role="status" aria-live="polite">
             <span className="dots" aria-hidden="true">
@@ -139,6 +161,18 @@ export const TurnItem = memo(function TurnItem({
           citations={citations}
           renderCitation={renderCitation}
         />
+        {hasStructuredOutput && (
+          <StructuredCard
+            runId={r.run_id}
+            outputType={r.output_type || "structured"}
+            outputTypes={outputTypes}
+            output={r.structured_output!}
+            citations={citations}
+            copy={(text) => actions.current.copy(text)}
+            onOpenOriginal={(num) => actions.current.openOriginal(r.run_id, num)}
+            onSelectSource={(num) => handleToggleSources(num)}
+          />
+        )}
         {afterAnswer?.(r)}
         {citations.length > 0 && (
           <div className="citations-summary-row">
@@ -203,7 +237,7 @@ export const TurnItem = memo(function TurnItem({
             </div>
           )}
           <small className="turn-status">{statusLabel(r)}</small>
-          {r.answer && (
+          {r.answer ? (
             <button
               type="button"
               className="action-btn"
@@ -212,7 +246,16 @@ export const TurnItem = memo(function TurnItem({
               <Copy size={13} aria-hidden="true" />
               复制回答
             </button>
-          )}
+          ) : hasStructuredOutput ? (
+            <button
+              type="button"
+              className="action-btn"
+              onClick={() => actions.current.copy(JSON.stringify(r.structured_output, null, 2))}
+            >
+              <Copy size={13} aria-hidden="true" />
+              复制 JSON
+            </button>
+          ) : null}
           {terminal && (
             <button
               type="button"
