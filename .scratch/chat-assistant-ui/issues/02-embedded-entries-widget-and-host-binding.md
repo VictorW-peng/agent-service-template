@@ -1,6 +1,6 @@
 # 02: 嵌入式三态对话入口、右下角 AI 悬浮球与跨入口会话接续
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: [01: 自包含主题底座、独立完整对话页与重试分支原地切换](01-standalone-chat-theme-and-retry-branches.md)
 
@@ -25,10 +25,12 @@ Blocked by: [01: 自包含主题底座、独立完整对话页与重试分支原
 
 本单完整承接 `UI03`。
 
-- [ ] **UI03 嵌入式容器视觉边界、AI 品牌顶栏与历史记录滑出面板**：对照已确认原型在宿主测试页验证悬浮窗（约 `472×688px`）、侧栏（默认 `clamp(460px, 30vw, 528px)` 且支持左边缘拖拽调宽）与常驻内嵌面板采用无顶部彩条的圆角悬浮描边与立体阴影，消息流与输入舱共处同一底色画布；验证顶栏左上展示 AI 助手图标、助手名与当前会话副标题，右上独立「新建对话」与「历史记录」按钮可滑出带搜索、时间分组、切换与活动禁删保护的历史面板，且全程不篡改宿主地址栏与页面标题。
-- [ ] **UI03 右下角圆形 AI 悬浮球、停靠互切与后台保活**：验证 `ChatWidget` 默认渲染右下角圆形 AI 悬浮球，点击展开悬浮窗、顶栏一键切换为右侧边栏停靠并可切回悬浮窗、点击最小化收起回悬浮球并还原触发焦点；验证运行进行中收起至悬浮球后实时流不中断、悬浮球显示活动提示，再次展开后回答完整接续，同時兼容宿主受控 `ChatDrawer` 与常驻 `ChatPanel`。
-- [ ] **UI03 页面关联对象胶囊开关、宿主主题跟随与跨入口会话接续**：验证 `useChatBinding` 传入 `context` 与 `contextLabel` 时输入框下方工具栏显示可开关的「携带页面」胶囊，开启与关闭分别决定 `POST /runs` 是否携带 `context`，切换宿主对象 `key` 正确隔离会话；验证嵌入态默认跟随宿主亮暗状态及 `--app-color-*` 品牌变量、支持 `ChatProvider` `theme` 显式覆盖，且同一用户在完整页、悬浮窗、侧栏、内嵌面板与 HTTP API 之间可无缝接续同一 `session_id`。
+- [x] **UI03 嵌入式容器视觉边界、AI 品牌顶栏与历史记录滑出面板**：对照已确认原型在宿主测试页验证悬浮窗（约 `472×688px`）、侧栏（默认 `clamp(460px, 30vw, 528px)` 且支持左边缘拖拽调宽）与常驻内嵌面板采用无顶部彩条的圆角悬浮描边与立体阴影，消息流与输入舱共处同一底色画布；验证顶栏左上展示 AI 助手图标、助手名与当前会话副标题，右上独立「新建对话」与「历史记录」按钮可滑出带搜索、时间分组、切换与活动禁删保护的历史面板，且全程不篡改宿主地址栏与页面标题。
+- [x] **UI03 右下角圆形 AI 悬浮球、停靠互切与后台保活**：验证 `ChatWidget` 默认渲染右下角圆形 AI 悬浮球，点击展开悬浮窗、顶栏一键切换为右侧边栏停靠并可切回悬浮窗、点击最小化收起回悬浮球并还原触发焦点；验证运行进行中收起至悬浮球后实时流不中断、悬浮球显示活动提示，再次展开后回答完整接续，同時兼容宿主受控 `ChatDrawer` 与常驻 `ChatPanel`。
+- [x] **UI03 页面关联对象胶囊开关、宿主主题跟随与跨入口会话接续**：验证 `useChatBinding` 传入 `context` 与 `contextLabel` 时输入框下方工具栏显示可开关的「携带页面」胶囊，开启与关闭分别决定 `POST /runs` 是否携带 `context`，切换宿主对象 `key` 正确隔离会话；验证嵌入态默认跟随宿主亮暗状态及 `--app-color-*` 品牌变量、支持 `ChatProvider` `theme` 显式覆盖，且同一用户在完整页、悬浮窗、侧栏、内嵌面板与 HTTP API 之间可无缝接续同一 `session_id`。
 
 ## 验证记录
 
-待实施完成后按分级验证规范记录实际执行的构建命令、浏览器测试套件与结果证据。
+- **构建与静态边界检查**：在 `test-host/` 执行 `npm run build`（`node scripts/check-imports.mjs && tsc --noEmit && vite build`），通过（`dist/assets/index-*.js`、`dist/assets/index-*.css` 正常产物，导入方向与 TypeScript 严格检查零错误）。
+- **嵌入式入口与 UI03 浏览器回归**：使用保留端口 `BROWSER_PORT=18753`、`BROWSER_HOST_PORT=18754` 执行 `npx playwright test tests/framework/embedded.spec.ts`，20/20 通过，覆盖嵌入式 AI 品牌顶栏、`HistoryOverlay`（搜索/按日分组/切换/活动运行禁删/确认删除）、`ChatDrawer` 左边缘拖拽调宽与关闭还原焦点、`ChatWidget` 圆形 AI 悬浮球、悬浮窗与侧栏一键互切、收起保活与运行/待确认角标通道、`resetChatIdentity()` 清理浮层/角标/草稿、输入舱底部「携带页面对象」胶囊开关及切换 `key` 重置、宿主亮暗与 `--app-color-*` 跟随及 `ChatProvider theme` 覆盖，以及跨 HTTP API / `ChatWidget` / `ChatDrawer` / `ChatPanel` / `ChatPage` 接续同一 `session_id`。
+- **关联回归套件**：同端口运行 `tests/framework/reading.spec.ts`（14/14 通过）、`tests/framework/chat.spec.ts`（11/11 通过）与 `playwright.contract.config.ts` 下的 `tests/framework/contract.spec.ts`（48/48 通过）。
