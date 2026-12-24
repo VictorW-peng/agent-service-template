@@ -97,8 +97,11 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           try {
             const final = await getRun(runId, signal);
             if (signal.aborted) return;
+            const terminal = !["accepted", "running", "stopping"].includes(final.status);
             setSession(s => s && {
-              ...s, runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
+              ...s,
+              active_run_id: terminal && s.active_run_id === final.run_id ? null : s.active_run_id,
+              runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
             });
           } catch {
             if (!signal.aborted) setSession(stream.view(false));

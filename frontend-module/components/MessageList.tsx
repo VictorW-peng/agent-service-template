@@ -13,6 +13,10 @@ export interface MessageListProps {
   children: ReactNode;
   copy: (text: string) => void;
   retry: (id: string) => void;
+  openOriginal: (runId: string, citationNumber: number) => Promise<void> | void;
+  sourcesMode?: "side" | "inline";
+  activeSourcesRunId?: string | null;
+  toggleSideSources?: (run: Run, highlightNumber?: number) => void;
   disabled: boolean;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
@@ -30,6 +34,10 @@ export function MessageList({
   children,
   copy,
   retry,
+  openOriginal,
+  sourcesMode = "inline",
+  activeSourcesRunId = null,
+  toggleSideSources,
   disabled,
   beforeAnswer,
   afterAnswer,
@@ -47,9 +55,9 @@ export function MessageList({
   const count = groups.length;
 
   // Button actions must use the latest conversation even when a historical row is reused.
-  const actions = useRef<TurnActions>({ copy, retry, selectBranch });
+  const actions = useRef<TurnActions>({ copy, retry, selectBranch, openOriginal, toggleSideSources });
   useLayoutEffect(() => {
-    actions.current = { copy, retry, selectBranch };
+    actions.current = { copy, retry, selectBranch, openOriginal, toggleSideSources };
   });
 
   const jump = useCallback(
@@ -123,6 +131,8 @@ export function MessageList({
                 name={name}
                 contextHeadRunId={contextHeadRunId}
                 disabled={disabled}
+                sourcesMode={sourcesMode}
+                activeSourcesRunId={activeSourcesRunId}
                 beforeAnswer={beforeAnswer}
                 afterAnswer={afterAnswer}
                 extraActions={extraActions}

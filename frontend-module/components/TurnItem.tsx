@@ -1,7 +1,8 @@
-import { memo, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
-import type { ConfirmationRecord, Run, TurnBranchGroup } from "../core";
+import type { Citation, ConfirmationRecord, Run, TurnBranchGroup } from "../core";
 import { Answer } from "./Answer";
+import { CitationBadge, CitationSummaryPill, SourcesPanel } from "./Citations";
 import { DebugPopover } from "./DebugPopover";
 import { StepTrace, type StepTraceEntry } from "./StepTrace";
 import { statusLabel } from "./status";
@@ -10,6 +11,8 @@ export interface TurnActions {
   copy: (text: string) => void;
   retry: (id: string) => void;
   selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
+  openOriginal: (runId: string, citationNumber: number) => Promise<void> | void;
+  toggleSideSources?: (run: Run, highlightNumber?: number) => void;
 }
 
 export interface TurnItemProps {
@@ -18,6 +21,8 @@ export interface TurnItemProps {
   contextHeadRunId?: string | null;
   disabled: boolean;
   actions: RefObject<TurnActions>;
+  sourcesMode?: "side" | "inline";
+  activeSourcesRunId?: string | null;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
   extraActions?: (run: Run) => ReactNode;
@@ -25,14 +30,17 @@ export interface TurnItemProps {
   renderConfirmation?: (record: ConfirmationRecord) => ReactNode;
 }
 
-function isWaitingForOutput(run: Run): boolean {
-  return (
-    (run.status === "accepted" || run.status === "running") &&
-    !run.answer &&
-    !run.structured_output &&
-    !run.pending_confirmation &&
-    run.tools.length === 0
-  );
+function getWaitingMessage(run: Run): string | null {
+  if (run.status !== "accepted" && run.status !== "running") return null;
+  if (run.answer || run.structured_output || run.pending_confirmation) return null;
+  if (run.tools.some((t) => t.status === "running")) return null;
+  if (run.tools.some((t) => t.source === "knowledge" || t.name === "search_knowledge")) {
+    return "正在核验依据并准备回答…";
+  }
+  if (run.tools.length > 0) {
+    return "正在整理结果并准备回答…";
+  }
+  return "正在处理并核验请求…";
 }
 
 export const TurnItem = memo(function TurnItem({
@@ -41,6 +49,8 @@ export const TurnItem = memo(function TurnItem({
   contextHeadRunId = null,
   disabled,
   actions,
+  sourcesMode = "inline",
+  activeSourcesRunId = null,
   beforeAnswer,
   afterAnswer,
   extraActions,
@@ -49,8 +59,38 @@ export const TurnItem = memo(function TurnItem({
 }: TurnItemProps) {
   const { selectedRun: r, selectedIndex, attempts, original_run_id } = group;
   const streaming = r.status === "running" || r.status === "stopping";
-  const waiting = isWaitingForOutput(r);
+  const waitingMessage = getWaitingMessage(r);
   const terminal = !["accepted", "running", "stopping"].includes(r.status);
+  const citations = r.citations ?? [];
+
+  const [inlineSources, setInlineSources] = useState<{ runId: string; highlight: number | null } | null>(null);
+  const inlineOpen = sourcesMode === "inline" && inlineSources?.runId === r.run_id && citations.length > 0;
+  const sourcesActive = sourcesMode === "side" ? activeSourcesRunId === r.run_id : inlineOpen;
+
+  const handleToggleSources = useCallback(
+    (highlightNumber?: number) => {
+      if (sourcesMode === "side" && actions.current.toggleSideSources) {
+        actions.current.toggleSideSources(r, highlightNumber);
+        return;
+      }
+      setInlineSources((prev) => {
+        if (prev?.runId === r.run_id && highlightNumber === undefined) return null;
+        return { runId: r.run_id, highlight: highlightNumber ?? null };
+      });
+    },
+    [sourcesMode, actions, r],
+  );
+
+  const renderCitation = useCallback(
+    (_num: number, citation: Citation) => (
+      <CitationBadge
+        citation={citation}
+        onOpenOriginal={(n) => actions.current.openOriginal(r.run_id, n)}
+        onSelectSource={(n) => handleToggleSources(n)}
+      />
+    ),
+    [actions, r.run_id, handleToggleSources],
+  );
 
   return (
     <article id={r.run_id} className="turn">
@@ -72,18 +112,42 @@ export const TurnItem = memo(function TurnItem({
           renderConfirmation={renderConfirmation}
         />
         {beforeAnswer?.(r)}
-        {waiting && (
+        {waitingMessage && (
           <div className="waiting-box" role="status" aria-live="polite">
             <span className="dots" aria-hidden="true">
               <i />
               <i />
               <i />
             </span>
-            <span>正在处理请求…</span>
+            <span>{waitingMessage}</span>
           </div>
         )}
-        <Answer text={r.answer} streaming={streaming} />
+        <Answer
+          text={r.answer}
+          streaming={streaming}
+          citations={citations}
+          renderCitation={renderCitation}
+        />
         {afterAnswer?.(r)}
+        {citations.length > 0 && (
+          <div className="citations-summary-row">
+            <CitationSummaryPill
+              citations={citations}
+              active={sourcesActive}
+              onClick={() => handleToggleSources()}
+            />
+          </div>
+        )}
+        {inlineOpen && (
+          <SourcesPanel
+            runId={r.run_id}
+            citations={citations}
+            highlightedNumber={inlineSources?.highlight ?? null}
+            variant="inline"
+            onOpenOriginal={(rid, num) => actions.current.openOriginal(rid, num)}
+            onClose={() => setInlineSources(null)}
+          />
+        )}
         {r.error && (
           <p role="alert" className="error-banner">
             {r.error}

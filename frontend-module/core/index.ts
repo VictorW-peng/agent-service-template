@@ -12,6 +12,6 @@ export {
   type StandaloneTheme,
   type Viewer,
 } from "./context";
-export { getAppInfo, getHealth, type AppInfo, type Health } from "./api";
+export { CitationOriginalError, getAppInfo, getHealth, type AppInfo, type Health } from "./api";
 export { ApiError, createTransport } from "./transport";
 export * from "./types";

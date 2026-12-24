@@ -1590,3 +1590,410 @@ test("transport refreshes synchronous headers and preserves explicit viewer and 
       headers: { authorization: "second", "x-chat-viewer": "current", "last-event-id": "S:7" } },
   ]);
 });
+
+test("UI07: citations render only verified AST badges, show hover/focus preview cards, and open sources panel adaptively", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalRequests: string[] = [];
+  const citations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-1",
+      chunk_id: "chunk-1",
+      title: "A08 安全维护规程",
+      version: "v2.3",
+      location: { page: 18 },
+      paths: [],
+    },
+    {
+      number: 2,
+      library: "ops",
+      document_id: "doc-2",
+      chunk_id: "chunk-2",
+      title: "巡检交接细则",
+      location: { section: 3 },
+      paths: [],
+    },
+  ];
+  const citedRun = {
+    ...run,
+    run_id: "R-cite",
+    original_run_id: "R-cite",
+    input: "请按规程说明处置步骤",
+    answer:
+      "规程要求立即停机[1]并登记巡检单[2]，未核验编号[99]应保持纯文本。" +
+      "行内代码 `arr[0]` 与 `items[1]`，行内公式 $x[1] = 0$。\n\n" +
+      "```js\nconst first = arr[0];\nconst second = arr[1];\n```",
+    status: "completed",
+    citations,
+  };
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/citations/*/original", (r) => {
+    originalRequests.push(r.request().url());
+    return r.fulfill({ json: { url: "https://docs.example.test/doc" } });
+  });
+
+  await page.goto("/chat/S1");
+  const article = page.locator("article#R-cite");
+  const badges = article.locator(".cite-badge");
+  await expect(badges).toHaveCount(2);
+  await expect(badges.nth(0)).toHaveText("1");
+  await expect(badges.nth(1)).toHaveText("2");
+
+  // Unverified [99], inline code, fenced code, and math must stay plain text with zero citation badges inside.
+  await expect(article.locator(".answer")).toContainText("[99]");
+  await expect(article.locator("code .cite-badge")).toHaveCount(0);
+  await expect(article.locator(".math-inline .cite-badge")).toHaveCount(0);
+  await expect(article.locator("code.inline").nth(0)).toHaveText("arr[0]");
+  await expect(article.locator("code.inline").nth(1)).toHaveText("items[1]");
+
+  // Hovering badge [1] shows viewport-clamped preview card with metadata and open button.
+  await badges.nth(0).hover();
+  const hoverCard1 = page.getByRole("dialog", { name: /引用 1/ });
+  await expect(hoverCard1).toBeVisible();
+  await expect(hoverCard1).toContainText("A08 安全维护规程");
+  await expect(hoverCard1).toContainText("safety");
+  await expect(hoverCard1).toContainText("v2.3");
+  await expect(hoverCard1).toContainText("第 18 页");
+  await expect(hoverCard1.getByRole("button", { name: "打开原文" })).toBeVisible();
+  const box = await hoverCard1.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(760);
+
+  // Focusing badge [2] opens its preview card; Escape closes it.
+  await badges.nth(1).focus();
+  const hoverCard2 = page.getByRole("dialog", { name: /引用 2/ });
+  await expect(hoverCard2).toBeVisible();
+  await expect(hoverCard2).toContainText("巡检交接细则");
+  await expect(hoverCard2).toContainText("ops");
+  await expect(hoverCard2).toContainText("第 3 节");
+  await page.keyboard.press("Escape");
+  await expect(hoverCard2).toHaveCount(0);
+
+  // Zero /original prefetch during render, hover, and focus.
+  expect(originalRequests).toHaveLength(0);
+
+  // Clicking summary pill opens wide-screen right side sources panel.
+  const summaryPill = article.getByRole("button", { name: "已参考 2 份资料" });
+  await expect(summaryPill).toBeVisible();
+  await summaryPill.click();
+  const sidePanel = page.getByRole("complementary", { name: "参考资料" });
+  await expect(sidePanel).toBeVisible();
+  await expect(sidePanel).toContainText("A08 安全维护规程");
+  await expect(sidePanel).toContainText("巡检交接细则");
+  await expect(sidePanel.getByRole("button", { name: "打开原文" })).toHaveCount(2);
+  await sidePanel.getByRole("button", { name: "关闭参考资料" }).click();
+  await expect(sidePanel).toHaveCount(0);
+
+  // Embedded surface expands inline sources list adaptively with no horizontal overflow.
+  await page.goto("/embedded?sid=S1");
+  const embPill = page.locator(".chat-panel").getByRole("button", { name: "已参考 2 份资料" });
+  await expect(embPill).toBeVisible();
+  await embPill.click();
+  const inlineSources = page.locator(".chat-panel").getByRole("region", { name: "参考资料" });
+  await expect(inlineSources).toBeVisible();
+  await expect(inlineSources).toContainText("A08 安全维护规程");
+  await expect(inlineSources).toContainText("巡检交接细则");
+  const overflow = await page.locator(".chat-panel").evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(overflow).toBe(false);
+  expect(originalRequests).toHaveLength(0);
+});
+
+test("UI07: strict-grounding waiting state stays visible after tools finish and run.ended syncs citations", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const strictRun = {
+    ...run,
+    run_id: "R-strict",
+    original_run_id: "R-strict",
+    status: "running",
+    answer: "",
+    citations: [],
+    tools: [
+      {
+        tool_call_id: "k1",
+        name: "search_knowledge",
+        source: "knowledge",
+        status: "succeeded",
+        output: { hits: 1 },
+        output_status: "available",
+      },
+    ],
+  };
+  const finalCitation = {
+    number: 1,
+    library: "safety",
+    document_id: "doc-strict",
+    chunk_id: "c-strict",
+    title: "强制依据规程",
+    location: { page: 9 },
+    paths: [],
+  };
+  let completed = false;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        active_run_id: completed ? null : "R-strict",
+        runs: [
+          completed
+            ? { ...strictRun, status: "completed", answer: "核验放行结论[1]。", citations: [finalCitation] }
+            : strictRun,
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs/R-strict", (r) => {
+    completed = true;
+    return r.fulfill({
+      json: { ...strictRun, status: "completed", answer: "核验放行结论[1]。", citations: [finalCitation] },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  // Even after search_knowledge finished, strict grounding hold shows clear waiting box (not blank).
+  await expect(page.locator(".waiting-box")).toBeVisible();
+  await expect(page.locator(".waiting-box")).toContainText("核验");
+
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-strict", through: 0 });
+  await emit("answer.delta", { run_id: "R-strict", text: "核验放行结论[1]。", first: 1, through: 1 }, 4);
+  await emit("run.ended", { run_id: "R-strict", status: "completed", error: null }, 5);
+
+  await expect(page.locator(".waiting-box")).toHaveCount(0);
+  await expect(page.locator("article#R-strict .cite-badge")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+
+  // Reconnect / reload keeps identical citation snapshot.
+  await page.reload();
+  await expect(page.locator("article#R-strict .cite-badge")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+});
+
+test("UI07: openCitationOriginal fetches live without caching, isolates 404/403/503 via /app verify, and closes only on global revocation", async ({ page }) => {
+  await page.addInitScript(() => {
+    const opened: Array<{ url: string; target?: string; features?: string }> = [];
+    (window as unknown as { __openedTabs: typeof opened }).__openedTabs = opened;
+    window.open = ((url?: string | URL, target?: string, features?: string) => {
+      opened.push({ url: String(url ?? ""), target, features });
+      return null;
+    }) as typeof window.open;
+  });
+
+  const citations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-ok",
+      chunk_id: "c1",
+      title: "公开操作规程",
+      location: { page: 5 },
+      paths: [],
+    },
+    {
+      number: 2,
+      library: "safety",
+      document_id: "doc-gated",
+      chunk_id: "c2",
+      title: "受限文档",
+      location: { page: 12 },
+      paths: [],
+    },
+  ];
+  const citedRun = {
+    ...run,
+    run_id: "R-auth",
+    original_run_id: "R-auth",
+    answer: "参见公开规程[1]与受限文档[2]。",
+    status: "completed",
+    citations,
+  };
+
+  let appStatus = 200;
+  let appVerifyCount = 0;
+  const originalHits: number[] = [];
+  let okClicks = 0;
+  let gatedMode: "404" | "403" | "503" | "invalid_url" = "404";
+
+  const emit = await controlledStream(page);
+  await page.route("**/api/agent/app", (r) => {
+    appVerifyCount++;
+    if (appStatus !== 200) {
+      return r.fulfill({
+        status: appStatus,
+        json: { code: "access_denied", detail: "助手准入已撤销。" },
+      });
+    }
+    return r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } });
+  });
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+  );
+  await page.route("**/api/agent/runs/R-auth/citations/*/original", (r) => {
+    expect(r.request().headers()["x-chat-viewer"]).toBe("one");
+    const match = r.request().url().match(/\/citations\/(\d+)\/original$/);
+    const num = Number(match?.[1]);
+    originalHits.push(num);
+    if (num === 1) {
+      okClicks++;
+      return r.fulfill({ json: { url: `https://docs.example.test/doc-ok?attempt=${okClicks}` } });
+    }
+    if (gatedMode === "404") {
+      return r.fulfill({ status: 404, json: { detail: "原文入口未配置。" } });
+    }
+    if (gatedMode === "403") {
+      return r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问。" } });
+    }
+    if (gatedMode === "503") {
+      return r.fulfill({ status: 503, json: { code: "access_unavailable", detail: "暂时无法核验权限。" } });
+    }
+    return r.fulfill({ json: { url: "javascript:alert(1)" } });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: null, through: 0 });
+  const initialAppCalls = appVerifyCount;
+
+  // Open sources panel — still zero /original requests.
+  await page.getByRole("button", { name: "已参考 2 份资料" }).click();
+  const panel = page.getByRole("complementary", { name: "参考资料" });
+  const openBtn1 = panel.locator(".source-card").nth(0).getByRole("button", { name: "打开原文" });
+  const openBtn2 = panel.locator(".source-card").nth(1).getByRole("button", { name: "打开原文" });
+  expect(originalHits).toEqual([]);
+
+  // Click [1] twice -> two fresh live requests, no caching, safe window.open flags.
+  await openBtn1.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length)).toBe(1);
+  await openBtn1.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length)).toBe(2);
+  expect(originalHits).toEqual([1, 1]);
+  const openedTabs = await page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs);
+  expect(openedTabs).toEqual([
+    { url: "https://docs.example.test/doc-ok?attempt=1", target: "_blank", features: "noopener,noreferrer" },
+    { url: "https://docs.example.test/doc-ok?attempt=2", target: "_blank", features: "noopener,noreferrer" },
+  ]);
+
+  // 404: local Toast, session & citations preserved.
+  gatedMode = "404";
+  await openBtn2.click();
+  await expect(page.locator(".ag-toast-error")).toContainText("原文");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+  await expect(panel).toContainText("受限文档");
+
+  // 403 single-doc denial: triggers /app verify (200), shows local Toast, keeps session & citations & SSE intact!
+  gatedMode = "403";
+  const before403Verify = appVerifyCount;
+  await openBtn2.click();
+  await expect.poll(() => appVerifyCount).toBe(before403Verify + 1);
+  await expect(page.locator(".ag-toast-error")).toContainText("权限");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+  await expect(panel).toContainText("受限文档");
+
+  // 503 downstream check error: triggers /app verify (200), shows local Toast, keeps session & citations intact!
+  gatedMode = "503";
+  const before503Verify = appVerifyCount;
+  await openBtn2.click();
+  await expect.poll(() => appVerifyCount).toBe(before503Verify + 1);
+  await expect(page.locator(".ag-toast-error")).toContainText("核验");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+
+  // Invalid non-http(s) URL: blocked safely, local Toast shown, window.open count unchanged.
+  gatedMode = "invalid_url";
+  await openBtn2.click();
+  await expect(page.locator(".ag-toast-error")).toContainText("无效");
+  const openedAfterInvalid = await page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length);
+  expect(openedAfterInvalid).toBe(2);
+
+  // Confirm live SSE subscription is STILL alive after 404/403/503!
+  await emit("run.accepted", {
+    run_id: "R-after",
+    input: "后续事件验证订阅保活",
+    base_run_id: "R-auth",
+    retry_of_run_id: null,
+    original_run_id: "R-after",
+  }, 4);
+  await expect(page.locator("article#R-after")).toBeVisible();
+
+  // Global revocation contrast: /app now returns 403 -> clicking [2] (403) verifies /app and closes assistant!
+  expect(appVerifyCount).toBeGreaterThan(initialAppCalls);
+  gatedMode = "403";
+  appStatus = 403;
+  await openBtn2.click();
+  await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("助手准入已撤销");
+});
+
+test("UI07: touch tap opens citation preview card and viewer_key change during 403 verify closes assistant", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 780 },
+  });
+  try {
+    const page = await context.newPage();
+    let viewerKey = "one";
+    const citedRun = {
+      ...run,
+      run_id: "R-touch",
+      original_run_id: "R-touch",
+      answer: "触屏轻点角标[1]可查看出处。",
+      status: "completed",
+      citations: [
+        {
+          number: 1,
+          library: "safety",
+          document_id: "doc-touch",
+          chunk_id: "c-touch",
+          title: "移动端巡检指南",
+          version: "v1.0",
+          location: { page: 4 },
+          paths: [],
+        },
+      ],
+    };
+    await page.route("**/api/agent/app", (r) =>
+      r.fulfill({ json: { viewer_key: viewerKey, name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    );
+    await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+    await page.route("**/api/agent/sessions/S1", (r) =>
+      r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+    );
+    await page.route("**/events?*", (r) =>
+      r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+    );
+    await page.route("**/api/agent/runs/R-touch/citations/1/original", (r) =>
+      r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问。" } }),
+    );
+
+    await page.goto("/chat/S1");
+    const badge = page.locator("article#R-touch .cite-badge");
+    await badge.tap();
+    const card = page.getByRole("dialog", { name: /引用 1/ });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("移动端巡检指南");
+    await expect(card).toContainText("v1.0");
+    await expect(card).toContainText("第 4 页");
+
+    // Simulate user identity switch before clicking 打开原文 -> 403 triggers /app verify which detects viewer_key change!
+    viewerKey = "two";
+    await card.getByRole("button", { name: "打开原文" }).tap();
+    await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("身份已变更");
+  } finally {
+    await context.close();
+  }
+});

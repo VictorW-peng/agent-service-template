@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import {
   type AppInfo,
@@ -7,9 +7,12 @@ import {
   useConversation,
   type ConversationActions,
 } from "../core";
+import { SourcesPanel } from "./Citations";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import type { StepTraceEntry } from "./StepTrace";
+import { Toast } from "./ui/Toast";
+import type { NoticeTone } from "./useCopy";
 
 export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
@@ -18,6 +21,8 @@ export interface ConversationProps extends ConversationActions {
   deleted: boolean;
   paused: boolean;
   copy: (text: string) => void;
+  notify?: (message: string, tone?: NoticeTone) => void;
+  sourcesMode?: "side" | "inline";
   toolbarSlot?: ReactNode;
   beforeAnswer?: (run: Run) => ReactNode;
   afterAnswer?: (run: Run) => ReactNode;
@@ -36,6 +41,8 @@ export function Conversation(props: ConversationProps) {
     paused,
     navigate,
     copy,
+    notify,
+    sourcesMode = "inline",
     toolbarSlot,
     beforeAnswer,
     afterAnswer,
@@ -43,8 +50,56 @@ export function Conversation(props: ConversationProps) {
     stepTraceEntries,
     renderConfirmation,
   } = props;
-  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } =
-    useConversation(props);
+  const [localToast, setLocalToast] = useState<{ message: string; tone: NoticeTone }>({
+    message: "",
+    tone: "info",
+  });
+  useEffect(() => {
+    if (!localToast.message) return;
+    const timer = window.setTimeout(
+      () => setLocalToast({ message: "", tone: "info" }),
+      localToast.tone === "error" ? 4500 : 2200,
+    );
+    return () => window.clearTimeout(timer);
+  }, [localToast]);
+
+  const emitNotice = useCallback(
+    (message: string, tone: NoticeTone = "info") => {
+      if (notify) notify(message, tone);
+      else setLocalToast({ message, tone });
+    },
+    [notify],
+  );
+
+  const {
+    draft,
+    setDraft,
+    pending,
+    awaitingInput,
+    active,
+    isStopping,
+    error,
+    sticky,
+    send,
+    control,
+    openCitationOriginal,
+  } = useConversation({ ...props, onNotice: emitNotice });
+
+  const [sideSources, setSideSources] = useState<{ runId: string; highlight: number | null } | null>(null);
+  const toggleSideSources = useCallback((run: Run, highlightNumber?: number) => {
+    setSideSources((prev) => {
+      if (prev?.runId === run.run_id && highlightNumber === undefined) return null;
+      return { runId: run.run_id, highlight: highlightNumber ?? null };
+    });
+  }, []);
+
+  const sideRun =
+    sourcesMode === "side" && sideSources
+      ? session?.runs.find((item) => item.run_id === sideSources.runId)
+      : undefined;
+  const sideCitations = sideRun?.citations ?? [];
+  const activeSideRunId = sideRun && sideCitations.length > 0 ? sideRun.run_id : null;
+
   const submitted = session ? awaitingInput : props.openingInput;
   const composer = (
     <Composer
@@ -97,6 +152,10 @@ export function Conversation(props: ConversationProps) {
           welcome={welcome}
           copy={copy}
           retry={(id) => void control(id, "retry")}
+          openOriginal={openCitationOriginal}
+          sourcesMode={sourcesMode}
+          activeSourcesRunId={activeSideRunId}
+          toggleSideSources={sourcesMode === "side" ? toggleSideSources : undefined}
           disabled={paused || pending || !!active}
           beforeAnswer={beforeAnswer}
           afterAnswer={afterAnswer}
@@ -146,6 +205,17 @@ export function Conversation(props: ConversationProps) {
         )}
         {session && !paused && <div className="composer-dock">{composer}</div>}
       </div>
+      {activeSideRunId && (
+        <SourcesPanel
+          runId={activeSideRunId}
+          citations={sideCitations}
+          highlightedNumber={sideSources?.highlight ?? null}
+          variant="side"
+          onOpenOriginal={openCitationOriginal}
+          onClose={() => setSideSources(null)}
+        />
+      )}
+      {!notify && <Toast message={localToast.message} tone={localToast.tone} />}
     </div>
   );
 }

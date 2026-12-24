@@ -1,5 +1,6 @@
 """Loopback HTTP test service with the real Agent Service and a deterministic model."""
 import asyncio
+import atexit
 import json
 import os
 import re
@@ -7,16 +8,54 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi.responses import StreamingResponse
+from fastapi import HTTPException, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from app.bootstrap import application, create_app, postgres_database
-from app.extensions import BusinessFailure, Login, Principal, ReadOnly, RunHooks, ToolResultRule, tool_policy
+from app.extensions import (
+    AccessPolicy, BusinessFailure, KnowledgePlan, Login, Principal, ReadOnly, RunHooks, ToolResultRule,
+    WholeLibrary, tool_policy,
+)
+from app.framework.config import paths as framework_paths
 from app.framework.config.settings import api_prefix
 from support.access import TestAccess
 from support.http_fixture import sqlite_database
 from support.runs import find_response
 from support.streaming import StreamProbe
+
+
+def _backend_origin() -> str:
+    raw = os.getenv("OPENAI_BASE_URL", "http://127.0.0.1:18741/model")
+    parts = urlsplit(raw)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return "http://127.0.0.1:18741"
+
+
+_BACKEND_ORIGIN = _backend_origin()
+_KNOWLEDGE_KEY = "browser-test-knowledge-key"
+_KNOWLEDGE_CONFIG_DIR = framework_paths.ROOT / ".pytest_cache"
+_KNOWLEDGE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+_KNOWLEDGE_CONFIG_FILE = _KNOWLEDGE_CONFIG_DIR / f"browser-knowledge-{os.getpid()}.json"
+_KNOWLEDGE_CONFIG_FILE.write_text(
+    json.dumps({
+        "base_url": f"{_BACKEND_ORIGIN}/weknora",
+        "key_env": "BROWSER_TEST_KNOWLEDGE_KEY",
+        "timeout_seconds": 8,
+        "mode": "agentic",
+        "match_count": 6,
+        "vector_threshold": 0.2,
+        "max_chunk_chars": 1400,
+        "max_total_chars": 5000,
+        "libraries": {"safety": {"id": "kb-1", "enabled": True}},
+    }),
+    encoding="utf-8",
+)
+os.environ["AGENT_KNOWLEDGE_CONFIG"] = str(_KNOWLEDGE_CONFIG_FILE.relative_to(framework_paths.ROOT))
+os.environ["BROWSER_TEST_KNOWLEDGE_KEY"] = _KNOWLEDGE_KEY
+atexit.register(lambda: _KNOWLEDGE_CONFIG_FILE.unlink(missing_ok=True))
 
 
 @asynccontextmanager
@@ -96,6 +135,14 @@ class ArchiveUnconfirmed(BusinessFailure):
 
 
 archive_release = asyncio.Event()
+strict_entered = asyncio.Event()
+strict_release = asyncio.Event()
+citation_rules: dict[str, str] = {
+    "doc-manual": "allow",
+    "doc-restricted": "deny",
+    "doc-unconfigured": "missing",
+    "doc-error": "error",
+}
 
 
 def bind(run):
@@ -112,17 +159,41 @@ def bind(run):
 
     if run.input == "ARCHIVE_HOLD":
         archive_release.clear()
+    if run.input == "CITE_DEMO":
+        return RunHooks(knowledge=KnowledgePlan(mode="auto", evidence="assist"))
+    if run.input == "STRICT_HOLD":
+        strict_entered.clear()
+        strict_release.clear()
+        return RunHooks(knowledge=KnowledgePlan(mode="auto", required=("safety",), evidence="required"))
     if run.input == "BUDGET_EXCEEDED":
         return RunHooks(after_saved=archive, token_limit=10)
     return RunHooks(after_saved=archive)
 
 
 class BrowserAccess(TestAccess):
+    def __init__(self):
+        super().__init__()
+        self.policy = AccessPolicy(resolve=self.resolve, decide=self.decide, knowledge_scope=self.knowledge_scope)
+
     async def resolve(self, request):
         # Existing single-user browser cases use the test proxy's default session.
         if "session" not in request.cookies and "Authorization" not in request.headers:
             return Login(principal=Principal(user_id="alice"), session_ref="ref-alice")
         return await super().resolve(request)
+
+    async def knowledge_scope(self, login, target):
+        return WholeLibrary()
+
+
+async def open_original(login, source):
+    mode = citation_rules.get(source.document_id, "allow")
+    if mode == "deny":
+        raise PermissionError("single document access denied")
+    if mode == "missing":
+        return None
+    if mode == "error":
+        raise RuntimeError("downstream document resolver unavailable")
+    return f"{_BACKEND_ORIGIN}/mock-docs/{source.document_id}"
 
 
 auth = BrowserAccess()
@@ -131,6 +202,8 @@ business = replace(
     local_tools=(lookup, probe_public, probe_hidden, probe_broken),
     bind=bind,
     access=auth.policy,
+    knowledge=KnowledgePlan(mode="agentic"),
+    open_original=open_original,
 )
 app = create_app(database=browser_database, business=business)
 release = asyncio.Event()
@@ -174,6 +247,78 @@ async def release_archive():
 @app.post("/model/release")
 async def release_stream():
     release.set()
+
+
+@app.get("/model/strict/held")
+async def wait_strict_held():
+    await asyncio.wait_for(strict_entered.wait(), timeout=15)
+    return {"held": True}
+
+
+@app.post("/model/strict/release")
+async def release_strict():
+    strict_release.set()
+
+
+@app.post("/model/citation-rule/{doc_id}/{mode}")
+async def set_citation_rule(doc_id: str, mode: str):
+    if mode not in ("allow", "deny", "missing", "error"):
+        raise HTTPException(422, "invalid citation mode")
+    citation_rules[doc_id] = mode
+    return {"doc_id": doc_id, "mode": mode}
+
+
+@app.get("/mock-docs/{doc_id}")
+async def mock_original_doc(doc_id: str):
+    return HTMLResponse(
+        f"<!doctype html><html><head><title>原文：{doc_id}</title></head>"
+        f"<body><main><h1>原文文档：{doc_id}</h1><p>已通过实时鉴权打开原文。</p></main></body></html>"
+    )
+
+
+@app.post("/weknora/knowledge-search")
+async def mock_weknora_search(request: Request):
+    if request.headers.get("X-API-Key") != _KNOWLEDGE_KEY:
+        raise HTTPException(401, "invalid knowledge key")
+    rows = [
+        {
+            "knowledge_base_id": "kb-1",
+            "knowledge_id": "doc-manual",
+            "id": "chunk-1",
+            "knowledge_title": "A08 设备维护规程",
+            "content": "压力超过 4.2MPa 须立即停机复核。",
+            "source_locators": [{"type": "pdf", "page": 18}],
+        },
+        {
+            "knowledge_base_id": "kb-1",
+            "knowledge_id": "doc-restricted",
+            "id": "chunk-2",
+            "knowledge_title": "内部巡检细则",
+            "content": "双人复核阀门状态并登记巡检单。",
+            "source_locators": [{"type": "section", "section": 3}],
+        },
+        {
+            "knowledge_base_id": "kb-1",
+            "knowledge_id": "doc-unconfigured",
+            "id": "chunk-3",
+            "knowledge_title": "离线归档说明",
+            "content": "历史归档记录仅提供摘要查阅。",
+            "source_locators": [{"type": "docx", "block": 5}],
+        },
+        {
+            "knowledge_base_id": "kb-1",
+            "knowledge_id": "doc-error",
+            "id": "chunk-4",
+            "knowledge_title": "外部工艺标准",
+            "content": "温度阈值详见参数表第 2-4 行。",
+            "source_locators": [{"type": "sheet", "sheet": "参数表", "row_start": 2, "row_end": 4}],
+        },
+    ]
+    return {
+        "success": True,
+        "data": rows,
+        "meta": {"rerank": {"outcome": "ok", "result_count": len(rows), "candidate_count": len(rows)}},
+    }
 
 
 @app.post("/model/chat/completions")
@@ -274,6 +419,22 @@ async def completion(payload: dict):
             answer = markers[-1] if markers else "missing"
         elif question == "continue":
             answer = "continued" if "x" * 16001 in json.dumps(messages) else "missing"
+        elif question == "CITE_DEMO":
+            answer = (
+                "根据设备维护规程，压力超限时须立即停机复核[1]，并由双人登记巡检单[2]。"
+                "离线归档参考[3]，工艺标准参考[4]。\n\n"
+                "行内代码下标示例：`arr[0]` 与 `items[1]`。\n\n"
+                "```python\n"
+                "values = [10, 20]\n"
+                "first = values[0]\n"
+                "second = values[1]\n"
+                "```"
+            )
+        elif question == "STRICT_HOLD":
+            yield frame({"content": "强制依据核验结论[1"})
+            strict_entered.set()
+            await asyncio.wait_for(strict_release.wait(), timeout=45)
+            answer = "]：压力超限必须停机复核。"
         elif question == "HOLD_STREAM":
             release.clear()
             yield frame({"content": "first"})
