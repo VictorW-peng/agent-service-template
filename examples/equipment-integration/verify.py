@@ -254,7 +254,7 @@ def _sign_delegation_jwt(
             "sub": sub,
             "sub_type": sub_type,
             "app": app_id,
-            "scopes": scopes,
+            "scope": scopes,
             "iat": now - 5,
             "exp": now + 120,
         },

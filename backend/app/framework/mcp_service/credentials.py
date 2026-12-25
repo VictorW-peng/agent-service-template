@@ -179,7 +179,7 @@ class HS256DelegationVerifier:
         claims = _decode_hs256_claims(
             token,
             secret=self._config.secret,
-            required_claims=("typ", "iss", "aud", "sub", "sub_type", "app", "iat", "exp"),
+            required_claims=("typ", "iss", "aud", "sub", "sub_type", "app", "scope", "iat", "exp"),
             error_cls=DelegationError,
         )
         if claims.get("typ") != "delegation":
@@ -202,12 +202,17 @@ class HS256DelegationVerifier:
             clock_skew_seconds=self._config.clock_skew_seconds,
             error_cls=DelegationError,
         )
-        raw_scopes = claims.get("scopes", [])
+        raw_scopes = claims.get("scope")
         if type(raw_scopes) is not list:
-            raise DelegationError("scopes must be a list")
+            raise DelegationError("scope must be a list")
         scopes: set[str] = set()
         for item in raw_scopes:
-            if type(item) is not str or not valid_public_text(item) or item != item.strip() or len(item) > 255:
+            if (
+                type(item) is not str
+                or not valid_public_text(item)
+                or any(ch.isspace() for ch in item)
+                or len(item) > 255
+            ):
                 raise DelegationError("invalid scope entry")
             scopes.add(item)
         return MCPPrincipal(

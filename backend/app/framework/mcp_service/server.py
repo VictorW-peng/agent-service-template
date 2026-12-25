@@ -135,6 +135,7 @@ def build_mcp_service(
     resources: AppResources,
     execution_policy: ExecutionPolicy,
     access_decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = None,
+    access_timeout: float = 5.0,
     delegation_verifier: MCPDelegationVerifier | None = None,
     nacos_publisher: MCPNacosPublisher | None = None,
 ) -> MCPServiceHandle:
@@ -184,6 +185,7 @@ def build_mcp_service(
         resources=resources,
         execution_policy=execution_policy,
         access_decide=access_decide,
+        access_timeout=access_timeout,
         confirmation_consumer=confirmation_consumer,
     )
 

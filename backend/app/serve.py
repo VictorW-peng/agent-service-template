@@ -63,8 +63,8 @@ def main():
     if args.check or args.check_health:
         try:
             if args.check:
-                server_listener(args.host, args.port)
-                check_production(args.expected_name, args.expected_version)
+                host, port = server_listener(args.host, args.port)
+                check_production(args.expected_name, args.expected_version, server_host=host, server_port=port)
             else:
                 health.check_health(args.host, args.port, args.expected_name, args.expected_version)
         except CheckError as error:
@@ -75,7 +75,11 @@ def main():
     if args.expected_name is not None or args.expected_version is not None:
         parser.error("expected identity requires --check or --check-health")
     host, port = server_listener(args.host, args.port)
-    app = create_debug_app() if args.show_model_requests else create_app()
+    app = (
+        create_debug_app(server_host=host, server_port=port)
+        if args.show_model_requests
+        else create_app(server_host=host, server_port=port)
+    )
     server = AgentServer(app, host=host, port=port)
     try:
         server.run()

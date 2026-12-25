@@ -743,7 +743,7 @@ def test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew():
         "sub": "emp-07",
         "sub_type": "user",
         "app": "caller-agent",
-        "scopes": ["alarm.read", "status.read"],
+        "scope": ["alarm.read", "status.read"],
         "iat": now - 10,
         "exp": now + 120,
     }
@@ -754,8 +754,8 @@ def test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew():
     assert principal.application_id == "caller-agent"
     assert principal.scopes == frozenset({"alarm.read", "status.read"})
 
-    # Service account & empty scopes.
-    svc_claims = {**base, "sub": "svc-batch", "sub_type": "service", "scopes": []}
+    # Service account & empty scope list.
+    svc_claims = {**base, "sub": "svc-batch", "sub_type": "service", "scope": []}
     svc = verifier.verify(sign(svc_claims))
     assert svc.subject_kind is SubjectKind.SERVICE
     assert svc.scopes == frozenset()
@@ -768,6 +768,9 @@ def test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew():
     h = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
     p = base64.urlsafe_b64encode(json.dumps(base).encode()).rstrip(b"=").decode()
     none_token = f"{h}.{p}."
+
+    no_scope = {k: v for k, v in base.items() if k != "scope"}
+    plural_only = {**no_scope, "scopes": ["alarm.read"]}
 
     bad_tokens = [
         "",
@@ -782,8 +785,12 @@ def test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew():
         sign({**base, "sub_type": "admin"}),
         sign({**base, "sub": "   "}),
         sign({**base, "app": ""}),
-        sign({**base, "scopes": "alarm.read"}),
-        sign({**base, "scopes": ["ok", ""]}),
+        sign(no_scope),
+        sign(plural_only),
+        sign({**base, "scope": "alarm.read"}),
+        sign({**base, "scope": None}),
+        sign({**base, "scope": ["ok", ""]}),
+        sign({**base, "scope": ["alarm read"]}),
         sign({**base, "iat": float(now) - 10.5}),
         sign({**base, "exp": float(now) + 120.5}),
         sign({**base, "iat": now - 100, "exp": now - 30}),
@@ -1351,7 +1358,7 @@ def test_mcp_tool_runtime_7_stage_pipeline_auth_bridge_service_redline_and_audit
                 "sub": sub,
                 "sub_type": sub_type,
                 "app": app_name,
-                "scopes": list(scopes or ()),
+                "scope": list(scopes or ()),
                 "iat": now - 5,
                 "exp": now + 120,
             },
@@ -1864,7 +1871,7 @@ def test_write_tool_requires_receipt_provider_and_auto_registers_get_operation_r
                         "sub": sub,
                         "sub_type": sub_type,
                         "app": app_name,
-                        "scopes": [],
+                        "scope": [],
                         "iat": now - 5,
                         "exp": now + 120,
                     },
@@ -2150,7 +2157,7 @@ def test_pipeline_catches_unexpected_result_serialization_error_and_persists_aud
                     "sub": "alice",
                     "sub_type": "user",
                     "app": "caller-a",
-                    "scopes": [],
+                    "scope": [],
                     "iat": now - 5,
                     "exp": now + 120,
                 },
@@ -2174,6 +2181,387 @@ def test_pipeline_catches_unexpected_result_serialization_error_and_persists_aud
             await resources.close()
 
     asyncio.run(scenario())
+
+
+def test_mcp_runtime_access_policy_bridge_permit_validation_permission_error_and_timeout():
+    """R02: AccessPolicy.decide bridge rejects bare Permit(), invalid Permit combos, handles PermissionError & timeout."""
+    import asyncio
+    from dataclasses import replace
+    import time
+
+    import jwt
+
+    from app.bootstrap import application
+    from app.extensions import (
+        AccessPolicy,
+        ExecutionPolicy,
+        Permit,
+        PublicErrorCode,
+        ReadOnly,
+        ResultSource,
+        UpstreamExecutionState,
+        build_result_meta,
+        tool_policy,
+    )
+    from app.framework.integrations import AppResources
+    from app.framework.mcp_service import (
+        HS256DelegationVerifier,
+        MCPToolRuntime,
+        MemoryMCPStore,
+        compile_exposed_tools,
+    )
+
+    @tool_policy(ReadOnly())
+    async def read_item(item_id: str) -> _RuleGoodResult:
+        """Read a single item."""
+        return _RuleGoodResult(
+            item=_RuleAlarmItem(alarm_id=item_id, level=1),
+            result_meta=build_result_meta(sources=[ResultSource(code="mes", name="MES")], data_time=None),
+        )
+
+    secret = "r" * 32
+    verifier = HS256DelegationVerifier(
+        secret=secret,
+        audience="item-svc",
+        allowed_issuers=("agent-a",),
+        max_ttl_seconds=300,
+        clock_skew_seconds=30,
+    )
+
+    def make_token(sub: str = "alice") -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "typ": "delegation",
+                "iss": "agent-a",
+                "aud": "item-svc",
+                "sub": sub,
+                "sub_type": "user",
+                "app": "caller-a",
+                "scope": [],
+                "iat": now - 5,
+                "exp": now + 120,
+            },
+            secret,
+            algorithm="HS256",
+        )
+
+    async def scenario():
+        mode = {"value": "bare"}
+
+        async def decide(_login, _target):
+            val = mode["value"]
+            if val == "bare":
+                return Permit()
+            if val == "conflict":
+                return Permit(public=True, scope_ref="plant-a")
+            if val == "blank_scope":
+                return Permit(scope_ref="   ")
+            if val == "permission_error":
+                raise PermissionError("explicitly denied")
+            if val == "timeout":
+                await asyncio.sleep(0.5)
+                return Permit(public=True)
+            if val == "public":
+                return Permit(public=True)
+            return Permit(scope_ref="plant-a")
+
+        async def resolve(_req):
+            return None
+
+        business = replace(
+            application,
+            access=AccessPolicy(resolve=resolve, decide=decide),
+            exposed_mcp_tools=(read_item,),
+        )
+        compiled = compile_exposed_tools(business, max_output_bytes=65536)
+        store = MemoryMCPStore()
+        resources = AppResources()
+        await resources.start()
+        try:
+            runtime = MCPToolRuntime(
+                tools=compiled,
+                delegation_verifier=verifier,
+                store=store,
+                app_id="app-r02",
+                app_name="item-svc",
+                app_version="1.0.0",
+                contract_version=None,
+                resources=resources,
+                execution_policy=ExecutionPolicy(),
+                access_decide=decide,
+                access_timeout=0.05,
+            )
+            tok = make_token()
+
+            # 1. Bare Permit() must be denied (ACCESS_DENIED, authorization="denied").
+            mode["value"] = "bare"
+            res_bare = await runtime.call_tool("read_item", {"item_id": "I-1"}, {"app/delegation": tok})
+            assert res_bare.is_error is True
+            assert res_bare.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+            assert store.audits[-1].authorization == "denied"
+            assert store.audits[-1].basis == "access_policy"
+
+            # 2. Invalid Permit(public=True, scope_ref="plant-a") & blank scope_ref fail closed (unavailable).
+            for invalid_mode in ("conflict", "blank_scope"):
+                mode["value"] = invalid_mode
+                res_bad = await runtime.call_tool("read_item", {"item_id": "I-1"}, {"app/delegation": tok})
+                assert res_bad.is_error is True
+                assert res_bad.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+                assert store.audits[-1].authorization == "unavailable"
+
+            # 3. PermissionError maps to ACCESS_DENIED (authorization="denied").
+            mode["value"] = "permission_error"
+            res_perm = await runtime.call_tool("read_item", {"item_id": "I-1"}, {"app/delegation": tok})
+            assert res_perm.is_error is True
+            assert res_perm.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+            assert store.audits[-1].authorization == "denied"
+            assert store.audits[-1].basis == "access_policy"
+
+            # 4. Timeout exceeds access_timeout -> DEPENDENCY_TIMEOUT & authorization="unavailable".
+            mode["value"] = "timeout"
+            res_to = await runtime.call_tool("read_item", {"item_id": "I-1"}, {"app/delegation": tok})
+            assert res_to.is_error is True
+            assert res_to.meta["app/tool_error"]["code"] == PublicErrorCode.DEPENDENCY_TIMEOUT.value
+            assert res_to.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.NOT_SENT.value
+            assert store.audits[-1].authorization == "unavailable"
+            assert store.audits[-1].basis == "access_policy_timeout"
+
+            # 5. Valid Permit(public=True) and Permit(scope_ref="plant-a") succeed.
+            for ok_mode in ("public", "scoped"):
+                mode["value"] = ok_mode
+                res_ok = await runtime.call_tool("read_item", {"item_id": "I-1"}, {"app/delegation": tok})
+                assert res_ok.is_error is False
+                assert res_ok.structured_content["item"]["alarm_id"] == "I-1"
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+def test_mcp_unknown_error_drops_not_sent_wording_and_appends_retry_warning():
+    """R04: Write promoted NOT_SENT->UNKNOWN drops '请求未发出', and all UNKNOWN errors include UNKNOWN_RETRY_WARNING."""
+    import asyncio
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    import time
+
+    import jwt
+
+    from app.bootstrap import application
+    from app.extensions import (
+        DependencyError,
+        DependencyErrorCode,
+        ExecutionPolicy,
+        ExposedMCPTool,
+        MCPAccessDecision,
+        OperationKey,
+        OperationReceipt,
+        Preview,
+        PublicErrorCode,
+        ResultSource,
+        UpstreamExecutionState,
+        WriteOperation,
+        tool_policy,
+    )
+    from app.framework.integrations import AppResources, current_integration_context
+    from app.framework.integrations.errors import UNKNOWN_RETRY_WARNING
+    from app.framework.mcp_service import (
+        HS256DelegationVerifier,
+        MCPToolRuntime,
+        MemoryMCPStore,
+        build_error_result,
+        compile_exposed_tools,
+    )
+    from app.framework.mcp_service.results import MAX_ERROR_TEXT_LENGTH
+
+    # Direct build_error_result checks for UNKNOWN (including long message truncation).
+    long_msg = "上游写入响应异常" + "x" * 350
+    err_long = build_error_result(
+        code=PublicErrorCode.INTERNAL_ERROR,
+        execution_state=UpstreamExecutionState.UNKNOWN,
+        request_id="req-u1",
+        message=long_msg,
+    )
+    assert len(err_long.content[0].text) <= MAX_ERROR_TEXT_LENGTH
+    assert err_long.content[0].text.endswith(UNKNOWN_RETRY_WARNING)
+
+    err_default = build_error_result(
+        code=PublicErrorCode.INTERNAL_ERROR,
+        execution_state=UpstreamExecutionState.UNKNOWN,
+        request_id="req-u2",
+    )
+    assert UNKNOWN_RETRY_WARNING in err_default.content[0].text
+
+    write_op = WriteOperation(
+        identify=lambda ctx: OperationKey("item.write", str(ctx.arguments["item_id"])),
+        describe=lambda ctx: Preview("写入测试", str(ctx.arguments["item_id"]), {}, "写入"),
+        confirmation="direct",
+        low_risk=True,
+    )
+
+    @tool_policy(write_op)
+    async def flaky_write(item_id: str, mode: str) -> _RuleGoodResult:
+        """Write tool that fails after marking write_dispatched."""
+        ctx = current_integration_context()
+        assert ctx is not None and ctx.on_write_dispatch is not None
+        ctx.on_write_dispatch()
+        if mode == "not_sent_dep":
+            raise DependencyError(
+                DependencyErrorCode.DEPENDENCY_CONNECTION_FAILED,
+                UpstreamExecutionState.NOT_SENT,
+                "无法连接上游依赖，请求未发出。",
+            )
+        raise RuntimeError("unexpected boom after dispatch")
+
+    class _DummyProvider:
+        source = ResultSource(code="mes", name="MES")
+
+        def authorize(self, _ctx):
+            return MCPAccessDecision(allowed=True)
+
+        async def lookup(self, _operation_id, *, principal):
+            return OperationReceipt(
+                operation_id="op-1",
+                execution_state=UpstreamExecutionState.UNKNOWN,
+                recorded_at=datetime.now(timezone.utc),
+            )
+
+    secret = "w" * 32
+    verifier = HS256DelegationVerifier(
+        secret=secret,
+        audience="write-svc",
+        allowed_issuers=("agent-a",),
+        max_ttl_seconds=300,
+        clock_skew_seconds=30,
+    )
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "typ": "delegation",
+            "iss": "agent-a",
+            "aud": "write-svc",
+            "sub": "alice",
+            "sub_type": "user",
+            "app": "caller-a",
+            "scope": [],
+            "iat": now - 5,
+            "exp": now + 120,
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+    async def scenario():
+        business = replace(
+            application,
+            exposed_mcp_tools=(ExposedMCPTool(flaky_write, authorize=lambda _ctx: MCPAccessDecision(allowed=True)),),
+            mcp_receipt_provider=_DummyProvider(),
+        )
+        compiled = compile_exposed_tools(business, max_output_bytes=65536)
+        store = MemoryMCPStore()
+        resources = AppResources()
+        await resources.start()
+        try:
+            runtime = MCPToolRuntime(
+                tools=compiled,
+                delegation_verifier=verifier,
+                store=store,
+                app_id="app-r04",
+                app_name="write-svc",
+                app_version="1.0.0",
+                contract_version=None,
+                resources=resources,
+                execution_policy=ExecutionPolicy(),
+            )
+            # Case 1: write_dispatched=True + NOT_SENT DependencyError -> UNKNOWN without "请求未发出".
+            res1 = await runtime.call_tool(
+                "flaky_write",
+                {"item_id": "A-1", "mode": "not_sent_dep"},
+                {"app/delegation": token, "app/operation_id": "op-r04-1"},
+            )
+            assert res1.is_error is True
+            assert res1.meta["app/tool_error"]["code"] == PublicErrorCode.DEPENDENCY_UNAVAILABLE.value
+            assert res1.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.UNKNOWN.value
+            assert "未发出" not in res1.content[0].text
+            assert UNKNOWN_RETRY_WARNING in res1.content[0].text
+
+            # Case 2: write_dispatched=True + unexpected RuntimeError -> INTERNAL_ERROR / UNKNOWN with warning.
+            res2 = await runtime.call_tool(
+                "flaky_write",
+                {"item_id": "A-1", "mode": "unexpected"},
+                {"app/delegation": token, "app/operation_id": "op-r04-2"},
+            )
+            assert res2.is_error is True
+            assert res2.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+            assert res2.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.UNKNOWN.value
+            assert UNKNOWN_RETRY_WARNING in res2.content[0].text
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+def test_mcp_log_sanitizer_strips_httpx_httpcore_exc_info_and_child_loggers():
+    """R05: MCPLogSanitizer strips httpx/httpcore exception tracebacks and redacts httpcore.* child debug logs."""
+    import logging
+
+    from app.framework.mcp_service.security import install_mcp_log_sanitizer
+
+    bearer_secret = "svc-bearer-secret-99887766"
+    compact_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlMTIzNDU2"
+    formatted: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            formatted.append(self.format(record))
+
+    handler = _CaptureHandler()
+    handler.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
+
+    httpx_logger = logging.getLogger("httpx")
+    http11_logger = logging.getLogger("httpcore.http11")
+    httpcore_logger = logging.getLogger("httpcore")
+    orig_levels = (httpx_logger.level, http11_logger.level, httpcore_logger.level)
+    orig_prop = (httpx_logger.propagate, http11_logger.propagate, httpcore_logger.propagate)
+    for lg in (httpx_logger, http11_logger, httpcore_logger):
+        lg.setLevel(logging.DEBUG)
+        lg.propagate = False
+        lg.addHandler(handler)
+    try:
+        with install_mcp_log_sanitizer():
+            # 1. httpx logger.exception with clean message but sensitive Bearer/JWT inside exc_info.
+            try:
+                raise RuntimeError(f"failed with Authorization: Bearer {bearer_secret} and {compact_jwt}")
+            except RuntimeError:
+                httpx_logger.exception("upstream request failed")
+
+            # 2. httpcore.http11 debug wire-level log containing Bearer header.
+            http11_logger.debug("send_request_headers.started headers=[('authorization', 'Bearer %s')]", bearer_secret)
+
+            # 3. Pre-formatted exc_text with exc_info=None on httpcore warning record.
+            rec = httpcore_logger.makeRecord(
+                "httpcore",
+                logging.WARNING,
+                __file__,
+                1,
+                "connection error",
+                (),
+                None,
+            )
+            rec.exc_text = f"Traceback: Bearer {bearer_secret} {compact_jwt}"
+            httpcore_logger.handle(rec)
+    finally:
+        for lg, lvl, prop in zip((httpx_logger, http11_logger, httpcore_logger), orig_levels, orig_prop):
+            lg.removeHandler(handler)
+            lg.setLevel(lvl)
+            lg.propagate = prop
+
+    assert len(formatted) == 3
+    joined = "\n".join(formatted)
+    assert bearer_secret not in joined
+    assert compact_jwt not in joined
+    assert "Bearer [REDACTED]" in formatted[1]
 
 
 

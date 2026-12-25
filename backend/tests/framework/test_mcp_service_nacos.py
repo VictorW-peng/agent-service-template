@@ -502,7 +502,7 @@ def _make_delegation_token(*, secret: str, aud: str, sub: str = "alice") -> str:
             "sub": sub,
             "sub_type": "user",
             "app": "caller-agent",
-            "scopes": [],
+            "scope": [],
             "iat": now - 5,
             "exp": now + 120,
         },
@@ -847,4 +847,82 @@ class MCPServiceNacosAppIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(MCPNacosRegistrationError):
                         await pub_strict.start()
                     await pub_strict.close()
+
+    async def test_cli_server_port_flows_into_nacos_endpoint_port_when_env_unset(self):
+        """R03: Passing server_port=8000 (e.g. via app.serve --port 8000) registers port 8000 in Nacos, not 15002."""
+        from fastapi.testclient import TestClient
+
+        hub = InMemoryNacosAIHub()
+        access = TestAccess()
+        business = _demo_business_with_tools(access, query_alarms)
+
+        env = _base_env(
+            AGENT_AUTH_MODE="development",
+            AGENT_MCP_SERVICE_NAME="cli-port-svc",
+            AGENT_MCP_CONTRACT_VERSION="1.0.0",
+            AGENT_MCP_NACOS_REQUIRED="true",
+            AGENT_MCP_NACOS_PUBLIC_HOST="10.10.0.8",
+        )
+        env.pop("AGENT_MCP_NACOS_ENDPOINT_PORT", None)
+        env.pop("SERVER_PORT", None)
+
+        with (
+            model_environment(None, **env) as database,
+            patch("app.framework.tools.nacos_sdk.NacosAIService", side_effect=hub.client_factory()),
+        ):
+            app = create_app(business=business, database=database, server_host="127.0.0.1", server_port=8000)
+            with TestClient(app) as client:
+                resp = client.get("/api/health")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["mcp_service"]["nacos_status"], "ready")
+
+        self.assertEqual(len(hub.register_calls), 1)
+        self.assertEqual(hub.register_calls[0][3], 8000)
+
+    async def test_scheme_mismatch_on_same_contract_version_reports_conflict_without_overwriting(self):
+        """R07: Mismatched http vs https endpoint scheme for same version must conflict and not register."""
+        hub = InMemoryNacosAIHub()
+        compiled = _compile_tools(query_alarms)
+
+        env_http = _base_env(AGENT_MCP_NACOS_ENDPOINT_SCHEME="http", AGENT_MCP_NACOS_REQUIRED="false")
+        settings_http = load_mcp_service_settings(
+            env_http,
+            app_env="local",
+            app_name="demo",
+            api_prefix="/api",
+            server_host="127.0.0.1",
+            server_port=8000,
+        )
+        env_https = _base_env(AGENT_MCP_NACOS_ENDPOINT_SCHEME="https", AGENT_MCP_NACOS_REQUIRED="false")
+        settings_https = load_mcp_service_settings(
+            env_https,
+            app_env="local",
+            app_name="demo",
+            api_prefix="/api",
+            server_host="127.0.0.1",
+            server_port=8000,
+        )
+
+        with patch.dict(os.environ, env_http, clear=True):
+            first = MCPNacosPublisher(
+                settings=settings_http,
+                compiled_tools=compiled,
+                nacos_settings=NacosSettings(),
+                ai_service_factory=hub.client_factory(),
+            )
+            self.assertEqual(await first.start(), "ready")
+            releases_before = len(hub.release_calls)
+            registers_before = len(hub.register_calls)
+
+            second = MCPNacosPublisher(
+                settings=settings_https,
+                compiled_tools=compiled,
+                nacos_settings=NacosSettings(),
+                ai_service_factory=hub.client_factory(),
+            )
+            self.assertEqual(await second.start(), "conflict")
+            self.assertEqual(len(hub.release_calls), releases_before)
+            self.assertEqual(len(hub.register_calls), registers_before)
+            await second.close()
+            await first.close()
 

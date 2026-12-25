@@ -471,7 +471,7 @@ def _sign_delegation(
             "sub": subject,
             "sub_type": "user",
             "app": app_id,
-            "scopes": list(scopes or ()),
+            "scope": list(scopes or ()),
             "iat": now - 5,
             "exp": now + 120,
         },

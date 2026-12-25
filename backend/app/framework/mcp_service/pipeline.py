@@ -38,6 +38,30 @@ from ..runtime.contracts import (
     tool_identity,
 )
 from ..runtime.errors import valid_public_text
+
+
+class _AccessTimeoutError(Exception):
+    """Raised internally when BusinessApp.access.decide exceeds TimeoutSettings.access."""
+
+
+class _AccessUnavailableError(Exception):
+    """Raised internally when BusinessApp.access.decide returns an invalid Permit."""
+
+
+def _validate_tool_permit(permit: Any) -> Permit | None:
+    """Validate AccessPolicy.decide return value for kind='tool' matching runtime/access.py:_check_permit."""
+    if permit is None:
+        return None
+    if not isinstance(permit, Permit) or type(permit.public) is not bool:
+        raise _AccessUnavailableError("access.decide returned invalid Permit")
+    ref = permit.scope_ref
+    if ref is not None and (not valid_public_text(ref) or permit.public):
+        raise _AccessUnavailableError("access.decide returned invalid scope_ref/public combination")
+    if permit.delegation is not None and (ref is None or not valid_public_text(permit.delegation)):
+        raise _AccessUnavailableError("access.decide returned invalid delegation")
+    if not permit.public and ref is None:
+        return None
+    return permit
 from .compiler import CompiledMCPTool
 from .credentials import ConfirmationConsumer, ConfirmationError, DelegationError, arguments_digest
 from .declarations import (
@@ -96,6 +120,7 @@ class MCPToolRuntime:
         resources: AppResources,
         execution_policy: ExecutionPolicy,
         access_decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = None,
+        access_timeout: float = 5.0,
         confirmation_consumer: ConfirmationConsumer | None = None,
     ) -> None:
         self._ordered_tools = tuple(tools)
@@ -109,6 +134,7 @@ class MCPToolRuntime:
         self._resources = resources
         self._runner = CallRunner(execution_policy, name="mcp_inbound")
         self._access_decide = access_decide
+        self._access_timeout = float(access_timeout)
         self._confirmation_consumer = confirmation_consumer
         self._stopping = False
 
@@ -235,11 +261,16 @@ class MCPToolRuntime:
             arguments=dict(bound_args),
             run_id=run_no if run_no != "-" else None,
         )
-        permit = await self._access_decide(login, target)
+        try:
+            async with asyncio.timeout(self._access_timeout):
+                raw_permit = await self._access_decide(login, target)
+        except PermissionError:
+            return False, None, None, "access_policy"
+        except TimeoutError:
+            raise _AccessTimeoutError("access.decide timed out") from None
+        permit = _validate_tool_permit(raw_permit)
         if permit is None:
             return False, None, None, "access_policy"
-        if not isinstance(permit, Permit):
-            raise RuntimeError("access.decide returned non-Permit")
         scope: Mapping[str, object] | None = (
             {"scope_ref": permit.scope_ref} if permit.scope_ref is not None else None
         )
@@ -484,6 +515,14 @@ class MCPToolRuntime:
                 access_ctx=pending_ctx,
                 bound_args=bound_args,
                 run_no=run_no,
+            )
+        except _AccessTimeoutError:
+            return await fail(
+                code=PublicErrorCode.DEPENDENCY_TIMEOUT,
+                execution_state=UpstreamExecutionState.NOT_SENT,
+                authorization="unavailable",
+                basis="access_policy_timeout",
+                message="授权策略核验超时。",
             )
         except Exception:
             return await fail(
@@ -757,11 +796,13 @@ class MCPToolRuntime:
         failure = classify_integration_error(exc)
         if failure is not None:
             state = failure.upstream_state
+            message = failure.public_message
             if tool.effect == "write" and not write_dispatched and state is UpstreamExecutionState.COMPLETED:
                 state = UpstreamExecutionState.NOT_SENT
             elif tool.effect == "write" and write_dispatched and state is UpstreamExecutionState.NOT_SENT:
                 state = UpstreamExecutionState.UNKNOWN
-            return failure.public_code, state, failure.public_message, failure.business_code
+                message = None
+            return failure.public_code, state, message, failure.business_code
         sent = _effective_sent(tool, dispatched=dispatched, write_dispatched=write_dispatched)
         state = UpstreamExecutionState.UNKNOWN if sent else UpstreamExecutionState.NOT_SENT
         return PublicErrorCode.INTERNAL_ERROR, state, None, None

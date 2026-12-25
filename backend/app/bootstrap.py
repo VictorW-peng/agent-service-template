@@ -174,7 +174,15 @@ class _RuntimeSettings:
     compiled_mcp_tools: tuple[CompiledMCPTool, ...]
 
 
-def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
+def _runtime_settings(
+    app,
+    business,
+    debug_model_requests,
+    catalog_factory,
+    *,
+    server_host: str | None = None,
+    server_port: int | None = None,
+) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
@@ -223,6 +231,8 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
         app_env=settings.APP_ENV,
         app_name=settings.PROJECT["name"],
         api_prefix=getattr(app.state, "api_prefix", None) or configured_api_prefix(),
+        server_host=server_host,
+        server_port=server_port,
         has_custom_verifier=business.mcp_delegation_verifier is not None,
         requires_confirmation_secret=requires_mcp_confirmation_secret(business.exposed_mcp_tools),
     )
@@ -243,13 +253,26 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
                             compiled_mcp_tools=compiled_mcp_tools)
 
 
-def check_production(expected_name, expected_version):
+def check_production(
+    expected_name,
+    expected_version,
+    *,
+    server_host: str | None = None,
+    server_port: int | None = None,
+):
     health.check_identity(expected_name, expected_version)
     if settings.APP_ENV != "production":
         raise CheckError("APP_ENV must be production")
     try:
-        app = create_app(business=application)
-        _runtime_settings(app, application, False, None)
+        app = create_app(business=application, server_host=server_host, server_port=server_port)
+        _runtime_settings(
+            app,
+            application,
+            False,
+            None,
+            server_host=server_host,
+            server_port=server_port,
+        )
     except CheckError:
         raise
     except Exception as error:
@@ -276,7 +299,8 @@ def check_production(expected_name, expected_version):
 
 
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
-               debug_model_requests=False, api_prefix: str | None = None):
+               debug_model_requests=False, api_prefix: str | None = None,
+               server_host: str | None = None, server_port: int | None = None):
     from .framework.agentscope.service import open_agent_service
     from .framework.api.app import build_app
     from .framework.api.errors import unavailable
@@ -316,7 +340,14 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
 
     @asynccontextmanager
     async def lifespan(app):
-        runtime = _runtime_settings(app, business, debug_model_requests, catalog_factory)
+        runtime = _runtime_settings(
+            app,
+            business,
+            debug_model_requests,
+            catalog_factory,
+            server_host=server_host,
+            server_port=server_port,
+        )
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
         supervisor = runtime.supervisor
@@ -374,6 +405,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                             resources=resources,
                             execution_policy=execution_policy,
                             access_decide=business.access.decide if business.access is not None else None,
+                            access_timeout=runtime.timeouts.access,
                             delegation_verifier=business.mcp_delegation_verifier,
                         )
                         await mcp_handle.start()
@@ -415,5 +447,5 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     return app
 
 
-def create_debug_app():
-    return create_app(debug_model_requests=True)
+def create_debug_app(*, server_host: str | None = None, server_port: int | None = None):
+    return create_app(debug_model_requests=True, server_host=server_host, server_port=server_port)

@@ -17,6 +17,7 @@ from ..integrations import (
     TruncationReason,
     UpstreamExecutionState,
 )
+from ..integrations.errors import UNKNOWN_RETRY_WARNING
 from ..runtime.errors import valid_public_text
 from .declarations import OutputContext, OutputPolicy
 
@@ -41,13 +42,27 @@ DEFAULT_ERROR_MESSAGES: dict[PublicErrorCode, str] = {
 }
 
 
-def _safe_error_text(code: PublicErrorCode, message: str | None) -> str:
-    if valid_public_text(message):
-        cleaned = message.strip()
-        if len(cleaned) <= MAX_ERROR_TEXT_LENGTH:
-            return cleaned
-        return cleaned[:MAX_ERROR_TEXT_LENGTH]
-    return DEFAULT_ERROR_MESSAGES[code]
+def _safe_error_text(
+    code: PublicErrorCode,
+    message: str | None,
+    *,
+    execution_state: UpstreamExecutionState,
+) -> str:
+    base = message.strip() if valid_public_text(message) else DEFAULT_ERROR_MESSAGES[code]
+    if execution_state is UpstreamExecutionState.UNKNOWN and UNKNOWN_RETRY_WARNING not in base:
+        sep = "" if base.endswith(("。", "！", "？", ".", "!", "?")) else "。"
+        budget = MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)
+        if budget <= 0:
+            return UNKNOWN_RETRY_WARNING[:MAX_ERROR_TEXT_LENGTH]
+        if len(base) > budget:
+            base = base[:budget].rstrip()
+            sep = "" if base.endswith(("。", "！", "？", ".", "!", "?")) else "。"
+            if len(base) + len(sep) + len(UNKNOWN_RETRY_WARNING) > MAX_ERROR_TEXT_LENGTH:
+                base = base[: MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)]
+        return f"{base}{sep}{UNKNOWN_RETRY_WARNING}"
+    if len(base) <= MAX_ERROR_TEXT_LENGTH:
+        return base
+    return base[:MAX_ERROR_TEXT_LENGTH]
 
 
 def build_error_result(
@@ -59,7 +74,7 @@ def build_error_result(
     business_code: str | None = None,
 ) -> CallToolResult:
     """Build the standard MCP native error envelope carrying _meta['app/tool_error']."""
-    text = _safe_error_text(code, message)
+    text = _safe_error_text(code, message, execution_state=execution_state)
     return CallToolResult(
         content=[TextContent(type="text", text=text)],
         structured_content=None,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import tempfile
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -85,7 +86,7 @@ def _make_delegation(
             "sub": sub,
             "sub_type": sub_type,
             "app": app_name,
-            "scopes": list(scopes or ()),
+            "scope": list(scopes or ()),
             "iat": now + iat_offset,
             "exp": now + iat_offset + ttl,
         },
@@ -1320,5 +1321,121 @@ def test_check_production_and_custom_verifier_enforce_receipt_provider_and_confi
             has_custom_verifier=True,
             requires_confirmation_secret=True,
         )
+
+
+def test_serve_cli_non_loopback_host_enforces_bearer_and_allowed_hosts_in_local(monkeypatch):
+    """R03: Passing --host 0.0.0.0 in APP_ENV=local (without SERVER_HOST env) must enforce Bearer and Allowed Hosts."""
+    from app.bootstrap import create_app
+
+    secret = "s" * 32
+    access = TestAccess()
+    business = _build_demo_business(access)
+    monkeypatch.setattr("app.bootstrap.settings.APP_ENV", "local")
+    monkeypatch.delenv("SERVER_HOST", raising=False)
+    monkeypatch.delenv("SERVER_PORT", raising=False)
+    monkeypatch.setenv("AGENT_MCP_SERVICE_ENABLED", "true")
+    monkeypatch.setenv("AGENT_MCP_DELEGATION_SECRET", secret)
+    monkeypatch.delenv("AGENT_MCP_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("AGENT_MCP_ALLOWED_HOSTS", raising=False)
+
+    # Missing Bearer on explicit server_host="0.0.0.0" must fail startup even in local env.
+    with pytest.raises(ValueError, match="AGENT_MCP_BEARER_TOKEN"):
+        with TestClient(create_app(business=business, server_host="0.0.0.0", server_port=8000)):
+            pass
+
+    # Setting Bearer but still missing AGENT_MCP_ALLOWED_HOSTS on 0.0.0.0 must also fail.
+    monkeypatch.setenv("AGENT_MCP_BEARER_TOKEN", "strong-bearer-token-1234")
+    with pytest.raises(ValueError, match="AGENT_MCP_ALLOWED_HOSTS"):
+        with TestClient(create_app(business=business, server_host="0.0.0.0", server_port=8000)):
+            pass
+
+
+def test_mcp_server_access_policy_bridge_rejects_bare_permit_and_handles_permission_error_and_timeout():
+    """R02: End-to-end /mcp check for bare Permit(), PermissionError, invalid Permit, and access timeout."""
+    from app.extensions import AccessPolicy, Permit
+
+    secret = "t" * 32
+    bearer = "server-bearer-token-9999"
+
+    @tool_policy(ReadOnly())
+    async def bridged_read(code: str) -> AlarmSingle:
+        """Read tool relying on BusinessApp.access.decide."""
+        return AlarmSingle(
+            alarm=AlarmRow(alarm_id=code, site="plant-a"),
+            result_meta=build_result_meta(sources=[ResultSource(code="mes", name="MES")], data_time=None),
+        )
+
+    mode = {"value": "bare"}
+
+    async def decide(_login, _target):
+        val = mode["value"]
+        if val == "bare":
+            return Permit()
+        if val == "permission_error":
+            raise PermissionError("denied")
+        if val == "invalid":
+            return Permit(public=True, scope_ref="conflict")
+        if val == "timeout":
+            await asyncio.sleep(0.5)
+            return Permit(public=True)
+        return Permit(scope_ref="plant-a")
+
+    async def resolve(_req):
+        return None
+
+    business = replace(
+        application,
+        access=AccessPolicy(resolve=resolve, decide=decide),
+        exposed_mcp_tools=(bridged_read,),
+    )
+
+    async def scenario():
+        with model_environment(
+            None,
+            AGENT_MCP_SERVICE_ENABLED="true",
+            AGENT_MCP_BEARER_TOKEN=bearer,
+            AGENT_MCP_DELEGATION_SECRET=secret,
+            AGENT_ACCESS_TIMEOUT_SECONDS="0.05",
+        ) as database:
+            app = create_app(business=business, database=database)
+            server, port, serve_task = _run_uvicorn_in_background(app)
+            try:
+                await _wait_server_started(server)
+                headers = {"Authorization": f"Bearer {bearer}"}
+                tok = _make_delegation(secret=secret, sub="alice")
+                async with httpx2.AsyncClient(headers=headers, trust_env=False) as http_client:
+                    async with Client(
+                        streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=http_client),
+                        mode="auto",
+                    ) as client:
+                        mode["value"] = "bare"
+                        r_bare = await client.session.call_tool("bridged_read", {"code": "A-1"}, meta={"app/delegation": tok})
+                        assert r_bare.is_error is True
+                        assert r_bare.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+                        mode["value"] = "permission_error"
+                        r_perm = await client.session.call_tool("bridged_read", {"code": "A-1"}, meta={"app/delegation": tok})
+                        assert r_perm.is_error is True
+                        assert r_perm.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+                        mode["value"] = "invalid"
+                        r_inv = await client.session.call_tool("bridged_read", {"code": "A-1"}, meta={"app/delegation": tok})
+                        assert r_inv.is_error is True
+                        assert r_inv.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+
+                        mode["value"] = "timeout"
+                        r_to = await client.session.call_tool("bridged_read", {"code": "A-1"}, meta={"app/delegation": tok})
+                        assert r_to.is_error is True
+                        assert r_to.meta["app/tool_error"]["code"] == PublicErrorCode.DEPENDENCY_TIMEOUT.value
+
+                        mode["value"] = "ok"
+                        r_ok = await client.session.call_tool("bridged_read", {"code": "A-1"}, meta={"app/delegation": tok})
+                        assert r_ok.is_error is False
+                        assert r_ok.structured_content["alarm"]["alarm_id"] == "A-1"
+            finally:
+                server.should_exit = True
+                await serve_task
+
+    asyncio.run(scenario())
 
 

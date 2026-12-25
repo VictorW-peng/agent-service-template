@@ -30,7 +30,7 @@ class MCPNacosRegistrationError(RuntimeError):
     """Raised when AGENT_MCP_NACOS_REQUIRED=true and registration fails or conflicts."""
 
 
-def _paths_match(remote: Mapping[str, Any]) -> bool:
+def _paths_match(remote: Mapping[str, Any], *, endpoint_scheme: str | None = None) -> bool:
     remote_cfg = remote.get("remoteServerConfig")
     if isinstance(remote_cfg, Mapping):
         export_path = remote_cfg.get("exportPath")
@@ -47,6 +47,9 @@ def _paths_match(remote: Mapping[str, Any]) -> bool:
                 entry_type = entry.get("type")
                 if entry_type is not None and entry_type != MCP_STREAMABLE_PROTOCOL:
                     return False
+                entry_protocol = entry.get("protocol")
+                if endpoint_scheme is not None and entry_protocol is not None and entry_protocol != endpoint_scheme:
+                    return False
     for key in ("frontendEndpoints", "backendEndpoints"):
         endpoints = remote.get(key)
         if isinstance(endpoints, list):
@@ -55,6 +58,9 @@ def _paths_match(remote: Mapping[str, Any]) -> bool:
                     return False
                 entry_path = entry.get("path")
                 if entry_path is not None and entry_path != MCP_EXPORT_PATH:
+                    return False
+                entry_protocol = entry.get("protocol")
+                if endpoint_scheme is not None and entry_protocol is not None and entry_protocol != endpoint_scheme:
                     return False
     return True
 
@@ -89,6 +95,7 @@ def _remote_contract_matches(
     *,
     service_name: str,
     contract_version: str,
+    endpoint_scheme: str | None = None,
 ) -> bool:
     if remote.get("name") != service_name:
         return False
@@ -110,7 +117,7 @@ def _remote_contract_matches(
     front_protocol = remote.get("frontProtocol")
     if front_protocol is not None and front_protocol != MCP_STREAMABLE_PROTOCOL:
         return False
-    if not _paths_match(remote):
+    if not _paths_match(remote, endpoint_scheme=endpoint_scheme):
         return False
     remote_schemas = _extract_remote_schemas(remote.get("toolSpec"))
     if remote_schemas is None:
@@ -220,6 +227,7 @@ class MCPNacosPublisher:
                 self._compiled_tools,
                 service_name=service_name,
                 contract_version=contract_version,
+                endpoint_scheme=endpoint_scheme,
             ):
                 await register_mcp_server_endpoint(
                     client,

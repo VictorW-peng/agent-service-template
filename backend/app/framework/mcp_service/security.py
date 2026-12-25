@@ -37,6 +37,17 @@ _SANITIZED_LOGGERS = (
     "httpx",
     "httpx2",
     "httpcore",
+    "httpcore.http11",
+    "httpcore.connection",
+    "httpcore.proxy",
+)
+
+_EXCEPTION_STRIPPED_PREFIXES = (
+    "mcp.server",
+    "mcp.shared",
+    "httpx",
+    "httpx2",
+    "httpcore",
 )
 
 
@@ -137,12 +148,13 @@ class MCPLogSanitizer(logging.Filter):
         except Exception:
             rendered = str(record.msg)
         scrubbed = scrub_sensitive_text(rendered)
-        if record.name.startswith(("mcp.server", "mcp.shared")) and record.levelno >= logging.WARNING:
-            if record.exc_info is not None:
-                record.exc_info = None
-                record.exc_text = None
-                record.stack_info = None
-        if scrubbed != rendered:
+        if record.name.startswith(_EXCEPTION_STRIPPED_PREFIXES) and record.levelno >= logging.WARNING:
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        exc_text_dirty = isinstance(record.exc_text, str) and scrub_sensitive_text(record.exc_text) != record.exc_text
+        stack_dirty = isinstance(record.stack_info, str) and scrub_sensitive_text(record.stack_info) != record.stack_info
+        if scrubbed != rendered or exc_text_dirty or stack_dirty:
             record.msg = scrubbed
             record.args = ()
             record.exc_info = None
