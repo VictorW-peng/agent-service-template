@@ -52,6 +52,7 @@ flowchart LR
 | `business/` | 定义助手和业务扩展。使用原生 AgentScope、[app.extensions](../backend/app/extensions.py) 和业务自己的依赖。 |
 | `framework/extensions.py` | 实现公开声明和本轮能力，向业务代码提供受控工具调用、外部资源读取和短事务。 |
 | `framework/integrations/` | 提供应用级受控外部资源、不可变执行策略、有界并发与阻塞线程隔离、受控 `HttpClient`、`QueryLimits`、`ResultMeta`/`ListResult` 及依赖/业务异常统一映射（零 SDK、零 Web、零 ORM 依赖）。 |
+| `framework/mcp_service/` | 提供默认关闭的服务间 `/mcp` 暴露端、独立安全中间件、全环境委托与确认验签、工具编译、7 阶段调用管线、字节裁剪与 15 项错误信封及同仓 Nacos 暴露发布（零 SDK、零 ORM 依赖）。 |
 | `framework/api/` | 处理 HTTP 校验、公开响应和 SSE，调用运行服务。 |
 | `framework/runtime/` | 协调会话、执行、停止、重试和恢复。只依赖标准库和运行层自身，由装配入口注入执行与存储实现。 |
 | `framework/agentscope/` | 对接 SDK 的模型、队列、状态和工具，按运行契约转发事件、确认回复已保存。 |
@@ -84,6 +85,7 @@ backend/
 │   ├── package_skill.py              离线 Skill 打包
 │   ├── package_sources.py            解析依赖包源
 │   ├── listener.py                   Linux 与 Windows 共用的监听配置和探活地址
+│   ├── mcp_contract_snapshot.py      开发/CI 期 /mcp 对外工具契约快照校验（不打入镜像）
 │   └── tests/                        脚本与交付测试
 ├── app/
 │   ├── main.py                       app.main:app、create_app
@@ -111,6 +113,18 @@ backend/
 │       │   ├── results.py            ResultSource、ResultMeta、PageInfo、ListResult[T]
 │       │   ├── errors.py             DependencyError、BusinessError、PublicErrorCode 与统一映射
 │       │   └── context.py            IntegrationCallContext 与 current_resource 上下文接缝
+│       ├── mcp_service/              内置 /mcp 服务间暴露端（零 SDK、零 ORM 依赖）
+│       │   ├── declarations.py       ExposedMCPTool、MCPPrincipal、MCPReceiptProvider 等公开声明
+│       │   ├── config.py             AGENT_MCP_* 配置解析与预检
+│       │   ├── store.py              MCPStore 持久化端口与内存测试适配器
+│       │   ├── credentials.py        HS256 委托验签（必填 scope）、args_digest 与确认消费
+│       │   ├── validation.py         严格输入/输出模型检查与 @direct_tool(resource=...) 首参剥离
+│       │   ├── results.py            OutputPolicy 复核、UTF-8 字节二分裁剪与 15 项错误信封
+│       │   ├── compiler.py           工具编译、写回执强校验与自动注册 get_operation_receipt
+│       │   ├── pipeline.py           7 阶段入站执行管线、AccessPolicy 桥接与审计落盘
+│       │   ├── security.py           MCPSecurityMiddleware 与 SDK/HTTP 日志脱敏过滤器
+│       │   ├── server.py             MCP 2.3.0 lowlevel Server 与 StreamableHTTPSessionManager
+│       │   └── nacos_publisher.py    同仓统一 Nacos 协议发布、冲突保护与降级下线
 │       ├── outputs.py                编译和校验业务声明的输出类型
 │       ├── prompts/                  平台提示词资产、声明、渲染与段落构建（零 SDK 依赖）
 │       │   ├── declarations.py       BusinessPrompts 声明
@@ -193,6 +207,7 @@ backend/
 │       │   ├── schema.py             校验工具 JSON Schema 和引用
 │       │   ├── static_mcp.py         校验静态 MCP 服务清单
 │       │   ├── nacos.py              注册发现和订阅
+│       │   ├── nacos_sdk.py          出站与入站共用的 Nacos SDK 3.2.0 建连与清理加固
 │       │   └── mcp_transport.py      MCP 连接、列举和调用
 │       └── db/
 │           ├── declarations.py       BusinessSchema、TableGrant 与路径校验
@@ -204,6 +219,7 @@ backend/
 │           ├── schema.py             agent_app 表、索引和约束
 │           ├── sqlite.py             单工作区 SQLite 文件存储
 │           ├── store.py              会话锁、原子受理、终态、查询和事件持久化
+│           ├── mcp_store.py          t_mcp_confirmation_jti 原子防重放与入站审计落盘
 │           ├── observation.py        观测快照、恢复和独立审计写入
 │           └── alembic/
 │               ├── env.py            迁移执行环境
@@ -217,7 +233,8 @@ backend/
 │                   ├── 0006_context_fragments.py
 │                   ├── 0007_run_observation.py
 │                   ├── 0008_knowledge_delivery.py
-│                   └── 0009_tool_confirmation.py
+│                   ├── 0009_tool_confirmation.py
+│                   └── 0010_embedded_mcp_service.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -341,7 +358,7 @@ sequenceDiagram
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
 | `agentscope` | Agent 配置、会话状态与消息正文 | AgentScope 官方修订 |
-| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计、`t_tool_confirmation` 确认历史、`log_tool_confirmation` 独立决定审计、`t_write_operation` 逻辑写入 | 模板的 `framework/db/alembic/versions/` |
+| `agent_app` | `t_session` 会话及归属、`t_run` 运行、起点与成功快照的来源清单、`log_session_event` 回放事件、`t_context_fragment` 上下文片段、`t_run_observation` 运行汇总、`log_run_step` 步骤、`log_tool_audit` 独立审计、`t_tool_confirmation` 确认历史、`log_tool_confirmation` 独立决定审计、`t_write_operation` 逻辑写入、`t_mcp_confirmation_jti` 内置 MCP 确认防重放记录 | 模板的 `framework/db/alembic/versions/` |
 | 业务自定名称（可选） | 应用自己的表和写入记录 | 派生应用的 `business/db/versions/` |
 
 ## 开发业务 Agent
@@ -360,6 +377,7 @@ sequenceDiagram
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
 | 托管外部系统资源、并发限流与受控直连 | `agent.py`、可新建的 `integrations/` 与 `tools/`、环境配置 | [受控外部资源与系统集成](#接入受控外部资源与系统集成) |
+| 将本应用工具按需共享给其他 Agent（内置 `/mcp`） | `agent.py`、工具模块、服务环境配置 | [按需对外共享工具（内置 MCP）](#按需对外共享工具内置-mcp) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
 | 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
 | 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`，业务修订放在 `db/versions/` | [router 与 database](#增加业务接口和表) |
@@ -789,6 +807,15 @@ mcp_result_meta_aliases={("equipment", "status"): "metadata"},
 4. **受控查询、结果元数据与规范异常**：分页与只读列表使用 `QueryLimits`（`validate_requested` / `select` / `collect`）防范超限与异常游标；工具结果按需使用 `build_result_meta`、`ResultMeta` 与 `ListResult[T]`（字段名统一为 `result_meta` 与 `page_info`）；失败时抛出 `DependencyError` 或 `BusinessError`，框架自动写入脱敏审计 `reason` 与 `upstream_state`，对 `unknown` 状态追加防自动重试提示并联动写回执核对与本轮写阻断。
 5. **停机排空与策略配置**：部署时通过 `AGENT_SHUTDOWN_TIMEOUT_SECONDS`（1–60 秒，默认 10 秒）与 `AGENT_INTEGRATION_*` 调整全局默认上限，详见 [`.env.example`](../backend/.env.example) 与 [系统集成与受控外部资源](current/agent-service.md#系统集成与受控外部资源)。
 
+#### 按需对外共享工具（内置 MCP）
+
+单应用对接厂内业务系统优先使用上文的进程内系统集成直连，无需启用 MCP。只有当本应用已开发的领域工具需要共享给其他异构 Agent 或开发工具（如 DSH）时，再按以下步骤开启内置 `/mcp` 暴露端（完整用法参考 [examples/equipment-integration/](../examples/equipment-integration/README.md)）：
+
+1. **在 `BusinessApp` 勾选暴露清单**：通过 `exposed_mcp_tools=(...)` 传入已声明策略的工具函数或 `ExposedMCPTool(fn, required_scopes=..., authorize=..., output_policy=..., max_output_bytes=..., summary_builder=..., query_limits=...)`（允许同时引用 `local_tools` 与纯集成函数）。工具须返回严格模型（`extra="forbid"`、禁裸 `dict`/`Any`、顶层必含 `ResultMeta`）；`@direct_tool(resource=...)` 自动剥离仅位置客户端首参并在调用期注入托管 `HttpClient`，旧式 `@direct_tool(http=factory)` 须先迁移为 `resource=` 托管资源再暴露。
+2. **授权与写工具回执**：未单独配置工具级 `authorize` 时，用户委托自动复用 `BusinessApp.access.decide`（工具级 `authorize` 优先，服务账号仅在钩子显式返回 `result_scope={"public_only": True}` 时允许只读且一律禁写）。只要暴露任意 `WriteOperation` 工具，启动前**必须**配置 `BusinessApp.mcp_receipt_provider`（按 `(application_id, subject_kind, subject_id, operation_id)` 隔离查询并返回带时区 `recorded_at` 的 `OperationReceipt`），框架自动在 `/mcp` 注册只读 `get_operation_receipt(operation_id)`。
+3. **开启服务间配置与契约守卫**：在私有环境文件设置 `AGENT_MCP_SERVICE_ENABLED=true`，配置独立的 `AGENT_MCP_BEARER_TOKEN`（非 local 或非回环必填，≥ 16 字符）、`AGENT_MCP_DELEGATION_SECRET`（≥ 32 字符，留空回退 `MCP_DELEGATION_SECRET`）、`AGENT_MCP_ALLOWED_HOSTS`、`AGENT_MCP_ALLOWED_ISSUERS` 与可选 `AGENT_MCP_SERVICE_NAME` / `AGENT_MCP_CONTRACT_VERSION`（详见 [`.env.example`](../backend/.env.example)）。发布前运行 `python scripts/mcp_contract_snapshot.py --snapshot <快照文件>` 检查对外契约变化（`--write` 更新快照）。
+4. **按需接入 Nacos 统一注册**：初期可直接让消费方通过 `static-mcp.json` 直连 `/mcp`；多应用动态发现时再开启 `AGENT_MCP_NACOS_ENABLED=true` 并填写 `AGENT_MCP_CONTRACT_VERSION`、`AGENT_MCP_NACOS_PUBLIC_HOST` 与 `NACOS_BASE_URL`（默认 `AGENT_MCP_NACOS_REQUIRED=false` 故障或同版本冲突降级不阻断主应用，`/api/health` 报告 `mcp_service.nacos_status`）。反向代理严禁向终端用户浏览器暴露 `/mcp`。
+
 #### 分别设置模型和公开工具结果
 
 普通本地函数、HTTP／SDK 直连、静态 MCP 和 Nacos MCP 未配置结果规则时沿用原有结果行为，但仍须声明操作策略。需要分别控制模型可见结果与公开工具结果时，在本地 `@tool_policy(operation, result=...)` 或直连 `@direct_tool(operation=..., result=...)` 的定义处声明默认 `ToolResultRule`；MCP 和 Skill 可通过可信部署配置的 `result` 引用 `ToolAdapterSet(results=...)` 中业务注册的规则。`BusinessApp(tool_results={...})` 仍兼容已有映射，按目标整项替换默认规则。键为 `local_tools` 中的函数对象，或 MCP 的 `(服务名, 工具名)` 二元组，只能指向本应用已注册的函数或获准的 MCP 工具。结果规则不授予权限；用户同意并不放宽结果可见性。`app.extensions` 导出 `ToolResultRule`。
@@ -968,6 +995,7 @@ export function Component() {
 - **透传**时设后端 `AGENT_API_PREFIX=/api/agent`。根站点移除 `rewrite`，子路径站点仅剥离站点前缀。两种模式都需保留查询参数、认证头或 Cookie、`X-Chat-Viewer` 和 `Last-Event-ID`，并按[流式输出部署与回退](../README.md#流式输出部署与回退)关闭 SSE 缓冲与缓存。
 - **Bearer** 使用上例的 `getAuthHeaders`，可同步或异步返回请求头映射。普通请求和 `fetch` SSE 每次建连都读取当前令牌。若宿主只允许令牌认证且不希望携带 Cookie，可设 `credentials="omit"`。
 - **同源 Cookie** 保留 `baseUrl`，省略 `getAuthHeaders`，`credentials` 默认 `"same-origin"`。由宿主校验变更请求来源并防止跨站请求。两种方式都需要后端[接入认证策略](#接入已有登录和权限)。不要把凭据放入链接、页面对象或对话状态。
+- **隔离内部 `/mcp` 路径**　若后端开启了内置 MCP Service（`AGENT_MCP_SERVICE_ENABLED=true`），宿主代理和面向终端用户的反向代理**只允许转发 `AGENT_API_PREFIX`**，严禁将根路径 `/mcp` 暴露给浏览器或终端用户。
 
 ### 登录、退出与切换账号
 

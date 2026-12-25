@@ -1,6 +1,6 @@
 # MVP 任务 12 · 内置 MCP Service 服务间暴露端与同仓协议统一
 
-Status: ready-for-agent
+Status: done
 
 对应架构决策 [ADR 0030](../../docs/adr/0030-embedded-mcp-service.md)，依赖顺序前置特性 [system-integration-runtime](../system-integration-runtime/spec.md)（[ADR 0029](../../docs/adr/0029-system-integration-runtime.md)），并补充 [ADR 0002](../../docs/adr/0002-mcp-service-version-binding.md)、[ADR 0003](../../docs/adr/0003-nacos-sdk-subscriptions.md)、[ADR 0010](../../docs/adr/0010-mcp-service-sources.md)、[ADR 0024](../../docs/adr/0024-run-usage-and-tool-audit.md)、[ADR 0025](../../docs/adr/0025-tool-operation-confirmation.md) 与 [ADR 0026](../../docs/adr/0026-write-operation-identity.md)。
 
@@ -177,7 +177,7 @@ Status: ready-for-agent
 - [x] **EM06 复用既有 `log_tool_audit` 审计与数据库迁移权限校验。** 验证新增 Alembic 迁移在 SQLite 实机升级/回退保护与 PostgreSQL 离线 DDL / `REQUIRED_TABLE_PRIVILEGES` 权限清单校验均通过，支持 `owner_kind='service'` 与 `t_mcp_confirmation_jti` 表；验证入站 `/mcp` 调用完整落盘 `log_tool_audit`（`source='mcp_inbound'`、调用方关联标识、本端 `request_id`、`operation_id`、授权/派发/结果与 `upstream_state`），不写入 `t_write_operation` 且不含任何令牌原文。（注：实时 PostgreSQL 迁移测试因离线环境未配置 `STORE_TEST_POSTGRESQL_URL` 跳过，按专项验收单独补跑；其余离线迁移/权限/审计用例全通过）
 - [x] **EM07 契约版本解耦、快照脚本与同仓统一 Nacos 协议往返。** 验证 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 解耦于 `application.json` 版本，`scripts/mcp_contract_snapshot.py` 准确发现契约差异并支持 `--write`；验证暴露端 Nacos 注册复用 `NACOS_BASE_URL` 并写入 `mcp-streamable` 及 `protocol`/`address`/`port`/`/mcp` `path`，同仓消费端 `NacosRegistry.resolve` 可直接解析并通过完整规范化 Schema 比对；验证同版本契约冲突绝不覆盖远端；验证 `AGENT_MCP_NACOS_REQUIRED=false` 故障/冲突降级不阻断主应用（`/api/health` 返回 200 并报告 `mcp_service.nacos_status`），设为 `true` 时阻断启动。（`fast/test_mcp_contract_snapshot.py`、`test_mcp_service_nacos.py`、`test_nacos.py` 通过；工单 04 已验收）
 - [x] **EM08 仓内双实例自环集成回归与旧 `scripts/joint_mcp/` 彻底删除。** 验证应用实例 A（出站 `RunTools`）与应用实例 B（入站 `/mcp`）的仓内 `pytest` 自环测试完整通过（覆盖静态直连、双用户交错权限、15 项错误码、写确认同意/拒绝/重放/指纹冲突、模拟响应丢失自动经 `get_operation_receipt` 恢复以及跨端审计对账）；核对旧 `scripts/joint_mcp/` 目录已彻底删除且仓库内无失效代码引用。（`test_mcp_service_loopback.py` 与仓内检索通过；工单 03/05 已验收）
-- [x] **EM09 优雅停机排空与参考示例闭环。** 验证开启 `/mcp` 与 Nacos 注册后收到停机信号立即撤销就绪、在 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算内下线 Nacos 注册并排空在途 `/mcp` 调用；验证 `examples/equipment-integration/` 开启 `/mcp` 暴露后的离线闭环校验 8/8 全部通过，且单后端镜像构建、源码发布包与模板生命周期脚本测试全部通过（零新增依赖、`uv lock --check --offline` 通过、默认助手不受影响，Docker 实机构建用例因本机未启 Docker 跳过）。（`examples/equipment-integration/verify.py`、`test_mcp_service_nacos.py`、`test_mcp_service_server.py`、`scripts/tests/test_release.py`、`scripts/tests/test_lifecycle.py`、`scripts/tests/test_container.py`、`../scripts/tests/test_release_template.py` 通过；工单 05 与审查修复已验收）
+- [x] **EM09 优雅停机排空与参考示例闭环。** 验证开启 `/mcp` 与 Nacos 注册后收到停机信号立即撤销就绪、在 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算内下线 Nacos 注册并排空在途 `/mcp` 调用；验证 `examples/equipment-integration/` 开启 `/mcp` 暴露后的离线闭环校验 8/8 全部通过，且单后端镜像构建、源码发布包与模板生命周期脚本测试全部通过（零新增依赖、`uv lock --check --offline` 通过、默认助手不受影响，Docker 实机构建用例因本机未启 Docker 跳过）。（`examples/equipment-integration/verify.py`、`test_mcp_service_nacos.py`、`test_mcp_service_server.py`、`scripts/tests/test_release.py`、`scripts/tests/test_lifecycle.py`、`scripts/tests/test_container.py`、`../scripts/tests/test_release_template.py` 通过；工单 05 与审查修复已验收；最终评审修复版本 `691ded6` 已通过第 2 轮正式评审与完整离线全量测试：`1635 passed, 21 skipped, 530 subtests passed` 与仓根 `../scripts/tests` `7 passed`）
 
 ## Out of Scope
 
