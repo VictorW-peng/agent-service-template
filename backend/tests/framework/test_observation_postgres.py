@@ -131,7 +131,7 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             with conn.begin_nested():
                 command.downgrade(config, "0008_knowledge_delivery")
         self.assertEqual(sql(f"SELECT operation_id FROM {name}.t_write_operation").scalar_one(), "op")
-        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0010_embedded_mcp_service")
 
     def knowledge_path(self, conn, name):
         config = self.isolated_config(conn, name)
@@ -152,7 +152,7 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             with conn.begin_nested():
                 command.downgrade(config, start)
         self.assertEqual(sql(f"SELECT knowledge_delivery->>'answer' FROM {name}.t_run").scalar_one(), "verified")
-        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0010_embedded_mcp_service")
 
     def isolated_config(self, conn, name):
         config = migration_config("agent_app", None)
@@ -173,10 +173,11 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
                              [(start,)])
         command.upgrade(config, "head")
         self.assertEqual(conn.exec_driver_sql(f"SELECT version_num FROM {name}.alembic_version").all(),
-                         [("0009_tool_confirmation",)])
+                         [("0010_embedded_mcp_service",)])
         inspector = sa.inspect(conn)
         self.assertEqual(set(inspector.get_table_names(schema=name)), {
             "t_session", "t_run", "log_session_event", "t_context_fragment", "t_run_observation",
-            "log_run_step", "log_tool_audit", "t_write_operation", "t_tool_confirmation", "log_tool_confirmation", "alembic_version",
+            "log_run_step", "log_tool_audit", "t_write_operation", "t_tool_confirmation", "log_tool_confirmation",
+            "t_mcp_confirmation_jti", "alembic_version",
         })
         self.assertIn("internal_reason", {c["name"] for c in inspector.get_columns("t_run", schema=name)})

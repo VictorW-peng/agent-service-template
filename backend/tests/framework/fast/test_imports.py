@@ -28,7 +28,13 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/integrations/policy.py", "from ..config.environment import resolve_shutdown_timeout"),
             ("app/framework/extensions.py", "from .prompts.declarations import BusinessPrompts"),
             ("app/framework/extensions.py", "from .integrations import ExecutionPolicy"),
+            ("app/framework/extensions.py", "from .mcp_service.declarations import ExposedMCPTool"),
+            ("app/framework/mcp_service/declarations.py", "from ..integrations import ResultMeta"),
+            ("app/framework/mcp_service/config.py", "from ..config.environment import resolve_server_listener"),
+            ("app/framework/mcp_service/nacos_publisher.py", "from ..tools import mcp_transport"),
             ("app/framework/api/app.py", "from ..integrations.resources import AppResources"),
+            ("app/framework/api/app.py", "from ..mcp_service import MCPServiceHandle"),
+            ("app/framework/db/mcp_store.py", "from ..mcp_service.store import InboundAuditRecord"),
             ("app/framework/agentscope/service.py", "from ..integrations.policy import ExecutionPolicy"),
             ("app/framework/agentscope/context/prompt.py", "from ...prompts.loader import compile_prompts"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import BusinessPrompts, Run"),
@@ -68,6 +74,27 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/integrations/resources.py", "from ..db import store"),
             ("app/framework/integrations/resources.py", "from ..runtime import runs"),
             ("app/framework/integrations/resources.py", "from ...business import application"),
+            ("app/framework/mcp_service/declarations.py", "import agentscope"),
+            ("app/framework/mcp_service/declarations.py", "import fastapi"),
+            ("app/framework/mcp_service/declarations.py", "import starlette"),
+            ("app/framework/mcp_service/declarations.py", "import sqlalchemy"),
+            ("app/framework/mcp_service/declarations.py", "import alembic"),
+            ("app/framework/mcp_service/declarations.py", "import mcp"),
+            ("app/framework/mcp_service/store.py", "import agentscope"),
+            ("app/framework/mcp_service/store.py", "import fastapi"),
+            ("app/framework/mcp_service/store.py", "import starlette"),
+            ("app/framework/mcp_service/store.py", "import sqlalchemy"),
+            ("app/framework/mcp_service/store.py", "import alembic"),
+            ("app/framework/mcp_service/store.py", "import mcp"),
+            ("app/framework/mcp_service/server.py", "import agentscope"),
+            ("app/framework/mcp_service/server.py", "import sqlalchemy"),
+            ("app/framework/mcp_service/server.py", "import alembic"),
+            ("app/framework/mcp_service/pipeline.py", "from ..db import mcp_store"),
+            ("app/framework/mcp_service/pipeline.py", "from ..agentscope import service"),
+            ("app/framework/mcp_service/pipeline.py", "from ..extensions import BusinessApp"),
+            ("app/framework/mcp_service/pipeline.py", "from ...business import application"),
+            ("app/framework/extensions.py", "from .mcp_service import config"),
+            ("app/framework/db/mcp_store.py", "from ..mcp_service import config"),
             ("app/framework/config/settings.py", "from ..integrations import ExecutionPolicy"),
             ("app/business/agent.py", "from app.framework.integrations import ExecutionPolicy"),
             ("app/business/agent.py", "import examples.equipment_integration"),
@@ -198,12 +225,13 @@ DEPENDENCIES = {
     "config": (),
     "integrations": (*CONTRACTS, "config"),
     "prompts": (*CONTRACTS, "config"),
-    "extensions": (*CONTRACTS, "db.declarations", "prompts.declarations", "integrations"),
+    "mcp_service": (*CONTRACTS, "config", "integrations", "tools"),
+    "extensions": (*CONTRACTS, "db.declarations", "prompts.declarations", "integrations", "mcp_service.declarations"),
     "knowledge": (*CONTRACTS, "config"),
-    "api": ("runtime", "extensions", "knowledge", "integrations"),
+    "api": ("runtime", "extensions", "knowledge", "integrations", "mcp_service"),
     "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge", "prompts", "integrations"),
     "tools": ("config",),
-    "db": (*CONTRACTS, "config"),
+    "db": (*CONTRACTS, "config", "mcp_service.store"),
     "outputs": ("runtime", "extensions"),
 }
 
@@ -226,6 +254,10 @@ def allowed(file, target):
     if not under(target, "app"):
         if file.startswith("app/framework/integrations/"):
             return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic", "mcp")
+        if file in ("app/framework/mcp_service/declarations.py", "app/framework/mcp_service/store.py"):
+            return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic", "mcp")
+        if file.startswith("app/framework/mcp_service/"):
+            return not under(target, "agentscope", "sqlalchemy", "alembic")
         if file.startswith(("app/framework/knowledge/", "app/framework/prompts/")):
             return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic")
         if file.startswith(("app/framework/api/", "app/framework/tools/", "app/framework/db/")):

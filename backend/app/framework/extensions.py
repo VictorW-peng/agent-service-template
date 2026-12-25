@@ -55,6 +55,21 @@ from .integrations import (
     validate_resource_name,
 )
 from .prompts.declarations import BusinessPrompts
+from .mcp_service.declarations import (
+    ExposedMCPTool,
+    MCPAccessContext,
+    MCPAccessDecision,
+    MCPDelegationVerifier,
+    MCPPrincipal,
+    MCPReceiptProvider,
+    OperationConflictError,
+    OperationReceipt,
+    OperationReceiptResult,
+    OutputContext,
+    OutputPolicy,
+    SubjectKind,
+    current_mcp_access_context,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -755,6 +770,9 @@ class BusinessApp[C]:
     memory: Callable[[Owner], MiddlewareBase] | None = None
     knowledge: KnowledgePlan | None = None
     resources: Callable[[ResourceRegistry], None] | None = None
+    exposed_mcp_tools: tuple[Callable | ExposedMCPTool, ...] = ()
+    mcp_delegation_verifier: MCPDelegationVerifier | None = None
+    mcp_receipt_provider: MCPReceiptProvider | None = None
     # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
     open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 

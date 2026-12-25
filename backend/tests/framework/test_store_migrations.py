@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0009_tool_confirmation"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0010_embedded_mcp_service"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -52,6 +52,9 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             ("agentscope.sessions", "DELETE"), ("agent_app.t_context_fragment", "DELETE"),
             ("agent_app.t_run_observation", "DELETE"), ("agent_app.log_run_step", "DELETE"),
             ("agent_app.log_tool_audit", "UPDATE"),
+            ("agent_app.t_mcp_confirmation_jti", "SELECT"),
+            ("agent_app.t_mcp_confirmation_jti", "INSERT"),
+            ("agent_app.t_mcp_confirmation_jti", "DELETE"),
         ]:
             with self.subTest(table=table, privilege=privilege), self.assertRaisesRegex(
                 RuntimeError, rf"runtime verification.*{table}.*{privilege}"
@@ -122,7 +125,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0009_tool_confirmation")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0010_embedded_mcp_service")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -150,8 +153,17 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0009_tool_confirmation"
+            history_for("agent_app").get_current_head(), "0010_embedded_mcp_service"
         )
+        revision = history_for("agent_app").get_revision("0010_embedded_mcp_service")
+        self.assertEqual(revision.down_revision, "0009_tool_confirmation")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        for fragment in ("CREATE TABLE agent_app.t_mcp_confirmation_jti",
+                         "PRIMARY KEY (created_by, issuer, audience, jti)",
+                         "idx_t_mcp_confirmation_jti_expires",
+                         "owner_kind IN ('user','development','service')"):
+            self.assertIn(fragment, output.getvalue())
         revision = history_for("agent_app").get_revision("0009_tool_confirmation")
         self.assertEqual(revision.down_revision, "0008_knowledge_delivery")
         with capture_ddl() as output:
@@ -180,7 +192,7 @@ class MigrationTests(unittest.TestCase):
         engine = create_mock_engine("postgresql://", collect)
         metadata.create_all(engine)
         sql = "\n".join(ddl)
-        self.assertEqual(sql.count("CREATE TABLE agent_app."), 10)
+        self.assertEqual(sql.count("CREATE TABLE agent_app."), 11)
         with capture_ddl() as output:
             revision.module.upgrade()
         for fragment in ("internal_reason VARCHAR(64)", "CONSTRAINT ck_t_run_internal_reason CHECK",
@@ -206,7 +218,7 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("UPDATE ", output.getvalue())
         self.assertIn("output_type TEXT", sql)
         self.assertIn("structured_output JSONB", sql)
-        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 20)
+        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 21)
         self.assertIn("UNIQUE (session_id, run_id, ref, part_no)", sql)
 
     def test_run_results_revision_adds_only_nullable_columns(self):
