@@ -44,7 +44,8 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 | 入口 | 准入和归属要求 |
 | --- | --- |
-| `GET /api/health` | 无须登录。返回基础信息及非敏感 `resources` 就绪状态；必要外部资源未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。 |
+| `GET /api/health` | 无须登录。返回基础信息及非敏感 `resources` 与 `mcp_service` 就绪状态；必要外部资源未就绪、已开启的内置 `/mcp` 未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。 |
+| `/mcp`（可选，默认关闭） | 仅服务间调用，物理隔离于 `AGENT_API_PREFIX` 之外，不经过 `RequestAccess` 且不解析浏览器 Cookie；由 `MCPSecurityMiddleware` 执行 Bearer、Host/Origin 防护，并全环境强制核验 `app/delegation` 与 `app/confirmation`。反向代理严禁向终端用户暴露。 |
 | `/api/business` 下的业务路由 | 核对应用准入。业务代码通过 `principal_for(request)` 取得身份，自行校验对象和字段权限。 |
 | 助手信息、会话、运行与 SSE | 同时核对应用准入和 Agent 准入。列表和搜索仅含本人会话。详情、订阅、补读、追问、停止、重试及删除均按当前应用与用户限定范围。 |
 
@@ -143,6 +144,16 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 - **受控查询、结果元数据与异常映射**：`QueryLimits` 提供前置请求校验、`truncate`/`reject` 裁剪拒绝及游标与总数完整性校验。`ResultMeta`、`build_result_meta` 与 `ListResult[T]`（字段 `result_meta`、`page_info`、`extra="forbid"`）在活动工具调用外拒绝构建，保证公开 `request_id` 与工具审计对齐。工具抛出 `DependencyError`、`BusinessError` 或 `CapabilityUnavailableError` 时，框架按 15 项 `PublicErrorCode` 自动映射至 `log_tool_audit` 安全 `reason` 与 `upstream_state`、返回脱敏文案（绝不泄露资源名或底层异常原文），并在状态为 `unknown` 时追加“执行结果未知，请勿自动重试”提醒、触发写入工具的回执核对与本轮后续写阻断。
 - **共享停机排空**：`AgentServer` 收到停机信号后立即置 `/api/health` 为 503、停止受理并调用 `ExecutionSupervisor` 拒绝新集成调用、唤醒排队等待者；Uvicorn 优雅停机与 `lifespan` 在途排空共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算，超时后取消可取消异步任务并逆序关闭托管资源。
 
+### 内置 MCP Service 暴露端
+
+模板在 [`app/framework/mcp_service/`](../../backend/app/framework/mcp_service/) 提供默认关闭（`AGENT_MCP_SERVICE_ENABLED=false`）、零 `agentscope` 与零 ORM 依赖的服务间 `/mcp` 暴露端，基于锁定的 `mcp==2.3.0` 公开低阶 API 实现，不新增第三方依赖，详见 [ADR 0030](../adr/0030-embedded-mcp-service.md) 与[接入指南](../business-agent.md#按需对外共享工具内置-mcp)。
+
+- **路径隔离与传输防护**：开启后在同一进程固定挂载精确路径 `/mcp`（位于 `AGENT_API_PREFIX` 之外，零 307 重定向），完全绕开 `RequestAccess` 与浏览器 Cookie。外层 `MCPSecurityMiddleware` 执行常量时间 Bearer 校验（401 + `WWW-Authenticate: Bearer`，仅 `APP_ENV=local` 监听回环地址时允许省略，命令行 `--host` / `--port` 同步纳入回环与端口判定）、`TransportSecuritySettings` Host（421）与 Origin（403）防护、`X-Request-ID` 清洗隔离及面向 `mcp.server.*` / `mcp.shared.*` / `httpx` / `httpcore.*` 的日志与异常堆栈脱敏。
+- **同源编译与受控注入**：通过 `BusinessApp.exposed_mcp_tools` 直接引用已声明读写策略的本地或直连函数（或 `ExposedMCPTool` 包装）。编译期自动剥离 `@direct_tool(resource=...)` 的仅位置客户端首参并在调用期注入受控 `HttpClient` 与守卫上下文，启动校验拒绝暴露旧式 `@direct_tool(http=factory)`、缺失策略、重名、保留名 `get_operation_receipt` 或非严格返回模型（须设 `extra="forbid"`、禁裸 `dict`/`Any`、顶层必含 `ResultMeta`）。
+- **全环境委托、授权桥接与写确认防重放**：所有环境（含 `local` 与 `development`）在每次 `tools/call` 强制校验 `params._meta["app/delegation"]` 紧凑 HS256 JWT（支持独立 `AGENT_MCP_DELEGATION_SECRET` 或回退 `MCP_DELEGATION_SECRET`、多 `AGENT_MCP_ALLOWED_ISSUERS`、精确 `aud == AGENT_MCP_SERVICE_NAME`、必填单数字符串数组 `"scope"`、TTL/时钟偏差，以及自定义 `mcp_delegation_verifier`）。核对 `required_scopes` 后，用户委托默认桥接 `BusinessApp.access.decide`（对齐 `Permit` 校验、`PermissionError` 拒绝与 `AGENT_ACCESS_TIMEOUT_SECONDS` 超时，工具级 `authorize` 优先）；服务账号一律禁止写入，只读仅在钩子显式批准且 `result_scope["public_only"] is True` 时放行。暴露任意 `WriteOperation` 工具必须在启动校验阶段配置 `BusinessApp.mcp_receipt_provider`，框架自动注册只读 `get_operation_receipt(operation_id)` 按 `(application_id, subject_kind, subject_id, operation_id)` 隔离查询；所有写工具强制校验 `app/operation_id`，需确认写工具按原始未转换 JSON 参数核对 `args_digest` 并经 `t_mcp_confirmation_jti` 原子消费一次性 `app/confirmation`（跨实例防重放，失败/取消不退回）。
+- **结果裁剪与 15 项错误信封**：支持同步 `OutputPolicy` 不变量复核、紧凑 UTF-8 字节计量（`AGENT_MCP_MAX_OUTPUT_BYTES`）与允许 `truncate` 的 `ListResult` 二分最长前缀裁剪（记 `size_limit`、保留可信 `total`、仅当 `page_info is not None` 时重置游标），以及超限自动丢弃的 `summary_builder`。全部失败以原生 `isError=true` 与 `_meta["app/tool_error"]` 返回 15 项 `PublicErrorCode`、`UpstreamExecutionState`、`request_id` 与 `business_code`，`unknown` 状态强制附带“执行结果未知，请勿自动重试。”提示。
+- **契约解耦、同仓 Nacos 统一与优雅停机**：对外版本由独立的 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 控制，开发期可通过 [`scripts/mcp_contract_snapshot.py`](../../backend/scripts/mcp_contract_snapshot.py) 检查契约差异（不打入运行时镜像）。开启 `AGENT_MCP_NACOS_ENABLED=true` 后复用 `NACOS_BASE_URL` 与共享 `tools/nacos_sdk.py` 发布 `mcp-streamable` 与 `/mcp` 端点元数据，同版本复用时核对完整规范化 Schema、路径与协议方案，冲突绝不覆写；默认 `AGENT_MCP_NACOS_REQUIRED=false` 下故障或冲突降级不阻断主应用，仅在 `/api/health` 报告 `mcp_service.nacos_status="error"|"conflict"`，设为 `true` 时阻断启动。停机时同步撤销就绪、拒绝新入站调用、下线 Nacos 注册并随 `ExecutionSupervisor` 在 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 内排空在途调用。
+
 ### 工具操作确认与写入恢复
 
 业务团队在工具定义或受信配置中显式声明读写属性和确认策略。未声明或不满足 MCP 契约的工具不会供模型选择，也不能由业务代码主动调用。应用可以收紧确认要求，不能放宽工具自身的要求。静态 MCP 和 Nacos 工具提示不代替应用声明；具体声明及签发配置见[业务开发指南](../business-agent.md#声明本地和远程工具)。
@@ -153,7 +164,7 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 ### 工具调用审计
 
-模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
+模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、内置 `/mcp` 入站调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。入站 `/mcp` 调用固定写入 `source='mcp_inbound'` 与 `initiator='mcp_caller'`（支持 `owner_kind='service'`），由本端分配唯一 `invocation_id` 并将调用方 `app/run_id`、`app/invocation_id`、本端 `request_id` 与 `operation_id` 关联落盘，绝不写入 `t_write_operation` 或保存令牌原文。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
 
 必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按操作标识与调用记录向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
 
@@ -189,7 +200,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
 
-[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。SQLite 当前使用格式 8，不自动迁移旧格式文件。即使未启用检索或写入工具，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。[`0010_embedded_mcp_service`](../../backend/app/framework/db/alembic/versions/0010_embedded_mcp_service.py) 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键 `(created_by, issuer, audience, jti)`，无序列）并放宽 `log_tool_audit` 允许 `owner_kind='service'`，存在数据时拒绝降级。SQLite 当前使用格式 9，不自动迁移旧格式文件。即使未启用检索、写入工具或内置 `/mcp`，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
 

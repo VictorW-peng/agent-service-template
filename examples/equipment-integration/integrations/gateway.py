@@ -56,6 +56,19 @@ class AlarmQueryResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ReceiptOwner:
+    """Owner identity paired with operation_id to isolate delegated MCP write receipts."""
+
+    application_id: str
+    subject_kind: str
+    subject_id: str
+
+    def __post_init__(self) -> None:
+        if not (self.application_id and self.subject_kind and self.subject_id):
+            raise ValueError("ReceiptOwner requires non-empty application_id, subject_kind, and subject_id")
+
+
+@dataclass(frozen=True, slots=True)
 class AcknowledgeReceipt:
     """Upstream receipt confirming an alarm acknowledgement write."""
 
@@ -66,6 +79,7 @@ class AcknowledgeReceipt:
     acknowledged_at: datetime
     source_code: str
     source_name: str
+    owner: ReceiptOwner | None = None
 
 
 def ensure_site_allowed(site_id: str, allowed_sites: frozenset[str]) -> None:

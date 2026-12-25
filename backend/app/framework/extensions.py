@@ -3,8 +3,7 @@ import json
 import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import KW_ONLY, dataclass, field
 from inspect import isasyncgenfunction, iscoroutinefunction, isfunction, signature
 from types import MappingProxyType
@@ -21,7 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from .runtime.errors import BusinessFailure, OperationNotExecuted, valid_public_text
 from .runtime.contracts import (
     Changed, Denied, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence,
-    AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, canonical_json,
+    AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, ToolCallRef,
+    canonical_json, classify_http_request_kind, current_delegation, current_tool_call, current_tool_principal,
+    read_request_extensions, tool_identity, write_request_extensions,
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
@@ -55,6 +56,21 @@ from .integrations import (
     validate_resource_name,
 )
 from .prompts.declarations import BusinessPrompts
+from .mcp_service.declarations import (
+    ExposedMCPTool,
+    MCPAccessContext,
+    MCPAccessDecision,
+    MCPDelegationVerifier,
+    MCPPrincipal,
+    MCPReceiptProvider,
+    OperationConflictError,
+    OperationReceipt,
+    OperationReceiptResult,
+    OutputContext,
+    OutputPolicy,
+    SubjectKind,
+    current_mcp_access_context,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -387,13 +403,6 @@ def direct_tool(*, http=None, resource=None, timeout=20, public_result=None, ope
 
 
 @dataclass(frozen=True, kw_only=True)
-class ToolCallRef:
-    run_id: str
-    invocation_id: str
-    operation_id: str | None = field(default=None, kw_only=True)
-
-
-@dataclass(frozen=True, kw_only=True)
 class ToolAuditView(ToolCallRef):
     phase: Literal["prepare", "finish"]
     initiator: str
@@ -408,73 +417,11 @@ class ToolAuditView(ToolCallRef):
     receipt: object | None = field(repr=False)
 
 
-_tool_identity = ContextVar("current_tool_identity", default=None)
-
-
-@contextmanager
-def tool_identity(principal, delegation, check_active, call):
-    # Copied contexts in background tasks and threads share this revocable binding.
-    binding = _ToolBinding(principal, delegation, check_active, call)
-    token = _tool_identity.set(binding)
-    try:
-        yield
-    finally:
-        binding.active = False
-        binding.delegation = None
-        _tool_identity.reset(token)
-
-
-@dataclass(repr=False)
-class _ToolBinding:
-    principal: Principal
-    delegation: str | None
-    check_active: Callable[[], None]
-    call: ToolCallRef
-    active: bool = True
-    http_read: object = field(default_factory=object)
-    http_write: object = field(default_factory=object)
-
-
-def _identity() -> _ToolBinding:
-    binding = _tool_identity.get()
-    if binding is None or not binding.active:
-        raise RuntimeError("No active tool invocation")
-    binding.check_active()
-    return binding
-
-
-def current_tool_principal() -> Principal:
-    return _identity().principal
-
-
-def current_tool_call() -> ToolCallRef:
-    return _identity().call
-
-
-def current_delegation() -> str | None:
-    return _identity().delegation
-
-
-def read_request_extensions() -> dict[str, object]:
-    """Mark a read-only HTTPX request within the current operation."""
-    return {"agent.operation": _identity().http_read}
-
-
-def write_request_extensions() -> dict[str, object]:
-    """Mark the single write request for the current HTTP operation."""
-    return {"agent.operation": _identity().http_write}
-
-
 def http_request_kind(extensions):
-    binding = _identity()
-    marker = extensions.get("agent.operation")
-    if marker is binding.http_write:
-        return "write"
-    if marker is binding.http_read:
-        return "read"
-    if "agent.operation" in extensions:
+    kind = classify_http_request_kind(extensions)
+    if kind == "invalid":
         raise DirectCallError("denied")
-    return None
+    return kind
 
 
 class DirectCallError(Exception):
@@ -755,6 +702,9 @@ class BusinessApp[C]:
     memory: Callable[[Owner], MiddlewareBase] | None = None
     knowledge: KnowledgePlan | None = None
     resources: Callable[[ResourceRegistry], None] | None = None
+    exposed_mcp_tools: tuple[Callable | ExposedMCPTool, ...] = ()
+    mcp_delegation_verifier: MCPDelegationVerifier | None = None
+    mcp_receipt_provider: MCPReceiptProvider | None = None
     # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
     open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 

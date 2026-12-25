@@ -11,6 +11,8 @@ from app.extensions import Branding, BusinessApp
 from integrations.mock.data import MockEquipmentDataset
 from integrations.resources import make_equipment_resources
 from tools.equipment_tools import (
+    EXPOSED_EQUIPMENT_MCP_TOOLS,
+    EquipmentMCPReceiptProvider,
     acknowledge_equipment_alarm,
     get_equipment_status,
     list_equipment_alarms,
@@ -26,7 +28,7 @@ def build_equipment_application(
     sync_timeout_seconds: float | None = None,
     enable_optional_archive: bool = False,
 ) -> BusinessApp:
-    """Assemble a standalone BusinessApp demonstrating 4-source system integration."""
+    """Assemble a standalone BusinessApp demonstrating 4-source system integration and /mcp exposure."""
     return BusinessApp(
         agent=AgentData(name="equipment-assistant"),
         branding=Branding(
@@ -45,6 +47,8 @@ def build_equipment_application(
             list_equipment_alarms,
             acknowledge_equipment_alarm,
         ),
+        exposed_mcp_tools=EXPOSED_EQUIPMENT_MCP_TOOLS,
+        mcp_receipt_provider=EquipmentMCPReceiptProvider(),
         router=equipment_router,
     )
 

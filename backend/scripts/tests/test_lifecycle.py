@@ -512,3 +512,40 @@ def test_init_and_upgrade_include_integrations_and_exclude_equipment_example(unt
     assert (root / "agent/app/business/tools/mes_tools.py").read_bytes() == b"business tools\n"
     assert not list(root.rglob("*equipment-integration*"))
     assert not (root / "examples").exists() and not (root / "agent/examples").exists()
+
+
+def test_init_and_upgrade_include_mcp_service_and_migration_and_exclude_example(untagged_repos):
+    root, source = untagged_repos
+    mcp_service_dir = SCRIPT.parents[1] / "app/framework/mcp_service"
+    mcp_service_files = sorted(path.name for path in mcp_service_dir.glob("*.py"))
+    assert mcp_service_files, "expected app/framework/mcp_service modules"
+    migration_rel = "app/framework/db/alembic/versions/0010_embedded_mcp_service.py"
+    assert (SCRIPT.parents[1] / migration_rel).is_file()
+
+    for name in mcp_service_files:
+        put(source / "backend/app/framework/mcp_service" / name, f"# v1 {name}\n")
+    put(source / "backend" / migration_rel, "# v1 migration\n")
+    for rel in ("application.py", "verify.py", "tools/equipment_tools.py"):
+        put(source / "examples/equipment-integration" / rel, "# example only\n")
+    release(source, "0.2.0")
+
+    initialize(root, source, "--frontend-dir", FRONT)
+    for name in mcp_service_files:
+        assert (root / "agent/app/framework/mcp_service" / name).read_bytes() == f"# v1 {name}\n".encode()
+    assert (root / "agent" / migration_rel).read_bytes() == b"# v1 migration\n"
+    assert not list(root.rglob("*equipment-integration*"))
+    assert not (root / "examples").exists() and not (root / "agent/examples").exists()
+
+    put(root / "agent/app/business/agent.py", "business agent\n")
+    commit(root)
+
+    put(source / "backend/app/framework/mcp_service/server.py", "# v2 server.py\n")
+    put(source / "examples/equipment-integration/README.md", "# updated example\n")
+    release(source, "0.3.0")
+
+    cli(root, "agent/scripts/template.py", "upgrade", "v0.3.0")
+    cli(root, "agent/scripts/template.py", "finish")
+    assert (root / "agent/app/framework/mcp_service/server.py").read_bytes() == b"# v2 server.py\n"
+    assert (root / "agent/app/business/agent.py").read_bytes() == b"business agent\n"
+    assert not list(root.rglob("*equipment-integration*"))
+    assert not (root / "examples").exists() and not (root / "agent/examples").exists()
