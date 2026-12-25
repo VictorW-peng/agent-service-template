@@ -1,6 +1,6 @@
 # 02: 工具编译、`/mcp` 安全隔离与只读七阶段调用管线
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 01: 内置 MCP 声明、配置预检、Alembic 0010 迁移与持久化存储端口
 
@@ -26,7 +26,11 @@ Blocked by: 01: 内置 MCP 声明、配置预检、Alembic 0010 迁移与持久�
 
 本单承接 `EM02`、`EM03`、`EM04`、`EM06`（只读审计）与 `EM09`（停机排空）。
 
-- [ ] **路径隔离与传输安全防护（EM02）**：开启 `/mcp` 后精确响应 `POST/GET/DELETE /mcp` 且无 307 重定向；携带浏览器 Cookie 无法绕过 Bearer 校验；缺/错 Bearer 返回 HTTP 401 + `WWW-Authenticate: Bearer`（仅 `local` 回环可省）；非法 `Host` 返回 421、非法 `Origin` 返回 403；HTTP `X-Request-ID` 与 `result_meta.request_id` 严格分离。
-- [ ] **全环境委托验签、授权桥接与服务账号红线（EM03）**：即使在 `APP_ENV=local` 且 `AGENT_AUTH_MODE=development` 下，缺失、过期、错 `aud`、错 `iss` 或篡改签名的 `app/delegation` 均返回 `UNAUTHENTICATED`（`not_sent`）；验证多签发方白名单、回退 `MCP_DELEGATION_SECRET` 与自定义 `mcp_delegation_verifier`；验证 `required_scopes`、用户委托桥接 `AccessPolicy.decide`（工具级 `authorize` 优先）以及服务账号只读仅在显式 `public_only=True` 时放行。
-- [ ] **同源编译、`@direct_tool(resource=...)` 注入、严格输入、裁剪与 15 错误信封（EM04）**：验证 `exposed_mcp_tools` 支持引用 `local_tools` 与纯集成函数；验证 `@direct_tool(resource=...)` 自动剥离仅位置客户端首参并在调用期注入受控 `HttpClient` 且旧式 `@direct_tool(http=factory)` 在启动期被拒绝；验证未知顶层键与错基础类型返回 `INVALID_ARGUMENT`（不回显输入值）；验证 `OutputPolicy` 篡改元数据/条数被拦截为 `INTERNAL_ERROR`；验证列表字节二分裁剪标记 `size_limit`、保留可信 `total`、仅在 `page_info is not None` 时重置游标（非分页列表保持 `page_info=None`）、单条超限返回 `OUTPUT_TOO_LARGE` 与 `summary_builder` 超限丢弃；验证错误以 `isError=true` + `_meta["app/tool_error"]` 返回 15 项 `PublicErrorCode` 与 `UpstreamExecutionState`，日志零 JWT 泄露。
-- [ ] **只读审计落盘与共享停机排空（EM06、EM09）**：验证每次入站只读调用落盘 `log_tool_audit`（含 `source='mcp_inbound'`、调用方关联标识、本地唯一 `invocation_id`、本端 `request_id`、授权/结果与 `upstream_state`）；验证收到停机信号后 `/api/health` 立即返回 503、拒绝新入站调用并在共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算内排空在途 `/mcp` 调用后优雅关闭。
+- [x] **路径隔离与传输安全防护（EM02）**：开启 `/mcp` 后精确响应 `POST/GET/DELETE /mcp` 且无 307 重定向；携带浏览器 Cookie 无法绕过 Bearer 校验；缺/错 Bearer 返回 HTTP 401 + `WWW-Authenticate: Bearer`（仅 `local` 回环可省）；非法 `Host` 返回 421、非法 `Origin` 返回 403；HTTP `X-Request-ID` 与 `result_meta.request_id` 严格分离。
+  - 验证：`pytest -q tests/framework/test_mcp_service_server.py tests/framework/test_api_prefix.py`（通过；覆盖 `test_default_disabled_health_reports_mcp_service_disabled`、`test_mcp_path_isolation_bearer_cookie_host_origin_and_request_id`、`test_mcp_streamable_http_end_to_end_security_auth_audit_and_zero_jwt_log_leak`）。
+- [x] **全环境委托验签、授权桥接与服务账号红线（EM03）**：即使在 `APP_ENV=local` 且 `AGENT_AUTH_MODE=development` 下，缺失、过期、错 `aud`、错 `iss` 或篡改签名的 `app/delegation` 均返回 `UNAUTHENTICATED`（`not_sent`）；验证多签发方白名单、回退 `MCP_DELEGATION_SECRET` 与自定义 `mcp_delegation_verifier`；验证 `required_scopes`、用户委托桥接 `AccessPolicy.decide`（工具级 `authorize` 优先）以及服务账号只读仅在显式 `public_only=True` 时放行。
+  - 验证：`pytest -q tests/framework/fast/test_mcp_service_rules.py tests/framework/test_mcp_service_server.py`（通过；覆盖 `test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew`、`test_mcp_tool_runtime_7_stage_pipeline_auth_bridge_service_redline_and_audit`、`test_mcp_streamable_http_end_to_end_security_auth_audit_and_zero_jwt_log_leak`、`test_mcp_custom_delegation_verifier_without_shared_secret`）。
+- [x] **同源编译、`@direct_tool(resource=...)` 注入、严格输入、裁剪与 15 错误信封（EM04）**：验证 `exposed_mcp_tools` 支持引用 `local_tools` 与纯集成函数；验证 `@direct_tool(resource=...)` 自动剥离仅位置客户端首参并在调用期注入受控 `HttpClient` 且旧式 `@direct_tool(http=factory)` 在启动期被拒绝；验证未知顶层键与错基础类型返回 `INVALID_ARGUMENT`（不回显输入值）；验证 `OutputPolicy` 篡改元数据/条数被拦截为 `INTERNAL_ERROR`；验证列表字节二分裁剪标记 `size_limit`、保留可信 `total`、仅在 `page_info is not None` 时重置游标（非分页列表保持 `page_info=None`）、单条超限返回 `OUTPUT_TOO_LARGE` 与 `summary_builder` 超限丢弃；验证错误以 `isError=true` + `_meta["app/tool_error"]` 返回 15 项 `PublicErrorCode` 与 `UpstreamExecutionState`，日志零 JWT 泄露。
+  - 验证：`pytest -q tests/framework/fast/test_imports.py tests/framework/fast/test_mcp_service_rules.py tests/framework/test_mcp_service_server.py`（通过；覆盖 `ImportPolicy` 103 subtests、`test_validation_strict_return_models_direct_tool_stripping_and_input_precheck`、`test_results_output_policy_truncation_summary_and_15_error_envelopes`、`test_compile_exposed_tools_validates_all_startup_invariants`、`test_startup_rejects_legacy_direct_tool_http_and_missing_auth_policy`、`test_mcp_strict_input_and_list_truncation_over_streamable_http`）。
+- [x] **只读审计落盘与共享停机排空（EM06、EM09）**：验证每次入站只读调用落盘 `log_tool_audit`（含 `source='mcp_inbound'`、调用方关联标识、本地唯一 `invocation_id`、本端 `request_id`、授权/结果与 `upstream_state`）；验证收到停机信号后 `/api/health` 立即返回 503、拒绝新入站调用并在共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算内排空在途 `/mcp` 调用后优雅关闭。
+  - 验证：`pytest -q tests/framework/test_mcp_service_server.py tests/framework/test_mcp_service_store.py tests/framework/test_shutdown.py tests/framework/test_integration_resources.py tests/framework/test_service.py`（114 passed, 2 skipped [Linux-only on Windows], 103 subtests passed）。

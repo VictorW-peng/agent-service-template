@@ -36,7 +36,13 @@ from .framework.extensions import (
     AccessPolicy, Branding, BusinessApp, BusinessPrompts, BusinessSchema, ContextPolicy,
     ExposedMCPTool, OutputType, ResultSource, WriteOperation, knowledge_plan,
 )
-from .framework.mcp_service import MCPServiceSettings, load_mcp_service_settings
+from .framework.mcp_service import (
+    CompiledMCPTool,
+    MCPServiceSettings,
+    build_mcp_service,
+    compile_exposed_tools,
+    load_mcp_service_settings,
+)
 from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
 from .framework.knowledge.weknora import open_knowledge
@@ -205,6 +211,7 @@ class _RuntimeSettings:
     supervisor: ExecutionSupervisor
     resources: AppResources
     mcp_service: MCPServiceSettings
+    compiled_mcp_tools: tuple[CompiledMCPTool, ...]
 
 
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
@@ -259,11 +266,21 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
         has_custom_verifier=business.mcp_delegation_verifier is not None,
         requires_confirmation_secret=_requires_mcp_confirmation_secret(business.exposed_mcp_tools),
     )
+    compiled_mcp_tools = (
+        compile_exposed_tools(
+            business,
+            max_output_bytes=mcp_service.max_output_bytes,
+            registered_resources=resources,
+        )
+        if (mcp_service.enabled or business.exposed_mcp_tools)
+        else ()
+    )
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
                             token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
                             knowledge=knowledge, execution_policy=execution_policy,
                             shutdown_timeout=shutdown_timeout, supervisor=supervisor,
-                            resources=resources, mcp_service=mcp_service)
+                            resources=resources, mcp_service=mcp_service,
+                            compiled_mcp_tools=compiled_mcp_tools)
 
 
 def check_production(expected_name, expected_version):
@@ -303,6 +320,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.agentscope.service import open_agent_service
     from .framework.api.app import build_app
     from .framework.api.errors import unavailable
+    from .framework.db.mcp_store import DBMCPStore
     from .framework.db.store import Store
     from .framework.runtime.observation_log import console_logging
     from .framework.runtime.runs import Runs
@@ -328,6 +346,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         policies=policies,
         declared_resources=frozenset() if business.resources is None else None,
     )
+    if business.exposed_mcp_tools:
+        compile_exposed_tools(
+            business,
+            registered_resources=frozenset() if business.resources is None else None,
+        )
+    mcp_enabled = os.getenv("AGENT_MCP_SERVICE_ENABLED", "").strip().lower() == "true"
 
     @asynccontextmanager
     async def lifespan(app):
@@ -340,6 +364,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         app.state.supervisor = supervisor
         app.state.resources = resources
         app.state.shutting_down = False
+        app.state.mcp_service_enabled = runtime.mcp_service.enabled
+        app.state.mcp_service = None
         await resources.start()
         try:
             tools = catalog_factory() if catalog_factory else open_catalog(
@@ -374,12 +400,34 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                                 app_name=PROJECT["name"],
                                                 app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
                     await runs.restore()
+                    mcp_handle = None
+                    if runtime.mcp_service.enabled:
+                        mcp_store = DBMCPStore(engine, service.agent_id)
+                        mcp_handle = build_mcp_service(
+                            settings=runtime.mcp_service,
+                            compiled_tools=runtime.compiled_mcp_tools,
+                            store=mcp_store,
+                            app_id=service.agent_id,
+                            app_name=PROJECT["name"],
+                            app_version=PROJECT["version"],
+                            resources=resources,
+                            execution_policy=execution_policy,
+                            access_decide=business.access.decide if business.access is not None else None,
+                            delegation_verifier=business.mcp_delegation_verifier,
+                        )
+                        await mcp_handle.start()
+                        app.state.mcp_service = mcp_handle
                     try:
                         yield
                     finally:
                         app.state.shutting_down = True
+                        if mcp_handle is not None:
+                            mcp_handle.begin_shutdown()
                         supervisor.stop_admission()
                         await supervisor.shutdown()
+                        if mcp_handle is not None:
+                            await mcp_handle.close()
+                            app.state.mcp_service = None
                         await runs.close()
         finally:
             app.state.shutting_down = True
@@ -388,7 +436,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             await resources.close()
 
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
-                     lifespan=lifespan, business=business, api_prefix=prefix,
+                     lifespan=lifespan, business=business, api_prefix=prefix, mcp_enabled=mcp_enabled,
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))
@@ -397,6 +445,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     app.state.supervisor = None
     app.state.resources = AppResources()
     app.state.shutting_down = False
+    app.state.mcp_service = None
+    app.state.mcp_service_enabled = mcp_enabled
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app
