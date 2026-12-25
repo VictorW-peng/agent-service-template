@@ -259,7 +259,7 @@ async def settle(conn, app_id, record, audit, *, confirmation=None):
         if audit.effect == "write":
             result = record.upstream_state if record.upstream_state in {"completed", "not_sent", "rejected"} else "unknown"
         else:
-            result = {"success": "completed", "failed": "failed"}.get(record.outcome, "unknown")
+            result = {"success": "completed", "failed": "failed", "not_executed": "not_sent"}.get(record.outcome, "unknown")
     if audit.operation_id and audit.dispatch_reserved_at:
         changes = dict(state="unsent" if result == "not_sent" else result,
                        evidence_at=datetime.now(UTC), upstream_state=record.upstream_state)

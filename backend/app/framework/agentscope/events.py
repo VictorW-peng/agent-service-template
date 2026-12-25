@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
 
+from ..integrations.errors import CapabilityNotReadyError
 from ..runtime.contracts import KnowledgeResult, Outcome
 from ..runtime.errors import AgentStopped, BudgetExceeded
 from .discovery import SearchKnowledge
@@ -27,9 +28,12 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_secrets=None, observation=None, operations=None):
+                 debug_secrets=None, observation=None, operations=None, resources=None,
+                 execution_policy=None):
         self.operations = operations
         self.observation = observation
+        self.resources = resources
+        self.execution_policy = execution_policy
         self.debug_secrets = debug_secrets
         self.request_sequence = 0
         self.generation = generation or {}
@@ -82,6 +86,11 @@ class Attempt:
         self.prompt_versions = {}
         self.custom_compression = False
         self.data_json = ""
+
+    def get_resource(self, name: str):
+        if self.resources is None:
+            raise CapabilityNotReadyError(name)
+        return self.resources.get(name)
 
     async def search_knowledge(self, query, *, libraries, for_model):
         if self.knowledge is None:

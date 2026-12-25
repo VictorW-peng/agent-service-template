@@ -23,6 +23,7 @@
 | 业务对象与接口 | 可在提问时提交严格校验的业务对象引用，输入框下方工具栏支持单次开关「携带当前页面对象」，重试按原引用重新授权。业务路由挂在 `/api/business` 下，业务团队负责对象权限。 |
 | 企业工具 | 按服务选择固定地址或 Nacos 精确版本绑定。静态名单重启生效，Nacos 名单支持运行时更新。按业务代码或模型发起方核对应用绑定，并在发送前复核用户许可和输入定义。 |
 | HTTP／SDK 直连 | 业务代码用 `run.call_direct` 取得完整结果。显式注册并提供 `public_result` 或 `ToolResultRule` 后，模型可调用同一函数，模型和对话历史只接收筛选后的结果。[接入指南](business-agent.md#接入工具) |
+| [系统集成与受控外部资源](current/agent-service.md#系统集成与受控外部资源) | 通过 `BusinessApp.resources` 托管应用级外部资源生命周期并在工具与业务路由间共用，`/api/health` 按必要/可选资源状态返回 200 或 503；内置不可变 `ExecutionPolicy`、`CallRunner`/`BlockingExecutor` 并发与慢阻塞隔离、固定 Origin 流式解压限流 `HttpClient`（支持 `@direct_tool(resource=...)` 与对账头透传）、`QueryLimits`、`ResultMeta`/`ListResult`、依赖/业务异常审计映射，以及贯通双端启停脚本的 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 共享停机排空预算。[接入指南](business-agent.md#接入受控外部资源与系统集成) |
 | 结构化终稿 | 业务应用用 `OutputType` 注册 Pydantic 结构，前端输入框工具栏或宿主 `useChatBinding({ outputType })` 可选定格式，调用方在 `POST /api/runs` 传入 `output_type`；运行详情和会话历史返回 `output_type`、`answer` 与 `structured_output`。仅校验通过且完成交付的对象可见，前端支持「正文 + 结构化卡片」、纯结构化卡片直出及 `businessOutputRenderers` 定制。[结构化终稿](business-agent.md#结构化终稿) |
 | 工具结果筛选 | 通过 `BusinessApp.tool_results` 的 `ToolResultRule` 分别选择模型可见结果与公开工具结果，支持 `"same"`、两侧长度限制和转换失败隔离；工具记录用 `output_status` 区分五类展示状态，前端在自动收起的步骤条中明确区分空集合、截断、按规则隐藏、超限与转换失败。[工具结果筛选](business-agent.md#分别设置模型和公开工具结果) |
 | Skill 离线制包 | [制包命令](package-skill.md)使用目标后端镜像，从批准源或断网 wheel 仓库准备整包依赖，不执行实际业务脚本。 |

@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from inspect import isasyncgenfunction, iscoroutinefunction, isfunction, signature
 from types import MappingProxyType
-from typing import Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from agentscope.agent import Agent
 from agentscope.middleware import MiddlewareBase
@@ -25,6 +25,35 @@ from .runtime.contracts import (
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
 from .db.declarations import BusinessSchema, TableGrant
+from .integrations import (
+    BlockingExecutor,
+    BusinessError,
+    CallRunner,
+    CapabilityDisabledError,
+    CapabilityNotReadyError,
+    CapabilityStartupError,
+    CapabilityStatus,
+    CapabilityUnavailableError,
+    DependencyError,
+    DependencyErrorCode,
+    ExecutionPolicy,
+    HttpClient,
+    ListResult,
+    ManagedClient,
+    PageInfo,
+    PublicErrorCode,
+    QueryLimits,
+    QueryPage,
+    QueryWindow,
+    ResourceRegistry,
+    ResultMeta,
+    ResultSource,
+    TruncationReason,
+    UpstreamExecutionState,
+    build_result_meta,
+    current_resource,
+    validate_resource_name,
+)
 from .prompts.declarations import BusinessPrompts
 
 
@@ -339,15 +368,20 @@ class DirectTool:
     http: Callable | None
     timeout: float
     public_result: Callable | None
+    resource: str | None = None
 
 
-def direct_tool(*, http=None, timeout=20, public_result=None, operation=None, result=None):
+def direct_tool(*, http=None, resource=None, timeout=20, public_result=None, operation=None, result=None):
     if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("direct_tool timeout must be a finite positive number")
+    if http is not None and resource is not None:
+        raise ValueError("direct_tool cannot specify both http and resource")
+    if resource is not None:
+        validate_resource_name(resource)
 
     def decorate(fn):
         tool_policy(operation, result=result)(fn)
-        fn.__direct_tool__ = DirectTool(http, timeout, public_result)
+        fn.__direct_tool__ = DirectTool(http, timeout, public_result, resource=resource)
         return fn
     return decorate
 
@@ -444,14 +478,28 @@ def http_request_kind(extensions):
 
 
 class DirectCallError(Exception):
-    def __init__(self, kind: str):
+    _DEFAULT_MESSAGES = {
+        "denied": "工具不可用。",
+        "invalid_arguments": "工具参数无效。",
+        "timeout": "工具调用超时，结果未知。",
+        "failed": "工具调用失败。",
+    }
+
+    def __init__(
+        self,
+        kind: str,
+        message: str | None = None,
+        *,
+        code: str | None = None,
+        execution_state: str | None = None,
+    ):
+        if kind not in self._DEFAULT_MESSAGES:
+            raise KeyError(kind)
         self.kind = kind
-        super().__init__({
-            "denied": "工具不可用。",
-            "invalid_arguments": "工具参数无效。",
-            "timeout": "工具调用超时，结果未知。",
-            "failed": "工具调用失败。",
-        }[kind])
+        self.code = code
+        self.execution_state = execution_state
+        text = self._DEFAULT_MESSAGES[kind] if message is None else message
+        super().__init__(text)
 
 
 Summarizer = Callable[[CallToolResult], str | dict | None]
@@ -478,6 +526,14 @@ class Run[C]:
     _call_local: Callable | None = field(default=None, repr=False, compare=False)
     _search_knowledge: Callable | None = field(default=None, repr=False, compare=False)
     _render_prompt: Callable[[str, Mapping[str, str]], str] | None = field(default=None, repr=False, compare=False)
+    _get_resource: Callable[[str], Any] | None = field(default=None, repr=False, compare=False)
+
+    def resource(self, name: str) -> Any:
+        """Read a managed external resource registered on this application."""
+        self._check_active()
+        if self._get_resource is None:
+            raise CapabilityNotReadyError(name)
+        return self._get_resource(name)
 
     def render_prompt(self, name: str, /, **params: str) -> str:
         """Render a registered business requirement template with strict literal placeholders."""
@@ -567,6 +623,14 @@ def principal_for(request: Request) -> Principal:
     if access is None:
         raise RuntimeError("Request has no authenticated principal")
     return access.principal
+
+
+def resource_for(request: Request, name: str) -> Any:
+    """Read a managed external resource registered on this application."""
+    resources = getattr(request.app.state, "resources", None)
+    if resources is None:
+        raise CapabilityNotReadyError(name)
+    return resources.get(name)
 
 
 def run_for(agent: Agent) -> Run:
@@ -690,6 +754,7 @@ class BusinessApp[C]:
     mcp_result_meta_aliases: Mapping[tuple[str, str], str] = field(default_factory=dict)
     memory: Callable[[Owner], MiddlewareBase] | None = None
     knowledge: KnowledgePlan | None = None
+    resources: Callable[[ResourceRegistry], None] | None = None
     # Resolve to a trusted entry that independently authenticates and authorizes the viewer.
     open_original: Callable[[Login, KnowledgeSource], Awaitable[str | None]] | None = None
 

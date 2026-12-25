@@ -1,4 +1,5 @@
 """Shared by the runtime and the dependency-free source packager."""
+import math
 import os
 import re
 from collections.abc import Mapping, MutableMapping
@@ -18,6 +19,17 @@ CONFIG_KEYS = {
     "MODEL_CONNECT_TIMEOUT_SECONDS", "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
     "MODEL_STREAM_IDLE_TIMEOUT_SECONDS", "MCP_CALL_TIMEOUT_SECONDS", "RUN_TIMEOUT_SECONDS",
     "AGENT_CONFIRMATION_TIMEOUT_SECONDS",
+    "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+    "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+    "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+    "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+    "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+    "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+    "AGENT_INTEGRATION_QUERY_MAX_ROWS",
+    "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
     "NACOS_BASE_URL", "NACOS_NAMESPACE_ID", "NACOS_CONFIG_GROUP", "NACOS_MCP_POLICY_DATA_ID",
     "NACOS_AUTH_MODE", "NACOS_USERNAME", "NACOS_PASSWORD",
     "NACOS_QUERY_TIMEOUT_SECONDS", "MCP_DISCOVERY_TIMEOUT_SECONDS",
@@ -102,3 +114,144 @@ def resolve_api_prefix(environ: Mapping[str, str]) -> str:
     if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)+", prefix):
         raise ValueError("AGENT_API_PREFIX must be an absolute path with non-empty segments")
     return prefix
+
+
+MIN_SHUTDOWN_TIMEOUT_SECONDS = 1.0
+SHUTDOWN_TIMEOUT_DEFAULT_SECONDS = 10.0
+MAX_SHUTDOWN_TIMEOUT_SECONDS = 60.0
+SHUTDOWN_TIMEOUT_MAX_SECONDS = MAX_SHUTDOWN_TIMEOUT_SECONDS
+INTEGRATION_MAX_TIMEOUT_SECONDS = 60.0
+INTEGRATION_MAX_HTTP_CONCURRENCY = 100
+INTEGRATION_MAX_ASYNC_CONCURRENCY = 100
+INTEGRATION_MAX_BLOCKING_WORKERS = 32
+INTEGRATION_MAX_QUERY_ROWS = 1000
+INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
+INTEGRATION_MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+_NON_NEGATIVE_INT_RE = re.compile(r"[0-9]+")
+
+
+def _parse_positive_float(
+    environ: Mapping[str, str],
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float,
+) -> float:
+    raw = environ.get(key, "").strip()
+    if not raw:
+        return default
+    if "_" not in raw and raw.isascii():
+        try:
+            value = float(raw)
+        except ValueError:
+            pass
+        else:
+            if math.isfinite(value) and value <= maximum:
+                if minimum is None and value > 0:
+                    return value
+                if minimum is not None and value >= minimum:
+                    return value
+    if minimum is None:
+        raise ValueError(f"{key} must be a finite number in (0, {maximum:g}]")
+    raise ValueError(f"{key} must be a finite number in [{minimum:g}, {maximum:g}]")
+
+
+def _parse_bounded_int(
+    environ: Mapping[str, str],
+    key: str,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int | None = None,
+) -> int:
+    raw = environ.get(key, "").strip()
+    if not raw:
+        return default
+    if raw.isascii() and _NON_NEGATIVE_INT_RE.fullmatch(raw) and len(raw) <= 19:
+        value = int(raw)
+        if value >= minimum and (maximum is None or value <= maximum):
+            return value
+    if maximum is None:
+        raise ValueError(f"{key} must be an integer >= {minimum}")
+    raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
+
+
+def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
+    return _parse_positive_float(
+        environ,
+        "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+        SHUTDOWN_TIMEOUT_DEFAULT_SECONDS,
+        minimum=MIN_SHUTDOWN_TIMEOUT_SECONDS,
+        maximum=MAX_SHUTDOWN_TIMEOUT_SECONDS,
+    )
+
+
+def resolve_integration_settings(environ: Mapping[str, str]) -> dict[str, int | float]:
+    return {
+        "timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_TIMEOUT_SECONDS",
+            10.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_connect_timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+            3.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_read_timeout_seconds": _parse_positive_float(
+            environ,
+            "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+            8.0,
+            maximum=INTEGRATION_MAX_TIMEOUT_SECONDS,
+        ),
+        "http_max_concurrency": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+            20,
+            minimum=1,
+            maximum=INTEGRATION_MAX_HTTP_CONCURRENCY,
+        ),
+        "async_max_concurrency": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+            20,
+            minimum=1,
+            maximum=INTEGRATION_MAX_ASYNC_CONCURRENCY,
+        ),
+        "blocking_max_workers": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+            4,
+            minimum=1,
+            maximum=INTEGRATION_MAX_BLOCKING_WORKERS,
+        ),
+        "queue_max_size": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+            20,
+            minimum=0,
+        ),
+        "queue_timeout_ms": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+            500,
+            minimum=0,
+        ),
+        "query_max_rows": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_QUERY_MAX_ROWS",
+            100,
+            minimum=1,
+            maximum=INTEGRATION_MAX_QUERY_ROWS,
+        ),
+        "http_max_response_bytes": _parse_bounded_int(
+            environ,
+            "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
+            INTEGRATION_DEFAULT_HTTP_RESPONSE_BYTES,
+            minimum=1,
+            maximum=INTEGRATION_MAX_HTTP_RESPONSE_BYTES,
+        ),
+    }
