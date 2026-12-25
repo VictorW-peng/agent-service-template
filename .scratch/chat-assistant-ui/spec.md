@@ -1,6 +1,6 @@
 # MVP 任务 10 · 通用对话助手界面重构与交互补齐
 
-Status: ready-for-agent
+Status: done
 
 对应架构决策 [ADR 0028](../../docs/adr/0028-self-contained-chat-ui-and-user-focused-disclosure.md)，修订 [ADR 0007](../../docs/adr/0007-chat-entry-points.md) 中常驻运行详情面板的界面约定，承接并补充 [ADR 0015](../../docs/adr/0015-structured-run-results.md)、[ADR 0016](../../docs/adr/0016-tool-result-visibility.md)、[ADR 0019](../../docs/adr/0019-user-owned-sessions.md)、[ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md)、[ADR 0023](../../docs/adr/0023-knowledge-retrieval-and-citations.md)、[ADR 0024](../../docs/adr/0024-run-usage-and-tool-audit.md)、[ADR 0025](../../docs/adr/0025-tool-operation-confirmation.md) 与 [ADR 0026](../../docs/adr/0026-write-operation-identity.md)。
 

@@ -5,7 +5,7 @@
 | 模板目录 | 用途 | 业务交付 |
 | --- | --- | --- |
 | [backend/](backend/AGENTS.md) | 自包含的 Python 服务、配置与生命周期脚本 | 可构建标准源码部署包或单后端容器镜像 |
-| [frontend-module/](frontend-module/index.ts) | 完整对话页、侧栏和内嵌面板的白盒源码 | 按需挂载到宿主源码目录，随宿主构建、发布 |
+| [frontend-module/](frontend-module/index.ts) | 独立完整对话页、右下角悬浮窗（含圆形 AI 悬浮球）、右侧栏和内嵌面板的白盒源码 | 按需挂载到宿主源码目录，随宿主构建、发布 |
 | [test-host/](test-host/src/main.tsx) | 模板开发联调、契约与浏览器回归 | 仅留在模板仓，和根目录的文档、示例、工单一样不随挂载交付 |
 
 已有 `v0.1.x` 整仓项目按 [v0.2.0 发布说明](docs/releases/notes/v0.2.0.md)手工迁移。后续基线升级与服务发版见[发布指南](docs/releases/README.md)。
@@ -188,7 +188,7 @@ npm run dev
 
 本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需在测试宿主中复制凭据。
 
-[Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。每轮回答的「运行详情」显示会话 ID、运行 ID、上下文起点和工具结果。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
+[Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。调用工具或请求操作确认时，回答上方自动展示可折叠步骤条与就地确认卡片，重试同一问题可通过 `< m / n >` 原地切换版本；研发排查可访问 `?debug=1` 查看并复制会话 ID、运行 ID、上下文起点与调用号。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
 
@@ -282,7 +282,7 @@ docker compose up -d --wait
 
 - 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/framework/db/declarations.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/framework/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
 - 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [system.md](backend/app/business/prompts/system.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
-- 从[模块出口](frontend-module/index.ts)导入对话组件。在 [renderers/](frontend-module/renderers/index.ts) 注册业务工具展示函数，并传给 `ChatProvider`。每个 `ToolRenderer` 只接收公开的 `initiator`、`source`、`name`、`status` 和 `output` 副本。按顺序匹配，返回 `null` 让下一项处理。未注册、没有匹配或渲染异常时，详情显示原有文本或 JSON。
+- 从[模块出口](frontend-module/index.ts)导入对话组件（`ChatPage`、`ChatWidget`、`ChatDrawer`、`ChatPanel`）。在 [renderers/](frontend-module/renderers/index.ts) 注册业务工具展示函数 `businessToolRenderers` 与结构化终稿展示函数 `businessOutputRenderers`，并传给 `ChatProvider`。每个 `ToolRenderer` 只在结果可展示时接收经深拷贝隔离的公开 `initiator`、`source`、`name`、`status`、`output` 和 `output_status`；`OutputRenderer` 按 `output_type` 渲染结构化终稿并可联动引用角标。按顺序匹配，返回 `null` 让下一项处理；未注册、没有匹配或渲染异常时自动回退默认视图。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试放在 `backend/tests/business/`（带 `__init__.py`），页面测试由宿主前端维护。
 

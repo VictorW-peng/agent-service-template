@@ -7,17 +7,17 @@
 业务仓根据正式版标签挂载服务，保留产品唯一的宿主前端。
 
 - **后端**在 [agent.py](../backend/app/business/agent.py) 用 AgentScope 定义 Agent，将工具、运行规则等声明组合成一个 `BusinessApp`，导出为 `application`。服务可交付源码部署包或单后端镜像。
-- **前端**按需从[对话模块](../frontend-module/index.ts)引入完整页、侧栏或内嵌面板。页面随宿主构建和发布。纯 API 应用可跳过前端。
+- **前端**按需从[对话模块](../frontend-module/index.ts)引入独立完整页、右下角悬浮窗（含圆形 AI 悬浮球）、右侧滑出侧栏或内嵌面板。页面随宿主构建和发布。纯 API 应用可跳过前端。
 
 | 能力 | 模板提供 | 业务团队决定 |
 | --- | --- | --- |
 | Agent 执行 | 模型接入、排队、流式执行、工具调度 | 角色、提示词、工具、原生中间件或 Agent 子类 |
-| 对话体验 | 完整聊天页、侧栏、内嵌面板，共用历史、续问、停止与重试 | 首页布局、会话关联、对象引用和工具结果展示 |
+| 对话体验 | 独立完整页、右下角悬浮窗、侧栏、内嵌面板，共用历史、富媒体流式回答、步骤折叠、知识引用、结构化卡片、就地确认、停止与重试分支 | 首页布局、会话关联、对象引用、输出类型及工具结果／结构化卡片展示 |
 | 服务与数据 | 标准 API、事件回放、运行恢复、迁移与权限检查 | 业务 API、对象授权、完成后写入和业务表 |
 
 ```mermaid
 flowchart LR
-    Page[业务页面] --> Chat[完整页 / 侧栏 / 面板]
+    Page[业务页面] --> Chat[完整页 / 悬浮窗 / 侧栏 / 面板]
     Chat --> API[标准对话 API]
     Client[其他 HTTP 客户端] --> API
     API --> Run[运行协调]
@@ -224,10 +224,10 @@ backend/
 
 | `frontend-module/` 下的文件 | 职责与依赖 |
 | --- | --- |
-| [core/](../frontend-module/core/index.ts) | 请求、流式订阅、会话状态、身份复核和绑定。仅依赖协议和 React 运行时，不能导入组件、样式、UI 库或 Markdown 渲染库 |
-| [components/](../frontend-module/components/) | 完整页和面板共用 `Conversation` 与 [ChatAccess.tsx](../frontend-module/components/ChatAccess.tsx)，后者展示打开状态、访问错误和重试入口。侧栏承载面板。组件通过核心层调用协议，不依赖宿主 |
-| [renderers/](../frontend-module/renderers/index.ts) | 维护工具结果展示函数，向宿主导出 `businessToolRenderers` |
-| [style.css](../frontend-module/style.css) | 样式限定在 `.agent-chat-root`，优先读取宿主的 `--app-color-text`、`--app-color-brand`、`--app-font-family-sans` 等变量，缺省时使用内置值 |
+| [core/](../frontend-module/core/index.ts) | 请求、流式订阅、会话状态、重试分支聚合、原文鉴权打开、操作确认提交、身份复核和会话绑定。仅依赖协议和 React 运行时，不能导入组件、样式、UI 库或 Markdown 渲染库 |
+| [components/](../frontend-module/components/) | 完整页、悬浮窗、侧栏和内嵌面板共用 `Conversation`、[ChatAccess.tsx](../frontend-module/components/ChatAccess.tsx)、富媒体 Markdown、折叠步骤、引用、结构化卡片、确认卡片及轻量交互原语。组件通过核心层调用协议，不依赖宿主组件库 |
+| [renderers/](../frontend-module/renderers/index.ts) | 受升级保护的业务展示扩展目录，维护工具结果与结构化终稿渲染器，向宿主导出 `businessToolRenderers` 和 `businessOutputRenderers` |
+| [style.css](../frontend-module/style.css) | 自包含双主题样式，作用域限定在 `.agent-chat-root`、`.ag-launcher-fab` 与 `.ag-float-portal`，优先继承宿主的 `--app-color-text`、`--app-color-brand`、`--app-font-family-sans` 等变量，缺省时回退内置令牌，无需宿主配置额外 CSS 编译插件 |
 
 ### 代码归属与升级保护
 
@@ -323,7 +323,7 @@ sequenceDiagram
 
 一个 `session_id` 对应当前应用中一位用户的会话历史，每次提问或重试有独立的 `run_id`。同一会话同时只允许一次活动运行。只有 `completed` 推进追问起点 `context_head_run_id`。失败、停止和中断保留记录，后续提问沿用上次成功结果。
 
-完整页、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
+完整页、悬浮窗、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
 默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。自动迁移、独立迁移命令和应用读写共用这一个账号。
 
@@ -351,7 +351,7 @@ sequenceDiagram
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
 | 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
 | 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`，业务修订放在 `db/versions/` | [router 与 database](#增加业务接口和表) |
-| 调整首页、嵌入助手或展示工具结果 | 宿主路由、页面及模块 `renderers/` | [对话组件与 ToolRenderer](#开发业务前端) |
+| 调整首页、嵌入助手或定制工具与结构化卡片 | 宿主路由、页面及模块 `renderers/` | [对话组件、ToolRenderer 与 OutputRenderer](#开发业务前端) |
 
 ### 初始化并跑通默认助手
 
@@ -725,7 +725,7 @@ def count_characters(text: str) -> str:
     return str(len(text))
 ```
 
-同一模块有多个只读函数时可改用 `read_only_tools(fn1, fn2)` 批量声明。在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，核对运行详情里的工具名和结果 `3`。
+同一模块有多个只读函数时可改用 `read_only_tools(fn1, fn2)` 批量声明。在 `agent.py` 导入 `from .tools import count_characters`，给已有的 `BusinessApp(...)` 加上 `local_tools=(count_characters,)`。启动时会校验函数能否按 AgentScope 生成的参数调用。重启后在 `GET /api/app` 的 `tools` 中查找函数，要求助手调用它统计 `abc`，展开回答上方的工具步骤条核对工具名和结果 `3`。
 
 **HTTP 和 SDK 直连**可从[示例](../examples/direct-tools/tools.py)复制所需函数到 `backend/app/business/tools.py`。示例未注册到默认助手。替换示例中的 SDK 对象，或在服务端设置 `SAMPLES_BASE_URL` 和 `SAMPLES_AUTH`（完整认证头值）。HTTP 函数首参留给模板绑定，用 `/` 隔开业务参数。同一服务使用同步无参工厂，每次返回新客户端。装配权限策略时每次调用独立创建并关闭客户端，只有未装配策略的单人开发模式复用客户端至应用退出。不同认证分别定义工厂。请保留认证和请求钩子，跨协议、主机或端口的请求及重定向会被拒绝。
 
@@ -744,9 +744,9 @@ async def require_sample(run):
 
 业务代码拿到完整值，自行选择加入模型上下文的字段。省略 `summarize` 时只留脱敏调用日志。可选步骤可按 `error.kind` 区分 `denied`、`invalid_arguments`、`timeout`、`failed` 后继续。异步函数直接等待，同步函数在线程执行。默认单次 20 秒，装饰器的 `timeout` 可设为有限正秒数，仍受整轮时限约束。超时或停止后下游可能仍在执行，模板不会重试，重新操作前应先核实结果。
 
-要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者通过装饰器的 `result` / `BusinessApp.tool_results` 为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。应用可选用 `tool_results={query_sample: custom_rule}` 定制此目标的结果规则。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对对话详情和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
+要让模型也能调用，在 `agent.py` 导入该函数并在现有 `BusinessApp` 中设置 `local_tools=(query_sample,)`。装饰器须提供 `public_result`（返回可公开的非空文本或非空 JSON 字典），或者通过装饰器的 `result` / `BusinessApp.tool_results` 为该函数声明 [ToolResultRule](#分别设置模型和公开工具结果)。未配置 `ToolResultRule` 时仍须提供 `public_result`。应用可选用 `tool_results={query_sample: custom_rule}` 定制此目标的结果规则。重启后检查 `GET /api/app` 的工具名，引导助手查询样品，核对步骤条公开结果和追问中只有公开状态。SDK 示例可用同样方式注册 `query_sync` 或 `query_async`。
 
-未启用 `ToolResultRule` 时，让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使运行详情和回放保留了完整的公开字典，模型也可能看不到末尾字段。
+未启用 `ToolResultRule` 时，让 `public_result` 只返回必要字段，把模型判断所需的状态、编号等放在前面。AgentScope 会按 `tool_result_limit` 截断送入模型上下文的长结果。即使公开工具记录和回放保留了完整的公开字典，模型也可能看不到末尾字段。
 
 **远程 MCP 工具**按[固定地址](../README.md#按固定地址接入-mcp)或 [Nacos 配置](../README.md#为业务-agent-准备-nacos-mcp-配置)接入。`tools` 指定业务可用范围，`modelTools` 是允许模型自主选择的子集。静态清单省略 `modelTools` 时仅限业务调用，Nacos 省略时继承 `tools`。两种来源设为 `[]` 时都只允许业务代码调用。
 
@@ -885,9 +885,9 @@ async def authorize(request, context):
 
 ### 宿主前端的四处接入点
 
-以 `app-service-platform` 的 Python React 宿主为例，模块已挂载到 `frontend/src/modules/agent/`。下面的路径相对于宿主前端。其他宿主可替换路由、认证和路径工具，保留同样的接口约定。
+以 `app-service-platform` 的 React 宿主为例，模块已挂载到 `frontend/src/modules/agent/`。下面的路径相对于宿主前端。其他宿主可替换路由、认证和路径工具，保留同样的接口约定。
 
-1. **依赖**　在宿主的 `package.json` 和锁文件中管理依赖。复用已有 React、React DOM 和 Ant Design，缺少 Markdown 渲染库时在宿主运行 `npm install --save-exact react-markdown@10.1.0`。版本参考[测试宿主依赖](../test-host/package.json)。
+1. **依赖**　在宿主的 `package.json` 和锁文件中管理依赖。复用宿主已有 React 与 React DOM，对话模块采用自包含样式与轻量原语（无需安装 Ant Design 或配置 Tailwind 等 CSS 编译插件），按[测试宿主依赖](../test-host/package.json)补齐 `clsx`、`lucide-react`、`mdast-util-find-and-replace`、`mdast-util-from-markdown`、`mdast-util-gfm`、`mdast-util-math`、`micromark-extension-gfm`、`micromark-extension-llm-math`、`prismjs`，以及按需异步分块加载的 `katex` 与 `mermaid`（TypeScript 项目同步补充 `@types/katex` 与 `@types/prismjs`）。
 2. **路由和页面**　在 `src/app/routes/app-routes.tsx` 的路由表加入 `{ path: "/chat/*", lazy: () => import("../../modules/AgentRoute") }`，在 `src/modules/AgentRoute.tsx` 装配下方的提供器。保持原有登录守卫，并让站点支持直接刷新会话地址。
 3. **代理**　在 `vite.config.ts` 和部署网关中优先匹配 `/api/agent/`，再匹配业务后端的 `/api/`。按[代理与鉴权](#代理与鉴权)选择重写或透传。
 4. **身份变化**　在 `src/platform/auth/token-store.ts` 等实际变更登录态的位置同步[重置对话身份](#登录退出与切换账号)，覆盖退出、账号切换及认证失效。
@@ -896,7 +896,12 @@ async def authorize(request, context):
 import { AuthGuard } from "../shared/components/auth-guard/AuthGuard";
 import { useAppRuntime } from "../shared/hooks/use-app-runtime";
 import { deploymentPaths } from "../shared/config/deployment-paths";
-import { ChatPage, ChatProvider, businessToolRenderers } from "./agent";
+import {
+  ChatPage,
+  ChatProvider,
+  businessOutputRenderers,
+  businessToolRenderers,
+} from "./agent";
 
 export function Component() {
   const { auth } = useAppRuntime();
@@ -907,8 +912,13 @@ export function Component() {
   };
   return (
     <AuthGuard>
-      <ChatProvider baseUrl={paths.apiBaseUrl + "/agent"} getAuthHeaders={getAuthHeaders}
-                    credentials="same-origin" renderers={businessToolRenderers}>
+      <ChatProvider
+        baseUrl={paths.apiBaseUrl + "/agent"}
+        getAuthHeaders={getAuthHeaders}
+        credentials="same-origin"
+        renderers={businessToolRenderers}
+        outputRenderers={businessOutputRenderers}
+      >
         <ChatPage home={paths.base + "chat"} />
       </ChatProvider>
     </AuthGuard>
@@ -916,7 +926,7 @@ export function Component() {
 }
 ```
 
-`ChatPage` 的 `home` 是浏览器实际路径。默认 `/` 作为首页时，会话地址为 `/chat/{session_id}`。部署到 `/tools/` 并指定 `home="/tools/chat"` 时，会话地址为 `/tools/chat/{session_id}`。侧栏或面板也可放在宿主业务页面，把同一套 `ChatProvider` 配置移到它们共同的父节点即可。
+`ChatPage` 的 `home` 是浏览器实际路径。默认 `/` 作为首页时，会话地址为 `/chat/{session_id}`。部署到 `/tools/` 并指定 `home="/tools/chat"` 时，会话地址为 `/tools/chat/{session_id}`。`ChatProvider` 还可选传 `theme`（`"light" | "dark" | "auto" | "inherit"`；独立页缺省提供三态切换，嵌入式缺省 `"inherit"` 跟随宿主主题）和 `debug`（开启后在每轮操作栏显示 `run_id`、`session_id` 等研发排查浮层，生产环境面向普通用户默认关闭）。悬浮窗、侧栏或内嵌面板放在宿主业务页面时，把同一套 `ChatProvider` 配置移到它们共同的父节点即可。
 
 ### 代理与鉴权
 
@@ -940,37 +950,45 @@ export function Component() {
 
 重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。新身份重新打开助手时，旧链接会重新校验。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `{baseUrl}/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
 
-### 在首页打开侧栏
+### 嵌入悬浮窗、侧栏与内嵌面板
 
-在 `src/modules/` 下添加页面组件，由上层提供 `ChatProvider`。页面只管理开合和会话选择。
+在 `src/modules/` 下添加业务页面组件，由上层提供 `ChatProvider`。推荐直接挂载自带右下角圆形 AI 悬浮触发球的 `ChatWidget`，无需宿主页面额外设计开关按钮，用户可在右下悬浮窗与右侧边栏停靠间一键切换并最小化保活：
 
 ```tsx
-import { useState } from "react";
-import { ChatDrawer, useChatBinding } from "./agent";
+import { ChatWidget, useChatBinding } from "./agent";
 
-export default function App() {
-  const [open, setOpen] = useState(false);
-  const binding = useChatBinding({ key: "assistant" });
+export default function EquipmentWorkbench({ deviceId }: { deviceId: string }) {
+  const binding = useChatBinding({
+    key: deviceId,
+    context: { device_id: deviceId },
+    contextLabel: "设备 " + deviceId,
+  });
   return (
     <main>
-      <button onClick={() => setOpen(true)}>打开助手</button>
-      <ChatDrawer binding={binding} open={open} onClose={() => setOpen(false)} />
+      {/* 宿主业务视图 */}
+      <ChatWidget binding={binding} defaultLayout="floating" />
     </main>
   );
 }
 ```
 
-收起侧栏只关闭界面，运行仍会继续。要常驻在页面中，从同一入口导入 `ChatPanel`，保留 `binding`，将按钮和侧栏换成 `<div style={{ height: 480 }}><ChatPanel binding={binding} /></div>`。
+- **受控右侧栏 `ChatDrawer`**：若宿主顶栏已有专属入口按钮，可用 `<ChatDrawer binding={binding} open={open} onClose={() => setOpen(false)} />` 由宿主受控开关，支持用户拖拽左边缘调整阅读宽度。
+- **常驻内嵌面板 `ChatPanel`**：需要固定嵌在页面分栏容器内时，使用 `<div style={{ height: 560 }}><ChatPanel binding={binding} /></div>`。
 
-### 选择会话
+收起悬浮窗或侧栏只隐藏面板，在途流式回答与待确认倒计时继续保活，`ChatWidget` 悬浮球会同步展示运行中状态或待确认角标。
+
+### 选择会话与绑定参数
 
 - `key` 决定当前页面内复用哪段对话。固定键可跨对象共用会话，按对象分配稳定键可分别续问，每次进入分配新键可另起对话。
 - `sessionId` 用于指定已有会话。整页刷新后要恢复面板，由宿主保存 `binding.sid`，重新挂载时传回 `sessionId`。
-- `context` 只随本次提问传递[已声明的对象引用](#关联页面对象)。切换对象后重试历史问题，仍使用原引用。
+- `context` 只随本次提问传递[已声明的对象引用](#关联页面对象)；可选 `contextLabel` 在输入框下方工具栏显示「携带对象」胶囊开关，用户可对单次提问临时取消携带。切换对象后重试历史问题，仍使用原运行记录的对象引用。
+- `outputType` 可为当前业务场景预设已注册的[结构化输出类型](#结构化终稿)（传 `""` 预设为普通文本），用户在发送前仍可在输入框工具栏临时改选。
 
-### 展示工具结果
+### 定制工具结果与结构化终稿展示
 
-默认详情支持文本和 JSON。需要定制时，在模块的 `renderers/Count.tsx` 定义展示函数。以下代码只处理前文的本地计数工具。
+默认步骤列表按五类 `output_status` 展示公开工具结果与状态说明，默认结构化终稿卡片渲染键值／表格视图、字段引用角标与复制 JSON。需要业务专属展示时，在受升级保护的 `renderers/` 目录编写渲染器并注册到 `renderers/index.ts`。
+
+1. **工具结果渲染器 `ToolRenderer`**：仅在 `output_status` 为 `"available"` 或 `"truncated"` 时调用，接收经 `structuredClone` 隔离的公开副本（`initiator`、`source`、`name`、`status`、`output`、`output_status`）。例如在 `renderers/Count.tsx` 处理前文的本地计数工具：
 
 ```tsx
 import type { ToolRenderer } from "../core";
@@ -982,7 +1000,22 @@ export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 };
 ```
 
-在 `renderers/index.ts` 添加 `import { renderCount } from "./Count";`，把 `businessToolRenderers` 初始值改为 `[renderCount]`。渲染器只收到 `initiator`、`source`、`name`、`status` 和 `output` 的公开副本。返回 `null` 交给下一项，无匹配或渲染异常时使用默认展示。
+2. **结构化终稿渲染器 `OutputRenderer`**：按 `output_type` 定制已完成运行的结构化结果卡片，可结合 `citations` 与 `openOriginal(n)` 触发原文鉴权打开：
+
+```tsx
+import type { OutputRenderer } from "../core";
+
+export const renderRiskCard: OutputRenderer = ({ output_type, output }) => {
+  if (output_type !== "risk_analysis") return null;
+  return (
+    <div>
+      <strong>风险等级：{String(output.risk_level ?? "-")}</strong>
+    </div>
+  );
+};
+```
+
+在 `renderers/index.ts` 将函数分别加入 `businessToolRenderers` 和 `businessOutputRenderers`。渲染器按数组顺序匹配，返回 `null` 交给下一项；无匹配或渲染抛错时由内置 `ErrorBoundary` 捕获并自动回退默认视图，不影响整轮回答阅读。
 
 ## 验证、交付与升级
 
@@ -996,7 +1029,7 @@ export const renderCount: ToolRenderer = ({ source, name, status, output }) => {
 | 宿主接入 | 在业务前端运行宿主的类型检查和生产构建，如 `npm run typecheck`、`npm run build` | 验证代理、登录和 SSE。切换账号后旧内容应清空，退出后订阅应关闭。 |
 | 模板页面与嵌入 | `test-host/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 
-**核对宿主体积预算**　`app-service-platform` 的 Python React 宿主在 `4fc2dfa` 上接入模块后，保留全部系统管理路由时，JavaScript 总量为 1,389,812 B，超过 1,300,000 B 的构建预算。去掉系统管理路由的对照副本总量为 1,021,912 B 并通过原预算。懒加载仍计入总量。请以实际产品路由执行构建，评估依赖体积与预算，单独通过类型检查不能说明构建达标。
+**核对宿主体积预算**　对话模块通过动态 `import()` 将重型富媒体引擎（`katex`、`mermaid`、数学语法扩展及各语言 `prismjs` 语法包）拆分为按需加载的独立异步 chunk，控制首屏主入口包体增长（见 [ADR 0028](adr/0028-self-contained-chat-ui-and-user-focused-disclosure.md)）。若宿主前端配置了静态产物总大小预算，异步分块仍会计入构建产物总量；请以实际产品路由执行 `npm run build`，分别核对首屏主入口体积与总产物预算，单独通过类型检查不能说明构建达标。
 
 - **交付**前验证后端直连 API、宿主网页与同源代理。按[发布指南](releases/README.md#发布应用)交付后，在各目标环境完成[部署核对](first-deployment.md#启动与核对)。
 - [升级已挂载的子树](releases/README.md#升级已挂载的子树)时，在干净的升级分支（避开 `main`、`stable`）上从业务仓根目录执行 `python agent/scripts/template.py upgrade <目标标签>`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，解决冲突并暂存，再验证旧会话、业务迁移与自定义行为。提交前执行 `python agent/scripts/template.py finish` 更新基线。
