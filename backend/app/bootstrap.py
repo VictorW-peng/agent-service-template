@@ -438,6 +438,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                         if mcp_handle is not None:
                             mcp_handle.begin_shutdown()
                         supervisor.stop_admission()
+                        if mcp_handle is not None:
+                            await mcp_handle.close_nacos()
                         await supervisor.shutdown()
                         if mcp_handle is not None:
                             await mcp_handle.close()
