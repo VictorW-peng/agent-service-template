@@ -2,13 +2,45 @@ import { flushSync } from "react-dom";
 import { useCallback, useContext, useMemo, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from "react";
 import { createTransport } from "./transport";
 import { getAppInfo, chatApi } from "./api";
-import { Bindings, Identity, ToolRenderers, type Entries, type Viewer } from "./context";
-import type { ChatOptions } from "./types";
+import {
+  Bindings,
+  ChatConfig,
+  Identity,
+  OutputRenderers,
+  ToolRenderers,
+  type Entries,
+  type ResolvedTheme,
+  type StandaloneTheme,
+  type Viewer,
+} from "./context";
+import type { ChatOptions, ThemeMode } from "./types";
 
 const resets = new EventTarget();
+const THEME_STORAGE_KEY = "agent-chat-theme";
 
 export function resetChatIdentity() {
   resets.dispatchEvent(new Event("reset"));
+}
+
+function readStoredTheme(): StandaloneTheme {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "light" || stored === "dark" || stored === "auto") return stored;
+  } catch {
+    // Ignore restricted storage environments.
+  }
+  return "auto";
+}
+
+function readSystemTheme(): ResolvedTheme {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function readUrlDebugFlag(): boolean {
+  if (typeof window === "undefined") return false;
+  const local = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  return local && new URLSearchParams(window.location.search).get("debug") === "1";
 }
 
 type ProviderProps = Omit<ChatOptions, "home"> & { children: ReactNode };
@@ -17,7 +49,16 @@ export function ChatProvider(props: ProviderProps) {
   return <Provider key={JSON.stringify([props.baseUrl, props.credentials])} {...props} />;
 }
 
-function Provider({ children, renderers = [], baseUrl, credentials, getAuthHeaders }: ProviderProps) {
+function Provider({
+  children,
+  renderers = [],
+  outputRenderers = [],
+  theme,
+  debug,
+  baseUrl,
+  credentials,
+  getAuthHeaders,
+}: ProviderProps) {
   const auth = useRef(getAuthHeaders);
   useLayoutEffect(() => { auth.current = getAuthHeaders; }, [getAuthHeaders]);
   const transport = useMemo(() => createTransport({
@@ -26,7 +67,52 @@ function Provider({ children, renderers = [], baseUrl, credentials, getAuthHeade
   const [entries, update] = useState<Entries>(() => new Map());
   const [viewer, setViewer] = useState<Viewer>();
   const [error, setError] = useState("");
+  const [standaloneTheme, setStandaloneState] = useState<StandaloneTheme>(readStoredTheme);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(readSystemTheme);
+  const [urlDebug] = useState<boolean>(readUrlDebugFlag);
   const current = useRef<AbortController>(undefined);
+
+  const setStandaloneTheme = useCallback((next: StandaloneTheme) => {
+    setStandaloneState(next);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota or privacy-mode failures.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemTheme(mq.matches ? "dark" : "light");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const resolveTheme = useCallback(
+    (entry: "page" | "embedded", hostDark = false): ResolvedTheme => {
+      if (theme === "light" || theme === "dark") return theme;
+      if (entry === "page") {
+        return standaloneTheme === "auto" ? systemTheme : standaloneTheme;
+      }
+      if (theme === "auto") return systemTheme;
+      return hostDark ? "dark" : "light";
+    },
+    [theme, standaloneTheme, systemTheme],
+  );
+
+  const configValue = useMemo(
+    () => ({
+      theme,
+      debug: typeof debug === "boolean" ? debug : urlDebug,
+      standaloneTheme,
+      setStandaloneTheme,
+      systemTheme,
+      resolveTheme,
+    }),
+    [theme, debug, urlDebug, standaloneTheme, setStandaloneTheme, systemTheme, resolveTheme],
+  );
+
   const reset = useCallback((reason: string) => {
     current.current?.abort();
     current.current = undefined;
@@ -91,12 +177,20 @@ function Provider({ children, renderers = [], baseUrl, credentials, getAuthHeade
     };
   }, [viewer]);
   return (
-    <ToolRenderers value={renderers}>
-      <Identity value={{ viewer, error, open }}>
-        <Bindings value={[entries, update]}>{children}</Bindings>
-      </Identity>
-    </ToolRenderers>
+    <ChatConfig value={configValue}>
+      <ToolRenderers value={renderers}>
+        <OutputRenderers value={outputRenderers}>
+          <Identity value={{ viewer, error, open }}>
+            <Bindings value={[entries, update]}>{children}</Bindings>
+          </Identity>
+        </OutputRenderers>
+      </ToolRenderers>
+    </ChatConfig>
   );
+}
+
+export function useChatConfig() {
+  return useContext(ChatConfig);
 }
 
 export function ChatGate({ children, fallback }: {
@@ -107,3 +201,5 @@ export function ChatGate({ children, fallback }: {
   useEffect(() => { void open(); }, [open]);
   return viewer ? children(viewer) : fallback(error, open);
 }
+
+export type { ThemeMode };

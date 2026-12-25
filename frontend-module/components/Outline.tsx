@@ -1,19 +1,26 @@
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { type Run } from "../core";
+import type { TurnBranchGroup } from "../core";
 
 interface Props {
-  runs: Run[];
+  groups: readonly TurnBranchGroup[];
   current: string | undefined;
   jump: (id: string) => void;
 }
 
 function sameQuestions(previous: Props, next: Props) {
-  return previous.current === next.current && previous.jump === next.jump &&
-    previous.runs.length === next.runs.length && previous.runs.every((run, i) =>
-      run === next.runs[i] || (run.run_id === next.runs[i].run_id && run.input === next.runs[i].input));
+  return (
+    previous.current === next.current &&
+    previous.jump === next.jump &&
+    previous.groups.length === next.groups.length &&
+    previous.groups.every(
+      (g, i) =>
+        g.selectedRun.run_id === next.groups[i].selectedRun.run_id &&
+        g.selectedRun.input === next.groups[i].selectedRun.input,
+    )
+  );
 }
 
-export const Outline = memo(function Outline({ runs, current, jump }: Props) {
+export const Outline = memo(function Outline({ groups, current, jump }: Props) {
   const [open, setOpen] = useState(false);
   const cardId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
@@ -26,7 +33,7 @@ export const Outline = memo(function Outline({ runs, current, jump }: Props) {
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
-  if (!runs.length) return null;
+  if (!groups.length) return null;
   return (
     <nav
       ref={nav}
@@ -51,32 +58,40 @@ export const Outline = memo(function Outline({ runs, current, jump }: Props) {
     >
       <button
         ref={toggle}
+        type="button"
         aria-label="打开提问目录"
         aria-expanded={open}
         aria-controls={cardId}
         onClick={() => setOpen(true)}
       >
-        {runs.map((r) => (
-          <i key={r.run_id} className={r.run_id === current ? "tick current" : "tick"} />
+        {groups.map((g) => (
+          <i
+            key={g.original_run_id}
+            className={g.selectedRun.run_id === current ? "tick current" : "tick"}
+          />
         ))}
       </button>
       {open && (
         <div className="outline-card" id={cardId}>
-          {runs.map((r, i) => (
-            <button
-              key={r.run_id}
-              aria-current={r.run_id === current}
-              aria-label={"第 " + (i + 1) + " 轮：" + r.input}
-              onClick={() => {
-                jump(r.run_id);
-                setOpen(false);
-                toggle.current?.focus({ preventScroll: true });
-              }}
-            >
-              <span>{r.input}</span>
-              <i className={r.run_id === current ? "tick current" : "tick"} />
-            </button>
-          ))}
+          {groups.map((g, i) => {
+            const r = g.selectedRun;
+            return (
+              <button
+                key={g.original_run_id}
+                type="button"
+                aria-current={r.run_id === current}
+                aria-label={"第 " + (i + 1) + " 轮：" + r.input}
+                onClick={() => {
+                  jump(r.run_id);
+                  setOpen(false);
+                  toggle.current?.focus({ preventScroll: true });
+                }}
+              >
+                <span>{r.input}</span>
+                <i className={r.run_id === current ? "tick current" : "tick"} />
+              </button>
+            );
+          })}
         </div>
       )}
     </nav>

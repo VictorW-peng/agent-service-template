@@ -1,5 +1,26 @@
 import { ApiError, createTransport, isAccessError, type Subscription } from "./transport";
-import type { Run, Session, SessionSummary } from "./types";
+import type { OutputTypeInfo, Run, Session, SessionSummary } from "./types";
+
+export class CitationOriginalError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "CitationOriginalError";
+  }
+}
+
+function isSafeOriginalUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 export interface AppInfo {
   viewer_key: string;
@@ -7,6 +28,7 @@ export interface AppInfo {
   welcome: string;
   suggestions: string[];
   tools: { name: string; description: string }[];
+  output_types?: OutputTypeInfo[];
 }
 
 export interface Health {
@@ -77,6 +99,46 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     signal.throwIfAborted();
   }
 
+  async function openCitationOriginal(rid: string, citationNumber: number): Promise<string> {
+    const path = runUrl(rid) + "/citations/" + encodeURIComponent(String(citationNumber)) + "/original";
+    let result: { url?: unknown };
+    try {
+      result = await transport.request<{ url?: unknown }>(path, {
+        method: "GET",
+        headers: { "X-Chat-Viewer": app.viewer_key },
+        signal,
+      });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      if (e instanceof ApiError) {
+        if (e.status === 401 || e.code === "viewer_changed") {
+          denied(e);
+          throw e;
+        }
+        if (e.status === 404) {
+          throw new CitationOriginalError(404, "当前文档未配置原文入口或原文不可用。", e.code);
+        }
+        if (e.status === 403 || e.status === 503) {
+          // Two-stage verification: confirm assistant admission & viewer identity before treating as local denial.
+          await verify();
+          if (e.status === 403) {
+            throw new CitationOriginalError(403, "暂无该篇文档的原文访问权限，您仍可继续当前对话。", e.code);
+          }
+          throw new CitationOriginalError(503, "文档权限核验服务暂时不可用，请稍后再试。", e.code);
+        }
+        throw new CitationOriginalError(e.status, e.message || "无法打开原文，请稍后再试。", e.code);
+      }
+      throw new CitationOriginalError(0, "网络异常，暂时无法打开原文。");
+    } finally {
+      while (pending) await pending;
+    }
+    signal.throwIfAborted();
+    if (!isSafeOriginalUrl(result?.url)) {
+      throw new CitationOriginalError(200, "原文链接无效，无法打开。", "invalid_url");
+    }
+    return result.url;
+  }
+
   return {
     app, signal, verify, close, pause, resume,
     get pending() { return pending; },
@@ -89,11 +151,15 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
         onAuthError: denied,
       });
     },
-    startRun(input: string, session_id?: string, context?: object) {
+    startRun(input: string, session_id?: string, context?: object, output_type?: string) {
+      const payload: Record<string, unknown> = { input };
+      if (session_id !== undefined) payload.session_id = session_id;
+      if (context !== undefined) payload.context = context;
+      if (output_type) payload.output_type = output_type;
       return send<{ session_id: string; run_id: string }>("runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input, session_id, context }),
+        body: JSON.stringify(payload),
       });
     },
     listSessions: () => send<SessionSummary[]>("sessions"),
@@ -102,5 +168,15 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     getRun: (rid: string, signal: AbortSignal) => send<Run>(runUrl(rid), { signal }),
     controlRun: (rid: string, action: "retry" | "stop") =>
       send<{ run_id: string }>(runUrl(rid) + "/" + action, { method: "POST" }),
+    openCitationOriginal,
+    decideConfirmation: (rid: string, cid: string, decision: "approve" | "reject") =>
+      send<{ run_id: string; confirmation_id: string; decision: "approve" | "reject"; resolved_at: string }>(
+        runUrl(rid) + "/confirmations/" + encodeURIComponent(cid),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        },
+      ),
   };
 }

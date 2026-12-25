@@ -14,6 +14,11 @@ export function checkFixtures(check) {
     "../style.css", "../components/ChatPage", "../renderers", "../../test-host/src/main", "../index"]) {
     reject(core, 'import "' + name + '"');
   }
+  for (const file of [page, renderer, mod + "/index.ts"]) {
+    for (const banned of ["antd", "antd/es/input", "@ant-design/icons", "react-markdown"]) {
+      reject(file, 'import "' + banned + '"');
+    }
+  }
   for (const file of [host, core, page, renderer, "tests/framework/x.ts"]) {
     reject(file, 'export * from "../../../examples/demo"');
     reject(file, 'import.meta.glob("../../../examples/**/*.md")');
@@ -41,7 +46,7 @@ export function checkFixtures(check) {
     [host, 'import { ChatPage } from "../../frontend-module"'],
     [page, 'import { ChatGate } from "../core"'],
     [renderer, 'import { type ToolRenderer } from "../core"'],
-    [renderer, 'import type { ToolRenderer } from "../core"'],
+    [renderer, 'import type { OutputRenderer, ToolRenderer } from "../core"'],
     [core, 'import { useContext } from "react"'],
     [core, 'import { createStream } from "./stream"'],
   ]) assert.deepEqual(check(file, source), []);

@@ -21,6 +21,9 @@ test("welcome uses application configuration and only creates history on submit"
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "今天想讨论什么？" })).toBeVisible();
+  const textbox = page.getByRole("textbox", { name: "本轮问题" });
+  await textbox.click();
+  expect(await textbox.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
   expect(posted).toBeUndefined();
   const historyLength = await page.evaluate(() => history.length);
   await page.getByRole("button", { name: "上线清单" }).click();
@@ -666,22 +669,21 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(/\/chat\/S1$/);
     await page.getByRole("button", { name: "复制会话链接" }).click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
-    await page.getByRole("button", { name: "运行详情" }).first().click();
-    const details = page.getByRole("complementary", { name: "运行详情" });
-    await expect(details).toContainText("T1");
-    await expect(details).toContainText('"count": 3');
-    const detailButton = page.getByRole("button", { name: "运行详情" }).first();
+    const firstStep = page.locator("article").first().locator(".step-trace .step-trigger");
+    await expect(firstStep).toHaveAttribute("aria-expanded", "false");
+    await firstStep.click();
+    const firstTrace = page.locator("article").first().locator(".step-trace");
+    await expect(firstTrace).toContainText("lookup");
+    await expect(firstTrace).toContainText('"count": 3');
+    await expect(firstTrace).not.toContainText("T1");
+    await firstStep.click();
+    await expect(firstStep).toHaveAttribute("aria-expanded", "false");
     if (width < 600) {
-      await expect(page.getByRole("button", { name: "关闭详情" })).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(detailButton).toBeFocused();
       const expand = page.getByRole("button", { name: "展开会话栏" });
       await expand.click();
       await expect(page.getByRole("button", { name: "收起会话栏" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(expand).toBeFocused();
-    } else {
-      await page.getByRole("button", { name: "关闭详情" }).click();
     }
     await page.getByRole("button", { name: "复制回答" }).first().click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(run.answer);
@@ -739,7 +741,7 @@ test("failed run retries explicitly and stopping targets only the new attempt", 
     return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2", status: "stopping" } });
   });
   await page.goto("/chat/S1");
-  await expect(page.getByRole("alert")).toContainText("模型流截断 · R1");
+  await expect(page.getByRole("alert")).toHaveText("模型流截断");
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(page.locator("article")).toHaveCount(2);
   await page.getByRole("button", { name: "停止本轮" }).click();
@@ -859,10 +861,14 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     }),
   );
   await page.goto("/chat/S1");
-  await page.getByRole("button", { name: "运行详情" }).first().click();
-  await expect(page.locator(".details")).toContainText("本轮没有工具调用");
-  await page.getByRole("button", { name: "运行详情" }).last().click();
-  const calls = page.locator(".details .tool");
+  await expect(page.locator("article").first().locator(".step-trace")).toHaveCount(0);
+  const secondTrace = page.locator("article").last().locator(".step-trace");
+  const trigger = secondTrace.locator(".step-trigger");
+  await expect(trigger).toBeVisible();
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+    await trigger.click();
+  }
+  const calls = secondTrace.locator(".tool-item");
   await expect(calls).toHaveCount(2);
   await expect(calls.first()).toContainText("C1 result");
   await expect(calls.first()).toContainText("成功");
@@ -919,24 +925,26 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
     return r.fulfill({ contentType: "text/event-stream", body });
   });
   await page.goto("/chat/S1");
-  await page.getByRole("button", { name: "运行详情" }).click();
-  const cards = page.locator(".details .tool");
+  const stepTrigger = page.locator("article .step-trace .step-trigger");
+  if ((await stepTrigger.getAttribute("aria-expanded")) !== "true") {
+    await stepTrigger.click();
+  }
+  const cards = page.locator(".step-trace .tool-item");
   async function check(expected: string) {
     await expect(cards).toHaveCount(5);
     await expect(cards.nth(3).locator("pre")).toHaveText("c");
     const check = cards.filter({ hasText: "业务预查" });
-    await expect(check).toContainText("call_1 · mcp");
+    await expect(check).toContainText("mcp");
     await expect(check.locator("pre")).toContainText('"state": "idle"');
     const blocked = cards.filter({ hasText: "调用被拒绝" });
-    await expect(blocked).toContainText("call_1 · unknown");
+    await expect(blocked).toContainText("unknown");
     await expect(blocked).toContainText("模型");
     await expect(blocked.locator("pre")).toHaveText("forbidden");
     const a = cards.filter({ hasText: "local" });
-    await expect(a).toContainText("call_1 · local");
     await expect(a).toContainText("成功");
     await expect(a.locator("pre")).toHaveText("ab");
     const b = cards.filter({ hasText: "search" });
-    await expect(b).toContainText("call_1 · mcp");
+    await expect(b).toContainText("mcp");
     await expect(b).toContainText("失败");
     await expect(b.locator("pre")).toHaveText(expected);
   }
@@ -948,7 +956,7 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   await check("saved");
   expect(cursors).toContain("S1:9");
   await page.reload();
-  await page.getByRole("button", { name: "运行详情" }).click();
+  await stepTrigger.click();
   await check("saved");
   await expect.poll(() => cursors).toContain("S1:10");
 });
@@ -1039,7 +1047,7 @@ test("chat follows host tokens without styling the document or unrelated shell",
   await controlledStream(page);
   await page.goto("/");
   const root = page.locator("#root .shell");
-  await expect(root).toHaveCSS("color", "rgb(24, 46, 41)");
+  await expect(root).toHaveCSS("color", "rgb(15, 17, 21)");
   await page.evaluate(() => {
     const host = document.querySelector<HTMLElement>("#root")!;
     host.style.cssText = "--app-color-brand: blue; --app-color-text: red; --app-font-family-sans: monospace; --app-color-bg-container: beige;";
@@ -1050,7 +1058,134 @@ test("chat follows host tokens without styling the document or unrelated shell",
   await expect(root).toHaveCSS("font-family", "monospace");
   await expect(root.locator(".primary")).toHaveCSS("background-color", "rgb(0, 0, 255)");
   await expect(page.locator("#other")).toHaveCSS("display", "block");
-  await expect(page.locator("html")).toHaveCSS("--green", "");
+  await expect(page.locator("html")).toHaveCSS("--ag-brand", "");
+});
+
+test("static HTML prototypes open offline without console or script errors", async ({ page }) => {
+  for (const name of ["web-app.html", "chat-entries.html"]) {
+    const errors: string[] = [];
+    const onPageError = (err: Error) => errors.push(err.message);
+    const onConsole = (msg: { type: () => string; text: () => string }) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    };
+    page.on("pageerror", onPageError);
+    page.on("console", onConsole);
+    try {
+      const filePath = path.resolve("../docs/prototype", name).replaceAll("\\", "/");
+      await page.goto("file:///" + filePath);
+      await expect(page.locator("body")).not.toBeEmpty();
+      expect(errors).toEqual([]);
+    } finally {
+      page.off("pageerror", onPageError);
+      page.off("console", onConsole);
+    }
+  }
+});
+
+test("sidebar groups sessions by local day, refreshes across midnight, and blocks deleting active runs", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 24, 23, 59, 0) });
+  const sessions = [
+    { session_id: "S-today", title: "今日会话", updated_at: new Date(2026, 11, 24, 10, 0, 0).toISOString(), active_run_id: "R-live" },
+    { session_id: "S-yest", title: "昨日会话", updated_at: new Date(2026, 11, 23, 15, 0, 0).toISOString(), active_run_id: null },
+    { session_id: "S-week", title: "本周会话", updated_at: new Date(2026, 11, 20, 9, 0, 0).toISOString(), active_run_id: null },
+    { session_id: "S-old", title: "更早会话", updated_at: new Date(2026, 10, 1, 9, 0, 0).toISOString(), active_run_id: null },
+  ];
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/sessions", r => r.fulfill({ json: sessions }));
+  await page.goto("/");
+
+  const labels = page.locator(".session-group-label");
+  await expect(labels).toHaveText(["今天", "昨天", "7 天内", "更早"]);
+  await expect(page.getByRole("region", { name: "今天" })).toContainText("今日会话");
+  await expect(page.getByRole("region", { name: "昨天" })).toContainText("昨日会话");
+  await expect(page.getByRole("region", { name: "7 天内" })).toContainText("本周会话");
+  await expect(page.getByRole("region", { name: "更早" })).toContainText("更早会话");
+
+  // Active session cannot be deleted even on hover; idle session delete is enabled on hover.
+  const activeItem = page.locator(".session-item", { hasText: "今日会话" });
+  await activeItem.hover();
+  await expect(activeItem.getByRole("button", { name: "删除会话" })).toBeDisabled();
+  const idleItem = page.locator(".session-item", { hasText: "昨日会话" });
+  await idleItem.hover();
+  await expect(idleItem.getByRole("button", { name: "删除会话" })).toBeEnabled();
+
+  // Advance clock across midnight and trigger focus -> "今日会话" moves into "昨天".
+  await page.clock.setFixedTime(new Date(2026, 11, 25, 0, 1, 0));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(labels).toHaveText(["昨天", "7 天内", "更早"]);
+  await expect(page.getByRole("region", { name: "昨天" })).toContainText("今日会话");
+  await expect(page.getByRole("region", { name: "7 天内" })).toContainText("昨日会话");
+});
+
+test("standalone theme switches between light, dark, and system with localStorage persistence", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await controlledStream(page);
+  await page.goto("/");
+  const root = page.locator(".agent-chat-root.shell");
+  const themeGroup = page.getByRole("group", { name: "外观主题" });
+
+  // Default is system (auto) -> light
+  await expect(themeGroup.getByRole("button", { name: "系统" })).toHaveAttribute("aria-pressed", "true");
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  await expect(root).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+  // Switch to dark and reload to confirm persistence
+  await themeGroup.getByRole("button", { name: "深色" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+  await expect(root).toHaveCSS("background-color", "rgb(21, 21, 23)");
+  expect(await page.evaluate(() => localStorage.getItem("agent-chat-theme"))).toBe("dark");
+  await page.reload();
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+  await expect(themeGroup.getByRole("button", { name: "深色" })).toHaveAttribute("aria-pressed", "true");
+
+  // Switch back to system and emulate dark prefers-color-scheme
+  await themeGroup.getByRole("button", { name: "系统" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(root).toHaveAttribute("data-ag-theme", "dark");
+
+  // Explicit light overrides dark system preference
+  await themeGroup.getByRole("button", { name: "浅色" }).click();
+  await expect(root).toHaveAttribute("data-ag-theme", "light");
+  expect(await page.evaluate(() => localStorage.getItem("agent-chat-theme"))).toBe("light");
+});
+
+test("collapsed narrow rail provides expand, search, and new chat actions", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await controlledStream(page);
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.goto("/chat/S1");
+
+  await page.getByRole("button", { name: "收起会话栏" }).click();
+  const rail = page.getByRole("toolbar", { name: "快捷导航" });
+  await expect(rail).toBeVisible();
+  await expect(rail.getByRole("button", { name: "展开会话栏" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "搜索会话" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "开启新对话" })).toBeVisible();
+
+  await rail.getByRole("button", { name: "搜索会话" }).click();
+  await expect(page.getByRole("dialog", { name: "搜索会话" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await rail.getByRole("button", { name: "开启新对话" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await rail.getByRole("button", { name: "展开会话栏" }).click();
+  await expect(page.getByRole("complementary", { name: "我的会话" })).toBeVisible();
+});
+
+test("waiting indicator renders while accepted or running with no output yet and clears on first chunk", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const emptyActive = { ...run, run_id: "R-wait", original_run_id: "R-wait", status: "running", answer: "", tools: [] };
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({
+    json: { ...snapshot, active_run_id: "R-wait", runs: [emptyActive] },
+  }));
+  await page.goto("/chat/S1");
+  await expect(page.locator(".waiting-box")).toBeVisible();
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-wait", through: 0 });
+  await emit("answer.preview", { run_id: "R-wait", n: 1, text: "已收到响应" });
+  await expect(page.locator(".answer")).toHaveText("已收到响应");
+  await expect(page.locator(".waiting-box")).toHaveCount(0);
 });
 
 for (const status of [401, 403, 409]) {
@@ -1069,6 +1204,345 @@ for (const status of [401, 403, 409]) {
     await page.clock.runFor(10_000);
     await expect(page.locator("article")).toHaveCount(0);
     expect(attempts).toBe(1);
+  });
+}
+
+test("ordinary view omits RunDetails and internal IDs; StepTrace shimmers while running and auto-collapses", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const plainRun = {
+    ...run,
+    run_id: "RUN_SECRET_PLAIN",
+    original_run_id: "RUN_SECRET_PLAIN",
+    base_run_id: "BASE_SECRET_0",
+    retry_of_run_id: "RETRY_SECRET_0",
+    input: "普通提问",
+    answer: "直接回答",
+    status: "failed",
+    error: "一般性失败提示",
+    tools: [],
+  };
+  const activeRun = {
+    ...run,
+    run_id: "RUN_SECRET_TOOL",
+    original_run_id: "RUN_SECRET_TOOL",
+    base_run_id: "BASE_SECRET_1",
+    input: "需要工具",
+    answer: "",
+    status: "running",
+    tools: [
+      {
+        invocation_id: "INV_SECRET_1",
+        tool_call_id: "TC_SECRET_1",
+        initiator: "model",
+        name: "device_probe",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+    ],
+  };
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        session_id: "S1",
+        context_head_run_id: "HEAD_SECRET_9",
+        active_run_id: "RUN_SECRET_TOOL",
+        runs: [plainRun, activeRun],
+      },
+    }),
+  );
+  await page.goto("/chat/S1");
+
+  // No RunDetails button/drawer and no Debug button in ordinary mode.
+  await expect(page.getByRole("button", { name: "运行详情" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "调试信息" })).toHaveCount(0);
+
+  // Plain turn with 0 tools renders no StepTrace.
+  const firstTurn = page.locator("article").first();
+  await expect(firstTurn.locator(".step-trace")).toHaveCount(0);
+  await expect(firstTurn.getByRole("alert")).toHaveText("一般性失败提示");
+
+  // Active tool turn shows expanded shimmering StepTrace while running with no answer yet.
+  const secondTurn = page.locator("article").nth(1);
+  const trigger = secondTurn.locator(".step-trace .step-trigger");
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger.locator(".shimmer-text")).toContainText("device_probe");
+
+  // Ordinary visible text must NEVER leak internal IDs.
+  const bodyText = await page.locator("body").innerText();
+  for (const secret of [
+    "RUN_SECRET_PLAIN",
+    "RUN_SECRET_TOOL",
+    "BASE_SECRET_0",
+    "BASE_SECRET_1",
+    "RETRY_SECRET_0",
+    "HEAD_SECRET_9",
+    "INV_SECRET_1",
+    "TC_SECRET_1",
+  ]) {
+    expect(bodyText).not.toContain(secret);
+  }
+
+  // Finish tool with failure + start stable answer -> StepTrace auto-collapses with failure badge.
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "RUN_SECRET_TOOL", through: 0 });
+  await emit(
+    "tool.finished",
+    {
+      run_id: "RUN_SECRET_TOOL",
+      invocation_id: "INV_SECRET_1",
+      tool_call_id: "TC_SECRET_1",
+      name: "device_probe",
+      source: "local",
+      status: "error",
+      output: null,
+      output_status: null,
+    },
+    4,
+  );
+  await emit("answer.preview", { run_id: "RUN_SECRET_TOOL", n: 1, text: "已根据工具结果整理回答" });
+  await expect(secondTurn.locator(".answer")).toHaveText("已根据工具结果整理回答");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 1 项步骤");
+  await expect(trigger).toContainText(/失败|异常/);
+
+  // Expanding shows execution status without mislabeling failed empty output as hidden or empty set.
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const item = secondTurn.locator(".step-trace .tool-item");
+  await expect(item).toContainText("device_probe");
+  await expect(item).toContainText("失败");
+  await expect(item).not.toContainText("结果已按业务规则隐藏");
+  await expect(item).not.toContainText("有效空结果");
+  await expect(item).not.toContainText("TC_SECRET_1");
+  await expect(item).not.toContainText("INV_SECRET_1");
+});
+
+test("StepTrace renders all five output_status states, empty collections, and ToolRenderer isolation across SSE", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const runningToolRun = {
+    ...run,
+    run_id: "R-matrix",
+    original_run_id: "R-matrix",
+    input: "检查五类输出状态",
+    answer: "",
+    status: "running",
+    tools: [
+      {
+        invocation_id: "inv-ok",
+        tool_call_id: "tc-ok",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-throw",
+        tool_call_id: "tc-throw",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-empty-arr",
+        tool_call_id: "tc-empty-arr",
+        initiator: "model",
+        name: "probe_empty_arr",
+        source: "local",
+        status: "success",
+        output: [],
+        output_status: "available",
+      },
+      {
+        invocation_id: "inv-empty-obj",
+        tool_call_id: "tc-empty-obj",
+        initiator: "model",
+        name: "probe_empty_obj",
+        source: "local",
+        status: "success",
+        output: {},
+        output_status: "available",
+      },
+      {
+        invocation_id: "inv-trunc",
+        tool_call_id: "tc-trunc",
+        initiator: "model",
+        name: "probe_trunc",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-hidden",
+        tool_call_id: "tc-hidden",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: "transient-preview",
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-large",
+        tool_call_id: "tc-large",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+      {
+        invocation_id: "inv-conv",
+        tool_call_id: "tc-conv",
+        initiator: "model",
+        name: "probe_public",
+        source: "local",
+        status: "running",
+        output: null,
+        output_status: null,
+      },
+    ],
+  };
+
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: { ...snapshot, active_run_id: "R-matrix", runs: [runningToolRun] },
+    }),
+  );
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-matrix", through: 0 });
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-ok", tool_call_id: "tc-ok",
+    name: "probe_public", source: "local", status: "success",
+    output: "CUSTOM_OK", output_status: "available",
+  }, 4);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-throw", tool_call_id: "tc-throw",
+    name: "probe_public", source: "local", status: "success",
+    output: "CUSTOM_THROW", output_status: "available",
+  }, 5);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-trunc", tool_call_id: "tc-trunc",
+    name: "probe_trunc", source: "local", status: "success",
+    output: "PARTIAL_TRUNCATED_TEXT", output_status: "truncated",
+  }, 6);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-hidden", tool_call_id: "tc-hidden",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "hidden",
+  }, 7);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-large", tool_call_id: "tc-large",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "too_large",
+  }, 8);
+  await emit("tool.finished", {
+    run_id: "R-matrix", invocation_id: "inv-conv", tool_call_id: "tc-conv",
+    name: "probe_public", source: "local", status: "success",
+    output: null, output_status: "conversion_failed",
+  }, 9);
+  await emit("answer.preview", { run_id: "R-matrix", n: 1, text: "全部工具核对完毕" });
+
+  const trigger = page.locator("article .step-trace .step-trigger");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("已执行 8 项步骤");
+  await trigger.click();
+
+  const items = page.locator("article .step-trace .tool-item");
+  await expect(items).toHaveCount(8);
+  // 1. available + custom ToolRenderer
+  await expect(items.nth(0).getByTestId("custom-tool-ok")).toHaveText("Custom probe (available)");
+  // 2. available + throwing ToolRenderer falls back to default <pre>
+  await expect(items.nth(1).locator("pre")).toHaveText("CUSTOM_THROW");
+  // 3 & 4. available empty [] and {} explicitly displayed as valid empty results
+  await expect(items.nth(2)).toContainText("有效空结果");
+  await expect(items.nth(2).locator("pre")).toHaveText("[]");
+  await expect(items.nth(3)).toContainText("有效空结果");
+  await expect(items.nth(3).locator("pre")).toHaveText("{}");
+  // 5. truncated shows fixed notice + truncated content
+  await expect(items.nth(4)).toContainText("内容已截断，仅展示部分公开结果");
+  await expect(items.nth(4).locator("pre")).toHaveText("PARTIAL_TRUNCATED_TEXT");
+  // 6, 7, 8. hidden / too_large / conversion_failed show exact notices and NEVER invoke ToolRenderer
+  await expect(items.nth(5)).toContainText("结果已按业务规则隐藏");
+  await expect(items.nth(5)).not.toContainText("transient-preview");
+  await expect(items.nth(6)).toContainText("结果数据量过大，未在对话中展示");
+  await expect(items.nth(7)).toContainText("公开结果转换失败，无法展示");
+  await expect(page.locator("article .step-trace")).not.toContainText("SHOULD_NEVER_RENDER");
+});
+
+for (const mode of ["1", "prop"]) {
+  test("DebugPopover mounts only when debug is enabled (?debug=" + mode + ") and copies IDs without leaking usage/audit", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const debugRun = {
+      ...run,
+      run_id: "R_DBG_2",
+      original_run_id: "R_DBG_1",
+      base_run_id: "R_BASE_0",
+      retry_of_run_id: "R_DBG_1",
+      status: "completed",
+      tools: [
+        {
+          invocation_id: "INV_DBG_77",
+          tool_call_id: "TC_DBG_88",
+          initiator: "model",
+          name: "lookup",
+          source: "local",
+          status: "success",
+          output: "OK",
+          output_status: "available",
+        },
+      ],
+    };
+    await page.route("**/api/agent/app", (r) =>
+      r.fulfill({ json: { viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    );
+    await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+    await page.route("**/api/agent/sessions/S1", (r) =>
+      r.fulfill({
+        json: { ...snapshot, context_head_run_id: "R_HEAD_9", runs: [debugRun] },
+      }),
+    );
+    await page.route("**/events?*", (r) =>
+      r.fulfill({ contentType: "text/event-stream", body: ": ping\n\n" }),
+    );
+
+    await page.goto("/chat/S1?debug=" + mode);
+    const dbgBtn = page.getByRole("button", { name: "调试信息" });
+    await expect(dbgBtn).toBeVisible();
+    await dbgBtn.click();
+
+    const dialog = page.getByRole("dialog", { name: "调试信息" });
+    await expect(dialog).toBeVisible();
+    for (const val of ["R_DBG_2", "S1", "completed", "R_BASE_0", "R_HEAD_9", "R_DBG_1", "TC_DBG_88", "local", "INV_DBG_77"]) {
+      await expect(dialog).toContainText(val);
+    }
+
+    // Strict confidentiality boundary (ADR 0024): zero token/budget/audit fields.
+    const text = await dialog.innerText();
+    for (const forbidden of ["input_tokens", "output_tokens", "token_limit", "model_calls", "usage_state", "budget_exceeded", "internal_reason", "owner_id", "upstream_state"]) {
+      expect(text).not.toContain(forbidden);
+    }
+
+    // One-click copy works for run_id and tool_call_id.
+    await dialog.getByRole("button", { name: "复制 run_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("R_DBG_2");
+    await dialog.getByRole("button", { name: "复制 session_id" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("S1");
+    await dialog.getByRole("button", { name: "复制 tool_call_id TC_DBG_88" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("TC_DBG_88");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(dbgBtn).toBeFocused();
   });
 }
 
@@ -1118,4 +1592,1495 @@ test("transport refreshes synchronous headers and preserves explicit viewer and 
     { url: "https://example.test/api/agent/events", credentials: "include",
       headers: { authorization: "second", "x-chat-viewer": "current", "last-event-id": "S:7" } },
   ]);
+});
+
+test("UI07: citations render only verified AST badges, show hover/focus preview cards, and open sources panel adaptively", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalRequests: string[] = [];
+  const citations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-1",
+      chunk_id: "chunk-1",
+      title: "A08 安全维护规程",
+      version: "v2.3",
+      location: { page: 18 },
+      paths: [],
+    },
+    {
+      number: 2,
+      library: "ops",
+      document_id: "doc-2",
+      chunk_id: "chunk-2",
+      title: "巡检交接细则",
+      location: { section: 3 },
+      paths: [],
+    },
+  ];
+  const citedRun = {
+    ...run,
+    run_id: "R-cite",
+    original_run_id: "R-cite",
+    input: "请按规程说明处置步骤",
+    answer:
+      "规程要求立即停机[1]并登记巡检单[2]，未核验编号[99]应保持纯文本。" +
+      "行内代码 `arr[0]` 与 `items[1]`，行内公式 $x[1] = 0$。\n\n" +
+      "```js\nconst first = arr[0];\nconst second = arr[1];\n```",
+    status: "completed",
+    citations,
+  };
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/citations/*/original", (r) => {
+    originalRequests.push(r.request().url());
+    return r.fulfill({ json: { url: "https://docs.example.test/doc" } });
+  });
+
+  await page.goto("/chat/S1");
+  const article = page.locator("article#R-cite");
+  const badges = article.locator(".cite-badge");
+  await expect(badges).toHaveCount(2);
+  await expect(badges.nth(0)).toHaveText("1");
+  await expect(badges.nth(1)).toHaveText("2");
+
+  // Unverified [99], inline code, fenced code, and math must stay plain text with zero citation badges inside.
+  await expect(article.locator(".answer")).toContainText("[99]");
+  await expect(article.locator("code .cite-badge")).toHaveCount(0);
+  await expect(article.locator(".math-inline .cite-badge")).toHaveCount(0);
+  await expect(article.locator("code.inline").nth(0)).toHaveText("arr[0]");
+  await expect(article.locator("code.inline").nth(1)).toHaveText("items[1]");
+
+  // Hovering badge [1] shows viewport-clamped preview card with metadata and open button.
+  await badges.nth(0).hover();
+  const hoverCard1 = page.getByRole("dialog", { name: /引用 1/ });
+  await expect(hoverCard1).toBeVisible();
+  await expect(hoverCard1).toContainText("A08 安全维护规程");
+  await expect(hoverCard1).toContainText("safety");
+  await expect(hoverCard1).toContainText("v2.3");
+  await expect(hoverCard1).toContainText("第 18 页");
+  await expect(hoverCard1.getByRole("button", { name: "打开原文" })).toBeVisible();
+  const box = await hoverCard1.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(760);
+
+  // Focusing badge [2] opens its preview card; Escape closes it.
+  await badges.nth(1).focus();
+  const hoverCard2 = page.getByRole("dialog", { name: /引用 2/ });
+  await expect(hoverCard2).toBeVisible();
+  await expect(hoverCard2).toContainText("巡检交接细则");
+  await expect(hoverCard2).toContainText("ops");
+  await expect(hoverCard2).toContainText("第 3 节");
+  await page.keyboard.press("Escape");
+  await expect(hoverCard2).toHaveCount(0);
+
+  // Zero /original prefetch during render, hover, and focus.
+  expect(originalRequests).toHaveLength(0);
+
+  // Clicking summary pill opens wide-screen right side sources panel.
+  const summaryPill = article.getByRole("button", { name: "已参考 2 份资料" });
+  await expect(summaryPill).toBeVisible();
+  await summaryPill.click();
+  const sidePanel = page.getByRole("complementary", { name: "参考资料" });
+  await expect(sidePanel).toBeVisible();
+  await expect(sidePanel).toContainText("A08 安全维护规程");
+  await expect(sidePanel).toContainText("巡检交接细则");
+  await expect(sidePanel.getByRole("button", { name: "打开原文" })).toHaveCount(2);
+  await sidePanel.getByRole("button", { name: "关闭参考资料" }).click();
+  await expect(sidePanel).toHaveCount(0);
+
+  // Embedded surface expands inline sources list adaptively with no horizontal overflow.
+  await page.goto("/embedded?sid=S1");
+  const embPill = page.locator(".chat-panel").getByRole("button", { name: "已参考 2 份资料" });
+  await expect(embPill).toBeVisible();
+  await embPill.click();
+  const inlineSources = page.locator(".chat-panel").getByRole("region", { name: "参考资料" });
+  await expect(inlineSources).toBeVisible();
+  await expect(inlineSources).toContainText("A08 安全维护规程");
+  await expect(inlineSources).toContainText("巡检交接细则");
+  const overflow = await page.locator(".chat-panel").evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(overflow).toBe(false);
+  expect(originalRequests).toHaveLength(0);
+});
+
+test("UI07: strict-grounding waiting state stays visible after tools finish and run.ended syncs citations", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const strictRun = {
+    ...run,
+    run_id: "R-strict",
+    original_run_id: "R-strict",
+    status: "running",
+    answer: "",
+    citations: [],
+    tools: [
+      {
+        tool_call_id: "k1",
+        name: "search_knowledge",
+        source: "knowledge",
+        status: "succeeded",
+        output: { hits: 1 },
+        output_status: "available",
+      },
+    ],
+  };
+  const finalCitation = {
+    number: 1,
+    library: "safety",
+    document_id: "doc-strict",
+    chunk_id: "c-strict",
+    title: "强制依据规程",
+    location: { page: 9 },
+    paths: [],
+  };
+  let completed = false;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        active_run_id: completed ? null : "R-strict",
+        runs: [
+          completed
+            ? { ...strictRun, status: "completed", answer: "核验放行结论[1]。", citations: [finalCitation] }
+            : strictRun,
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs/R-strict", (r) => {
+    completed = true;
+    return r.fulfill({
+      json: { ...strictRun, status: "completed", answer: "核验放行结论[1]。", citations: [finalCitation] },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  // Even after search_knowledge finished, strict grounding hold shows clear waiting box (not blank).
+  await expect(page.locator(".waiting-box")).toBeVisible();
+  await expect(page.locator(".waiting-box")).toContainText("核验");
+
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R-strict", through: 0 });
+  await emit("answer.delta", { run_id: "R-strict", text: "核验放行结论[1]。", first: 1, through: 1 }, 4);
+  await emit("run.ended", { run_id: "R-strict", status: "completed", error: null }, 5);
+
+  await expect(page.locator(".waiting-box")).toHaveCount(0);
+  await expect(page.locator("article#R-strict .cite-badge")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+
+  // Reconnect / reload keeps identical citation snapshot.
+  await page.reload();
+  await expect(page.locator("article#R-strict .cite-badge")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+});
+
+test("UI07: openCitationOriginal fetches live without caching, isolates 404/403/503 via /app verify, and closes only on global revocation", async ({ page }) => {
+  await page.addInitScript(() => {
+    const opened: Array<{ url: string; target?: string; features?: string }> = [];
+    (window as unknown as { __openedTabs: typeof opened }).__openedTabs = opened;
+    window.open = ((url?: string | URL, target?: string, features?: string) => {
+      opened.push({ url: String(url ?? ""), target, features });
+      return null;
+    }) as typeof window.open;
+  });
+
+  const citations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-ok",
+      chunk_id: "c1",
+      title: "公开操作规程",
+      location: { page: 5 },
+      paths: [],
+    },
+    {
+      number: 2,
+      library: "safety",
+      document_id: "doc-gated",
+      chunk_id: "c2",
+      title: "受限文档",
+      location: { page: 12 },
+      paths: [],
+    },
+  ];
+  const citedRun = {
+    ...run,
+    run_id: "R-auth",
+    original_run_id: "R-auth",
+    answer: "参见公开规程[1]与受限文档[2]。",
+    status: "completed",
+    citations,
+  };
+
+  let appStatus = 200;
+  let appVerifyCount = 0;
+  const originalHits: number[] = [];
+  let okClicks = 0;
+  let gatedMode: "404" | "403" | "503" | "invalid_url" = "404";
+
+  const emit = await controlledStream(page);
+  await page.route("**/api/agent/app", (r) => {
+    appVerifyCount++;
+    if (appStatus !== 200) {
+      return r.fulfill({
+        status: appStatus,
+        json: { code: "access_denied", detail: "助手准入已撤销。" },
+      });
+    }
+    return r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } });
+  });
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+  );
+  await page.route("**/api/agent/runs/R-auth/citations/*/original", (r) => {
+    expect(r.request().headers()["x-chat-viewer"]).toBe("one");
+    const match = r.request().url().match(/\/citations\/(\d+)\/original$/);
+    const num = Number(match?.[1]);
+    originalHits.push(num);
+    if (num === 1) {
+      okClicks++;
+      return r.fulfill({ json: { url: `https://docs.example.test/doc-ok?attempt=${okClicks}` } });
+    }
+    if (gatedMode === "404") {
+      return r.fulfill({ status: 404, json: { detail: "原文入口未配置。" } });
+    }
+    if (gatedMode === "403") {
+      return r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问。" } });
+    }
+    if (gatedMode === "503") {
+      return r.fulfill({ status: 503, json: { code: "access_unavailable", detail: "暂时无法核验权限。" } });
+    }
+    return r.fulfill({ json: { url: "javascript:alert(1)" } });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: null, through: 0 });
+  const initialAppCalls = appVerifyCount;
+
+  // Open sources panel — still zero /original requests.
+  await page.getByRole("button", { name: "已参考 2 份资料" }).click();
+  const panel = page.getByRole("complementary", { name: "参考资料" });
+  const openBtn1 = panel.locator(".source-card").nth(0).getByRole("button", { name: "打开原文" });
+  const openBtn2 = panel.locator(".source-card").nth(1).getByRole("button", { name: "打开原文" });
+  expect(originalHits).toEqual([]);
+
+  // Click [1] twice -> two fresh live requests, no caching, safe window.open flags.
+  await openBtn1.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length)).toBe(1);
+  await openBtn1.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length)).toBe(2);
+  expect(originalHits).toEqual([1, 1]);
+  const openedTabs = await page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs);
+  expect(openedTabs).toEqual([
+    { url: "https://docs.example.test/doc-ok?attempt=1", target: "_blank", features: "noopener,noreferrer" },
+    { url: "https://docs.example.test/doc-ok?attempt=2", target: "_blank", features: "noopener,noreferrer" },
+  ]);
+
+  // 404: local Toast, session & citations preserved.
+  gatedMode = "404";
+  await openBtn2.click();
+  await expect(page.locator(".ag-toast-error")).toContainText("原文");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+  await expect(panel).toContainText("受限文档");
+
+  // 403 single-doc denial: triggers /app verify (200), shows local Toast, keeps session & citations & SSE intact!
+  gatedMode = "403";
+  const before403Verify = appVerifyCount;
+  await openBtn2.click();
+  await expect.poll(() => appVerifyCount).toBe(before403Verify + 1);
+  await expect(page.locator(".ag-toast-error")).toContainText("权限");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+  await expect(panel).toContainText("受限文档");
+
+  // 503 downstream check error: triggers /app verify (200), shows local Toast, keeps session & citations intact!
+  gatedMode = "503";
+  const before503Verify = appVerifyCount;
+  await openBtn2.click();
+  await expect.poll(() => appVerifyCount).toBe(before503Verify + 1);
+  await expect(page.locator(".ag-toast-error")).toContainText("核验");
+  await expect(page.locator("article#R-auth")).toBeVisible();
+
+  // Invalid non-http(s) URL: blocked safely, local Toast shown, window.open count unchanged.
+  gatedMode = "invalid_url";
+  await openBtn2.click();
+  await expect(page.locator(".ag-toast-error")).toContainText("无效");
+  const openedAfterInvalid = await page.evaluate(() => (window as unknown as { __openedTabs: unknown[] }).__openedTabs.length);
+  expect(openedAfterInvalid).toBe(2);
+
+  // Confirm live SSE subscription is STILL alive after 404/403/503!
+  await emit("run.accepted", {
+    run_id: "R-after",
+    input: "后续事件验证订阅保活",
+    base_run_id: "R-auth",
+    retry_of_run_id: null,
+    original_run_id: "R-after",
+  }, 4);
+  await expect(page.locator("article#R-after")).toBeVisible();
+
+  // Global revocation contrast: /app now returns 403 -> clicking [2] (403) verifies /app and closes assistant!
+  expect(appVerifyCount).toBeGreaterThan(initialAppCalls);
+  gatedMode = "403";
+  appStatus = 403;
+  await openBtn2.click();
+  await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("助手准入已撤销");
+});
+
+test("UI07: touch tap opens citation preview card and viewer_key change during 403 verify closes assistant", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 780 },
+  });
+  try {
+    const page = await context.newPage();
+    let viewerKey = "one";
+    const citedRun = {
+      ...run,
+      run_id: "R-touch",
+      original_run_id: "R-touch",
+      answer: "触屏轻点角标[1]可查看出处。",
+      status: "completed",
+      citations: [
+        {
+          number: 1,
+          library: "safety",
+          document_id: "doc-touch",
+          chunk_id: "c-touch",
+          title: "移动端巡检指南",
+          version: "v1.0",
+          location: { page: 4 },
+          paths: [],
+        },
+      ],
+    };
+    await page.route("**/api/agent/app", (r) =>
+      r.fulfill({ json: { viewer_key: viewerKey, name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    );
+    await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+    await page.route("**/api/agent/sessions/S1", (r) =>
+      r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
+    );
+    await page.route("**/events?*", (r) =>
+      r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+    );
+    await page.route("**/api/agent/runs/R-touch/citations/1/original", (r) =>
+      r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问。" } }),
+    );
+
+    await page.goto("/chat/S1");
+    const badge = page.locator("article#R-touch .cite-badge");
+    await badge.tap();
+    const card = page.getByRole("dialog", { name: /引用 1/ });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("移动端巡检指南");
+    await expect(card).toContainText("v1.0");
+    await expect(card).toContainText("第 4 页");
+
+    // Simulate user identity switch before clicking 打开原文 -> 403 triggers /app verify which detects viewer_key change!
+    viewerKey = "two";
+    await card.getByRole("button", { name: "打开原文" }).tap();
+    await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("身份已变更");
+  } finally {
+    await context.close();
+  }
+});
+
+test("inline ConfirmCard streams on confirmation.requested, ignores stale replay, locks double-click, and settles decision + execution facts", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const expiresAt = new Date(Date.now() + 90_000).toISOString();
+  const requestedAt = new Date().toISOString();
+  const activeRun = {
+    ...run,
+    run_id: "R_CFM_1",
+    original_run_id: "R_CFM_1",
+    input: "提交设备检修工单",
+    answer: "已完成预查，等待确认：",
+    status: "running",
+    pending_confirmation: null,
+    confirmations: [],
+    tools: [],
+  };
+  const pendingPayload = {
+    confirmation_id: "cfm_live_1",
+    action: "提交设备检修工单",
+    target: "加工中心 A08",
+    parameters: {
+      device_id: "A08",
+      priority: "P1",
+      lines: Array.from({ length: 12 }, (_, i) => `item-${i + 1}`),
+    },
+    impact: "将在维修系统中创建正式工单并挂起设备派工。",
+    requested_at: requestedAt,
+    expires_at: expiresAt,
+  };
+  const resolvedPendingExec = {
+    ...pendingPayload,
+    resolution: "approved",
+    resolved_at: new Date().toISOString(),
+    reason: null,
+    execution: "pending",
+    executed_at: null,
+    result_summary: null,
+  };
+  const finalCompletedExec = {
+    ...resolvedPendingExec,
+    execution: "completed",
+    executed_at: new Date().toISOString(),
+    result_summary: "MES 已受理工单 #WO-2026-9042",
+  };
+  let runFinished = false;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: runFinished ? "S1:8" : "S1:4",
+        active_run_id: runFinished ? null : "R_CFM_1",
+        runs: [
+          runFinished
+            ? { ...activeRun, status: "completed", answer: "工单已提交完成。", pending_confirmation: null, confirmations: [finalCompletedExec] }
+            : activeRun,
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs/R_CFM_1", (r) =>
+    r.fulfill({
+      json: {
+        ...activeRun,
+        status: "completed",
+        answer: "工单已提交完成。",
+        pending_confirmation: null,
+        confirmations: [finalCompletedExec],
+      },
+    }),
+  );
+
+  const decideCalls: Array<{ url: string; body: unknown; viewer?: string }> = [];
+  let releaseDecide!: () => void;
+  const decideGate = new Promise<void>((resolve) => { releaseDecide = resolve; });
+  await page.route("**/api/agent/runs/R_CFM_1/confirmations/cfm_live_1", async (route) => {
+    decideCalls.push({
+      url: route.request().url(),
+      body: route.request().postDataJSON(),
+      viewer: route.request().headers()["x-chat-viewer"],
+    });
+    await decideGate;
+    await route.fulfill({
+      status: 200,
+      json: {
+        run_id: "R_CFM_1",
+        confirmation_id: "cfm_live_1",
+        decision: "approve",
+        resolved_at: resolvedPendingExec.resolved_at,
+      },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_CFM_1", through: 0 });
+
+  // Stale replayed confirmation.requested (seq <= snapshotCursor=4) MUST be ignored (no stale button flash).
+  await emit("confirmation.requested", {
+    run_id: "R_CFM_1",
+    confirmation: { ...pendingPayload, confirmation_id: "cfm_stale_0", action: "旧的已过期请求" },
+  }, 3);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+
+  // Live confirmation.requested (seq = 5) opens inline ConfirmCard.
+  await emit("confirmation.requested", { run_id: "R_CFM_1", confirmation: pendingPayload }, 5);
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("提交设备检修工单");
+  await expect(card).toContainText("加工中心 A08");
+  await expect(card).toContainText("将在维修系统中创建正式工单并挂起设备派工。");
+  await expect(card.locator(".confirm-params")).toContainText('"device_id": "A08"');
+  await expect(card.locator(".countdown-pill")).toContainText(/剩余 \d+s/);
+
+  // Clicking Approve locks BOTH buttons immediately and prevents double-click POSTs.
+  const approveBtn = card.getByRole("button", { name: /同意/ });
+  const rejectBtn = card.getByRole("button", { name: /拒绝/ });
+  await approveBtn.click();
+  await expect(approveBtn).toBeDisabled();
+  await expect(rejectBtn).toBeDisabled();
+  await approveBtn.click({ force: true });
+  await expect.poll(() => decideCalls.length).toBe(1);
+  expect(decideCalls[0].body).toEqual({ decision: "approve" });
+  expect(decideCalls[0].viewer).toBe("one");
+
+  releaseDecide();
+  // Even after HTTP 200 returns before SSE confirmation.resolved arrives, buttons stay locked.
+  await expect(approveBtn).toBeDisabled();
+  await expect(rejectBtn).toBeDisabled();
+
+  // confirmation.resolved collapses card into StepTrace compact read-only row (approved + pending execution).
+  await emit("confirmation.resolved", { run_id: "R_CFM_1", confirmation: resolvedPendingExec }, 6);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  const trace = page.locator("article .step-trace");
+  await expect(trace).toBeVisible();
+  await expect(trace).toContainText("已同意");
+  await expect(trace).toContainText("执行中");
+
+  // run.ended triggers authoritative GET /runs/R_CFM_1 -> updates execution fact + result_summary.
+  runFinished = true;
+  await emit("run.ended", { run_id: "R_CFM_1", status: "completed", error: null }, 7);
+  await expect(trace).toContainText("已同意");
+  await expect(trace).toContainText("业务已完成");
+  await expect(trace).toContainText("MES 已受理工单 #WO-2026-9042");
+  expect(decideCalls).toHaveLength(1);
+});
+
+test("ConfirmCard disables buttons immediately when countdown reaches 0 or run enters stopping", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-24T12:00:00.000Z") });
+  const emit = await controlledStream(page);
+  let decided = 0;
+  const expiringRun = {
+    ...run,
+    run_id: "R_EXP",
+    original_run_id: "R_EXP",
+    input: "定时过期测试",
+    answer: "",
+    status: "running",
+    pending_confirmation: {
+      confirmation_id: "cfm_exp",
+      action: "调整工艺参数",
+      target: "机台 B02",
+      parameters: { temp_c: 185 },
+      impact: "将下发新工艺配方。",
+      requested_at: "2026-12-24T12:00:00.000Z",
+      expires_at: "2026-12-24T12:00:03.000Z",
+    },
+    confirmations: [],
+    tools: [],
+  };
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, cursor: "S1:4", active_run_id: "R_EXP", runs: [expiringRun] } }),
+  );
+  await page.route("**/api/agent/runs/R_EXP/confirmations/*", (r) => {
+    decided++;
+    return r.fulfill({ status: 200, json: {} });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_EXP", through: 0 });
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card.locator(".countdown-pill")).toContainText("剩余 3s");
+  await expect(card.getByRole("button", { name: "同意" })).toBeEnabled();
+
+  await page.clock.runFor(1000);
+  await expect(card.locator(".countdown-pill")).toContainText("剩余 2s");
+  await page.clock.runFor(2000);
+  await expect(card.locator(".countdown-pill")).toContainText("已超时");
+  await expect(card.getByRole("button", { name: "同意" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "拒绝" })).toBeDisabled();
+  await expect(card).toContainText("已超过有效时间");
+  expect(decided).toBe(0);
+
+  // Now emit a fresh confirmation with 60s TTL, then transition run to stopping -> buttons disable immediately.
+  await emit("confirmation.requested", {
+    run_id: "R_EXP",
+    confirmation: {
+      ...expiringRun.pending_confirmation,
+      confirmation_id: "cfm_stop",
+      expires_at: "2026-12-24T12:01:03.000Z",
+    },
+  }, 5);
+  await expect(card.getByRole("button", { name: "同意" })).toBeEnabled();
+  await emit("run.stopping", { run_id: "R_EXP", status: "stopping" }, 6);
+  await expect(card.locator(".countdown-pill")).toContainText("正在停止");
+  await expect(card.getByRole("button", { name: "同意" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "拒绝" })).toBeDisabled();
+  await expect(card).toContainText("正在停止本轮运行");
+  expect(decided).toBe(0);
+});
+
+test("409 conflict and 503 unverified trigger snapshot sync + Toast, and multi-confirmation StepTrace separates all decision & execution facts", async ({ page }) => {
+  await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const baseCfm = {
+    action: "提交工单",
+    target: "设备 A08",
+    parameters: { device: "A08" },
+    impact: "将创建检修工单。",
+    requested_at: now,
+    expires_at: future,
+  };
+  let phase = 0;
+  let reads = 0;
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    reads++;
+    if (phase === 0) {
+      return r.fulfill({
+        json: {
+          ...snapshot,
+          cursor: "S1:4",
+          active_run_id: "R_MULTI",
+          runs: [{
+            ...run,
+            run_id: "R_MULTI",
+            original_run_id: "R_MULTI",
+            status: "running",
+            answer: "",
+            pending_confirmation: { ...baseCfm, confirmation_id: "cfm_409", action: "首次写入" },
+            confirmations: [],
+            tools: [],
+          }],
+        },
+      });
+    }
+    if (phase === 1) {
+      return r.fulfill({
+        json: {
+          ...snapshot,
+          cursor: "S1:6",
+          active_run_id: "R_MULTI",
+          runs: [{
+            ...run,
+            run_id: "R_MULTI",
+            original_run_id: "R_MULTI",
+            status: "running",
+            answer: "",
+            pending_confirmation: { ...baseCfm, confirmation_id: "cfm_503", action: "二次写入" },
+            confirmations: [{
+              ...baseCfm,
+              confirmation_id: "cfm_409",
+              action: "首次写入",
+              resolution: "rejected",
+              resolved_at: now,
+              reason: null,
+              execution: "not_sent",
+              executed_at: null,
+              result_summary: null,
+            }],
+            tools: [],
+          }],
+        },
+      });
+    }
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:10",
+        active_run_id: null,
+        runs: [{
+          ...run,
+          run_id: "R_MULTI",
+          original_run_id: "R_MULTI",
+          status: "completed",
+          answer: "已汇总全部确认记录。",
+          pending_confirmation: null,
+          confirmations: [
+            { ...baseCfm, confirmation_id: "c1", action: "操作1-拒绝", resolution: "rejected", resolved_at: now, reason: null, execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c2", action: "操作2-待核实", resolution: "approved", resolved_at: now, reason: null, execution: "unknown", executed_at: null, result_summary: "上游超时，请核查 MES 单号" },
+            { ...baseCfm, confirmation_id: "c3", action: "操作3-超时", resolution: "expired", resolved_at: now, reason: null, execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c4", action: "操作4-失效", resolution: "invalidated", resolved_at: now, reason: "changed", execution: "not_sent", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c5", action: "操作5-源端拒绝", resolution: "approved", resolved_at: now, reason: null, execution: "rejected", executed_at: null, result_summary: "工单配额不足" },
+            { ...baseCfm, confirmation_id: "c6", action: "操作6-执行失败", resolution: "approved", resolved_at: now, reason: null, execution: "failed", executed_at: null, result_summary: null },
+            { ...baseCfm, confirmation_id: "c7", action: "操作7-已完成", resolution: "approved", resolved_at: now, reason: null, execution: "completed", executed_at: now, result_summary: "回执 #WO-77" },
+          ],
+          tools: [],
+        }],
+      },
+    });
+  });
+
+  await page.route("**/api/agent/runs/R_MULTI/confirmations/cfm_409", (r) => {
+    phase = 1;
+    return r.fulfill({ status: 409, json: { detail: "确认请求已处理或已失效，请重新读取运行详情。" } });
+  });
+  await page.route("**/api/agent/runs/R_MULTI/confirmations/cfm_503", (r) => {
+    phase = 2;
+    return r.fulfill({ status: 503, json: { detail: "数据库暂时不可用。" } });
+  });
+
+  await page.goto("/chat/S1");
+  const card = page.getByRole("region", { name: "操作确认" });
+  await expect(card).toContainText("首次写入");
+
+  // 409 triggers auto-refresh + non-destructive toast + syncs first confirmation to resolved and opens only the second active card.
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(page.locator(".ag-toast")).toContainText("其他入口处理或已过期");
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(1);
+  await expect(card).toContainText("二次写入");
+  await expect(page.locator(".confirm-resolved-bar")).toHaveCount(1);
+  await expect(page.locator(".confirm-resolved-bar").first()).toContainText("已拒绝");
+  await expect(page.locator(".confirm-resolved-bar").first()).toContainText("未发出");
+  expect(reads).toBe(2);
+
+  // 503 triggers auto-refresh + verification toast + chronological read-only matrix of all decision & execution facts.
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(page.locator(".ag-toast")).toContainText("待核实");
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  const rows = page.locator(".confirm-resolved-bar");
+  await expect(rows).toHaveCount(7);
+  await expect(rows.nth(0)).toContainText(/操作1-拒绝[\s\S]*已拒绝[\s\S]*未发出/);
+  await expect(rows.nth(1)).toContainText(/操作2-待核实[\s\S]*已同意[\s\S]*结果待核实，请勿重复提交[\s\S]*上游超时/);
+  await expect(rows.nth(2)).toContainText(/操作3-超时[\s\S]*确认超时[\s\S]*未发出/);
+  await expect(rows.nth(3)).toContainText(/操作4-失效[\s\S]*请求已失效[\s\S]*操作条件已变化[\s\S]*未发出/);
+  await expect(rows.nth(4)).toContainText(/操作5-源端拒绝[\s\S]*已同意[\s\S]*业务系统拒绝[\s\S]*工单配额不足/);
+  await expect(rows.nth(5)).toContainText(/操作6-执行失败[\s\S]*已同意[\s\S]*执行失败/);
+  await expect(rows.nth(6)).toContainText(/操作7-已完成[\s\S]*已同意[\s\S]*业务已完成[\s\S]*回执 #WO-77/);
+});
+
+test("reconnect restores active pending confirmation without reactivating historical resolved ones; access.closed stops SSE and switches to ChatAccess", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const historical = {
+    confirmation_id: "cfm_old",
+    action: "历史已处理操作",
+    target: "设备 A01",
+    parameters: { step: 1 },
+    impact: "历史影响",
+    requested_at: now,
+    expires_at: future,
+    resolution: "rejected",
+    resolved_at: now,
+    reason: null,
+    execution: "not_sent",
+    executed_at: null,
+    result_summary: null,
+  };
+  const currentPending = {
+    confirmation_id: "cfm_active",
+    action: "当前待确认操作",
+    target: "设备 A08",
+    parameters: { step: 2 },
+    impact: "将创建工单",
+    requested_at: now,
+    expires_at: future,
+  };
+  let stage = 0;
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: stage === 0 ? "S1:5" : "S1:8",
+        active_run_id: "R_REC",
+        runs: [{
+          ...run,
+          run_id: "R_REC",
+          original_run_id: "R_REC",
+          status: "running",
+          answer: "",
+          pending_confirmation: currentPending,
+          confirmations: [historical],
+          tools: [],
+        }],
+      },
+    }),
+  );
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:5", active_run_id: "R_REC", through: 0 });
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+  await expect(page.locator(".confirm-resolved-bar")).toContainText("历史已处理操作");
+
+  // Force reset reconnect -> restores active pending confirmation and ignores replayed historical request (seq <= 8).
+  stage = 1;
+  await emit("reset", {}, 6);
+  await emit("stream.ready", { cursor: "S1:8", active_run_id: "R_REC", through: 0 }, undefined, 1);
+  await emit("confirmation.requested", { run_id: "R_REC", confirmation: historical }, 4, 1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+
+  // access.closed (access_denied) during pending confirmation immediately stops SSE and renders ChatAccess.
+  await emit("access.closed", { code: "access_denied" }, undefined, 1);
+  await expect(page.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText("无权使用助手");
+  await expect(page.getByRole("button", { name: "重新打开助手" })).toBeVisible();
+
+  // Reopen once access returns -> active pending confirmation restores cleanly.
+  await page.getByRole("button", { name: "重新打开助手" }).click();
+  await expect(page.getByRole("region", { name: "操作确认" })).toContainText("当前待确认操作");
+});
+
+test("UI06: format capsule hides when empty, selects output_type, honors binding preset, and shows Toast on retry 409", async ({ page }) => {
+  const runBodies: Record<string, unknown>[] = [];
+  const retryRequests: { method: string; body: string | null }[] = [];
+  let outputTypes: { name: string; description: string }[] = [];
+  let viewerKey = "v1";
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: viewerKey,
+        name: "助手",
+        welcome: "欢迎",
+        suggestions: [],
+        tools: [],
+        output_types: outputTypes,
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        runs: [{ ...run, output_type: "retired_type", structured_output: null }],
+      },
+    }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/api/agent/runs", (r) => {
+    runBodies.push(r.request().postDataJSON() as Record<string, unknown>);
+    return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R_NEW_" + runBodies.length } });
+  });
+  await page.route("**/api/agent/runs/*/retry", (r) => {
+    retryRequests.push({ method: r.request().method(), body: r.request().postData() });
+    return r.fulfill({
+      status: 409,
+      json: { detail: "原输出类型已下线或不可用，请重新选择输出类型。" },
+    });
+  });
+
+  // 1. Empty output_types -> format selector capsule completely hidden, POST /runs omits output_type.
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "回答格式" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("plain without types");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(1);
+  expect(runBodies[0]).toEqual({ input: "plain without types" });
+  expect("output_type" in runBodies[0]).toBe(false);
+
+  // 2. Registered output_types -> capsule visible, defaults to 普通回答, lists name & description, switches cleanly.
+  outputTypes = [
+    { name: "risk_analysis", description: "设备风险评估" },
+    { name: "daily_brief", description: "日报摘要" },
+  ];
+  await page.goto("/");
+  const formatBtn = page.getByRole("button", { name: /回答格式/ });
+  await expect(formatBtn).toBeVisible();
+  await expect(formatBtn).toContainText("普通回答");
+
+  await formatBtn.click();
+  const listbox = page.getByRole("listbox", { name: "选择回答格式" });
+  await expect(listbox).toBeVisible();
+  await expect(listbox).toContainText("普通回答");
+  await expect(listbox).toContainText("risk_analysis");
+  await expect(listbox).toContainText("设备风险评估");
+  await expect(listbox).toContainText("daily_brief");
+  await expect(listbox).toContainText("日报摘要");
+
+  await listbox.getByRole("option", { name: /risk_analysis/ }).click();
+  await expect(listbox).toHaveCount(0);
+  await expect(formatBtn).toContainText("risk_analysis");
+
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("structured ask");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(2);
+  expect(runBodies[1]).toEqual({ input: "structured ask", output_type: "risk_analysis" });
+
+  // Switch back to 普通回答 -> omits output_type.
+  await page.goto("/");
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /risk_analysis/ }).click();
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("back to plain");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(3);
+  expect(runBodies[2]).toEqual({ input: "back to plain" });
+  expect("output_type" in runBodies[2]).toBe(false);
+
+  // 3. Retry 409 (retired output type): sends empty body, shows non-destructive Toast, preserves session.
+  await page.goto("/chat/S1");
+  await expect(page.locator("article#R1")).toBeVisible();
+  await page.getByRole("button", { name: "重新生成" }).click();
+  await expect.poll(() => retryRequests.length).toBe(1);
+  expect(retryRequests[0]).toEqual({ method: "POST", body: null });
+  await expect(page.locator(".ag-toast-error")).toContainText("原输出类型已下线或不可用，请重新选择输出类型。");
+  await expect(page.locator("article#R1")).toBeVisible();
+
+  // 4. Embedded host binding preset (?outputType=risk_analysis): pre-selected, manual override, key/preset change resets, resetChatIdentity clears override.
+  await page.goto("/embedded?outputType=risk_analysis&context=1");
+  const embFormat = page.getByRole("button", { name: /回答格式/ });
+  await expect(embFormat).toBeVisible();
+  await expect(embFormat).toContainText("risk_analysis");
+  await expect(page.getByRole("button", { name: /携带页面/ })).toBeVisible();
+
+  // User manually switches to 普通回答 before sending -> omits output_type.
+  await embFormat.click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await expect(embFormat).toContainText("普通回答");
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("override plain");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => runBodies.length).toBe(4);
+  expect(runBodies[3]).toEqual({ input: "override plain", context: { device_id: "A" } });
+  expect("output_type" in runBodies[3]).toBe(false);
+
+  // Host changes key (A -> B) -> default preset restored to risk_analysis.
+  await page.getByRole("button", { name: "B", exact: true }).click();
+  await expect(embFormat).toContainText("risk_analysis");
+
+  // Host changes outputType preset dynamically -> updates selection.
+  await page.getByRole("button", { name: "Preset daily_brief" }).click();
+  await expect(embFormat).toContainText("daily_brief");
+
+  // User manually overrides to 普通回答, then Switch (resetChatIdentity) -> clears user override back to preset.
+  await embFormat.click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /普通回答/ }).click();
+  await expect(embFormat).toContainText("普通回答");
+  viewerKey = "v2";
+  await page.getByRole("button", { name: "Switch", exact: true }).click();
+  await page.getByRole("button", { name: "重新打开助手" }).click();
+  await expect(page.getByRole("button", { name: /回答格式/ })).toContainText("daily_brief");
+});
+
+test("UI06 + UI07: StructuredCard renders authoritative outputs, RFC 6901 field citations, fake-JSON guard, and OutputRenderer fallback", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalRequests: string[] = [];
+
+  const structuredCitations = [
+    {
+      number: 1,
+      library: "safety",
+      document_id: "doc-root",
+      chunk_id: "c-root",
+      title: "设备总则规范",
+      version: "v1.0",
+      location: { page: 2 },
+      paths: [""],
+    },
+    {
+      number: 2,
+      library: "safety",
+      document_id: "doc-risk",
+      chunk_id: "c-risk",
+      title: "风险分级指南",
+      location: { section: 4 },
+      paths: ["/risk_level", "/layers/0/a~1b~0"],
+    },
+  ];
+
+  const pureStructuredOutput = {
+    risk_level: "high",
+    verified: true,
+    archived: false,
+    score: 92.5,
+    note: null,
+    summary: "这是一段较长的结构化说明文本，用于核验自动换行与可读性展示。",
+    empty_map: {},
+    empty_list: [],
+    layers: [
+      {
+        "a/b~": "立即停机复核主轴轴承",
+        metrics: { temp_c: 88 },
+      },
+    ],
+  };
+
+  const runs = [
+    // 1. Text + structured output
+    {
+      ...run,
+      run_id: "R_MIXED",
+      original_run_id: "R_MIXED",
+      input: "混合输出",
+      answer: "请查收本次风险结论说明。",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { risk_level: "medium", count: 2 },
+      citations: [],
+    },
+    // 2. Pure structured output (answer === "") + RFC 6901 root "" and escaped nested pointer citations
+    {
+      ...run,
+      run_id: "R_PURE",
+      original_run_id: "R_PURE",
+      input: "纯结构化输出",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: pureStructuredOutput,
+      citations: structuredCitations,
+    },
+    // 3. Failed run with JSON string in answer -> MUST NOT render StructuredCard, shows target-format badge
+    {
+      ...run,
+      run_id: "R_FAKE_FAIL",
+      original_run_id: "R_FAKE_FAIL",
+      input: "伪造失败 JSON",
+      answer: '{"risk_level":"fake","score":100}',
+      status: "failed",
+      error: "结构化校验未通过。",
+      output_type: "risk_analysis",
+      structured_output: null,
+      citations: [],
+    },
+    // 4. Running run with JSON string in answer -> MUST NOT render StructuredCard, shows target-format badge
+    {
+      ...run,
+      run_id: "R_FAKE_RUN",
+      original_run_id: "R_FAKE_RUN",
+      input: "运行中伪造 JSON",
+      answer: '{"risk_level":"streaming"}',
+      status: "running",
+      output_type: "risk_analysis",
+      structured_output: null,
+      citations: [],
+    },
+    // 5. Custom OutputRenderer takeover (mutates clone safely, keeps header copy & citation summary)
+    {
+      ...run,
+      run_id: "R_CUSTOM",
+      original_run_id: "R_CUSTOM",
+      input: "自定义终稿卡片",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { mode: "custom_card", risk_level: "low", device: "A08" },
+      citations: [structuredCitations[0]],
+    },
+    // 6. Throwing OutputRenderer -> ErrorBoundary automatically falls back to default StructuredCard
+    {
+      ...run,
+      run_id: "R_THROW",
+      original_run_id: "R_THROW",
+      input: "异常终稿卡片",
+      answer: "",
+      status: "completed",
+      output_type: "risk_analysis",
+      structured_output: { mode: "throw_card", risk_level: "critical", fallback_ok: true },
+      citations: [],
+    },
+  ];
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: "v1",
+        name: "助手",
+        welcome: "欢迎",
+        suggestions: [],
+        tools: [],
+        output_types: [{ name: "risk_analysis", description: "设备风险评估" }],
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, active_run_id: "R_FAKE_RUN", runs } }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/citations/*/original", (r) => {
+    originalRequests.push(r.request().url());
+    if (r.request().url().includes("/citations/2/")) {
+      return r.fulfill({ status: 403, json: { code: "access_denied", detail: "无权访问该文档" } });
+    }
+    return r.fulfill({ json: { url: "https://docs.example.test/root-doc" } });
+  });
+
+  await page.goto("/chat/S1");
+
+  // 1. Mixed text + structured output
+  const mixed = page.locator("article#R_MIXED");
+  await expect(mixed.locator(".answer")).toContainText("请查收本次风险结论说明。");
+  const mixedCard = mixed.locator(".struct-card");
+  await expect(mixedCard).toBeVisible();
+  await expect(mixedCard).toContainText("设备风险评估");
+  await expect(mixedCard).toContainText("medium");
+  await mixed.getByRole("button", { name: "复制回答" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("请查收本次风险结论说明。");
+  await mixedCard.getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({
+    risk_level: "medium",
+    count: 2,
+  });
+
+  // 2. Pure structured output: no prose block, recursive values + empty {} / [] / booleans / null + both copy buttons
+  const pure = page.locator("article#R_PURE");
+  await expect(pure.locator(".answer")).toHaveCount(0);
+  const pureCard = pure.locator(".struct-card");
+  await expect(pureCard).toBeVisible();
+  await expect(pureCard).toContainText("high");
+  await expect(pureCard).toContainText("true");
+  await expect(pureCard).toContainText("false");
+  await expect(pureCard).toContainText("92.5");
+  await expect(pureCard).toContainText("null");
+  await expect(pureCard).toContainText("{}");
+  await expect(pureCard).toContainText("[]");
+  await expect(pureCard).toContainText("立即停机复核主轴轴承");
+  await expect(pureCard).toContainText("88");
+  // Footer Copy JSON button exists for pure structured run
+  await pure.locator(".turn-footer").getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual(pureStructuredOutput);
+
+  // RFC 6901 field-level citations: root "" in card header, /risk_level and /layers/0/a~1b~0 beside field labels
+  await expect(pureCard.locator(".struct-header .cite-badge")).toHaveText(["1"]);
+  await expect(pureCard.locator('[data-json-pointer="/risk_level"] .cite-badge')).toHaveText(["2"]);
+  await expect(pureCard.locator('[data-json-pointer="/layers/0/a~1b~0"] .cite-badge')).toHaveText(["2"]);
+  expect(originalRequests).toHaveLength(0);
+
+  // Hovering field citation [2] opens Ticket 05 preview card, and 403 single-doc denial isolates cleanly via Toast!
+  await pureCard.locator('[data-json-pointer="/layers/0/a~1b~0"] .cite-badge').hover();
+  const preview2 = page.getByRole("dialog", { name: /引用 2/ });
+  await expect(preview2).toBeVisible();
+  await expect(preview2).toContainText("风险分级指南");
+  await expect(preview2).toContainText("第 4 节");
+  await preview2.getByRole("button", { name: "打开原文" }).click();
+  await expect.poll(() => originalRequests.length).toBe(1);
+  await expect(page.locator(".ag-toast-error")).toContainText("暂无该篇文档的原文访问权限");
+  await expect(pureCard).toBeVisible();
+
+  // 3 & 4. Failed and running runs with JSON text NEVER render StructuredCard; show target-format badge
+  const fakeFail = page.locator("article#R_FAKE_FAIL");
+  await expect(fakeFail.locator(".struct-card")).toHaveCount(0);
+  await expect(fakeFail).toContainText("目标格式：risk_analysis");
+  await expect(fakeFail.locator(".answer")).toContainText('{"risk_level":"fake","score":100}');
+
+  const fakeRun = page.locator("article#R_FAKE_RUN");
+  await expect(fakeRun.locator(".struct-card")).toHaveCount(0);
+  await expect(fakeRun).toContainText("目标格式：risk_analysis");
+
+  // 5. Custom OutputRenderer takeover keeps card header JSON copy + TurnItem citation summary intact & clone-isolated
+  const custom = page.locator("article#R_CUSTOM");
+  await expect(custom.getByTestId("custom-output-card")).toContainText("Custom Risk Card: A08");
+  await custom.locator(".struct-card").getByRole("button", { name: "复制 JSON" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual({
+    mode: "custom_card",
+    risk_level: "low",
+    device: "A08",
+  });
+  await expect(custom.getByRole("button", { name: "已参考 1 份资料" })).toBeVisible();
+
+  // 6. Throwing OutputRenderer caught by ErrorBoundary -> falls back to default StructuredCard without crashing conversation
+  const thrown = page.locator("article#R_THROW");
+  await expect(thrown.locator(".struct-card")).toBeVisible();
+  await expect(thrown.locator(".struct-card")).toContainText("critical");
+  await expect(thrown.locator(".struct-card")).toContainText("true");
+  await expect(thrown.getByTestId("custom-output-card")).toHaveCount(0);
+});
+
+test("ConfirmCard recovers from transient 500 error without click deadlock", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 90_000).toISOString();
+  const pendingPayload = {
+    confirmation_id: "cfm_transient",
+    action: "重启泵组",
+    target: "泵组 P03",
+    parameters: { pump: "P03" },
+    impact: "将短暂中断供水。",
+    requested_at: now,
+    expires_at: future,
+  };
+  const pendingRun = {
+    ...run,
+    run_id: "R_RETRY_CFM",
+    original_run_id: "R_RETRY_CFM",
+    status: "running",
+    answer: "",
+    pending_confirmation: pendingPayload,
+    confirmations: [],
+    tools: [],
+  };
+
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:4",
+        active_run_id: "R_RETRY_CFM",
+        runs: [pendingRun],
+      },
+    }),
+  );
+
+  let decideAttempts = 0;
+  await page.route("**/api/agent/runs/R_RETRY_CFM/confirmations/cfm_transient", (r) => {
+    decideAttempts++;
+    if (decideAttempts === 1) {
+      return r.fulfill({ status: 500, json: { detail: "临时内部错误，请稍后重试。" } });
+    }
+    return r.fulfill({
+      status: 200,
+      json: {
+        run_id: "R_RETRY_CFM",
+        confirmation_id: "cfm_transient",
+        decision: "approve",
+        resolved_at: now,
+      },
+    });
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:4", active_run_id: "R_RETRY_CFM", through: 0 });
+  const card = page.getByRole("region", { name: "操作确认" });
+  const approveBtn = card.getByRole("button", { name: /同意/ });
+  await expect(approveBtn).toBeEnabled();
+
+  // First click fails with HTTP 500 -> shows toast and re-enables button cleanly.
+  await approveBtn.click();
+  await expect.poll(() => decideAttempts).toBe(1);
+  await expect(page.locator(".ag-toast")).toContainText("临时内部错误");
+  await expect(approveBtn).toBeEnabled();
+
+  // Second click MUST NOT be deadlocked by clickedRef and MUST dispatch a second POST.
+  await approveBtn.click();
+  await expect.poll(() => decideAttempts).toBe(2);
+  await expect(approveBtn).toBeDisabled();
+});
+
+test("target output_type badge appears immediately during active follow-up turns and retries even when run.accepted omits output_type", async ({
+  page,
+}) => {
+  const emit = await controlledStream(page);
+  let sessionReads = 0;
+  let postFollowup!: Route;
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({
+      json: {
+        viewer_key: "one",
+        name: "助手",
+        suggestions: [],
+        tools: [],
+        output_types: [
+          { name: "risk_analysis", description: "设备风险评估" },
+          { name: "daily_brief", description: "日报摘要" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:3",
+        active_run_id: null,
+        runs: [
+          {
+            ...run,
+            run_id: "R1",
+            original_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "low" },
+          },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/agent/runs/R1/retry", (r) =>
+    r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1_RETRY" } }),
+  );
+  await page.route("**/api/agent/runs/R1_RETRY", (r) =>
+    r.fulfill({
+      json: {
+        ...run,
+        run_id: "R1_RETRY",
+        original_run_id: "R1",
+        retry_of_run_id: "R1",
+        status: "completed",
+        output_type: "risk_analysis",
+        structured_output: { risk_level: "medium" },
+      },
+    }),
+  );
+  await page.route("**/api/agent/runs", (r) => {
+    postFollowup = r;
+  });
+
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
+
+  // 1. Retry a risk_analysis run where run.accepted omits output_type -> target-format badge shows immediately while active.
+  await page.locator("article#R1").getByRole("button", { name: "重新生成" }).click();
+  await emit("run.accepted", {
+    run_id: "R1_RETRY",
+    original_run_id: "R1",
+    base_run_id: null,
+    retry_of_run_id: "R1",
+    input: run.input,
+  }, 4);
+  await emit("run.started", { run_id: "R1_RETRY" }, 5);
+  await expect(page.locator("article#R1_RETRY .target-format-badge")).toContainText("目标格式：risk_analysis");
+  expect(sessionReads).toBe(1);
+
+  // Finish retry and reconnect snapshot cleanly for Turn 2 follow-up test.
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:6",
+        active_run_id: null,
+        runs: [
+          {
+            ...run,
+            run_id: "R1",
+            original_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "low" },
+          },
+          {
+            ...run,
+            run_id: "R1_RETRY",
+            original_run_id: "R1",
+            retry_of_run_id: "R1",
+            status: "completed",
+            output_type: "risk_analysis",
+            structured_output: { risk_level: "medium" },
+          },
+        ],
+      },
+    });
+  });
+  await emit("run.ended", { run_id: "R1_RETRY", status: "completed" }, 6);
+  await emit("stream.ready", { cursor: "S1:6", active_run_id: null, through: 0 }, undefined, 1);
+
+  // 2. Follow-up Turn 2 (event arrives BEFORE HTTP 202 response, run.accepted omits output_type) -> badge appears once seeded!
+  await page.getByRole("button", { name: /回答格式/ }).click();
+  await page.getByRole("listbox", { name: "选择回答格式" }).getByRole("option", { name: /daily_brief/ }).click();
+  await page.getByRole("textbox", { name: "本轮问题" }).fill("生成今日日报");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => !!postFollowup).toBeTruthy();
+
+  await emit("run.accepted", {
+    run_id: "R2",
+    original_run_id: "R2",
+    base_run_id: "R1_RETRY",
+    retry_of_run_id: null,
+    input: "生成今日日报",
+  }, 7, 1);
+  await emit("run.started", { run_id: "R2" }, 8, 1);
+  await postFollowup.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } });
+  await expect(page.locator("article#R2 .target-format-badge")).toContainText("目标格式：daily_brief");
+  expect(sessionReads).toBe(2);
+});
+
+test("standalone side SourcesPanel tracks retry branch switches and closes when a branch has zero citations", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const originalUrls: string[] = [];
+
+  const runs = [
+    {
+      ...run,
+      run_id: "R1",
+      original_run_id: "R1",
+      retry_of_run_id: null,
+      answer: "第一版无引用回答",
+      citations: [],
+    },
+    {
+      ...run,
+      run_id: "R2",
+      original_run_id: "R1",
+      retry_of_run_id: "R1",
+      answer: "第二版带引用 [1]",
+      citations: [
+        {
+          number: 1,
+          library: "ops",
+          document_id: "doc-v2",
+          chunk_id: "c-v2",
+          title: "第二版运维规范",
+          location: { page: 5 },
+          paths: [],
+        },
+      ],
+    },
+    {
+      ...run,
+      run_id: "R3",
+      original_run_id: "R1",
+      retry_of_run_id: "R2",
+      answer: "第三版带两份引用 [1] [2]",
+      citations: [
+        {
+          number: 1,
+          library: "ops",
+          document_id: "doc-v3a",
+          chunk_id: "c-v3a",
+          title: "第三版工艺手册 A",
+          location: { page: 10 },
+          paths: [],
+        },
+        {
+          number: 2,
+          library: "ops",
+          document_id: "doc-v3b",
+          chunk_id: "c-v3b",
+          title: "第三版工艺手册 B",
+          location: { page: 12 },
+          paths: [],
+        },
+      ],
+    },
+  ];
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) => r.fulfill({ json: { ...snapshot, runs } }));
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+  await page.route("**/api/agent/runs/*/citations/*/original", (r) => {
+    originalUrls.push(r.request().url());
+    return r.fulfill({ status: 403, json: { code: "access_denied", detail: "受限文档" } });
+  });
+
+  await page.goto("/chat/S1");
+  const turn = page.locator("article").first();
+  const switcher = turn.getByRole("group", { name: "重试版本切换" });
+  await expect(switcher).toContainText("3 / 3");
+
+  // Open side SourcesPanel on attempt 3 -> shows attempt 3 citations.
+  await turn.getByRole("button", { name: "已参考 2 份资料" }).click();
+  const panel = page.getByRole("complementary", { name: "参考资料" });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("第三版工艺手册 A");
+  await expect(panel).toContainText("第三版工艺手册 B");
+
+  // Switch to attempt 2 -> side SourcesPanel updates in-place to attempt 2's citation & targets R2 on openOriginal.
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("2 / 3");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("第二版运维规范");
+  await expect(panel).not.toContainText("第三版工艺手册 A");
+  await panel.getByRole("button", { name: "打开原文" }).click();
+  await expect.poll(() => originalUrls.length).toBe(1);
+  expect(originalUrls[0]).toContain("/api/agent/runs/R2/citations/1/original");
+
+  // Switch to attempt 1 (0 citations) -> side SourcesPanel closes automatically.
+  await switcher.getByRole("button", { name: "上一版本" }).click();
+  await expect(switcher).toContainText("1 / 3");
+  await expect(page.getByRole("complementary", { name: "参考资料" })).toHaveCount(0);
+
+  // Switch back to attempt 2 -> side SourcesPanel remains closed until reopened.
+  await switcher.getByRole("button", { name: "下一版本" }).click();
+  await expect(switcher).toContainText("2 / 3");
+  await expect(page.getByRole("complementary", { name: "参考资料" })).toHaveCount(0);
 });

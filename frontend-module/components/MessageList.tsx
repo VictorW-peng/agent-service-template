@@ -1,82 +1,97 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { type Run } from "../core";
-import { Answer } from "./Answer";
-import { Icon } from "./Icon";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import type {
+  ConfirmingState,
+  OutputTypeInfo,
+  Run,
+  TurnBranchGroup,
+} from "../core";
 import { Outline } from "./Outline";
-import { statusLabel } from "./RunDetails";
+import { TurnItem, type TurnActions } from "./TurnItem";
 
-interface Props {
-  turns?: Run[];
+export interface MessageListProps {
+  groups: readonly TurnBranchGroup[];
+  selectBranch: (originalRunId: string, index: number, attemptCount: number) => void;
   name?: string;
+  outputTypes?: readonly OutputTypeInfo[];
+  contextHeadRunId?: string | null;
+  activeRunId?: string | null;
+  isStopping?: boolean;
+  paused?: boolean;
+  confirming?: ConfirmingState | null;
   sticky: RefObject<boolean>;
   welcome?: ReactNode;
   children: ReactNode;
   copy: (text: string) => void;
   retry: (id: string) => void;
+  openOriginal: (runId: string, citationNumber: number) => Promise<void> | void;
+  sourcesMode?: "side" | "inline";
+  activeSourcesRunId?: string | null;
+  toggleSideSources?: (run: Run, highlightNumber?: number) => void;
+  decideConfirmation?: (runId: string, confirmationId: string, decision: "approve" | "reject") => void;
   disabled: boolean;
-  showDetail: (id: string, button: HTMLButtonElement) => void;
 }
 
-type MessageProps = Pick<Props, "name" | "disabled"> & {
-  run: Run;
-  actions: RefObject<Pick<Props, "copy" | "retry" | "showDetail">>;
-};
-
-const Message = memo(function Message({ run: r, actions, name, disabled }: MessageProps) {
-  return (
-    <article id={r.run_id}>
-      <p className="question">{r.input}</p>
-      <div className="speaker">
-        <span className="mark">
-          <Icon name="mark" />
-        </span>
-        {name}
-      </div>
-      <Answer text={r.answer} streaming={r.status === "running" || r.status === "stopping"} />
-      {r.error && (
-        <p role="alert">
-          {r.error} · {r.run_id}
-        </p>
-      )}
-      <div className="actions">
-        <small>{statusLabel(r)}</small>
-        <button onClick={(e) => actions.current.showDetail(r.run_id, e.currentTarget)}>
-          运行详情
-        </button>
-        {r.answer && <button onClick={() => actions.current.copy(r.answer)}>复制回答</button>}
-        {!["accepted", "running", "stopping"].includes(r.status) && (
-          <button disabled={disabled} onClick={() => actions.current.retry(r.run_id)}>
-            {r.status === "completed" ? "重新生成" : "重试"}
-          </button>
-        )}
-      </div>
-    </article>
-  );
-});
-
-export function MessageList({ turns, name, sticky, welcome, children, copy, retry, disabled, showDetail }: Props) {
+export function MessageList({
+  groups,
+  selectBranch,
+  name,
+  outputTypes,
+  contextHeadRunId = null,
+  activeRunId = null,
+  isStopping = false,
+  paused = false,
+  confirming = null,
+  sticky,
+  welcome,
+  children,
+  copy,
+  retry,
+  openOriginal,
+  sourcesMode = "inline",
+  activeSourcesRunId = null,
+  toggleSideSources,
+  decideConfirmation,
+  disabled,
+}: MessageListProps) {
   const [reading, setReading] = useState<string>();
   const [atEnd, setAtEnd] = useState(true);
   const scroll = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const followedTop = useRef(0);
-  const latest = turns?.at(-1)?.run_id;
-  const count = turns?.length ?? 0;
+  const latest = groups.at(-1)?.selectedRun.run_id;
+  const count = groups.length;
+
+  // At most one active ConfirmCard is expanded at a time.
+  const activeConfirmRunId = (() => {
+    const activeMatch = activeRunId
+      ? groups.find((g) => g.selectedRun.run_id === activeRunId && g.selectedRun.pending_confirmation != null)
+      : undefined;
+    if (activeMatch) return activeMatch.selectedRun.run_id;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].selectedRun.pending_confirmation != null) {
+        return groups[i].selectedRun.run_id;
+      }
+    }
+    return null;
+  })();
 
   // Button actions must use the latest conversation even when a historical row is reused.
-  const actions = useRef({ copy, retry, showDetail });
+  const actions = useRef<TurnActions>({ copy, retry, selectBranch, openOriginal, toggleSideSources, decideConfirmation });
   useLayoutEffect(() => {
-    actions.current = { copy, retry, showDetail };
+    actions.current = { copy, retry, selectBranch, openOriginal, toggleSideSources, decideConfirmation };
   });
 
-  const jump = useCallback((id: string) => {
-    const area = scroll.current;
-    const target = area?.querySelector("#" + CSS.escape(id));
-    if (!area || !target) return;
-    sticky.current = false;
-    area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top;
-    setReading(id);
-  }, [sticky]);
+  const jump = useCallback(
+    (id: string) => {
+      const area = scroll.current;
+      const target = area?.querySelector("#" + CSS.escape(id));
+      if (!area || !target) return;
+      sticky.current = false;
+      area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      setReading(id);
+    },
+    [sticky],
+  );
 
   function measure() {
     const area = scroll.current;
@@ -99,6 +114,7 @@ export function MessageList({ turns, name, sticky, welcome, children, copy, retr
     }
     setReading(articles[low]?.id);
   }
+
   useLayoutEffect(() => {
     const area = scroll.current;
     if (!area || !feed.current) return;
@@ -115,25 +131,45 @@ export function MessageList({ turns, name, sticky, welcome, children, copy, retr
     observer.observe(feed.current);
     return () => observer.disconnect();
   }, [latest, count, sticky]);
+
   return (
     <>
-      <div className="scroll" ref={scroll} onScroll={(e) => {
-        // A programmatic scroll can arrive after more content has already changed height.
-        if (!sticky.current || e.currentTarget.scrollTop !== followedTop.current) measure();
-      }}>
+      <div
+        className="scroll feed-scroll"
+        ref={scroll}
+        onScroll={(e) => {
+          // A programmatic scroll can arrive after more content has already changed height.
+          if (!sticky.current || e.currentTarget.scrollTop !== followedTop.current) measure();
+        }}
+      >
         {welcome ?? (
-          <div className="wrap feed" aria-label="对话记录" ref={feed}>
-            {turns?.map((r) => (
-              <Message key={r.run_id} run={r} actions={actions} name={name} disabled={disabled} />
+          <div className="wrap feed feed-inner" aria-label="对话记录" ref={feed}>
+            {groups.map((group) => (
+              <TurnItem
+                key={group.original_run_id}
+                group={group}
+                actions={actions}
+                name={name}
+                outputTypes={outputTypes}
+                contextHeadRunId={contextHeadRunId}
+                showConfirmCard={group.selectedRun.run_id === activeConfirmRunId}
+                isStopping={isStopping && group.selectedRun.run_id === activeRunId}
+                paused={paused}
+                confirming={group.selectedRun.run_id === activeConfirmRunId ? confirming : null}
+                disabled={disabled}
+                sourcesMode={sourcesMode}
+                activeSourcesRunId={activeSourcesRunId}
+              />
             ))}
             {children}
           </div>
         )}
       </div>
-      {turns && <Outline runs={turns} current={reading} jump={jump} />}
+      {groups.length > 0 && <Outline groups={groups} current={reading} jump={jump} />}
       {!atEnd && (
         <button
-          className="jump"
+          type="button"
+          className="jump jump-bottom"
           onClick={() => {
             if (scroll.current) {
               scroll.current.scrollTop = scroll.current.scrollHeight;

@@ -1,2047 +1,2948 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Agent 服务模板 · 页面原型</title>
-    <style>
-      :root {
-        color-scheme: light;
-        --ink: #182e29;
-        --muted: #566b62;
-        --line: #d8e1d9;
-        --green: #176551;
-        --pale: #e7f1e9;
-        --paper: #fbfcf9;
-        --white: #fff;
-        --sans: "Inter", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        color: var(--ink);
-        background: var(--paper);
-        font: 14px/1.65 var(--sans);
-      }
-      [hidden] {
-        display: none !important;
-      }
-      button,
-      input,
-      textarea {
-        font: inherit;
-        color: inherit;
-      }
-      button {
-        cursor: pointer;
-        border: 0;
-        border-radius: 8px;
-        padding: 7px 11px;
-        background: transparent;
-        display: inline-flex;
-        gap: 7px;
-        align-items: center;
-        justify-content: center;
-      }
-      button:hover {
-        background: #e7eee8;
-      }
-      button:focus-visible,
-      a:focus-visible,
-      summary:focus-visible {
-        outline: 2px solid #19785b;
-        outline-offset: 2px;
-      }
-      button:disabled {
-        opacity: 0.46;
-        cursor: default;
-      }
-      svg {
-        width: 18px;
-        height: 18px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.65;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        flex: none;
-      }
-      button.primary {
-        background: var(--green);
-        color: white;
-      }
-      button.primary:hover {
-        background: #104e3f;
-      }
-      .danger {
-        color: #984930;
-      }
-      .muted,
-      small {
-        color: var(--muted);
-      }
-      h1,
-      h2,
-      h3,
-      p {
-        margin: 0;
-      }
-      h2 {
-        font-size: 17px;
-      }
-      h3 {
-        font-size: 14px;
-      }
-      #app {
-        display: flex;
-        min-width: 0;
-        height: 100dvh;
-        background: white;
-      }
-      #sessions {
-        display: flex;
-        flex-direction: column;
-        flex: none;
-        border-right: 1px solid var(--line);
-      }
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 17px;
-        font-weight: 650;
-        letter-spacing: -0.4px;
-      }
-      .mark {
-        display: inline-grid;
-        place-items: center;
-        width: 32px;
-        height: 32px;
-        border-radius: 10px;
-        background: #144e40;
-        color: #b9ebbc;
-        flex: none;
-      }
-      .mark svg {
-        width: 22px;
-        height: 22px;
-      }
-      #sessions .brand {
-        padding: 0 4px;
-      }
-      .new {
-        font-weight: 600;
-        border: 1px solid #bfd1c5;
-        background: #fbfdf9;
-      }
-      .history-label {
-        font-size: 12px;
-        margin: 6px 7px;
-        color: var(--muted);
-        font-weight: 600;
-      }
-      #history {
-        overflow: auto;
-        min-height: 0;
-        flex: 1;
-      }
-      .history-row {
-        width: 100%;
-        justify-content: flex-start;
-        padding: 10px 9px;
-        text-align: left;
-      }
-      .history-row span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .history-row svg {
-        width: 15px;
-        color: var(--muted);
-      }
-      .history-row[aria-current="true"] {
-        background: #d9e8db;
-        color: #174e3b;
-        font-weight: 600;
-      }
-      .active-dot {
-        border-radius: 50%;
-        width: 7px;
-        height: 7px;
-        background: #558854;
-        flex: none;
-        margin-left: auto;
-      }
-      #main {
-        min-width: 0;
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        position: relative;
-      }
-      header {
-        flex: none;
-        display: flex;
-        align-items: center;
-        height: 58px;
-        gap: 12px;
-        padding: 0 19px;
-      }
-      header strong {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      #header-actions {
-        margin-left: auto;
-        display: flex;
-        flex: none;
-        gap: 1px;
-      }
-      #header-actions button {
-        font-size: 13px;
-      }
-      #reviewarea {
-        display: flex;
-        flex: 1;
-        min-height: 0;
-      }
-      .conversation {
-        flex: 1;
-        min-width: 0;
-        position: relative;
-        display: flex;
-        flex-direction: column;
-      }
-      .scroll {
-        overflow: auto;
-        min-height: 0;
-        flex: 1;
-        scrollbar-gutter: stable;
-      }
-      .wrap {
-        width: min(752px, calc(100% - 94px));
-        margin-inline: auto;
-      }
-      h1 {
-        font-weight: 620;
-        line-height: 1.3;
-      }
-      .prompt-list button {
-        border: 1px solid var(--line);
-        text-align: left;
-      }
-      .prompt-list button:hover {
-        border-color: #8cad97;
-      }
-      #feed {
-        padding: 16px 0 20px;
-      }
-      .turn {
-        padding: 21px 0;
-        border-bottom: 1px solid var(--line);
-        overflow-wrap: anywhere;
-      }
-      .turn:last-child {
-        border-bottom: 0;
-      }
-      .question {
-        margin: 0 0 19px auto;
-        padding: 10px 15px;
-        background: #e7efe6;
-        border-radius: 14px 14px 3px 14px;
-        white-space: pre-wrap;
-        max-width: 88%;
-        width: fit-content;
-      }
-      .speaker {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 13px;
-        font-weight: 650;
-      }
-      .speaker .mark {
-        width: 23px;
-        height: 23px;
-        border-radius: 7px;
-      }
-      .speaker .mark svg {
-        width: 17px;
-        height: 17px;
-      }
-      .answer {
-        font-size: 15px;
-        line-height: 1.9;
-        margin: 9px 0;
-        white-space: pre-wrap;
-      }
-      .answer ol,
-      .answer ul {
-        padding-left: 23px;
-        margin: 7px 0;
-        white-space: normal;
-      }
-      .answer p {
-        margin: 5px 0;
-      }
-      .actions {
-        display: flex;
-        gap: 2px;
-        align-items: center;
-        flex-wrap: wrap;
-      }
-      .actions button {
-        padding: 4px 7px;
-        font-size: 12px;
-        color: var(--muted);
-      }
-      .actions svg {
-        width: 14px;
-        height: 14px;
-      }
-      .status {
-        font-size: 12px;
-        color: #3b6c53;
-      }
-      .warn {
-        color: #985022;
-      }
-      .turn-note {
-        color: #82512f;
-        font-size: 13px;
-      }
-      #unavailable {
-        padding-block: 64px;
-      }
-      #unavailable button {
-        margin-top: 16px;
-      }
-      #chat-access {
-        display: grid;
-        min-height: 100dvh;
-        padding: 24px;
-        place-content: center;
-        justify-items: center;
-        gap: 12px;
-      }
-      #paused {
-        padding-block: 16px;
-      }
-      #openresult {
-        color: var(--green);
-        align-self: center;
-      }
-      #composer {
-        margin: 8px auto 9px;
-        border: 1px solid #bfcec2;
-        border-radius: 20px;
-        background: white;
-        padding: 13px 14px 9px;
-        box-shadow: 0 3px 13px #173c2510;
-      }
-      #composer:focus-within {
-        border-color: #5f907b;
-      }
-      #input {
-        display: block;
-        width: 100%;
-        border: 0;
-        resize: none;
-        outline: none;
-        background: transparent;
-        min-height: 42px;
-        max-height: 110px;
-      }
-      #composer footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      #hint {
-        font-size: 11px;
-        color: var(--muted);
-      }
-      #send {
-        padding: 6px 12px;
-        border-radius: 10px;
-      }
-      .jump {
-        position: absolute;
-        bottom: 119px;
-        align-self: center;
-        background: white;
-        border: 1px solid var(--line);
-        z-index: 1;
-      }
-      #details {
-        background: #f8faf7;
-        border-left: 1px solid var(--line);
-        width: 286px;
-        flex: none;
-        padding: 20px;
-        overflow: auto;
-        min-height: 0;
-        overflow-wrap: anywhere;
-      }
-      .section-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 4px;
-      }
-      .section-head button {
-        padding: 5px;
-      }
-      .fields {
-        margin: 14px 0;
-      }
-      .fields dt {
-        font-size: 12px;
-        color: var(--muted);
-        margin-top: 11px;
-      }
-      .fields dd {
-        margin: 0;
-        display: flex;
-        align-items: center;
-        gap: 5px;
-      }
-      .fields dd button {
-        padding: 3px;
-      }
-      .fields svg {
-        width: 14px;
-        height: 14px;
-      }
-      code,
-      pre,
-      .identifier {
-        font-family: "Cascadia Code", Consolas, monospace;
-        font-size: 12px;
-        overflow-wrap: anywhere;
-      }
-      .call {
-        border-top: 1px solid var(--line);
-        padding: 10px 0;
-      }
-      pre {
-        white-space: pre-wrap;
-        background: #e7eee6;
-        padding: 9px;
-        border-radius: 6px;
-      }
-      dialog {
-        border: 1px solid var(--line);
-        border-radius: 16px;
-        box-shadow: 0 20px 90px #12302236;
-        width: min(450px, calc(100vw - 30px));
-        max-height: 82dvh;
-        padding: 20px;
-        color: var(--ink);
-      }
-      dialog::backdrop {
-        background: #172b2655;
-      }
-      dialog p {
-        margin: 10px 0;
-      }
-      dialog label {
-        display: block;
-        color: var(--muted);
-        font-size: 13px;
-        margin: 8px 0;
-      }
-      dialog input,
-      dialog textarea {
-        width: 100%;
-        padding: 8px;
-        background: #fbfcf8;
-        border: 1px solid var(--line);
-        border-radius: 7px;
-      }
-      dialog textarea {
-        resize: vertical;
-      }
-      .ops {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
-        margin: 8px 0;
-      }
-      .ops button {
-        border: 1px solid var(--line);
-        font-size: 13px;
-      }
-      .lab-section {
-        border-top: 1px solid var(--line);
-        padding-top: 12px;
-        margin-top: 14px;
-      }
-      #mock-response:empty {
-        display: none;
-      }
-      #notice {
-        position: fixed;
-        left: 50%;
-        bottom: 61px;
-        transform: translateX(-50%);
-        z-index: 5;
-        background: #22362e;
-        color: white;
-        border-radius: 9px;
-        padding: 6px 13px;
-        font-size: 13px;
-      }
-      #shade {
-        display: none;
-      }
-      #sessions {
-        width: 264px;
-        padding: 18px 12px 12px;
-        gap: 14px;
-        background: #f6f8f6;
-        border-color: #e4e9e5;
-      }
-      #sessions .brand {
-        gap: 6px;
-        font-size: 16px;
-      }
-      .brand-name {
-        flex: 1;
-        white-space: nowrap;
-      }
-      #sessions .brand button,
-      #quickbar button,
-      header #share {
-        width: 32px;
-        height: 32px;
-        padding: 6px;
-      }
-      #new {
-        height: 40px;
-        justify-content: center;
-        border-radius: 999px;
-        background: #fff;
-        border: 1px solid #e2e7e3;
-        box-shadow: 0 1px 3px #14332315;
-        font-weight: 550;
-      }
-      #new:hover,
-      #quickbar button:hover {
-        background: #edf3ee;
-      }
-      .history-label {
-        margin: 9px 9px 0;
-      }
-      .history-item {
-        position: relative;
-        border-radius: 9px;
-      }
-      .history-item:has([aria-current="true"]) {
-        background: #e4eee6;
-      }
-      .history-row {
-        min-width: 0;
-        font-size: 14px;
-      }
-      .history-row[aria-current="true"] {
-        background: transparent;
-        padding-right: 38px;
-      }
-      #delete {
-        position: absolute;
-        right: 3px;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 30px;
-        height: 30px;
-        padding: 7px;
-        color: var(--muted);
-      }
-      #app-info {
-        border-top: 1px solid var(--line);
-        padding: 12px 4px 1px;
-        margin-top: auto;
-      }
-      #app-info button {
-        width: 100%;
-        height: 43px;
-        justify-content: flex-start;
-        text-align: left;
-        font-weight: 550;
-      }
-      .app-avatar {
-        display: grid;
-        place-items: center;
-        width: 29px;
-        height: 29px;
-        border-radius: 50%;
-        color: var(--green);
-        background: #dfece4;
-      }
-      .trailing {
-        margin-left: auto;
-        color: var(--muted);
-      }
-      header strong {
-        font-weight: 550;
-      }
-      #quicknav {
-        display: flex;
-        align-items: center;
-      }
-      #quickbar {
-        display: flex;
-        align-items: center;
-        gap: 1px;
-        padding: 2px 4px;
-        border: 1px solid #dfe5e0;
-        border-radius: 22px;
-        box-shadow: 0 2px 7px #142d2709;
-      }
-      #quickbar button {
-        border-radius: 50%;
-      }
-      #share svg {
-        width: 20px;
-        height: 20px;
-      }
-      #reviewarea {
-        position: relative;
-      }
-      #welcome #composer {
-        width: 100%;
-        margin: 22px 0 0;
-        text-align: left;
-      }
-      #welcome #composer + .prompt-list {
-        margin-top: 13px;
-      }
-      .scroll:has(#welcome:not([hidden])) {
-        display: flex;
-        flex-direction: column;
-      }
-      #welcome {
-        margin-block: auto;
-        padding-block: 20px;
-        text-align: center;
-      }
-      .welcome-title {
-        display: flex;
-        gap: 12px;
-        align-items: center;
-        justify-content: center;
-      }
-      .welcome-title h1 {
-        font-size: clamp(24px, 2.4vw, 34px);
-        letter-spacing: -0.8px;
-      }
-      .welcome-title .mark {
-        width: 35px;
-        height: 35px;
-        border-radius: 11px;
-        margin: 0 !important;
-      }
-      .welcome-title .mark svg {
-        width: 24px;
-        height: 24px;
-      }
-      .prompt-list {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: center;
-        gap: 6px;
-      }
-      .prompt-list button {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 10px;
-        border-radius: 20px;
-        font-size: 12px;
-        background: #fafbf9;
-      }
-      .prompt-list button svg {
-        width: 14px;
-        height: 14px;
-        margin: 0;
-      }
-      #outline {
-        position: absolute;
-        z-index: 2;
-        right: 6px;
-        top: 45%;
-        transform: translateY(-50%);
-        width: 40px;
-      }
-      #outline-toggle {
-        display: flex;
-        width: 100%;
-        padding: 10px 8px;
-        min-height: 44px;
-        justify-content: flex-end;
-        background: transparent;
-      }
-      #markers {
-        display: flex;
-        align-items: center;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .tick {
-        display: block;
-        width: 7px;
-        height: 2px;
-        border-radius: 3px;
-        background: #c6cec9;
-        flex: none;
-      }
-      .tick.current,
-      .outline-item[aria-current="true"] .tick {
-        width: 13px;
-        height: 3px;
-        background: #4669ea;
-      }
-      #outline-card {
-        position: absolute;
-        right: 0;
-        top: 50%;
-        transform: translateY(-50%);
-        width: max-content;
-        max-width: min(282px, 78vw);
-        min-width: 166px;
-        max-height: min(52dvh, 420px);
-        overflow: auto;
-        overscroll-behavior: contain;
-        padding: 9px 5px 9px 10px;
-        border: 1px solid #e3e7e4;
-        border-radius: 16px;
-        background: white;
-        box-shadow: 0 9px 28px #1b302219;
-      }
-      .outline-item {
-        width: 100%;
-        justify-content: flex-end;
-        gap: 12px;
-        text-align: right;
-        font-size: 13px;
-        color: var(--muted);
-        padding: 6px 4px 6px 7px;
-      }
-      .outline-item span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .outline-item i {
-        align-self: center;
-        margin-inline: 3px;
-      }
-      .outline-item[aria-current="true"] {
-        color: #395ed3;
-      }
-      .outline-item[aria-current="true"] i {
-        margin-inline: 0;
-      }
-      .turn:focus {
-        outline: none;
-      }
-      .turn:focus-visible .question {
-        outline: 2px solid #769a84;
-      }
-      #search-results {
-        margin-top: 10px;
-        max-height: 48dvh;
-        overflow: auto;
-      }
-      #search-results button {
-        width: 100%;
-        justify-content: flex-start;
-        text-align: left;
-      }
-      #search-results p {
-        color: var(--muted);
-        font-size: 13px;
-      }
-      @media (max-width: 1190px) {
-        #details {
-          width: 246px;
-        }
-      }
-      @media (max-width: 760px) {
-        #sessions,
-        #details {
-          position: fixed;
-          top: 0;
-          bottom: 0;
-          z-index: 7;
-          width: min(320px, 90vw);
-          box-shadow: 0 8px 40px #142d2826;
-        }
-        #sessions {
-          left: 0;
-        }
-        #details {
-          right: 0;
-        }
-        #shade:not([hidden]) {
-          display: block;
-          position: fixed;
-          inset: 0;
-          background: #192d254a;
-          z-index: 6;
-        }
-        header {
-          height: 50px;
-          padding: 0 9px;
-          gap: 8px;
-        }
-        #quicknav {
-          gap: 6px;
-        }
-        #quickbar button {
-          width: 30px;
-          height: 30px;
-        }
-        .wrap {
-          width: min(680px, calc(100% - 44px));
-        }
-        #feed {
-          padding-right: 8px;
-        }
-        #outline {
-          right: 0;
-          width: 28px;
-        }
-        #outline-toggle {
-          padding: 10px 4px;
-        }
-        #outline-card {
-          right: 2px;
-        }
-        #hint {
-          font-size: 10px;
-        }
-      }
-      @media (max-height: 680px) {
-        #welcome {
-          padding-top: 16px;
-        }
-        #welcome .mark {
-          margin-bottom: 8px;
-        }
-        .prompt-list {
-          margin-top: 10px;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <div id="app">
-      <nav id="sessions" aria-label="我的会话">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>设备异常分析助手 · 独立完整对话页原型</title>
+  <style>
+    :root {
+      --ag-font-sans: var(--app-font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif);
+      --ag-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo, Monaco, "Liberation Mono", monospace;
+      --ag-ease: cubic-bezier(0.4, 0, 0.2, 1);
+      color-scheme: light;
+
+      --ag-bg-base: #ffffff;
+      --ag-bg-sidebar: #f9fafb;
+      --ag-bg-elevated: #ffffff;
+      --ag-bg-subtle: #f3f5f8;
+      --ag-bg-hover: rgba(38, 49, 72, 0.06);
+      --ag-bg-active: rgba(38, 49, 72, 0.10);
+      --ag-bg-bubble-user: #edf3fe;
+      --ag-bg-code: #f6f8fa;
+      --ag-bg-code-banner: #eff2f6;
+      --ag-bg-cite: #ebeef2;
+      --ag-bg-cite-hover: #dbe4ff;
+
+      --ag-text-primary: var(--app-color-text, #0f1115);
+      --ag-text-secondary: #5c626b;
+      --ag-text-tertiary: #848a94;
+      --ag-text-caption: #a3a9b3;
+
+      --ag-brand: var(--app-color-brand, #3964fe);
+      --ag-brand-hover: #2952e8;
+      --ag-brand-soft: #edf3fe;
+      --ag-brand-border: #b7c8fe;
+
+      --ag-border-subtle: rgba(15, 23, 42, 0.06);
+      --ag-border: rgba(15, 23, 42, 0.10);
+      --ag-border-strong: rgba(15, 23, 42, 0.16);
+
+      --ag-success: #16a34a;
+      --ag-success-bg: #eafaf0;
+      --ag-warn: #d97706;
+      --ag-warn-bg: #fef6e7;
+      --ag-danger: #dc2626;
+      --ag-danger-bg: #fef2f2;
+
+      --ag-shadow-pill: 0 -1px 2px rgba(72, 104, 178, 0.04), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --ag-shadow-input: 0 4px 16px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --ag-shadow-float: 0 0 1px rgba(15, 23, 42, 0.16), 0 12px 32px rgba(15, 23, 42, 0.10);
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --ag-bg-base: #151517;
+      --ag-bg-sidebar: #1b1b1e;
+      --ag-bg-elevated: #232428;
+      --ag-bg-subtle: #202125;
+      --ag-bg-hover: rgba(255, 255, 255, 0.07);
+      --ag-bg-active: rgba(255, 255, 255, 0.13);
+      --ag-bg-bubble-user: #283142;
+      --ag-bg-code: #1c1d21;
+      --ag-bg-code-banner: #25262b;
+      --ag-bg-cite: #2b2d33;
+      --ag-bg-cite-hover: #364366;
+
+      --ag-text-primary: #f5f6f8;
+      --ag-text-secondary: #c5c9d1;
+      --ag-text-tertiary: #8e94a0;
+      --ag-text-caption: #686e7a;
+
+      --ag-brand: #5882ff;
+      --ag-brand-hover: #6d92ff;
+      --ag-brand-soft: rgba(88, 130, 255, 0.16);
+      --ag-brand-border: rgba(103, 158, 254, 0.38);
+
+      --ag-border-subtle: rgba(255, 255, 255, 0.06);
+      --ag-border: rgba(255, 255, 255, 0.11);
+      --ag-border-strong: rgba(255, 255, 255, 0.18);
+
+      --ag-success: #4ade80;
+      --ag-success-bg: rgba(34, 197, 94, 0.14);
+      --ag-warn: #fbbf24;
+      --ag-warn-bg: rgba(245, 158, 11, 0.14);
+      --ag-danger: #f87171;
+      --ag-danger-bg: rgba(239, 68, 68, 0.15);
+
+      --ag-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 6px rgba(0, 0, 0, 0.28);
+      --ag-shadow-input: 0 6px 24px rgba(0, 0, 0, 0.28);
+      --ag-shadow-float: 0 0 1px rgba(255, 255, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font: 15px/1.68 var(--ag-font-sans);
+      color: var(--ag-text-primary);
+      background: var(--ag-bg-base);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible {
+      outline: 2px solid var(--ag-brand);
+      outline-offset: 2px;
+    }
+    svg.ic {
+      width: 16px;
+      height: 16px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    /* Shell Layout */
+    .agent-chat-root {
+      position: relative;
+      display: flex;
+      width: 100%;
+      height: 100dvh;
+      background: var(--ag-bg-base);
+    }
+
+    /* Left Sidebar (DeepSeek Sider style) */
+    .sider {
+      display: flex;
+      flex-direction: column;
+      width: 264px;
+      height: 100%;
+      padding: 10px 12px 12px;
+      background: var(--ag-bg-sidebar);
+      border-right: 1px solid var(--ag-border-subtle);
+      flex-shrink: 0;
+      transition: margin-left 0.22s var(--ag-ease);
+      z-index: 30;
+    }
+    .sider.collapsed {
+      margin-left: -264px;
+    }
+    .sider-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 44px;
+      padding: 0 4px 0 8px;
+      margin-bottom: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--ag-brand), #6589ff);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(57, 100, 254, 0.28);
+    }
+    .brand span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ag-text-secondary);
+      transition: background 0.16s, color 0.16s;
+    }
+    .icon-btn:hover:not(:disabled) {
+      background: var(--ag-bg-hover);
+      color: var(--ag-text-primary);
+    }
+
+    .new-chat-pill {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      width: 100%;
+      height: 40px;
+      border-radius: 999px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-pill);
+      font-size: 14px;
+      font-weight: 550;
+      color: var(--ag-text-primary);
+      transition: transform 0.14s, box-shadow 0.2s, border-color 0.2s;
+    }
+    .new-chat-pill:hover {
+      border-color: var(--ag-brand-border);
+      box-shadow: 0 4px 12px rgba(57, 100, 254, 0.10);
+    }
+
+    .session-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      margin-top: 16px;
+      padding-right: 2px;
+    }
+    .session-group { margin-bottom: 14px; }
+    .session-group-label {
+      position: sticky;
+      top: 0;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--ag-text-tertiary);
+      background: var(--ag-bg-sidebar);
+      z-index: 1;
+    }
+    .session-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      border-radius: 10px;
+      margin: 2px 0;
+      transition: background 0.15s;
+    }
+    .session-item:hover { background: var(--ag-bg-hover); }
+    .session-item.active {
+      background: var(--ag-brand-soft);
+      color: var(--ag-brand);
+    }
+    .session-select {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      text-align: left;
+      font-size: 13.5px;
+    }
+    .session-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ag-brand);
+      flex-shrink: 0;
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .session-del {
+      opacity: 0;
+      width: 26px;
+      height: 26px;
+      margin-right: 6px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ag-text-tertiary);
+    }
+    .session-item:hover .session-del,
+    .session-item.active .session-del { opacity: 1; }
+    .session-del:hover:not(:disabled) {
+      color: var(--ag-danger);
+      background: var(--ag-danger-bg);
+    }
+
+    .sider-footer {
+      border-top: 1px solid var(--ag-border-subtle);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .theme-seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--ag-bg-subtle);
+      border: 1px solid var(--ag-border-subtle);
+    }
+    .theme-seg button {
+      height: 28px;
+      border-radius: 7px;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      color: var(--ag-text-secondary);
+      transition: background 0.15s, color 0.15s;
+    }
+    .theme-seg button[aria-pressed="true"] {
+      background: var(--ag-bg-elevated);
+      color: var(--ag-text-primary);
+      font-weight: 550;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .user-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .user-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 550;
+    }
+    .avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--ag-brand-soft);
+      color: var(--ag-brand);
+      font-size: 12px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .lab-btn {
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 550;
+      background: var(--ag-bg-subtle);
+      border: 1px solid var(--ag-border);
+      color: var(--ag-text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .lab-btn:hover { color: var(--ag-text-primary); border-color: var(--ag-brand-border); }
+
+    /* Collapsed Rail (DeepSeek CollapsedSider pill) */
+    .collapsed-rail {
+      position: absolute;
+      top: 14px;
+      left: 16px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 38px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-pill);
+    }
+
+    /* Main Workspace */
+    .workspace {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      height: 100%;
+      position: relative;
+    }
+    .chat-stage {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      position: relative;
+    }
+    .topbar {
+      height: 52px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .topbar-title {
+      margin: 0 auto;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--ag-text-primary);
+      max-width: 480px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .debug-pill {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--ag-warn-bg);
+      color: var(--ag-warn);
+      border: 1px solid rgba(217, 119, 6, 0.3);
+      font-weight: 600;
+    }
+
+    /* Scroll Feed & Welcome */
+    .feed-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      scroll-behavior: smooth;
+      padding: 8px 24px 24px;
+    }
+    .feed-inner {
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      padding-bottom: 18px;
+    }
+
+    .welcome-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      max-width: 760px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .welcome-hero {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 10px;
+    }
+    .welcome-hero h1 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .welcome-sub {
+      margin: 0 0 28px;
+      color: var(--ag-text-secondary);
+      font-size: 14.5px;
+      text-align: center;
+    }
+    .suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .suggestion-chip {
+      padding: 8px 15px;
+      border-radius: 999px;
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg-elevated);
+      font-size: 13.5px;
+      color: var(--ag-text-secondary);
+      transition: border-color 0.16s, color 0.16s, background 0.16s;
+    }
+    .suggestion-chip:hover {
+      border-color: var(--ag-brand-border);
+      color: var(--ag-brand);
+      background: var(--ag-brand-soft);
+    }
+
+    /* Turn & Messages */
+    .turn {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      scroll-margin-top: 16px;
+    }
+    .user-row {
+      display: flex;
+      justify-content: flex-end;
+    }
+    .user-bubble {
+      max-width: min(82%, 620px);
+      padding: 10px 16px;
+      border-radius: 20px;
+      background: var(--ag-bg-bubble-user);
+      color: var(--ag-text-primary);
+      font-size: 15.5px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .user-meta-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--ag-brand);
+      margin-bottom: 4px;
+      font-weight: 550;
+    }
+
+    .assistant-row {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    /* Auto-collapsing Tool Steps Trace (AgentScope + DeepSeek ReplyArea) */
+    .step-trace {
+      border-radius: 12px;
+      background: var(--ag-bg-subtle);
+      border: 1px solid var(--ag-border-subtle);
+      overflow: hidden;
+      width: 100%;
+    }
+    .step-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      font-size: 13.5px;
+      color: var(--ag-text-secondary);
+      text-align: left;
+    }
+    .step-trigger:hover { color: var(--ag-text-primary); }
+    .step-chevron {
+      transition: transform 0.18s var(--ag-ease);
+      margin-left: auto;
+    }
+    .step-trace.open .step-chevron { transform: rotate(90deg); }
+    .shimmer-text {
+      background: linear-gradient(90deg, var(--ag-text-secondary) 0%, var(--ag-text-caption) 50%, var(--ag-text-secondary) 100%) 0 0 / 240% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: shimmer 1.8s linear infinite;
+    }
+    .step-list {
+      border-top: 1px solid var(--ag-border-subtle);
+      padding: 8px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tool-item {
+      background: var(--ag-bg-base);
+      border: 1px solid var(--ag-border-subtle);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+    }
+    .tool-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tool-name { font-weight: 600; color: var(--ag-text-primary); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 550;
+    }
+    .badge-ok { background: var(--ag-success-bg); color: var(--ag-success); }
+    .badge-warn { background: var(--ag-warn-bg); color: var(--ag-warn); }
+    .badge-err { background: var(--ag-danger-bg); color: var(--ag-danger); }
+    .badge-neutral { background: var(--ag-bg-subtle); color: var(--ag-text-secondary); }
+    .tool-body {
+      margin-top: 7px;
+      color: var(--ag-text-secondary);
+      font-size: 12.5px;
+    }
+    .tool-pre {
+      margin: 6px 0 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--ag-bg-code);
+      font: 12px/1.55 var(--ag-font-mono);
+      max-height: 150px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .output-notice {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--ag-bg-subtle);
+      color: var(--ag-text-secondary);
+      font-size: 12.5px;
+    }
+
+    /* Waiting state (e.g. strict evidence verification) */
+    .waiting-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--ag-bg-subtle);
+      color: var(--ag-text-secondary);
+      font-size: 13.5px;
+      width: fit-content;
+    }
+    .dots { display: inline-flex; gap: 4px; }
+    .dots i {
+      width: 5px; height: 5px; border-radius: 50%;
+      background: var(--ag-brand);
+      animation: pulse 1s infinite;
+    }
+    .dots i:nth-child(2) { animation-delay: 0.15s; }
+    .dots i:nth-child(3) { animation-delay: 0.3s; }
+
+    /* Rich Markdown (GFM Table + Code Highlight + KaTeX + Mermaid + Inline Citations) */
+    .md-prose {
+      font-size: 15.5px;
+      line-height: 1.74;
+      color: var(--ag-text-primary);
+      min-width: 0;
+    }
+    .md-prose p { margin: 0 0 12px; }
+    .md-prose p:last-child { margin-bottom: 0; }
+    .md-prose h3 { margin: 18px 0 8px; font-size: 17px; font-weight: 650; }
+    .md-prose ul, .md-prose ol { margin: 8px 0 14px; padding-left: 20px; }
+    .md-prose li { margin-top: 4px; }
+    .md-prose code.inline {
+      font: 0.875em/1.4 var(--ag-font-mono);
+      background: var(--ag-bg-cite);
+      padding: 1px 6px;
+      border-radius: 6px;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0 16px;
+      border: 1px solid var(--ag-border);
+      border-radius: 10px;
+    }
+    .md-prose table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    .md-prose th, .md-prose td {
+      padding: 9px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--ag-border-subtle);
+    }
+    .md-prose th {
+      background: var(--ag-bg-subtle);
+      font-weight: 600;
+      color: var(--ag-text-secondary);
+    }
+    .md-prose tr:last-child td { border-bottom: none; }
+
+    /* Code Block & Mermaid Block */
+    .code-card {
+      margin: 14px 0;
+      border-radius: 12px;
+      background: var(--ag-bg-code);
+      border: 1px solid var(--ag-border-subtle);
+      overflow: hidden;
+    }
+    .code-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: var(--ag-bg-code-banner);
+      font-size: 12px;
+      color: var(--ag-text-secondary);
+    }
+    .seg-switch {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--ag-bg-subtle);
+    }
+    .seg-switch button {
+      padding: 2px 9px;
+      border-radius: 5px;
+      font-size: 12px;
+      color: var(--ag-text-secondary);
+    }
+    .seg-switch button[aria-pressed="true"] {
+      background: var(--ag-bg-elevated);
+      color: var(--ag-text-primary);
+      font-weight: 600;
+    }
+    .copy-mini {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ag-text-secondary);
+    }
+    .copy-mini:hover { background: var(--ag-bg-hover); color: var(--ag-text-primary); }
+    .code-card pre {
+      margin: 0;
+      padding: 13px 16px;
+      font: 13px/1.6 var(--ag-font-mono);
+      overflow-x: auto;
+    }
+    .tok-kw { color: #d73a49; font-weight: 600; }
+    .tok-fn { color: #6f42c1; }
+    .tok-str { color: #032f62; }
+    .tok-num { color: #005cc5; }
+    .tok-cm { color: #6a737d; font-style: italic; }
+    [data-theme="dark"] .tok-kw { color: #ff7b72; }
+    [data-theme="dark"] .tok-fn { color: #d2a8ff; }
+    [data-theme="dark"] .tok-str { color: #a5d6ff; }
+    [data-theme="dark"] .tok-num { color: #79c0ff; }
+    [data-theme="dark"] .tok-cm { color: #8b949e; }
+
+    .math-display {
+      margin: 12px 0;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: var(--ag-bg-subtle);
+      text-align: center;
+      font-family: "Cambria Math", "Times New Roman", Georgia, serif;
+      font-size: 17px;
+      letter-spacing: 0.02em;
+      overflow-x: auto;
+    }
+    .mermaid-stage {
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+      background: var(--ag-bg-base);
+    }
+
+    /* Citation Badge (DeepSeek .ds-markdown-cite) */
+    .cite-badge {
+      position: relative;
+      top: -3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      margin: 0 2px;
+      border-radius: 6px 6px 6px 2px;
+      background: var(--ag-bg-cite);
+      color: var(--ag-text-secondary);
+      font: 600 10.5px/1 var(--ag-font-mono);
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.15s, color 0.15s, transform 0.12s;
+    }
+    .cite-badge:hover, .cite-badge:focus-visible {
+      background: var(--ag-bg-cite-hover);
+      color: var(--ag-brand);
+      transform: translateY(-1px);
+    }
+
+    /* Structured Output Card (Task 04) */
+    .struct-card {
+      border-radius: 16px;
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg-elevated);
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+      overflow: hidden;
+    }
+    .struct-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 16px;
+      background: var(--ag-bg-subtle);
+      border-bottom: 1px solid var(--ag-border-subtle);
+    }
+    .struct-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 650;
+    }
+    .struct-grid {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .struct-field {
+      display: grid;
+      grid-template-columns: 136px 1fr;
+      gap: 12px;
+      padding-bottom: 9px;
+      border-bottom: 1px dashed var(--ag-border-subtle);
+      font-size: 13.5px;
+      align-items: baseline;
+    }
+    .struct-field:last-child { border-bottom: none; padding-bottom: 0; }
+    .struct-key {
+      color: var(--ag-text-secondary);
+      font-weight: 550;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .struct-val { color: var(--ag-text-primary); min-width: 0; }
+    .struct-sublist {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .struct-subitem {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--ag-bg-subtle);
+      font-size: 13px;
+    }
+
+    /* Inline Operation ConfirmCard (AgentScope ConfirmCard + Task 09) */
+    .confirm-card {
+      border-radius: 22px;
+      border: 1.5px solid var(--ag-brand-border);
+      background: var(--ag-bg-elevated);
+      padding: 18px 20px;
+      box-shadow: 0 8px 28px rgba(57, 100, 254, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .confirm-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .confirm-heading {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .countdown-pill {
+      font: 600 12px/1 var(--ag-font-mono);
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--ag-warn-bg);
+      color: var(--ag-warn);
+    }
+    .confirm-meta {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 12px;
+      font-size: 13.5px;
+    }
+    .confirm-meta dt { color: var(--ag-text-tertiary); font-weight: 550; }
+    .confirm-meta dd { margin: 0; color: var(--ag-text-primary); }
+    .confirm-params {
+      max-height: 150px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--ag-bg-code);
+      border: 1px solid var(--ag-border-subtle);
+      font: 12.5px/1.55 var(--ag-font-mono);
+    }
+    .confirm-impact {
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--ag-warn-bg);
+      color: var(--ag-warn);
+      font-size: 13px;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .confirm-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-top: 2px;
+    }
+    .btn-approve {
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: var(--ag-brand);
+      color: #fff;
+      font-size: 13.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.16s;
+    }
+    .btn-approve:hover:not(:disabled) { background: var(--ag-brand-hover); }
+    .btn-reject {
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--ag-border-strong);
+      background: transparent;
+      color: var(--ag-text-primary);
+      font-size: 13.5px;
+      font-weight: 550;
+    }
+    .btn-reject:hover:not(:disabled) {
+      border-color: var(--ag-danger);
+      color: var(--ag-danger);
+      background: var(--ag-danger-bg);
+    }
+    .confirm-resolved-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 9px 14px;
+      border-radius: 12px;
+      background: var(--ag-bg-subtle);
+      border: 1px solid var(--ag-border-subtle);
+      font-size: 13px;
+    }
+
+    /* Sources Summary Pill & Message Footer Actions */
+    .sources-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      width: fit-content;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg-base);
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--ag-text-secondary);
+      transition: background 0.16s, border-color 0.16s, color 0.16s;
+    }
+    .sources-pill:hover, .sources-pill.active {
+      background: var(--ag-brand-soft);
+      border-color: var(--ag-brand-border);
+      color: var(--ag-brand);
+    }
+
+    .turn-footer {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 2px;
+      color: var(--ag-text-tertiary);
+      font-size: 13px;
+    }
+    .branch-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px 4px;
+      border-radius: 8px;
+      background: var(--ag-bg-subtle);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ag-text-secondary);
+    }
+    .branch-switcher button {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .branch-switcher button:hover:not(:disabled) { background: var(--ag-bg-hover); }
+    .action-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      color: var(--ag-text-tertiary);
+    }
+    .action-btn:hover:not(:disabled) {
+      background: var(--ag-bg-hover);
+      color: var(--ag-text-primary);
+    }
+
+    .error-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--ag-danger-bg);
+      color: var(--ag-danger);
+      font-size: 13.5px;
+    }
+
+    /* Right Reading Bars (DeepSeek style outline rail) */
+    .reading-rail {
+      position: absolute;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 10;
+    }
+    .reading-tick {
+      width: 16px;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--ag-border-strong);
+      transition: width 0.16s, background 0.16s;
+    }
+    .reading-tick.current, .reading-tick:hover {
+      width: 24px;
+      background: var(--ag-brand);
+    }
+
+    /* Rounded Pill Composer (DeepSeek ChatInput + AgentScope TextInput) */
+    .composer-dock {
+      padding: 0 24px 18px;
+      flex-shrink: 0;
+    }
+    .composer-box {
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+      border-radius: 24px;
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg-elevated);
+      box-shadow: var(--ag-shadow-input);
+      padding: 12px 14px 10px 16px;
+      transition: border-color 0.18s, box-shadow 0.18s;
+    }
+    .composer-box:focus-within {
+      border-color: var(--ag-brand-border);
+      box-shadow: 0 6px 24px rgba(57, 100, 254, 0.10);
+    }
+    .composer-textarea {
+      width: 100%;
+      min-height: 46px;
+      max-height: 160px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      font-size: 15px;
+      line-height: 1.55;
+      padding: 0;
+    }
+    .composer-textarea::placeholder { color: var(--ag-text-caption); }
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .composer-toggles {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .format-pill {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--ag-border);
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--ag-text-secondary);
+      background: transparent;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .format-pill:hover { background: var(--ag-bg-hover); }
+    .format-pill.selected {
+      background: var(--ag-brand-soft);
+      border-color: var(--ag-brand-border);
+      color: var(--ag-brand);
+    }
+    .send-circle {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--ag-brand);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s, transform 0.12s;
+    }
+    .send-circle:hover:not(:disabled) { background: var(--ag-brand-hover); }
+    .stop-circle {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--ag-danger-bg);
+      color: var(--ag-danger);
+      border: 1px solid rgba(220, 38, 38, 0.3);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .jump-bottom {
+      position: absolute;
+      bottom: 126px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-float);
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--ag-text-secondary);
+      z-index: 15;
+    }
+
+    /* Right Sources Panel (DeepSeek SearchPanel) */
+    .sources-panel {
+      width: 332px;
+      height: 100%;
+      border-left: 1px solid var(--ag-border-subtle);
+      background: var(--ag-bg-sidebar);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      z-index: 22;
+    }
+    .sources-head {
+      height: 52px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--ag-border-subtle);
+      font-weight: 650;
+      font-size: 14.5px;
+    }
+    .sources-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .source-card {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.16s;
+    }
+    .source-card.highlighted {
+      border-color: var(--ag-brand);
+      box-shadow: 0 0 0 2px var(--ag-brand-soft);
+    }
+    .source-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ag-text-tertiary);
+    }
+    .source-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ag-text-primary);
+      line-height: 1.45;
+    }
+    .source-open {
+      align-self: flex-start;
+      margin-top: 2px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: var(--ag-brand-soft);
+      color: var(--ag-brand);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .source-open:hover { background: var(--ag-bg-cite-hover); }
+
+    /* Floating HoverCard for Citation & Popovers */
+    .hover-card {
+      position: fixed;
+      z-index: 950;
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-float);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .popover-menu {
+      position: fixed;
+      z-index: 920;
+      min-width: 240px;
+      max-width: 310px;
+      padding: 6px;
+      border-radius: 14px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-float);
+    }
+    .menu-item {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 9px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 13px;
+    }
+    .menu-item:hover { background: var(--ag-bg-hover); }
+    .menu-item.active { background: var(--ag-brand-soft); color: var(--ag-brand); }
+    .menu-item small { color: var(--ag-text-tertiary); font-size: 11.5px; }
+
+    /* Modal & Toast */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 960;
+      background: rgba(15, 17, 21, 0.45);
+      display: grid;
+      place-items: center;
+      padding: 16px;
+    }
+    .modal-card {
+      width: min(460px, 100%);
+      border-radius: 18px;
+      background: var(--ag-bg-elevated);
+      border: 1px solid var(--ag-border);
+      box-shadow: var(--ag-shadow-float);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 16px;
+      font-weight: 650;
+    }
+    .search-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg-subtle);
+    }
+
+    .toast {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 990;
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: #23252a;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 550;
+      box-shadow: var(--ag-shadow-float);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    @keyframes shimmer {
+      from { background-position: 200% 0; }
+      to { background-position: -40% 0; }
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.95); }
+      50% { opacity: 1; transform: scale(1.1); }
+    }
+
+    @media (max-width: 860px) {
+      .sider { position: fixed; left: 0; top: 0; bottom: 0; box-shadow: var(--ag-shadow-float); }
+      .sources-panel { position: fixed; right: 0; top: 0; bottom: 0; box-shadow: var(--ag-shadow-float); }
+      .reading-rail { display: none; }
+      .struct-field { grid-template-columns: 1fr; gap: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="agent-chat-root" id="app">
+    <!-- Collapsed Left Pill Rail -->
+    <div class="collapsed-rail" id="collapsedRail" hidden>
+      <button class="icon-btn" id="btnExpand" aria-label="展开会话栏" title="展开会话栏">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+      </button>
+      <button class="icon-btn" id="btnRailSearch" aria-label="搜索会话" title="搜索会话">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
+      <button class="icon-btn" id="btnRailNew" aria-label="开启新对话" title="开启新对话">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+
+    <!-- Left Sidebar -->
+    <aside class="sider" id="sider" aria-label="我的会话">
+      <div class="sider-top">
         <div class="brand">
-          <span class="mark" data-symbol="mark"></span><span class="brand-name">Agent 服务模板</span
-          ><button id="side-search" aria-label="搜索会话" title="搜索会话" data-symbol="search"></button
-          ><button id="navclose" aria-label="收起会话栏" title="收起会话栏" data-symbol="sidebar"></button>
+          <span class="brand-mark">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4z"/></svg>
+          </span>
+          <span>设备异常分析助手</span>
         </div>
-        <button id="new" class="new" data-symbol="newChat">开启新对话</button>
-        <div class="history-label">我的会话</div>
-        <div id="history"></div>
-        <footer id="app-info">
-          <button id="about-button" aria-haspopup="dialog">
-            <span class="app-avatar" data-symbol="mark"></span>当前应用<span
-              class="trailing"
-              data-symbol="more"
-            ></span>
+        <div style="display:flex;gap:2px">
+          <button class="icon-btn" id="btnSearch" aria-label="搜索会话" title="搜索会话">
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           </button>
-        </footer>
-      </nav>
-      <main id="main">
-        <header>
-          <div id="quicknav">
-            <div id="quickbar" role="group" aria-label="会话导航">
-              <button id="menu" aria-label="展开会话栏" title="展开会话栏" data-symbol="sidebar"></button
-              ><button id="quick-search" aria-label="搜索会话" title="搜索会话" data-symbol="search"></button
-              ><button
-                id="quick-new"
-                aria-label="开启新对话"
-                title="开启新对话"
-                data-symbol="newChat"
-              ></button>
-            </div>
+          <button class="icon-btn" id="btnCollapse" aria-label="收起会话栏" title="收起会话栏">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <button class="new-chat-pill" id="btnNewChat">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        开启新对话
+      </button>
+
+      <div class="session-list" id="sessionList"></div>
+
+      <div class="sider-footer">
+        <div class="theme-seg" role="group" aria-label="外观主题">
+          <button type="button" data-theme-choice="light" aria-pressed="true">☀ 浅色</button>
+          <button type="button" data-theme-choice="dark" aria-pressed="false">☾ 深色</button>
+          <button type="button" data-theme-choice="auto" aria-pressed="false">◐ 系统</button>
+        </div>
+        <div class="user-bar">
+          <div class="user-badge">
+            <span class="avatar" id="userAvatar">张</span>
+            <span id="userName">张三 · 工艺工程师</span>
           </div>
-          <strong id="title">新对话</strong>
-          <div id="header-actions">
-            <button id="share" aria-label="复制会话链接" title="复制会话链接" data-symbol="share"></button>
+          <button class="lab-btn" id="btnLab">
+            <svg class="ic" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M10 2v7.31L4.89 18.1A2 2 0 0 0 6.62 21h10.76a2 2 0 0 0 1.73-2.9L14 9.31V2"/><path d="M8.5 2h7"/></svg>
+            演示台
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <div class="workspace">
+      <main class="chat-stage" id="chatStage">
+        <header class="topbar">
+          <div style="width:96px"></div>
+          <strong class="topbar-title" id="topTitle">新对话</strong>
+          <div class="topbar-right">
+            <span class="debug-pill" id="debugBadge" hidden>DEBUG 模式</span>
+            <button class="icon-btn" id="btnShare" aria-label="复制会话深链接" title="复制会话深链接">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </button>
+            <a class="lab-btn" href="chat-entries.html" style="text-decoration:none" title="切换到嵌入式侧栏与面板原型">
+              嵌入态原型 →
+            </a>
           </div>
         </header>
-        <div id="reviewarea">
-          <div class="conversation">
-            <div class="scroll" id="scroll">
-              <section id="welcome" class="wrap">
-                <div class="welcome-title">
-                  <span class="mark" data-symbol="mark"></span>
-                  <h1>有什么可以帮你？</h1>
-                </div>
-                <div id="prompts" class="prompt-list"></div>
-              </section>
-              <section id="feed" class="wrap" aria-label="对话记录"></section>
-              <section id="paused" class="wrap" role="alert" hidden>
-                <p>无权继续访问。</p>
-                <button id="reread" class="primary">重新读取会话</button>
-              </section>
-            </div>
-            <section id="unavailable" class="wrap" role="alert" hidden>
-              <h2>会话不存在或已删除</h2>
-              <button id="new-from-missing" class="new" data-symbol="plus">新建对话</button>
-            </section>
-            <nav id="outline" aria-label="本会话的提问目录" hidden>
-              <button
-                id="outline-toggle"
-                aria-label="打开提问目录"
-                aria-expanded="false"
-                aria-controls="outline-card"
-              >
-                <span id="markers" aria-hidden="true"></span>
-              </button>
-              <div id="outline-card" hidden></div>
-            </nav>
-            <button class="jump" id="jump" hidden>返回最新回答 ↓</button>
-            <form id="composer" class="wrap">
-              <textarea
-                id="input"
-                rows="2"
-                maxlength="16000"
-                aria-label="本轮问题"
-                placeholder="输入你的问题…"
-              ></textarea>
-              <footer>
-                <span id="hint">Enter 发送 · Shift + Enter 换行</span
-                ><button id="send" class="primary" type="submit">发送</button>
-              </footer>
-            </form>
+
+        <!-- Welcome Stage (when no session selected) -->
+        <section class="welcome-stage" id="welcomeStage" hidden>
+          <div class="welcome-hero">
+            <span class="brand-mark" style="width:38px;height:38px;border-radius:12px">
+              <svg class="ic" style="width:20px;height:20px" viewBox="0 0 24 24"><path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4z"/></svg>
+            </span>
+            <h1>有什么可以帮你排查？</h1>
           </div>
-          <aside id="details" aria-label="运行详情" hidden>
-            <div class="section-head">
-              <h2>运行详情</h2>
-              <button id="close" aria-label="关闭详情" data-symbol="x"></button>
+          <p class="welcome-sub">支持实时查询设备报警、检索维护规程引用、交付结构化评估及高风险写操作确认</p>
+          <div id="welcomeComposerMount" style="width:100%"></div>
+          <div class="suggestions" id="suggestionList"></div>
+        </section>
+
+        <!-- Conversation Feed -->
+        <div class="feed-scroll" id="feedScroll">
+          <div class="feed-inner" id="feedInner" aria-label="对话记录"></div>
+        </div>
+
+        <nav class="reading-rail" id="readingRail" aria-label="提问定位"></nav>
+        <button class="jump-bottom" id="btnJumpBottom" hidden>返回最新回答 ↓</button>
+
+        <!-- Bottom Composer Dock -->
+        <div class="composer-dock" id="bottomComposerMount">
+          <form class="composer-box" id="composerForm">
+            <textarea
+              class="composer-textarea"
+              id="composerInput"
+              rows="2"
+              placeholder="输入设备编号、报警代码或排查指令…（Enter 发送，Shift + Enter 换行）"
+              aria-label="本轮问题"
+            ></textarea>
+            <div class="composer-bar">
+              <div class="composer-toggles">
+                <button type="button" class="format-pill" id="btnFormat">
+                  <svg class="ic" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+                  <span id="formatLabel">回答格式：普通回答</span>
+                  <svg class="ic" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div>
+                <button type="button" class="stop-circle" id="btnStop" hidden title="停止本轮">
+                  <svg class="ic" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg>
+                </button>
+                <button type="submit" class="send-circle" id="btnSend" aria-label="发送">
+                  <svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
             </div>
-            <div id="detailbody"></div>
-          </aside>
+          </form>
         </div>
       </main>
+
+      <!-- Right Sources Panel -->
+      <aside class="sources-panel" id="sourcesPanel" aria-label="参考资料" hidden>
+        <div class="sources-head">
+          <span id="sourcesTitle">参考资料</span>
+          <button class="icon-btn" id="btnCloseSources" aria-label="关闭参考资料">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="sources-body" id="sourcesBody"></div>
+      </aside>
     </div>
-    <section id="chat-access" hidden>
-      <p id="access-error" role="alert"></p>
-      <button id="reopen" class="primary">重新打开助手</button>
-    </section>
-    <div id="shade" hidden></div>
-    <div id="notice" role="status" hidden></div>
-    <dialog id="about" aria-labelledby="about-title">
-      <div class="section-head">
-        <h2 id="about-title">当前应用</h2>
-        <button data-dismiss="about" aria-label="关闭应用信息" data-symbol="x"></button>
-      </div>
-      <h3>Agent 服务模板</h3>
-      <p>有什么可以帮你？</p>
-      <div class="lab-section"><button id="labbtn" data-symbol="sliders">原型演示</button></div>
-    </dialog>
-    <dialog id="search-dialog" aria-labelledby="search-title">
-      <div class="section-head">
-        <h2 id="search-title">搜索会话</h2>
-        <button data-dismiss="search-dialog" aria-label="关闭搜索" data-symbol="x"></button>
-      </div>
-      <input
-        id="search-input"
-        type="search"
-        aria-label="按标题搜索"
-        placeholder="输入会话标题"
-        autocomplete="off"
-      />
-      <div id="search-results"></div>
-    </dialog>
-    <dialog id="lab">
-      <div class="section-head">
-        <h2>原型演示</h2>
-        <button data-dismiss="lab" aria-label="关闭原型演示" data-symbol="x"></button>
-      </div>
-      <p class="muted">网页和模拟 API 只能查看当前演示用户的会话。可在新标签页打开本人会话的直达链接。</p>
-      <h3>身份与权限 · <span id="viewer"></span></h3>
-      <div class="ops">
-        <button id="switch-viewer">切换演示用户</button>
-        <button id="denied">失去助手准入</button>
-        <button id="unchecked">核验异常</button>
-        <button id="revoked">演示本轮数据撤权</button>
-      </div>
-      <p class="muted">切换用户会同步到同源标签页。重新打开助手可模拟准入恢复。数据撤权使用新样例，重新读取会话后可手动重试。</p>
-      <h3>模拟 POST /api/runs</h3>
-      <form id="api">
-        <label>session_id · 留空新建<input id="sid" autocomplete="off" /></label
-        ><label
-          >input<textarea id="apiinput" required rows="2" maxlength="16000">
-把上面的要点压缩成一句话。</textarea
-          >
-        </label>
-        <div class="ops">
-          <button type="submit" class="primary">提交 API 请求</button
-          ><a id="openresult" target="_blank" rel="noopener" hidden>在新标签页打开会话 ↗</a>
-        </div>
-      </form>
-      <pre id="mock-response" aria-live="polite"></pre>
-      <div class="lab-section">
-        <h3>演示场景</h3>
-        <div class="ops">
-          <button id="sampletools">查看工具调用样例</button>
-          <button id="sampletimeout">演示流式超时</button>
-          <button id="crash">模拟服务重启</button>
-          <button id="fail">模拟本轮失败</button>
-        </div>
-        <p class="muted">超时演示会新建样例会话，保留已收到的回答。模拟重启会中断所有未结束的运行，只保留已保存的正文。</p>
-      </div>
-    </dialog>
-    <dialog id="confirm">
-      <h2>删除会话</h2>
-      <p><span id="delete-impact"></span></p>
-      <div class="ops">
-        <button data-dismiss="confirm" autofocus>取消</button
-        ><button id="remove" class="danger">确认删除</button>
-      </div>
-    </dialog>
-    <script>
-      const $ = (id) => document.getElementById(id);
-      const symbols = {
-        search: "M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
-        newChat: "M4 17a8.5 8.5 0 1 1 4 3l-5 1z M8 11.5h7 M11.5 8v7",
-        more: "M4 12h1 M11.5 12h1 M19 12h1",
-        share: "M13 4l8 7-8 7v-4c-5 0-8 1-11 5 1-7 5-10 11-10z",
-        link: "M9 15l6-6 M7 13l-2 2a3 3 0 0 0 4 4l4-4 M17 11l2-2a3 3 0 0 0-4-4l-4 4",
-        mark: "M3 7 12 2l9 5-9 5z M3 12l9 5 9-5 M3 17l9 5 9-5",
-        plus: "M12 5v14 M5 12h14",
-        x: "M6 6l12 12 M18 6 6 18",
-        sidebar: "M3 4h18v16H3z M9 4v16",
-        panel: "M3 4h18v16H3z M15 4v16",
-        trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
-        chat: "M4 4h16v13H9l-5 4z",
-        list: "M8 6h13 M8 12h13 M8 18h13 M3 6h1 M3 12h1 M3 18h1",
-        edit: "M4 17 16 5l3 3L7 20H4z M13 8l3 3",
-        compare: "M12 3v17 M4 7h16 M2 14l3-7 3 7z M16 14l3-7 3 7z",
-        copy: "M8 8h12v13H8z M4 16V3h12",
-        retry: "M3 10a9 9 0 1 1 1 7 M3 4v6h6",
-        send: "M12 20V4 M5 11l7-7 7 7",
-        stop: "M6 6h12v12H6z",
-        sliders: "M3 7h5 M12 7h9 M3 17h10 M17 17h4 M8 4v6 M16 14v6",
+  </div>
+
+  <!-- Floating Citation HoverCard -->
+  <div class="hover-card" id="hoverCard" hidden></div>
+
+  <!-- Floating Popover Menu (OutputType / Lab / Debug) -->
+  <div class="popover-menu" id="popoverMenu" hidden></div>
+
+  <!-- Modal (Search / Delete Confirm) -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal-card" id="modalCard" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script>
+    const OUTPUT_TYPES = [
+      { name: "", label: "普通回答", description: "自由排版 Markdown 正文、公式与流程图" },
+      { name: "risk_analysis", label: "设备风险评估", description: "结构化输出风险等级、受影响工序与处置建议" },
+      { name: "equipment_status", label: "设备状态快照", description: "结构化汇总主轴温升、振动与当前锁定状态" }
+    ];
+
+    const SUGGESTIONS = [
+      "调查 A08 主轴温升报警并准备检修工单",
+      "生成 A08 的设备风险评估（纯结构化终稿）",
+      "按维护手册核对振动阈值与热平衡公式"
+    ];
+
+    function makeInitialData() {
+      return {
+        alice: [
+          {
+            session_id: "s_a08_flagship",
+            title: "A08 主轴温升调查与检修工单确认",
+            group: "今天",
+            context_head_run_id: "run_202",
+            runs: [
+              {
+                run_id: "run_100_timeout",
+                original_run_id: "run_100_timeout",
+                base_run_id: null,
+                retry_of_run_id: null,
+                input: "调查 A08 今天上午的主轴温升与振动超限报警，给出热平衡核算公式、排查流程图及规程依据。",
+                status: "failed",
+                error: "本次请求超时。",
+                output_type: null,
+                structured_output: null,
+                tools: [
+                  { invocation_id: "inv_t01", tool_call_id: "call_01", initiator: "model", source: "mcp", name: "query_alarm_records", status: "succeeded", output_status: "available", output: { device: "A08", active_alarms: ["ALM-2026-084 (主轴温升 86°C)"] } }
+                ],
+                citations: [],
+                confirmations: [],
+                pending_confirmation: null,
+                answer: "已查到加工中心 **A08** 在 09:24 触发主轴温升一级告警（实测 `86.4 °C`，阈值 `80.0 °C`），正在检索厂内《高速主轴维护规范》…"
+              },
+              {
+                run_id: "run_101_ok",
+                original_run_id: "run_100_timeout",
+                base_run_id: null,
+                retry_of_run_id: "run_100_timeout",
+                input: "调查 A08 今天上午的主轴温升与振动超限报警，给出热平衡核算公式、排查流程图及规程依据。",
+                status: "completed",
+                error: null,
+                output_type: null,
+                structured_output: null,
+                tools: [
+                  { invocation_id: "inv_101a", tool_call_id: "call_a1", initiator: "business", source: "local", name: "preload_device_ledger", status: "succeeded", output_status: "hidden", output: null },
+                  { invocation_id: "inv_101b", tool_call_id: "call_a2", initiator: "model", source: "mcp", name: "query_spindle_telemetry", status: "succeeded", output_status: "truncated", output: "09:10 77.2°C | 09:15 79.8°C | 09:20 83.1°C | 09:25 86.4°C (RMS 振动 4.8 mm/s) ... [后续 240 条采样点省略]" },
+                  { invocation_id: "inv_101c", tool_call_id: "call_a3", initiator: "model", source: "local", name: "search_knowledge", status: "succeeded", output_status: "available", output: { matched_chunks: 2, libraries: ["设备维护规程库", "轴承冷却手册"] } }
+                ],
+                citations: [
+                  { number: 1, library: "设备维护规程库", document_id: "doc_spindle_v3", chunk_id: "chk_18", title: "《高速加工中心主轴维护规程》", version: "v3.2", location: { page: 18, section: "4.2 温升超限分级处置" }, paths: [], can_open: true, url: "https://example.internal/docs/spindle-v3#page=18" },
+                  { number: 2, library: "轴承冷却手册", document_id: "doc_cool_2026", chunk_id: "chk_07", title: "《油气润滑与冷却回路故障排查指南》", version: "2026 修订版", location: { page: 7, section: "2.1 流量衰减核算" }, paths: [], can_open: false, deny_reason: "当前账号暂无《油气润滑与冷却回路故障排查指南》原文阅读权限（已保留公开引用出处）。" }
+                ],
+                confirmations: [],
+                pending_confirmation: null,
+                rich_demo: "flagship",
+                answer: "综合遥测与厂内规程核对，**A08 主轴**在 15 分钟内温升达 `9.2 °C` 且伴随 RMS 振动升至 `4.8 mm/s`，触发停机复查红线 [1]。代码采样下标如 `samples[0]` 不计为引用，冷却油流量压降引起的热平衡偏移见手册核定 [2]。"
+              },
+              {
+                run_id: "run_202",
+                original_run_id: "run_202",
+                base_run_id: "run_101_ok",
+                retry_of_run_id: null,
+                input: "输出 A08 本次异常的结构化风险评估卡，不要额外解释文字。",
+                status: "completed",
+                error: null,
+                output_type: "risk_analysis",
+                structured_output: {
+                  device_id: "A08",
+                  risk_level: "HIGH（一级停机复查）",
+                  spindle_temp_c: 86.4,
+                  affected_lots: ["LOT-2612-A1", "LOT-2612-A2"],
+                  recommendation: "立即排空主轴当前工序，核查冷却回路过滤器压差并申请机修工单"
+                },
+                tools: [],
+                citations: [
+                  { number: 1, library: "设备维护规程库", document_id: "doc_spindle_v3", chunk_id: "chk_19", title: "《高速加工中心主轴维护规程》", version: "v3.2", location: { page: 19, section: "表 4-3 风险等级映射" }, paths: ["/risk_level", "/recommendation"], can_open: true, url: "https://example.internal/docs/spindle-v3#page=19" }
+                ],
+                confirmations: [],
+                pending_confirmation: null,
+                answer: ""
+              },
+              {
+                run_id: "run_303_confirm",
+                original_run_id: "run_303_confirm",
+                base_run_id: "run_202",
+                retry_of_run_id: null,
+                input: "把报警 ALM-2026-084 标为已核实，并为 A08 提交紧急检修工单。",
+                status: "running",
+                error: null,
+                output_type: null,
+                structured_output: null,
+                tools: [
+                  { invocation_id: "inv_303a", tool_call_id: "call_c1", initiator: "model", source: "mcp", name: "verify_alarm_status", status: "succeeded", output_status: "available", output: { alarm_id: "ALM-2026-084", current_state: "UNACKNOWLEDGED" } }
+                ],
+                citations: [],
+                confirmations: [],
+                pending_confirmation: {
+                  confirmation_id: "cfm_a08_wo_01",
+                  action: "创建设备紧急检修工单（create_maintenance_order）",
+                  target: "加工中心 A08 · 报警 ALM-2026-084",
+                  parameters: {
+                    device_id: "A08",
+                    alarm_id: "ALM-2026-084",
+                    priority: "P1_URGENT",
+                    lock_dispatch: true,
+                    reason: "主轴温升 86.4°C 超上限 6.4°C，伴随振动 4.8 mm/s"
+                  },
+                  impact: "提交后将在 MES 中暂停 A08 新批次派工，并向机修二班发送紧急工单。",
+                  remaining_seconds: 118
+                },
+                answer: "已核实报警 `ALM-2026-084` 当前仍处于待处理状态。在向维修系统正式写入紧急工单前，请核对以下操作参数并确认："
+              }
+            ]
+          },
+          {
+            session_id: "s_outline_review",
+            title: "晶圆偏移量测核对与五类工具展示状态",
+            group: "昨天",
+            context_head_run_id: "run_w01",
+            runs: [
+              {
+                run_id: "run_w01",
+                original_run_id: "run_w01",
+                base_run_id: null,
+                retry_of_run_id: null,
+                input: "核对 Lot-8812 各层 Overlay 量测结果，看看今天有没有复检报警。",
+                status: "completed",
+                error: null,
+                output_type: null,
+                structured_output: null,
+                tools: [
+                  { invocation_id: "inv_w1", tool_call_id: "tc_1", initiator: "model", source: "mcp", name: "list_recheck_alarms", status: "succeeded", output_status: "available", output: [] },
+                  { invocation_id: "inv_w2", tool_call_id: "tc_2", initiator: "business", source: "local", name: "read_recipe_secret", status: "succeeded", output_status: "hidden", output: null },
+                  { invocation_id: "inv_w3", tool_call_id: "tc_3", initiator: "model", source: "mcp", name: "dump_wafer_raw_grid", status: "succeeded", output_status: "too_large", output: null },
+                  { invocation_id: "inv_w4", tool_call_id: "tc_4", initiator: "model", source: "local", name: "format_legacy_lot", status: "succeeded", output_status: "conversion_failed", output: null },
+                  { invocation_id: "inv_w5", tool_call_id: "tc_5", initiator: "model", source: "mcp", name: "summarize_layer_shift", status: "succeeded", output_status: "truncated", output: "Layer M1: dx=+1.2nm, dy=-0.8nm (PASS)\nLayer M2: dx=+1.9nm, dy=+1.4nm (PASS) ... [已按公开长度上限截断]" }
+                ],
+                citations: [],
+                confirmations: [
+                  {
+                    confirmation_id: "cfm_old_01",
+                    action: "归档量测抽检备注",
+                    target: "批次 Lot-8812",
+                    resolution: "approved",
+                    execution: "completed",
+                    result_summary: "已写入质检回执 #QC-7731"
+                  }
+                ],
+                pending_confirmation: null,
+                answer: "已查询 `Lot-8812`：当前复检报警列表为**有效空集合（0 条报警）**，M1/M2 层偏移均在控。你可以点开上方的「已执行 5 项步骤」对照空结果、隐藏、截断、超限与转换失败五种公开展示状态。"
+              },
+              {
+                run_id: "run_w02_budget",
+                original_run_id: "run_w02_budget",
+                base_run_id: "run_w01",
+                retry_of_run_id: null,
+                input: "把过去半年全厂所有机台的逐片晶圆原始点位全部展开对比一遍。",
+                status: "failed",
+                error: "本次任务已达到执行限制，请缩小问题范围后重试。",
+                output_type: null,
+                structured_output: null,
+                tools: [],
+                citations: [],
+                confirmations: [],
+                pending_confirmation: null,
+                answer: "已先汇总前 2 个批次的统计均值（页面按 ADR 0024 不公开任何内部 Token 数字与审计明细，仅保留已生成正文与公开提示）："
+              }
+            ]
+          },
+          {
+            session_id: "s_archive_7d",
+            title: "B09 真空腔室抽气耗时对比",
+            group: "7 天内",
+            context_head_run_id: "run_b01",
+            runs: [
+              {
+                run_id: "run_b01",
+                original_run_id: "run_b01",
+                base_run_id: null,
+                retry_of_run_id: null,
+                input: "B09 腔室抽空到 5e-3 Pa 需要多久？",
+                status: "completed",
+                error: null,
+                output_type: null,
+                structured_output: null,
+                tools: [],
+                citations: [],
+                confirmations: [],
+                pending_confirmation: null,
+                answer: "B09 腔室当前基线抽空耗时为 **42 秒**（标准上限 55 秒），干泵与分子泵切换正常，无泄漏迹象。"
+              }
+            ]
+          }
+        ],
+        bob: [
+          {
+            session_id: "s_bob_only",
+            title: "李四的值班交接巡检记录",
+            group: "今天",
+            context_head_run_id: "run_bob_1",
+            runs: [
+              {
+                run_id: "run_bob_1",
+                original_run_id: "run_bob_1",
+                base_run_id: null,
+                retry_of_run_id: null,
+                input: "汇总夜班 C 区待复查机台。",
+                status: "completed",
+                error: null,
+                output_type: null,
+                structured_output: null,
+                tools: [],
+                citations: [],
+                confirmations: [],
+                pending_confirmation: null,
+                answer: "当前登录身份为 **李四**。会话按用户严格隔离，张三的会话列表与深链接在此账号下均不可见。"
+              }
+            ]
+          }
+        ]
       };
-      function icon(key) {
-        const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"),
-          p = document.createElementNS(s.namespaceURI, "path");
-        s.setAttribute("viewBox", "0 0 24 24");
-        s.setAttribute("aria-hidden", "true");
-        p.setAttribute("d", symbols[key]);
-        s.append(p);
-        return s;
+    }
+
+    const state = {
+      db: makeInitialData(),
+      user: "alice",
+      sid: "s_a08_flagship",
+      themeChoice: localStorage.getItem("ag-proto-theme") || "light",
+      siderCollapsed: false,
+      debug: new URLSearchParams(location.search).get("debug") === "1",
+      customRenderer: false,
+      selectedFormat: "",
+      branchSelection: {}, // original_run_id -> index
+      expandedSteps: {},   // run_id -> boolean
+      mermaidMode: {},     // run_id -> 'diagram' | 'code'
+      sourcesRunId: null,
+      highlightedCite: null,
+      revokedPaused: false
+    };
+
+    const $ = (sel) => document.querySelector(sel);
+
+    function applyTheme() {
+      const dark = state.themeChoice === "dark" ||
+        (state.themeChoice === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === state.themeChoice));
+      });
+    }
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = $("#toast");
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
+    }
+
+    function currentSessions() {
+      return state.db[state.user] || [];
+    }
+
+    function currentSession() {
+      return currentSessions().find((s) => s.session_id === state.sid) || null;
+    }
+
+    function syncUrlFromRoute() {
+      const hashMatch = location.hash.match(/^#\/chat\/([^/]+)$/);
+      const pathMatch = location.pathname.match(/^\/chat\/([^/]+)$/);
+      const target = hashMatch ? decodeURIComponent(hashMatch[1]) : (pathMatch ? decodeURIComponent(pathMatch[1]) : null);
+      if (target) {
+        const exists = currentSessions().some((s) => s.session_id === target);
+        state.sid = exists ? target : "__missing__";
       }
-      function el(tag, text = "", cls = "") {
-        const e = document.createElement(tag);
-        e.textContent = text;
-        if (cls) e.className = cls;
-        return e;
+    }
+
+    function navigateSession(sid) {
+      state.sid = sid;
+      state.sourcesRunId = null;
+      state.revokedPaused = false;
+      if (location.protocol !== "file:") {
+        history.pushState(null, "", sid ? "/chat/" + encodeURIComponent(sid) : "/");
+      } else {
+        location.hash = sid ? "#/chat/" + encodeURIComponent(sid) : "";
       }
-      function button(label, onClick, symbol) {
-        const b = el("button");
-        b.type = "button";
-        if (symbol) b.append(icon(symbol));
-        b.append(el("span", label));
-        b.onclick = onClick;
-        return b;
+      renderAll();
+    }
+
+    /* Group runs by original_run_id for < m / n > Retry BranchSwitcher */
+    function groupRunsByOriginal(runs) {
+      const groups = [];
+      const byOriginal = new Map();
+      for (const r of runs) {
+        const key = r.original_run_id || r.run_id;
+        let g = byOriginal.get(key);
+        if (!g) {
+          g = { original_run_id: key, attempts: [] };
+          byOriginal.set(key, g);
+          groups.push(g);
+        }
+        g.attempts.push(r);
       }
-      document.querySelectorAll("[data-symbol]").forEach((e) => e.prepend(icon(e.dataset.symbol)));
-      const mark = () => document.querySelector(".brand .mark").cloneNode(true);
-      const mobile = matchMedia("(max-width:760px)");
-      let sidebarOpen = true;
-      const uid = (prefix) => prefix + "_" + crypto.randomUUID().slice(0, 12);
-      const statuses = {
-        accepted: "已受理",
-        running: "正在回答",
-        stopping: "正在停止",
-        completed: "已完成",
-        failed: "失败",
-        stopped: "已停止",
-        interrupted: "已中断",
+      return groups;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    /* Format prose text with inline code and verified [n] citation badges */
+    function renderCitedProse(text, citations, runId) {
+      const validNums = new Set((citations || []).map((c) => String(c.number)));
+      const parts = String(text).split(/(`[^`]+`)/g);
+      return parts.map((part) => {
+        if (part.startsWith("`") && part.endsWith("`")) {
+          return `<code class="inline">${escapeHtml(part.slice(1, -1))}</code>`;
+        }
+        let html = escapeHtml(part).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        html = html.replace(/\[(\d+)\]/g, (m, num) => {
+          if (!validNums.has(num)) return m;
+          return `<button type="button" class="cite-badge" data-cite-run="${escapeHtml(runId)}" data-cite-num="${num}" aria-label="引用 ${num}">${num}</button>`;
+        });
+        return html;
+      }).join("");
+    }
+
+    function renderFlagshipRichBlocks(run) {
+      const mode = state.mermaidMode[run.run_id] || "diagram";
+      const mermaidSource = `flowchart LR
+  A["ALM-2026-084 温升 86.4°C"] --> B{"RMS 振动 > 4.5 mm/s?"}
+  B -- "是 (实测 4.8)" --> C["暂停派工 & 核查油气过滤器"]
+  B -- "否" --> D["降转速 60% 观察 10 min"]
+  C --> E["提交 P1 紧急检修工单"]`;
+
+      return `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>监测指标</th><th>当前实测值</th><th>规程告警上限</th><th>判定结论</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>主轴前轴承温度</td><td><strong>86.4 °C</strong></td><td>80.0 °C</td><td><span class="badge badge-err">超限 +6.4 °C</span></td></tr>
+              <tr><td>RMS 宽频振动速度</td><td><strong>4.8 mm/s</strong></td><td>4.5 mm/s</td><td><span class="badge badge-err">一级停机复查</span></td></tr>
+              <tr><td>油气冷却回路压差</td><td><strong>0.42 MPa</strong></td><td>0.35 MPa</td><td><span class="badge badge-warn">滤芯堵塞倾向</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>稳态热平衡温升模型（KaTeX 按需懒加载渲染）：</p>
+        <div class="math-display" aria-label="热平衡公式">
+          Δ<i>T</i><sub>spindle</sub> = <span style="display:inline-block;vertical-align:middle;text-align:center"><span style="display:block;border-bottom:1px solid currentColor;padding:0 6px"><i>μ</i> · <i>F</i><sub>preload</sub> · <i>ω</i> − <i>c<sub>p</sub></i> · <i>q<sub>m</sub></i> · Δ<i>T</i><sub>oil</sub></span><span style="display:block;padding:0 6px"><i>h</i> · <i>A</i><sub>housing</sub></span></span> &gt; 6.0&nbsp;K
+        </div>
+        <div class="code-card">
+          <div class="code-banner">
+            <div class="seg-switch" role="group" aria-label="流程图视图切换">
+              <button type="button" data-mermaid-toggle="${run.run_id}" data-mode="diagram" aria-pressed="${mode === "diagram"}">图表</button>
+              <button type="button" data-mermaid-toggle="${run.run_id}" data-mode="code" aria-pressed="${mode === "code"}">代码</button>
+            </div>
+            <button type="button" class="copy-mini" data-copy="${escapeHtml(mermaidSource)}">复制源码</button>
+          </div>
+          ${mode === "diagram" ? `
+            <div class="mermaid-stage">
+              <svg viewBox="0 0 650 112" style="width:100%;max-width:630px;height:auto" role="img" aria-label="主轴温升排查流程图">
+                <rect x="6" y="34" width="148" height="44" rx="9" fill="var(--ag-brand-soft)" stroke="var(--ag-brand)" stroke-width="1.4"/>
+                <text x="80" y="53" text-anchor="middle" font-size="11.5" fill="var(--ag-text-primary)" font-weight="600">ALM-2026-084</text>
+                <text x="80" y="69" text-anchor="middle" font-size="11" fill="var(--ag-text-secondary)">实测温升 86.4°C</text>
+                <path d="M154 56 H188" stroke="var(--ag-text-tertiary)" stroke-width="1.5" marker-end="url(#arr)"/>
+                <polygon points="260,16 334,56 260,96 186,56" fill="var(--ag-warn-bg)" stroke="var(--ag-warn)" stroke-width="1.4"/>
+                <text x="260" y="53" text-anchor="middle" font-size="11" fill="var(--ag-text-primary)" font-weight="600">振动 &gt; 4.5?</text>
+                <text x="260" y="68" text-anchor="middle" font-size="10.5" fill="var(--ag-warn)">实测 4.8 mm/s</text>
+                <path d="M334 56 H376" stroke="var(--ag-danger)" stroke-width="1.5"/>
+                <rect x="376" y="34" width="132" height="44" rx="9" fill="var(--ag-danger-bg)" stroke="var(--ag-danger)" stroke-width="1.4"/>
+                <text x="442" y="53" text-anchor="middle" font-size="11" fill="var(--ag-text-primary)" font-weight="600">暂停派工 &amp; 查滤芯</text>
+                <text x="442" y="68" text-anchor="middle" font-size="10.5" fill="var(--ag-danger)">禁止带病切削</text>
+                <path d="M508 56 H536" stroke="var(--ag-text-tertiary)" stroke-width="1.5"/>
+                <rect x="536" y="34" width="108" height="44" rx="9" fill="var(--ag-bg-subtle)" stroke="var(--ag-border-strong)" stroke-width="1.4"/>
+                <text x="590" y="60" text-anchor="middle" font-size="11.5" fill="var(--ag-text-primary)" font-weight="600">提 P1 检修工单</text>
+              </svg>
+            </div>
+          ` : `<pre>${escapeHtml(mermaidSource)}</pre>`}
+        </div>
+        <div class="code-card">
+          <div class="code-banner">
+            <span>python · 温升斜率快速校验</span>
+            <button type="button" class="copy-mini" data-copy="slope = (86.4 - 77.2) / 15.0\nassert slope < 0.45, 'Trigger P1 spindle inspection'">复制代码</button>
+          </div>
+          <pre><span class="tok-cm"># 15 分钟温升速率超过 0.45 °C/min 即触发一级联锁</span>
+slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) / <span class="tok-num">15.0</span>
+<span class="tok-kw">if</span> slope &gt;= <span class="tok-num">0.45</span>:
+    <span class="tok-fn">flag_spindle_inspection</span>(<span class="tok-str">"A08"</span>, rate=slope)</pre>
+        </div>
+      `;
+    }
+
+    function renderToolStepGroup(run) {
+      const tools = run.tools || [];
+      if (!tools.length) return "";
+      const isRunning = tools.some((t) => t.status === "running");
+      const open = state.expandedSteps[run.run_id] ?? isRunning;
+      const restrictedCount = tools.filter((t) => t.output_status && t.output_status !== "available").length;
+      const summaryText = isRunning
+        ? `正在调用 ${tools.find((t) => t.status === "running")?.name || "工具"}…`
+        : `已执行 ${tools.length} 项步骤${restrictedCount ? ` · 含 ${restrictedCount} 项受限展示状态` : ""}`;
+
+      const itemsHtml = tools.map((t) => {
+        const statusMap = {
+          running: ["执行中", "badge-warn"],
+          succeeded: ["成功", "badge-ok"],
+          success: ["成功", "badge-ok"],
+          denied: ["调用被拒绝", "badge-err"],
+          failed: ["失败", "badge-err"],
+          interrupted: ["已中断", "badge-warn"],
+          unknown: ["结果未知", "badge-warn"]
+        };
+        const [stLabel, stCls] = statusMap[t.status] || [t.status, "badge-neutral"];
+        const initLabel = t.initiator === "business" ? "业务预查" : "模型调用";
+
+        let body = "";
+        if (t.output_status === "hidden") {
+          body = `<div class="output-notice">🔒 结果已按业务脱敏规则隐藏（仅模型或受控流程在授权范围内使用）</div>`;
+        } else if (t.output_status === "too_large") {
+          body = `<div class="output-notice">📦 结构化结果数据量超出公开展示上限，未在对话中展开</div>`;
+        } else if (t.output_status === "conversion_failed") {
+          body = `<div class="output-notice">⚠️ 公开结果转换失败，已隔离原始值不予展示</div>`;
+        } else if (t.output_status === "truncated") {
+          body = `
+            <div class="output-notice" style="color:var(--ag-warn);background:var(--ag-warn-bg)">✂️ 内容已截断，仅展示部分公开结果</div>
+            <pre class="tool-pre">${escapeHtml(typeof t.output === "string" ? t.output : JSON.stringify(t.output, null, 2))}</pre>
+          `;
+        } else if (t.output !== null && t.output !== undefined) {
+          const isEmptyArr = Array.isArray(t.output) && t.output.length === 0;
+          const isEmptyObj = !Array.isArray(t.output) && typeof t.output === "object" && Object.keys(t.output).length === 0;
+          if (isEmptyArr || isEmptyObj) {
+            body = `<div class="output-notice">✅ 查询成功，返回有效空结果（0 条匹配记录）</div>`;
+          } else {
+            body = `<pre class="tool-pre">${escapeHtml(typeof t.output === "string" ? t.output : JSON.stringify(t.output, null, 2))}</pre>`;
+          }
+        }
+
+        return `
+          <div class="tool-item">
+            <div class="tool-head">
+              <span class="tool-name">${escapeHtml(t.name)}</span>
+              <span class="badge ${stCls}">${stLabel}</span>
+              <span class="badge badge-neutral">${initLabel} · ${escapeHtml(t.source)}</span>
+            </div>
+            ${body}
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="step-trace ${open ? "open" : ""}">
+          <button type="button" class="step-trigger" data-step-toggle="${escapeHtml(run.run_id)}" aria-expanded="${open}">
+            <svg class="ic" style="color:var(--ag-brand)" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+            <span class="${isRunning ? "shimmer-text" : ""}">${escapeHtml(summaryText)}</span>
+            <svg class="ic step-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          ${open ? `<div class="step-list">${itemsHtml}</div>` : ""}
+        </div>
+      `;
+    }
+
+    function fieldCitationsFor(citations, pointer) {
+      return (citations || [])
+        .filter((c) => Array.isArray(c.paths) && c.paths.includes(pointer))
+        .map((c) => `<button type="button" class="cite-badge" data-cite-run="${c._runId}" data-cite-num="${c.number}" aria-label="字段引用 ${c.number}">${c.number}</button>`)
+        .join("");
+    }
+
+    function renderStructuredOutput(run) {
+      if (run.status !== "completed" || !run.structured_output) {
+        if (run.output_type && run.status !== "completed") {
+          return `<div class="output-notice">目标输出格式：<strong>${escapeHtml(run.output_type)}</strong>（当前状态未交付结构化终稿）</div>`;
+        }
+        return "";
+      }
+      const obj = run.structured_output;
+      const cites = (run.citations || []).map((c) => ({ ...c, _runId: run.run_id }));
+      const jsonStr = JSON.stringify(obj, null, 2);
+
+      if (state.customRenderer && run.output_type === "risk_analysis") {
+        return `
+          <div class="struct-card" style="border-color:var(--ag-brand-border)">
+            <div class="struct-header">
+              <div class="struct-title">
+                <span class="badge badge-ok">业务自定义视图 · OutputRenderer</span>
+                <span>设备风险评估专卡（${escapeHtml(obj.device_id)}）</span>
+              </div>
+              <button type="button" class="copy-mini" data-copy="${escapeHtml(jsonStr)}">复制 JSON</button>
+            </div>
+            <div style="padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div class="struct-subitem">
+                <div style="font-size:12px;color:var(--ag-text-tertiary)">综合风险等级 ${fieldCitationsFor(cites, "/risk_level")}</div>
+                <div style="font-size:16px;font-weight:700;color:var(--ag-danger);margin-top:4px">${escapeHtml(obj.risk_level)}</div>
+              </div>
+              <div class="struct-subitem">
+                <div style="font-size:12px;color:var(--ag-text-tertiary)">当前主轴温度</div>
+                <div style="font-size:16px;font-weight:700;margin-top:4px">${escapeHtml(obj.spindle_temp_c)} °C</div>
+              </div>
+              <div class="struct-subitem" style="grid-column:1 / -1">
+                <div style="font-size:12px;color:var(--ag-text-tertiary)">核定处置措施 ${fieldCitationsFor(cites, "/recommendation")}</div>
+                <div style="margin-top:4px;font-weight:550">${escapeHtml(obj.recommendation)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const labels = {
+        device_id: "设备编号",
+        risk_level: "风险等级",
+        spindle_temp_c: "主轴实测温度 (°C)",
+        affected_lots: "受影响在制批次",
+        recommendation: "处置建议",
+        vibration_rms: "RMS 振动",
+        dispatch_state: "派工锁定状态"
       };
-      const statusLabel = (r) =>
-        r.status === "running" && r.answer ? "执行中，结果尚未确认" : statuses[r.status];
-      const active = (r) => r && ["accepted", "running", "stopping"].includes(r.status);
-      const terminal = (r) => !active(r);
-      function session(title) {
-        return { id: uid("s"), title, runs: [], head: null, updated: Date.now() };
+
+      const rows = Object.entries(obj).map(([k, v]) => {
+        const ptr = "/" + k;
+        const badges = fieldCitationsFor(cites, ptr);
+        let valHtml = "";
+        if (Array.isArray(v)) {
+          valHtml = v.length
+            ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${v.map((item) => `<span class="badge badge-neutral">${escapeHtml(item)}</span>`).join("")}</div>`
+            : `<span style="color:var(--ag-text-tertiary)">[]（空列表）</span>`;
+        } else if (v && typeof v === "object") {
+          valHtml = `<pre class="tool-pre">${escapeHtml(JSON.stringify(v, null, 2))}</pre>`;
+        } else {
+          valHtml = `<span>${escapeHtml(v)}</span>`;
+        }
+        return `
+          <div class="struct-field">
+            <div class="struct-key"><span>${escapeHtml(labels[k] || k)}</span>${badges}</div>
+            <div class="struct-val">${valHtml}</div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="struct-card">
+          <div class="struct-header">
+            <div class="struct-title">
+              <svg class="ic" style="color:var(--ag-brand)" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+              <span>结构化终稿 · ${escapeHtml(run.output_type || "structured")}</span>
+              ${fieldCitationsFor(cites, "")}
+            </div>
+            <button type="button" class="copy-mini" data-copy="${escapeHtml(jsonStr)}">复制 JSON</button>
+          </div>
+          <div class="struct-grid">${rows}</div>
+        </div>
+      `;
+    }
+
+    function renderConfirmations(run) {
+      const historyHtml = (run.confirmations || []).map((c) => {
+        const resMap = {
+          approved: ["你已同意", "badge-ok"],
+          rejected: ["你已拒绝", "badge-err"],
+          expired: ["确认已超时", "badge-warn"],
+          invalidated: ["请求已失效", "badge-neutral"]
+        };
+        const execMap = {
+          completed: "业务已执行完成",
+          not_sent: "操作未发出（本轮后续写入已停止）",
+          pending: "正在复核权限并派发…",
+          rejected: "业务源系统拒绝",
+          unknown: "结果待核实（请勿重复提交）"
+        };
+        const [rText, rCls] = resMap[c.resolution] || [c.resolution, "badge-neutral"];
+        const eText = execMap[c.execution] || c.execution;
+        return `
+          <div class="confirm-resolved-bar">
+            <span class="badge ${rCls}">${rText}</span>
+            <strong>${escapeHtml(c.action)}</strong>
+            <span style="color:var(--ag-text-secondary)">· ${escapeHtml(eText)}</span>
+            ${c.result_summary ? `<span class="badge badge-neutral">${escapeHtml(c.result_summary)}</span>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      const p = run.pending_confirmation;
+      if (!p) return historyHtml;
+      const expired = p.remaining_seconds <= 0 || run.status !== "running";
+      const busy = Boolean(p._submitting);
+      return `
+        ${historyHtml}
+        <div class="confirm-card" role="region" aria-label="待确认业务操作">
+          <div class="confirm-top">
+            <div class="confirm-heading">
+              <svg class="ic" style="color:var(--ag-brand)" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>请求确认业务操作</span>
+            </div>
+            <span class="countdown-pill" data-countdown-run="${escapeHtml(run.run_id)}">
+              ${expired ? "已截止" : `剩余 ${p.remaining_seconds}s`}
+            </span>
+          </div>
+          <dl class="confirm-meta">
+            <dt>拟执行动作</dt><dd><strong>${escapeHtml(p.action)}</strong></dd>
+            <dt>操作对象</dt><dd>${escapeHtml(p.target)}</dd>
+          </dl>
+          <div class="confirm-params">${escapeHtml(JSON.stringify(p.parameters, null, 2))}</div>
+          <div class="confirm-impact">
+            <svg class="ic" style="margin-top:2px" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+            <span>${escapeHtml(p.impact)}</span>
+          </div>
+          <div class="confirm-actions">
+            <button type="button" class="btn-approve" data-decide-run="${escapeHtml(run.run_id)}" data-decision="approve" ${expired || busy ? "disabled" : ""}>
+              ${busy === "approve" ? "正在核验提交…" : "同意执行"}
+            </button>
+            <button type="button" class="btn-reject" data-decide-run="${escapeHtml(run.run_id)}" data-decision="reject" ${expired || busy ? "disabled" : ""}>
+              ${busy === "reject" ? "正在记录…" : "拒绝操作"}
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSidebar() {
+      $("#sider").classList.toggle("collapsed", state.siderCollapsed);
+      $("#collapsedRail").hidden = !state.siderCollapsed;
+      $("#userAvatar").textContent = state.user === "alice" ? "张" : "李";
+      $("#userName").textContent = state.user === "alice" ? "张三 · 工艺工程师" : "李四 · 值班主管";
+
+      const order = ["今天", "昨天", "7 天内", "更早"];
+      const grouped = new Map(order.map((g) => [g, []]));
+      for (const s of currentSessions()) {
+        (grouped.get(s.group) || grouped.get("更早")).push(s);
       }
-      function run(q, base = null, retry = null) {
-        return {
-          id: uid("r"),
-          q,
-          base,
-          retry,
-          answer: "",
-          status: "accepted",
-          started: Date.now(),
-          calls: [],
+
+      let html = "";
+      for (const [label, items] of grouped) {
+        if (!items.length) continue;
+        html += `<div class="session-group"><div class="session-group-label">${label}</div>`;
+        for (const s of items) {
+          const active = s.session_id === state.sid;
+          const hasLive = s.runs.some((r) => r.status === "running" || r.status === "accepted");
+          html += `
+            <div class="session-item ${active ? "active" : ""}">
+              <button type="button" class="session-select" data-select-sid="${escapeHtml(s.session_id)}">
+                <span class="session-title">${escapeHtml(s.title)}</span>
+                ${hasLive ? `<i class="live-dot" title="有活动运行"></i>` : ""}
+              </button>
+              <button type="button" class="session-del" data-del-sid="${escapeHtml(s.session_id)}" ${hasLive ? "disabled title='存在活动运行时不可删除'" : "title='删除会话'"} aria-label="删除会话">
+                <svg class="ic" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg>
+              </button>
+            </div>
+          `;
+        }
+        html += `</div>`;
+      }
+      $("#sessionList").innerHTML = html;
+    }
+
+    function renderStage() {
+      $("#debugBadge").hidden = !state.debug;
+      const fmt = OUTPUT_TYPES.find((o) => o.name === state.selectedFormat) || OUTPUT_TYPES[0];
+      $("#formatLabel").textContent = "回答格式：" + fmt.label;
+      $("#btnFormat").classList.toggle("selected", Boolean(fmt.name));
+
+      if (state.sid === "__missing__") {
+        $("#welcomeStage").hidden = true;
+        $("#feedScroll").hidden = false;
+        $("#bottomComposerMount").hidden = true;
+        $("#readingRail").innerHTML = "";
+        $("#topTitle").textContent = "会话不可用";
+        $("#feedInner").innerHTML = `
+          <div class="error-banner" role="alert" style="margin-top:40px;justify-content:space-between;align-items:center">
+            <span>会话不存在、已删除或不属于当前登录账号。</span>
+            <button type="button" class="lab-btn" id="btnBackNew">开启新对话</button>
+          </div>
+        `;
+        $("#btnBackNew").onclick = () => navigateSession(null);
+        return;
+      }
+
+      const session = currentSession();
+      const form = $("#composerForm");
+      if (!session) {
+        $("#topTitle").textContent = "新对话";
+        $("#welcomeStage").hidden = false;
+        $("#feedScroll").hidden = true;
+        $("#readingRail").innerHTML = "";
+        $("#welcomeComposerMount").appendChild(form);
+        $("#btnStop").hidden = true;
+        $("#btnSend").hidden = false;
+        $("#suggestionList").innerHTML = SUGGESTIONS.map(
+          (q) => `<button type="button" class="suggestion-chip" data-suggest="${escapeHtml(q)}">${escapeHtml(q)}</button>`
+        ).join("");
+        $("#sourcesPanel").hidden = true;
+        return;
+      }
+
+      $("#welcomeStage").hidden = true;
+      $("#feedScroll").hidden = false;
+      $("#bottomComposerMount").hidden = state.revokedPaused;
+      $("#bottomComposerMount").appendChild(form);
+      $("#topTitle").textContent = session.title;
+
+      const activeRun = session.runs.find((r) => r.status === "running" || r.status === "accepted");
+      $("#btnStop").hidden = !activeRun;
+      $("#btnSend").hidden = Boolean(activeRun);
+
+      const groups = groupRunsByOriginal(session.runs);
+      const turnsHtml = groups.map((g, gIdx) => {
+        const total = g.attempts.length;
+        const idx = Math.min(total - 1, Math.max(0, state.branchSelection[g.original_run_id] ?? (total - 1)));
+        const run = g.attempts[idx];
+        const streaming = run.status === "running" || run.status === "accepted";
+        const cites = run.citations || [];
+
+        const waitingPlaceholder = streaming && !run.answer && !run.pending_confirmation
+          ? `<div class="waiting-box" role="status"><span class="dots"><i></i><i></i><i></i></span><span>${escapeHtml(run._waitingText || "正在检索知识库并核对强制文档依据…")}</span></div>`
+          : "";
+
+        const proseHtml = run.answer
+          ? `<div class="md-prose"><p>${renderCitedProse(run.answer, cites, run.run_id)}</p>${run.rich_demo === "flagship" ? renderFlagshipRichBlocks(run) : ""}</div>`
+          : "";
+
+        const sourcesPill = cites.length
+          ? `<button type="button" class="sources-pill ${state.sourcesRunId === run.run_id ? "active" : ""}" data-open-sources="${escapeHtml(run.run_id)}">
+               <svg class="ic" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+               <span>已参考 ${cites.length} 份资料</span>
+             </button>`
+          : "";
+
+        const branchHtml = total > 1
+          ? `<div class="branch-switcher" aria-label="重试版本切换">
+               <button type="button" data-branch="${escapeHtml(g.original_run_id)}" data-dir="-1" ${idx === 0 ? "disabled" : ""} aria-label="上一版本">‹</button>
+               <span>${idx + 1} / ${total}</span>
+               <button type="button" data-branch="${escapeHtml(g.original_run_id)}" data-dir="1" ${idx === total - 1 ? "disabled" : ""} aria-label="下一版本">›</button>
+             </div>`
+          : "";
+
+        const copyPayload = run.answer || (run.structured_output ? JSON.stringify(run.structured_output, null, 2) : "");
+
+        return `
+          <article class="turn" id="turn_${escapeHtml(run.run_id)}">
+            <div class="user-row">
+              <div>
+                ${run.output_type ? `<div style="text-align:right"><span class="user-meta-tag">格式：${escapeHtml(run.output_type)}</span></div>` : ""}
+                <div class="user-bubble">${escapeHtml(run.input)}</div>
+              </div>
+            </div>
+            <div class="assistant-row">
+              ${renderToolStepGroup(run)}
+              ${waitingPlaceholder}
+              ${proseHtml}
+              ${renderStructuredOutput(run)}
+              ${renderConfirmations(run)}
+              ${run.error ? `<div class="error-banner" role="alert"><span>⚠️ ${escapeHtml(run.error)}</span></div>` : ""}
+              ${sourcesPill}
+              <div class="turn-footer">
+                ${branchHtml}
+                ${streaming ? `<span>执行中，结果尚未最终确认</span>` : ""}
+                ${copyPayload ? `<button type="button" class="action-btn" data-copy="${escapeHtml(copyPayload)}">复制</button>` : ""}
+                ${!streaming ? `<button type="button" class="action-btn" data-retry-run="${escapeHtml(run.run_id)}" ${activeRun || state.revokedPaused ? "disabled" : ""}>${run.status === "completed" ? "重新生成" : "重试"}</button>` : ""}
+                ${state.debug ? `<button type="button" class="action-btn" style="color:var(--ag-warn)" data-debug-run="${escapeHtml(run.run_id)}">调试信息</button>` : ""}
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      const revokedHtml = state.revokedPaused
+        ? `<div class="error-banner" role="alert" style="justify-content:space-between;align-items:center">
+             <span>收到 access.closed (access_revoked)：本轮使用的数据权限已撤回，已暂停输入与订阅。</span>
+             <button type="button" class="lab-btn" id="btnReloadSession">重新读取会话</button>
+           </div>`
+        : "";
+
+      $("#feedInner").innerHTML = turnsHtml + revokedHtml;
+      if ($("#btnReloadSession")) {
+        $("#btnReloadSession").onclick = () => {
+          state.revokedPaused = false;
+          showToast("已按当前权限重新读取已交付历史");
+          renderAll();
         };
       }
-      function fixture(title, answer, q2, answer2, status = "completed") {
-        const s = session(title),
-          one = run(title);
-        Object.assign(one, { answer, status: "completed" });
-        s.runs.push(one);
-        s.head = one.id;
-        if (q2) {
-          const two = run(q2, one.id);
-          Object.assign(two, { answer: answer2, status });
-          s.runs.push(two);
-          if (status === "completed") s.head = two.id;
-        }
-        return s;
-      }
-      // Keep the old unowned demo records separate from both example users.
-      const key = "agent-service-template.prototype.web.v2";
-      let viewer = "张三";
-      try {
-        if (localStorage.getItem(key + ".viewer") === "李四") viewer = "李四";
-      } catch {}
-      const recordPrefix = () => key + "." + viewer + ".session.";
-      const filePreview = location.protocol === "file:";
-      function conversationUrl(id) {
-        const url = new URL(location.href);
-        const path = id === null ? "/" : "/chat/" + encodeURIComponent(id);
-        if (filePreview) url.hash = id === null ? "" : path;
-        else {
-          url.pathname = path;
-          url.hash = "";
-        }
-        return url;
-      }
-      function routeId() {
-        const path = filePreview ? location.hash.slice(1) || "/" : location.pathname;
-        if (path === "/") return null;
-        try {
-          return decodeURIComponent(path.replace(/^\/chat\//, ""));
-        } catch {
-          return path;
-        }
-      }
-      function permalink(id) {
-        return conversationUrl(id).href;
-      }
-      let saved;
-      try {
-        saved = JSON.parse(sessionStorage.getItem(key + ".view"));
-        if (saved?.viewer !== viewer) saved = null;
-      } catch {}
-      function loadRecords() {
-        return Object.keys(localStorage)
-          .filter((k) => k.startsWith(recordPrefix()))
-          .map((k) => JSON.parse(localStorage.getItem(k)));
-      }
-      function samples() {
-        return [
-          fixture(
-            "整理版本发布清单",
-            "上线前先核对三件事。\n\n1. 确认版本、变更范围及负责人。\n2. 验证主要使用路径和回退步骤。\n3. 安排上线后的观察时间。",
-            "把检查项压缩成一句话。",
-            "核对版本和负责人，完成验证，再安排回退与观察。",
-          ),
-          fixture(
-            "起草评审会议议程",
-            "这次评审可以分成三部分。\n\n1. 对齐评审目标。\n2. 讨论待选方案。\n3. 记录决定、负责人和下一步。",
-          ),
-          fixture(
-            "比较两种交付方案",
-            "集中交付便于统一验收，分批交付适合尽早收集反馈。",
-            "展开分批交付的步骤。",
-            "第一步是选择一个可以独立验证的小范围。",
-            "interrupted",
-          ),
-        ];
-      }
-      function outlineSample() {
-        const s = fixture(
-          "怎么组织一次方案评审？",
-          "先把需要评审人决定的事情写成一句话，放在邀请和材料的开头。\n\n1. 会前给出方案、约束以及两个有实际差异的选项。\n2. 会议开始时确认决策范围，把时间留给仍有分歧的问题。\n3. 结束前逐条念出决定和待验证项，给每项指定负责人。",
-          "会前材料具体要准备什么？",
-          "可以用一页写清背景和取舍，让评审人先独立判断。\n\n1. 目标和现状。附上一条具有代表性的使用场景，说明谁会受到影响。\n2. 两种可行方案。分别写明投入、上线影响，以及失败时如何回退。\n3. 待决定的问题。标注哪一项需要当场拍板，哪一项可以会后补证据。",
-        );
-        s.id = "s_outline_review";
-        const last = run("帮我把会后的决定整理成清单。", s.head);
-        Object.assign(last, {
-          status: "completed",
-          answer:
-            "把决定和行动项分开记录，方便下次核对。\n\n1. 记录选定的方案、作出选择的依据和适用范围。\n2. 每个待办只指定一位负责人，并约定交付日期。\n3. 对尚未解决的分歧，写下验证方式和再次决策的时间。",
-        });
-        s.runs.push(last);
-        s.head = last.id;
-        return s;
-      }
-      function demoRecords() {
-        const seeds = viewer === "张三" ? [...samples(), outlineSample()] : [];
-        if (seeds.length) seeds[0].id = "s_release_review";
-        try {
-          if (seeds.length && !localStorage.getItem(key + ".initialized")) {
-            for (const s of seeds) localStorage.setItem(recordPrefix() + s.id, JSON.stringify(s));
-            localStorage.setItem(key + ".initialized", "1");
-          }
-          return loadRecords();
-        } catch {
-          return seeds;
-        }
-      }
-      let sessions = demoRecords();
-      let sid = routeId(),
-        selected = saved?.sid === sid ? saved.selected : null;
-      let drafts = saved?.drafts || {},
-        drawer = "",
-        detailVisible = false,
-        lastAPI = null,
-        returnFocus = null;
-      let pausedHistory = null, generation = 0;
-      const current = () => pausedHistory ?? sessions.find((s) => s.id === sid);
-      const chosen = () => current()?.runs.find((r) => r.id === selected) || current()?.runs.at(-1);
-      const busy = (s) => s?.runs.find(active);
-      function persist() {
-        try {
-          sessionStorage.setItem(key + ".view", JSON.stringify({ viewer, sid, selected, drafts }));
-        } catch {}
-      }
-      function saveRecord(s) {
-        try {
-          localStorage.setItem(recordPrefix() + s.id, JSON.stringify(s));
-        } catch {
-          toast("浏览器未保存此记录，其他标签页可能无法打开");
-        }
-      }
-      let toastTimer;
-      function toast(text) {
-        clearTimeout(toastTimer);
-        $("notice").textContent = text;
-        $("notice").hidden = false;
-        toastTimer = setTimeout(() => ($("notice").hidden = true), 2400);
-      }
-      async function copy(text) {
-        const source = generation;
-        try {
-          await navigator.clipboard.writeText(text);
-          if (source === generation) toast("已复制");
-        } catch {
-          if (source === generation) window.prompt("复制以下内容", text);
-        }
-      }
-      function contextText(s, id) {
-        return s.runs.find((r) => r.id === id);
-      }
-      function reply(s, r) {
-        const prior = contextText(s, r.base);
-        if (/一句话|压缩|简短/.test(r.q) && prior)
-          return (
-            "把「" +
-            prior.q +
-            "」归纳成一句话：" +
-            prior.answer
-              .split("\n")
-              .filter(Boolean)
-              .at(-1)
-              .replace(/^\d+\.\s*/, "")
-          );
-        if (/清单|发布|上线/.test(r.q))
-          return "可以按以下顺序准备。\n\n1. 明确版本、变更范围和负责人。\n2. 验证关键路径，记录验收结果。\n3. 确认回退步骤和上线后的观察时间。";
-        if (/会议|议程/.test(r.q))
-          return "建议为评审保留 30 分钟。\n\n1. 用 5 分钟对齐目标。\n2. 用 20 分钟讨论选项与取舍。\n3. 用 5 分钟确认决定和负责人。";
-        if (/比较|方案/.test(r.q))
-          return "集中交付便于统一验收，分批交付能更早收集反馈。\n\n可以先比较验证周期、出错后的影响范围，以及回退成本。";
-        if (prior)
-          return (
-            "沿用上一轮「" +
-            prior.q +
-            "」的讨论，可以先把结论写成一个可验证的步骤，再明确负责人和完成条件。\n\n上一轮记录：" +
-            prior.answer.slice(0, 90)
-          );
-        return (
-          "关于「" +
-          r.q.slice(0, 64) +
-          "」，可以先明确目标和约束，再列出待确认的问题。下一轮可以继续补充条件。"
-        );
-      }
-      function startRun(s, q, retry = null, simulateTimeout = false) {
-        if (!s) {
-          s = session(q.slice(0, 32));
-          sessions.unshift(s);
-        }
-        const r = run(q, retry ? retry.base : s.head, retry?.id ?? null);
-        r.full = simulateTimeout ? "先核对以下两项。\n\n1. 确认上线版本和负责人。\n2. 在测试环境验证提问和追问。" : reply(s, r);
-        r.simulateTimeout = simulateTimeout;
-        s.runs.push(r);
-        s.updated = Date.now();
-        saveRecord(s);
-        return { s, r };
-      }
-      function finish(s, r, status, endedAt = Date.now()) {
-        r.status = status;
-        if (status === "completed") {
-          s.head = r.id;
-          r.answer = r.full;
-        } else if (status === "interrupted") {
-          r.answer = r.saved ?? r.answer;
-        } else if (status === "failed" && r.simulateTimeout) {
-          r.error = "本次请求超时。";
-        }
-        delete r.full;
-        delete r.saved;
-        delete r.simulateTimeout;
-        s.updated = endedAt;
-      }
-      // Use the same simulated arrival times across tabs. Only a restart loses the unconfirmed suffix.
-      function receiveAnswer(s, r, elapsed) {
-        const parts = r.full.split(/(?<=[，。！？；])/u);
-        const received = 1 + Math.floor((elapsed - 450) / 420);
-        r.answer = parts.slice(0, received).join("");
-        r.saved = parts.slice(0, received - 1).join("");
-        const lastArrival = 450 + (parts.length - 1) * 420;
-        const end = lastArrival + (r.simulateTimeout ? 2300 : 1050);
-        if (elapsed >= end) finish(s, r, r.simulateTimeout ? "failed" : "completed", r.started + end);
-      }
-      function tick() {
-        let change = false,
-          visible = false,
-          changedState = false;
-        for (const s of sessions) {
-          const r = busy(s);
-          if (!r) continue;
-          const prev = r.status,
-            prevAnswer = r.answer,
-            now = Date.now(),
-            elapsed = now - r.started;
-          if (r.status === "stopping") {
-            if (now >= r.stopAt) finish(s, r, "stopped", r.stopAt);
-          } else if (elapsed >= 250) {
-            r.status = "running";
-            if (elapsed >= 450) receiveAnswer(s, r, elapsed);
-          }
-          if (prev !== r.status && terminal(r)) saveRecord(s);
-          if (prev !== r.status || r.answer !== prevAnswer) {
-            change = true;
-            visible ||= s.id === sid;
-            changedState ||= prev !== r.status;
-          }
-        }
-        if (!change) return;
-        if (changedState) {
-          renderList();
-          syncInput();
-        }
-        if (visible) {
-          updateVisible();
-          if (detailVisible || drawer === "details") renderDetails();
-        }
-      }
-      function drawAnswer(root, text) {
-        root.replaceChildren();
-        for (const para of text.split(/\n\s*\n/)) {
-          const lines = para.split("\n");
-          if (lines.every((l) => /^\d+\.\s+/.test(l))) {
-            const ol = el("ol");
-            for (const l of lines) ol.append(el("li", l.replace(/^\d+\.\s+/, "")));
-            root.append(ol);
-          } else root.append(el("p", para));
-        }
-      }
-      function runActions(s, r) {
-        const box = el("div", "", "actions");
-        box.append(
-          el("small", statusLabel(r), active(r) || r.status === "completed" ? "status" : "status warn"),
-          button("运行详情", (ev) => openDetail(r, ev.currentTarget)),
-        );
-        if (r.answer) box.append(button("复制回答", () => copy(r.answer)));
-        const b = button(r.status === "completed" ? "重新生成" : "重试", () => {
-          if (busy(s)) return;
-          const n = startRun(s, r.q, r);
-          choose(s, n.r);
-        });
-        b.disabled = !!pausedHistory || !!busy(s);
-        if (terminal(r)) box.append(b);
-        return box;
-      }
-      function renderTurn(s, r) {
-        const a = el("article", "", "turn");
-        a.dataset.run = r.id;
-        a.tabIndex = -1;
-        a.append(el("p", r.q, "question"));
-        const speaker = el("div", "", "speaker");
-        speaker.append(mark(), el("span", "Agent 服务模板"));
-        a.append(speaker, el("div", "", "answer"));
-        a.append(el("p", "", "turn-note state-note"), runActions(s, r));
-        updateArticle(a, s, r);
-        return a;
-      }
-      const errors = {
-        failed: "本轮执行失败。可以用原问题重试。",
-        interrupted: "服务重启，本轮已中断。已保存的内容仍可查看。",
-      };
-      function updateArticle(a, s, r) {
-        const last = a.dataset.state;
-        if (a.dataset.answer !== r.answer || last !== r.status) {
-          drawAnswer(a.querySelector(".answer"), r.answer);
-          a.dataset.answer = r.answer;
-        }
-        if (last !== r.status || a.querySelector(".actions small").textContent !== statusLabel(r)) {
-          const error = r.error || errors[r.status];
-          a.querySelector(".state-note").textContent = error ? error + " · " + r.id : "";
-          a.querySelector(".actions").replaceWith(runActions(s, r));
-          a.dataset.state = r.status;
-        }
-      }
-      function updateVisible() {
-        const s = current();
-        if (!s) return;
-        const sc = $("scroll"),
-          atEnd = sc.scrollHeight - sc.clientHeight - sc.scrollTop < 55;
-        for (const a of $("feed").children) {
-          const r = s.runs.find((t) => t.id === a.dataset.run);
-          if (r) updateArticle(a, s, r);
-        }
-        for (const b of $("feed").querySelectorAll(".actions button"))
-          if (["重新生成", "重试"].includes(b.textContent)) b.disabled = !!pausedHistory || !!busy(s);
-        if (atEnd) sc.scrollTop = sc.scrollHeight;
-        updateJump();
-      }
-      function updateJump() {
-        const sc = $("scroll");
-        $("jump").hidden = !current() || sc.scrollHeight - sc.clientHeight - sc.scrollTop < 55;
-      }
-      $("scroll").onscroll = () => {
-        updateJump();
-        markReadingPosition();
-      };
-      $("jump").onclick = () => $("scroll").scrollTo({ top: $("scroll").scrollHeight, behavior: "smooth" });
-      function renderList() {
-        const root = $("history");
-        root.replaceChildren();
-        for (const s of [...sessions].sort((a, b) => b.updated - a.updated)) {
-          const item = el("div", "", "history-item"),
-            b = button(s.title, () => choose(s), "chat");
-          b.className = "history-row";
-          b.setAttribute("aria-current", String(s.id === sid));
-          b.title = s.title;
-          if (busy(s)) {
-            const dot = el("i", "", "active-dot");
-            dot.setAttribute("aria-label", "有活动运行");
-            b.append(dot);
-          }
-          item.append(b);
-          if (s.id === sid) {
-            const remove = button(
-              "",
-              () => {
-                if (!busy(s)) {
-                  $("delete-impact").textContent =
-                    "删除「" + s.title + "」会移除该会话的历史记录和运行详情。";
-                  $("confirm").showModal();
-                }
-              },
-              "trash",
-            );
-            remove.id = "delete";
-            remove.disabled = !!busy(s);
-            remove.title = remove.disabled ? "请先停止或等待本轮结束" : "删除会话";
-            remove.setAttribute("aria-label", remove.title);
-            item.append(remove);
-          }
-          root.append(item);
-        }
-        if (!sessions.length) root.append(el("small", "暂无会话"));
-      }
-      function searchSessions() {
-        const text = $("search-input").value.trim().toLowerCase();
-        const matches = sessions
-          .filter((s) => s.title.toLowerCase().includes(text))
-          .sort((a, b) => b.updated - a.updated);
-        $("search-results").replaceChildren(
-          ...matches.map((s) =>
-            button(
-              s.title,
-              () => {
-                $("search-dialog").close();
-                choose(s);
-              },
-              "chat",
-            ),
-          ),
-        );
-        if (!matches.length) $("search-results").append(el("p", "没有匹配的会话"));
-      }
-      function openSearch() {
-        $("search-input").value = "";
-        searchSessions();
-        $("search-dialog").showModal();
-        $("search-input").focus();
-      }
-      $("side-search").onclick = $("quick-search").onclick = openSearch;
-      $("search-input").oninput = searchSessions;
-      $("about-button").onclick = () => $("about").showModal();
 
-      let pinnedQuestion = null;
-      function setOutlineOpen(open) {
-        $("outline-card").hidden = !open;
-        $("outline-toggle").setAttribute("aria-expanded", String(open));
-        if (open)
-          $("outline-card").querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+      $("#readingRail").innerHTML = groups.map((g, i) => {
+        const idx = Math.min(g.attempts.length - 1, state.branchSelection[g.original_run_id] ?? (g.attempts.length - 1));
+        const r = g.attempts[idx];
+        return `<button type="button" class="reading-tick ${i === groups.length - 1 ? "current" : ""}" data-jump="turn_${escapeHtml(r.run_id)}" title="${escapeHtml(r.input.slice(0, 28))}"></button>`;
+      }).join("");
+
+      renderSourcesPanel(session);
+    }
+
+    function renderSourcesPanel(session) {
+      const panel = $("#sourcesPanel");
+      if (!state.sourcesRunId || !session) {
+        panel.hidden = true;
+        return;
       }
-      function markReadingPosition() {
-        const articles = [...$("feed").children];
-        if (!articles.length) return;
-        const sc = $("scroll"),
-          limit = sc.getBoundingClientRect().top + 42;
-        let id = pinnedQuestion;
-        if (!id) {
-          const lastVisible = articles.findLast((a) => a.getBoundingClientRect().top <= limit);
-          const atBottom = sc.scrollTop > 1 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
-          id = (atBottom ? articles.at(-1) : lastVisible || articles[0]).dataset.run;
-        }
-        const entries = [...$("outline-card").children],
-          pos = entries.findIndex((b) => b.dataset.run === id);
-        for (const b of entries) b.setAttribute("aria-current", String(b.dataset.run === id));
-        // Keep the compact rail within reach even for a very long conversation.
-        const count = Math.min(entries.length, 9),
-          start = Math.max(0, Math.min(pos - 4, entries.length - count));
-        const marks = $("markers");
-        if (marks.children.length !== count)
-          marks.replaceChildren(...Array.from({ length: count }, () => el("i", "", "tick")));
-        [...marks.children].forEach((tick, i) => tick.classList.toggle("current", i + start === pos));
+      const run = session.runs.find((r) => r.run_id === state.sourcesRunId);
+      if (!run || !(run.citations || []).length) {
+        panel.hidden = true;
+        return;
       }
-      function renderOutline() {
-        const s = current(),
-          card = $("outline-card");
-        card.replaceChildren();
-        $("outline").hidden = !s?.runs.length;
-        if (!s?.runs.length) {
-          setOutlineOpen(false);
-          return;
-        }
-        for (const [i, r] of s.runs.entries()) {
-          const b = button(r.q, () => {
-            const target = [...$("feed").children].find((a) => a.dataset.run === r.id);
-            if (!target) return;
-            pinnedQuestion = r.id;
-            setOutlineOpen(false);
-            const sc = $("scroll");
-            sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 12;
-            target.focus({ preventScroll: true });
-            markReadingPosition();
+      panel.hidden = false;
+      $("#sourcesTitle").textContent = `参考资料（${run.citations.length}）`;
+      $("#sourcesBody").innerHTML = run.citations.map((c) => {
+        const loc = c.location ? Object.values(c.location).join(" · ") : "";
+        const hi = state.highlightedCite === `${run.run_id}:${c.number}`;
+        return `
+          <div class="source-card ${hi ? "highlighted" : ""}">
+            <div class="source-meta">
+              <span class="badge badge-neutral">[${c.number}]</span>
+              <span>${escapeHtml(c.library)}</span>
+              ${c.version ? `<span>· ${escapeHtml(c.version)}</span>` : ""}
+              ${loc ? `<span>· ${escapeHtml(loc)}</span>` : ""}
+            </div>
+            <div class="source-title">${escapeHtml(c.title)}</div>
+            <button type="button" class="source-open" data-open-original="${escapeHtml(run.run_id)}" data-cite-num="${c.number}">
+              打开原文 ↗
+            </button>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderAll() {
+      applyTheme();
+      renderSidebar();
+      renderStage();
+    }
+
+    /* Open Original Document with Per-Document Auth Check Isolation */
+    function handleOpenOriginal(runId, num) {
+      const session = currentSession();
+      const run = session?.runs.find((r) => r.run_id === runId);
+      const cite = run?.citations?.find((c) => String(c.number) === String(num));
+      if (!cite) return;
+      if (!cite.can_open) {
+        showToast("⚠️ " + (cite.deny_reason || "未配置原文跳转入口（会话与公开出处保留）"));
+        return;
+      }
+      showToast("已通过实时权限复核，正在新标签页打开原文…");
+      window.open(cite.url, "_blank", "noopener,noreferrer");
+    }
+
+    /* Decide Pending Confirmation */
+    function handleDecision(runId, decision) {
+      const session = currentSession();
+      const run = session?.runs.find((r) => r.run_id === runId);
+      const pending = run?.pending_confirmation;
+      if (!run || !pending || pending._submitting) return;
+      pending._submitting = decision;
+      renderStage();
+
+      setTimeout(() => {
+        run.pending_confirmation = null;
+        if (decision === "approve") {
+          run.confirmations.push({
+            confirmation_id: pending.confirmation_id,
+            action: pending.action,
+            target: pending.target,
+            resolution: "approved",
+            execution: "completed",
+            result_summary: "MES 已受理工单 #WO-2026-9042"
           });
-          b.dataset.run = r.id;
-          b.className = "outline-item";
-          b.title = r.q;
-          b.setAttribute("aria-label", "第 " + (i + 1) + " 轮：" + r.q);
-          b.append(el("i", "", "tick"));
-          card.append(b);
+          run.answer = "已收到你的确认并通过派发前权限复核。紧急检修工单 **#WO-2026-9042** 已创建，A08 排产已临时挂起。";
+          run.status = "completed";
+          session.context_head_run_id = run.run_id;
+          showToast("已同意操作 · 工单 #WO-2026-9042 已创建");
+        } else {
+          run.confirmations.push({
+            confirmation_id: pending.confirmation_id,
+            action: pending.action,
+            target: pending.target,
+            resolution: "rejected",
+            execution: "not_sent",
+            result_summary: null
+          });
+          run.answer = "你已拒绝创建检修工单，本轮后续所有业务写入已停止。建议现场工程师先按只读规程目视检查油气润滑分配器压力表。";
+          run.status = "completed";
+          session.context_head_run_id = run.run_id;
+          showToast("已拒绝该操作 · 本轮已禁止后续写入");
         }
-        markReadingPosition();
+        renderAll();
+      }, 420);
+    }
+
+    /* Send New Turn or Retry */
+    function submitPrompt(text) {
+      const input = text.trim();
+      if (!input) return;
+      let session = currentSession();
+      if (!session) {
+        session = {
+          session_id: "s_" + Date.now(),
+          title: input.slice(0, 22),
+          group: "今天",
+          context_head_run_id: null,
+          runs: []
+        };
+        currentSessions().unshift(session);
+        state.sid = session.session_id;
       }
-      $("outline").addEventListener("pointerenter", (e) => {
-        if (e.pointerType === "mouse") setOutlineOpen(true);
-      });
-      $("outline").addEventListener("pointerleave", (e) => {
-        if (e.pointerType === "mouse") setOutlineOpen(false);
-      });
-      $("outline-toggle").onclick = () => {
-        setOutlineOpen(true);
-        if ($("outline-toggle").matches(":focus-visible"))
-          $("outline-card").querySelector("[aria-current=true]")?.focus();
+      if (session.runs.some((r) => r.status === "running" || r.status === "accepted")) return;
+
+      const rid = "run_" + Date.now();
+      const fmt = state.selectedFormat || null;
+      const wantsConfirm = /工单|报修|修改|写入|确认/.test(input);
+      const run = {
+        run_id: rid,
+        original_run_id: rid,
+        base_run_id: session.context_head_run_id,
+        retry_of_run_id: null,
+        input,
+        status: "running",
+        error: null,
+        output_type: fmt,
+        structured_output: null,
+        tools: [
+          { invocation_id: "inv_" + rid, tool_call_id: "tc_" + rid, initiator: "model", source: "mcp", name: "query_device_realtime", status: "running", output_status: null, output: null }
+        ],
+        citations: [],
+        confirmations: [],
+        pending_confirmation: null,
+        _waitingText: fmt ? `正在核验数据并生成 ${fmt} 结构化终稿…` : "正在检索设备状态与规程依据…",
+        answer: ""
       };
-      $("outline").onfocusout = (e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOutlineOpen(false);
+      session.runs.push(run);
+      $("#composerInput").value = "";
+      renderAll();
+      const scroller = $("#feedScroll");
+      scroller.scrollTop = scroller.scrollHeight;
+
+      setTimeout(() => {
+        if (run.status !== "running") return;
+        run.tools[0].status = "succeeded";
+        run.tools[0].output_status = "available";
+        run.tools[0].output = { device: "A08", spindle_temp_c: 86.4, vibration_rms: "4.8 mm/s" };
+
+        if (wantsConfirm) {
+          run.pending_confirmation = {
+            confirmation_id: "cfm_" + Date.now(),
+            action: "提交设备检修写入申请",
+            target: "加工中心 A08",
+            parameters: { device_id: "A08", action: input.slice(0, 32) },
+            impact: "将在维修系统中创建正式记录并通知当班班长。",
+            remaining_seconds: 120
+          };
+          run.answer = "已完成设备只读预查，执行写入前请确认本次操作：";
+          renderAll();
+          return;
+        }
+
+        if (fmt) {
+          run.structured_output = fmt === "equipment_status"
+            ? { device_id: "A08", spindle_temp_c: 86.4, vibration_rms: "4.8 mm/s", dispatch_state: "HOLD_PENDING_CHECK" }
+            : { device_id: "A08", risk_level: "HIGH（需停机复查）", spindle_temp_c: 86.4, affected_lots: ["LOT-2612-A1"], recommendation: "核查冷却回路压差并执行动平衡复测" };
+          run.citations = [
+            { number: 1, library: "设备维护规程库", document_id: "doc_spindle_v3", chunk_id: "chk_18", title: "《高速加工中心主轴维护规程》", version: "v3.2", location: { page: 18 }, paths: fmt === "equipment_status" ? ["/dispatch_state"] : ["/risk_level", "/recommendation"], can_open: true, url: "https://example.internal/docs/spindle-v3#page=18" }
+          ];
+          run.status = "completed";
+          session.context_head_run_id = run.run_id;
+          renderAll();
+          return;
+        }
+
+        run.citations = [
+          { number: 1, library: "设备维护规程库", document_id: "doc_spindle_v3", chunk_id: "chk_18", title: "《高速加工中心主轴维护规程》", version: "v3.2", location: { page: 18, section: "4.2 处置标准" }, paths: [], can_open: true, url: "https://example.internal/docs/spindle-v3#page=18" }
+        ];
+        run.answer = `针对「${input}」已完成核查：A08 当前主轴温度 **86.4 °C**，建议参照主轴温升分级规程执行停机冷却复核 [1]。`;
+        run.status = "completed";
+        session.context_head_run_id = run.run_id;
+        renderAll();
+      }, 650);
+    }
+
+    function retryRun(targetRunId) {
+      const session = currentSession();
+      const target = session?.runs.find((r) => r.run_id === targetRunId);
+      if (!session || !target) return;
+      const origId = target.original_run_id || target.run_id;
+      const rid = "run_retry_" + Date.now();
+      const next = {
+        run_id: rid,
+        original_run_id: origId,
+        base_run_id: target.base_run_id,
+        retry_of_run_id: target.run_id,
+        input: target.input,
+        status: "completed",
+        error: null,
+        output_type: target.output_type,
+        structured_output: target.structured_output ? { ...target.structured_output } : null,
+        tools: target.tools.map((t) => ({ ...t })),
+        citations: (target.citations || []).map((c) => ({ ...c })),
+        confirmations: [],
+        pending_confirmation: null,
+        rich_demo: target.rich_demo,
+        answer: target.structured_output && !target.answer
+          ? ""
+          : (target.answer || "已从原上下文起点重新生成回答。") + "（重新生成版本）"
       };
-      document.addEventListener("pointerdown", (e) => {
-        if (!e.target.closest("#outline")) setOutlineOpen(false);
-      });
-      for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-        $("scroll").addEventListener(
-          name,
-          () => {
-            pinnedQuestion = null;
-          },
-          { passive: true },
-        );
-      }
-      function idField(dl, label, value, copyable = false) {
-        const val = el("dd");
-        val.append(el("code", value || "初始状态"));
-        if (copyable && value) {
-          const b = button("复制", () => copy(value));
-          b.title = "复制" + label;
-          b.setAttribute("aria-label", b.title);
-          val.append(b);
+      session.runs.push(next);
+      session.context_head_run_id = next.run_id;
+      const group = groupRunsByOriginal(session.runs).find((g) => g.original_run_id === origId);
+      state.branchSelection[origId] = group.attempts.length - 1;
+      showToast("已在原轮次位置生成新版本，可用 ‹ m / n › 切换对比");
+      renderAll();
+    }
+
+    /* Countdown Ticker for Active Pending Confirmations */
+    setInterval(() => {
+      let touched = false;
+      for (const s of currentSessions()) {
+        for (const r of s.runs) {
+          if (r.status === "running" && r.pending_confirmation && r.pending_confirmation.remaining_seconds > 0) {
+            r.pending_confirmation.remaining_seconds -= 1;
+            if (r.pending_confirmation.remaining_seconds === 0) {
+              const p = r.pending_confirmation;
+              r.pending_confirmation = null;
+              r.confirmations.push({
+                confirmation_id: p.confirmation_id,
+                action: p.action,
+                target: p.target,
+                resolution: "expired",
+                execution: "not_sent",
+                result_summary: null
+              });
+              r.answer += "\n\n（单项确认已超过等待时限，本轮后续业务写入已自动阻止。）";
+              r.status = "completed";
+              touched = true;
+            } else {
+              const badge = document.querySelector(`[data-countdown-run="${r.run_id}"]`);
+              if (badge) badge.textContent = `剩余 ${r.pending_confirmation.remaining_seconds}s`;
+            }
+          }
         }
-        dl.append(el("dt", label), val);
       }
-      function renderDetails() {
-        const box = $("detailbody"),
-          s = current(),
-          r = chosen();
-        box.replaceChildren();
-        if (!r) return;
-        const dl = el("dl", "", "fields");
-        idField(dl, "运行 ID", r.id, true);
-        idField(dl, "会话 ID", s.id, true);
-        idField(dl, "状态", statusLabel(r));
-        idField(dl, "本轮上下文起点", r.base);
-        idField(dl, "下次追问起点", s.head);
-        if (r.retry) idField(dl, "重试来源", r.retry);
-        box.append(dl);
-        box.append(el("h3", "工具调用"));
-        if (!r.calls.length) box.append(el("p", "本轮没有工具调用"));
-        for (const c of r.calls) {
-          const block = el("div", "", "call");
-          block.append(
-            el("strong", c.name + " · " + c.status),
-            el("p", [c.id, c.source, c.initiator, c.invocation].filter(Boolean).join(" · ")),
-            el("pre", c.result),
-          );
-          box.append(block);
-        }
-        if (r.error || errors[r.status]) box.append(el("p", r.error || errors[r.status]));
+      if (touched) renderAll();
+    }, 1000);
+
+    /* Citation HoverCard positioning */
+    let hoverHideTimer;
+    function showCiteHover(btn) {
+      clearTimeout(hoverHideTimer);
+      const runId = btn.dataset.citeRun;
+      const num = btn.dataset.citeNum;
+      const session = currentSession();
+      const run = session?.runs.find((r) => r.run_id === runId);
+      const cite = run?.citations?.find((c) => String(c.number) === String(num));
+      if (!cite) return;
+      const card = $("#hoverCard");
+      const loc = cite.location ? Object.values(cite.location).join(" · ") : "";
+      card.innerHTML = `
+        <div class="source-meta">
+          <span class="badge badge-neutral">[${cite.number}]</span>
+          <span>${escapeHtml(cite.library)}</span>
+          ${cite.version ? `<span>· ${escapeHtml(cite.version)}</span>` : ""}
+          ${loc ? `<span>· ${escapeHtml(loc)}</span>` : ""}
+        </div>
+        <div class="source-title">${escapeHtml(cite.title)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+          <small style="color:var(--ag-text-tertiary)">${cite.can_open ? "点击将实时复核文档权限" : "受限文档演示项"}</small>
+          <button type="button" class="source-open" data-open-original="${escapeHtml(runId)}" data-cite-num="${cite.number}">打开原文 ↗</button>
+        </div>
+      `;
+      card.hidden = false;
+      const rect = btn.getBoundingClientRect();
+      const top = rect.bottom + 8 + 140 > window.innerHeight ? Math.max(12, rect.top - 138) : rect.bottom + 8;
+      const left = Math.min(window.innerWidth - 356, Math.max(12, rect.left - 20));
+      card.style.top = top + "px";
+      card.style.left = left + "px";
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const citeBtn = e.target.closest(".cite-badge");
+      if (citeBtn) return showCiteHover(citeBtn);
+      if (e.target.closest("#hoverCard")) {
+        clearTimeout(hoverHideTimer);
+        return;
+      }
+      if (!$("#hoverCard").hidden) {
+        hoverHideTimer = setTimeout(() => { $("#hoverCard").hidden = true; }, 180);
+      }
+    });
+
+    /* Popover helpers */
+    function openPopoverNear(anchor, html) {
+      const pop = $("#popoverMenu");
+      pop.innerHTML = html;
+      pop.hidden = false;
+      const r = anchor.getBoundingClientRect();
+      const popH = pop.offsetHeight || 220;
+      const top = r.top > popH + 16 ? r.top - popH - 8 : r.bottom + 8;
+      const left = Math.min(window.innerWidth - 320, Math.max(12, r.left));
+      pop.style.top = top + "px";
+      pop.style.left = left + "px";
+    }
+
+    /* Event Delegation */
+    document.addEventListener("click", (e) => {
+      const pop = $("#popoverMenu");
+      if (!e.target.closest("#popoverMenu") && !e.target.closest("#btnFormat") && !e.target.closest("#btnLab") && !e.target.closest("[data-debug-run]")) {
+        pop.hidden = true;
       }
 
-      function layout() {
-        const m = mobile.matches,
-          modal = m && !!drawer;
-        $("sessions").hidden = m ? drawer !== "sessions" : !sidebarOpen;
-        $("quicknav").hidden = !m && sidebarOpen;
-        $("details").hidden = !current() || (m ? drawer !== "details" : !detailVisible);
-        $("shade").hidden = !modal;
-        $("menu").setAttribute("aria-expanded", String(!$("sessions").hidden));
-        $("sessions").inert = modal && drawer !== "sessions";
-        $("details").inert = modal && drawer !== "details";
-        $("outline").hidden = !current()?.runs.length || modal;
-        document.querySelector("header").inert = modal;
-        document.querySelector(".conversation").inert = modal;
+      const themeBtn = e.target.closest("[data-theme-choice]");
+      if (themeBtn) {
+        state.themeChoice = themeBtn.dataset.themeChoice;
+        localStorage.setItem("ag-proto-theme", state.themeChoice);
+        applyTheme();
+        return;
       }
-      function openDrawer(name, from) {
-        returnFocus = from;
-        drawer = name;
-        layout();
-        $(name === "sessions" ? "navclose" : "close").focus();
+
+      const selBtn = e.target.closest("[data-select-sid]");
+      if (selBtn) return navigateSession(selBtn.dataset.selectSid);
+
+      const delBtn = e.target.closest("[data-del-sid]");
+      if (delBtn) {
+        const target = currentSessions().find((s) => s.session_id === delBtn.dataset.delSid);
+        if (!target) return;
+        $("#modalCard").innerHTML = `
+          <div class="modal-head"><span>删除会话</span></div>
+          <p style="margin:0;color:var(--ag-text-secondary);font-size:14px">确认删除「${escapeHtml(target.title)}」？删除后在完整页、侧栏和 API 中均不可恢复（独立工具审计按后端规则保留）。</p>
+          <div style="display:flex;justify-content:flex-end;gap:10px">
+            <button type="button" class="btn-reject" id="btnCancelModal">取消</button>
+            <button type="button" class="btn-approve" style="background:var(--ag-danger)" id="btnConfirmDel">确认删除</button>
+          </div>
+        `;
+        $("#modalBackdrop").hidden = false;
+        $("#btnCancelModal").onclick = () => { $("#modalBackdrop").hidden = true; };
+        $("#btnConfirmDel").onclick = () => {
+          state.db[state.user] = currentSessions().filter((s) => s.session_id !== target.session_id);
+          $("#modalBackdrop").hidden = true;
+          if (state.sid === target.session_id) navigateSession(currentSessions()[0]?.session_id || null);
+          else renderAll();
+          showToast("会话已删除");
+        };
+        return;
       }
-      function closeDrawer() {
-        const from = returnFocus;
-        drawer = "";
-        returnFocus = null;
-        layout();
-        if (from?.isConnected) from.focus();
+
+      const stepBtn = e.target.closest("[data-step-toggle]");
+      if (stepBtn) {
+        const id = stepBtn.dataset.stepToggle;
+        state.expandedSteps[id] = !(state.expandedSteps[id] ?? false);
+        renderStage();
+        return;
       }
-      function openDetail(r, from) {
-        selected = r.id;
-        persist();
-        renderDetails();
-        if (mobile.matches) openDrawer("details", from);
-        else {
-          detailVisible = true;
-          returnFocus = from;
-          layout();
-          $("close").focus();
+
+      const mmBtn = e.target.closest("[data-mermaid-toggle]");
+      if (mmBtn) {
+        state.mermaidMode[mmBtn.dataset.mermaidToggle] = mmBtn.dataset.mode;
+        renderStage();
+        return;
+      }
+
+      const brBtn = e.target.closest("[data-branch]");
+      if (brBtn) {
+        const key = brBtn.dataset.branch;
+        const dir = Number(brBtn.dataset.dir);
+        const session = currentSession();
+        const group = groupRunsByOriginal(session.runs).find((g) => g.original_run_id === key);
+        if (!group) return;
+        const cur = state.branchSelection[key] ?? (group.attempts.length - 1);
+        state.branchSelection[key] = Math.min(group.attempts.length - 1, Math.max(0, cur + dir));
+        renderStage();
+        return;
+      }
+
+      const citeBtn = e.target.closest(".cite-badge");
+      if (citeBtn) {
+        state.sourcesRunId = citeBtn.dataset.citeRun;
+        state.highlightedCite = `${citeBtn.dataset.citeRun}:${citeBtn.dataset.citeNum}`;
+        renderStage();
+        return;
+      }
+
+      const srcBtn = e.target.closest("[data-open-sources]");
+      if (srcBtn) {
+        const rid = srcBtn.dataset.openSources;
+        state.sourcesRunId = state.sourcesRunId === rid ? null : rid;
+        renderStage();
+        return;
+      }
+
+      const origBtn = e.target.closest("[data-open-original]");
+      if (origBtn) {
+        handleOpenOriginal(origBtn.dataset.openOriginal, origBtn.dataset.citeNum);
+        return;
+      }
+
+      const decBtn = e.target.closest("[data-decide-run]");
+      if (decBtn) {
+        handleDecision(decBtn.dataset.decideRun, decBtn.dataset.decision);
+        return;
+      }
+
+      const copyBtn = e.target.closest("[data-copy]");
+      if (copyBtn) {
+        navigator.clipboard?.writeText(copyBtn.dataset.copy).catch(() => {});
+        showToast("已复制到剪贴板");
+        return;
+      }
+
+      const retryBtn = e.target.closest("[data-retry-run]");
+      if (retryBtn) return retryRun(retryBtn.dataset.retryRun);
+
+      const sugBtn = e.target.closest("[data-suggest]");
+      if (sugBtn) return submitPrompt(sugBtn.dataset.suggest);
+
+      const jumpBtn = e.target.closest("[data-jump]");
+      if (jumpBtn) {
+        document.getElementById(jumpBtn.dataset.jump)?.scrollIntoView({ behavior: "smooth" });
+        return;
+      }
+
+      const dbgBtn = e.target.closest("[data-debug-run]");
+      if (dbgBtn) {
+        const session = currentSession();
+        const run = session?.runs.find((r) => r.run_id === dbgBtn.dataset.debugRun);
+        if (!run) return;
+        openPopoverNear(dbgBtn, `
+          <div style="padding:8px 10px;font-size:12.5px;display:flex;flex-direction:column;gap:6px">
+            <strong style="color:var(--ag-warn)">研发调试详情（普通用户不可见）</strong>
+            <div><code>run_id</code>: ${escapeHtml(run.run_id)}</div>
+            <div><code>session_id</code>: ${escapeHtml(session.session_id)}</div>
+            <div><code>original_run_id</code>: ${escapeHtml(run.original_run_id)}</div>
+            <div><code>base_run_id</code>: ${escapeHtml(run.base_run_id || "null (初始起点)")}</div>
+            <div><code>context_head</code>: ${escapeHtml(session.context_head_run_id || "null")}</div>
+            <button type="button" class="lab-btn" data-copy="${escapeHtml(run.run_id)}">复制 run_id</button>
+          </div>
+        `);
+        return;
+      }
+
+      const fmtChoice = e.target.closest("[data-pick-format]");
+      if (fmtChoice) {
+        state.selectedFormat = fmtChoice.dataset.pickFormat;
+        pop.hidden = true;
+        renderStage();
+        return;
+      }
+
+      const labAction = e.target.closest("[data-lab-action]");
+      if (labAction) {
+        pop.hidden = true;
+        const act = labAction.dataset.labAction;
+        if (act === "toggle-debug") {
+          state.debug = !state.debug;
+          showToast(state.debug ? "已开启研发调试模式（底部显示调试信息）" : "已关闭研发调试模式（纯用户界面）");
+          renderStage();
+        } else if (act === "toggle-renderer") {
+          state.customRenderer = !state.customRenderer;
+          navigateSession("s_a08_flagship");
+          showToast(state.customRenderer ? "已启用业务自定义 OutputRenderer 卡片" : "已切换为默认通用分组字段卡片");
+        } else if (act === "switch-user") {
+          state.user = state.user === "alice" ? "bob" : "alice";
+          state.sid = currentSessions()[0]?.session_id || null;
+          showToast(`已切换账号为 ${state.user === "alice" ? "张三" : "李四"}，旧账号状态已清空`);
+          renderAll();
+        } else if (act === "strict-wait") {
+          navigateSession("s_a08_flagship");
+          const s = currentSession();
+          const rid = "run_wait_" + Date.now();
+          const waitRun = {
+            run_id: rid, original_run_id: rid, base_run_id: s.context_head_run_id, retry_of_run_id: null,
+            input: "按强制依据模式核查 A08 主轴动平衡允差等级。",
+            status: "running", error: null, output_type: null, structured_output: null,
+            tools: [{ invocation_id: "inv_w", tool_call_id: "tc_w", initiator: "business", source: "local", name: "search_knowledge (必查规程库)", status: "running", output_status: null, output: null }],
+            citations: [], confirmations: [], pending_confirmation: null,
+            _waitingText: "强制依据已启用：正在核验必查知识库出处，核验通过后展示正文…",
+            answer: ""
+          };
+          s.runs.push(waitRun);
+          renderAll();
+          $("#feedScroll").scrollTop = $("#feedScroll").scrollHeight;
+          setTimeout(() => {
+            if (waitRun.status !== "running") return;
+            waitRun.tools[0].status = "succeeded";
+            waitRun.tools[0].output_status = "available";
+            waitRun.tools[0].output = { verified_citations: 1 };
+            waitRun.citations = [{ number: 1, library: "设备维护规程库", document_id: "doc_spindle_v3", chunk_id: "chk_04", title: "《高速加工中心主轴维护规程》", version: "v3.2", location: { page: 12, section: "动平衡 G1.0 标准" }, paths: [], can_open: true, url: "https://example.internal/docs/spindle-v3#page=12" }];
+            waitRun.answer = "经必查规程核验通过：A08 主轴工作转速 18,000 rpm 对应动平衡允差等级须达到 **G1.0** [1]。";
+            waitRun.status = "completed";
+            renderAll();
+          }, 2400);
+        } else if (act === "revoke") {
+          if (!currentSession()) navigateSession("s_a08_flagship");
+          state.revokedPaused = true;
+          showToast("模拟运行中数据权限撤回（access_revoked）");
+          renderStage();
+        } else if (act === "reset-demo") {
+          state.db = makeInitialData();
+          state.user = "alice";
+          state.branchSelection = {};
+          navigateSession("s_a08_flagship");
+          showToast("已重置全部原型演示数据");
         }
       }
-      $("menu").onclick = () => {
-        if (mobile.matches) openDrawer("sessions", $("menu"));
-        else {
-          sidebarOpen = true;
-          layout();
-          $("navclose").focus();
+    });
+
+    $("#btnCollapse").onclick = () => { state.siderCollapsed = true; renderSidebar(); };
+    $("#btnExpand").onclick = () => { state.siderCollapsed = false; renderSidebar(); };
+    $("#btnNewChat").onclick = () => navigateSession(null);
+    $("#btnRailNew").onclick = () => navigateSession(null);
+    $("#btnCloseSources").onclick = () => { state.sourcesRunId = null; renderStage(); };
+    $("#btnShare").onclick = () => {
+      navigator.clipboard?.writeText(location.href).catch(() => {});
+      showToast("已复制当前会话深链接");
+    };
+
+    function openSearchModal() {
+      const renderMatches = (q = "") => {
+        const list = currentSessions().filter((s) => s.title.toLowerCase().includes(q.trim().toLowerCase()));
+        return list.length
+          ? list.map((s) => `<button type="button" class="menu-item" data-search-pick="${escapeHtml(s.session_id)}"><strong>${escapeHtml(s.title)}</strong><small>${escapeHtml(s.group)}</small></button>`).join("")
+          : `<p style="color:var(--ag-text-tertiary);font-size:13px;padding:8px">没有匹配的本人会话</p>`;
+      };
+      $("#modalCard").innerHTML = `
+        <div class="modal-head">
+          <span>搜索我的会话</span>
+          <button type="button" class="icon-btn" id="btnCloseSearch">✕</button>
+        </div>
+        <input class="search-input" id="searchBox" type="search" placeholder="输入会话标题关键词…" />
+        <div id="searchResults" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">${renderMatches()}</div>
+      `;
+      $("#modalBackdrop").hidden = false;
+      const box = $("#searchBox");
+      box.focus();
+      box.oninput = () => { $("#searchResults").innerHTML = renderMatches(box.value); };
+      $("#btnCloseSearch").onclick = () => { $("#modalBackdrop").hidden = true; };
+      $("#modalCard").onclick = (ev) => {
+        const pick = ev.target.closest("[data-search-pick]");
+        if (pick) {
+          $("#modalBackdrop").hidden = true;
+          navigateSession(pick.dataset.searchPick);
         }
       };
-      $("navclose").onclick = () => {
-        if (mobile.matches) closeDrawer();
-        else {
-          sidebarOpen = false;
-          layout();
-          $("menu").focus();
-        }
-      };
-      $("shade").onclick = closeDrawer;
-      $("close").onclick = () => {
-        detailVisible = false;
-        closeDrawer();
-      };
-      function syncInput() {
-        const s = current(),
-          r = busy(s);
-        $("send").replaceChildren(
-          icon(r ? "stop" : "send"),
-          el("span", r ? (r.status === "stopping" ? "正在停止" : "停止本轮") : "发送"),
-        );
-        $("send").disabled = r ? r.status === "stopping" : !$("input").value.trim();
-        $("share").hidden = !s;
-      }
-      function paint(toEnd = false) {
-        const s = current();
-        const missing = sid !== null && !s;
-        if (!s && !missing) $("welcome").insertBefore($("composer"), $("prompts"));
-        else if ($("composer").parentElement === $("welcome"))
-          document.querySelector(".conversation").append($("composer"));
-        $("title").textContent = s?.title || (missing ? "会话不可用" : "新对话");
-        $("welcome").hidden = !!s || missing;
-        $("feed").hidden = !s;
-        $("feed").replaceChildren();
-        $("unavailable").hidden = !missing;
-        $("scroll").hidden = missing;
-        $("paused").hidden = !pausedHistory;
-        $("composer").hidden = missing || !!pausedHistory;
-        if (s) for (const r of s.runs) $("feed").append(renderTurn(s, r));
-        renderList();
-        renderOutline();
-        renderDetails();
-        layout();
-        syncInput();
-        if (toEnd) $("scroll").scrollTop = $("scroll").scrollHeight;
-        updateJump();
-        markReadingPosition();
-      }
-      function showSession(id, runId = null) {
-        if (id !== sid) pausedHistory = null;
-        pinnedQuestion = null;
-        setOutlineOpen(false);
-        drafts[sid || "new"] = $("input").value;
-        sid = id;
-        selected = runId ?? current()?.runs.at(-1)?.id ?? null;
-        drawer = "";
-        detailVisible = false;
-        returnFocus = null;
-        $("input").value = drafts[sid || "new"] || "";
-        persist();
-        paint(true);
-        if (mobile.matches) $("menu").focus();
-      }
-      function choose(s, r = null, mode = "pushState") {
-        const id = s?.id ?? null;
-        if (id !== routeId()) history[mode](null, "", conversationUrl(id));
-        showSession(id, r?.id);
-      }
-      function readLocation() {
-        if (sid !== routeId()) showSession(routeId());
-        else paint();
-      }
-      window.addEventListener("popstate", readLocation);
-      if (filePreview) window.addEventListener("hashchange", readLocation);
-      window.addEventListener("storage", (e) => {
-        if (e.key === key + ".viewer") {
-          changeViewer(localStorage.getItem(e.key));
-          return;
-        }
-        if ($("app").hidden || !e.key?.startsWith(recordPrefix())) return;
-        const id = e.key.slice(recordPrefix().length),
-          index = sessions.findIndex((s) => s.id === id);
-        const record = localStorage.getItem(e.key);
-        if (record) {
-          const s = JSON.parse(record);
-          if (index < 0) sessions.push(s);
-          else sessions[index] = s;
-        } else if (index >= 0) {
-          sessions.splice(index, 1);
-          if (id === sid) pausedHistory = null;
-        }
-        if (id === sid && !current()) {
-          drawer = "";
-          detailVisible = false;
-          selected = null;
-          if ($("confirm").open) $("confirm").close();
-        }
-        tick();
-        if (id === sid) paint();
-        else renderList();
-      });
-      $("share").onclick = () => {
-        if (current()) copy(permalink(sid));
-      };
-      $("new").onclick = () => {
-        choose(null);
-        $("input").value = "";
-        delete drafts.new;
-        persist();
-        syncInput();
-        $("input").focus();
-      };
-      $("quick-new").onclick = $("new-from-missing").onclick = $("new").onclick;
-      function sendWeb(q) {
-        q = q.trim();
-        if (!q || pausedHistory || busy(current()) || (sid !== null && !current())) return;
-        const info = startRun(current(), q);
-        $("input").value = "";
-        delete drafts[sid || "new"];
-        choose(info.s, info.r, "replaceState");
-        $("input").focus();
-      }
-      $("composer").onsubmit = (e) => {
+    }
+    $("#btnSearch").onclick = openSearchModal;
+    $("#btnRailSearch").onclick = openSearchModal;
+    $("#modalBackdrop").onclick = (e) => { if (e.target === $("#modalBackdrop")) $("#modalBackdrop").hidden = true; };
+
+    $("#btnFormat").onclick = (e) => {
+      openPopoverNear(e.currentTarget, OUTPUT_TYPES.map((o) => `
+        <button type="button" class="menu-item ${state.selectedFormat === o.name ? "active" : ""}" data-pick-format="${escapeHtml(o.name)}">
+          <strong>${escapeHtml(o.label)}</strong>
+          <small>${escapeHtml(o.description)}</small>
+        </button>
+      `).join(""));
+    };
+
+    $("#btnLab").onclick = (e) => {
+      openPopoverNear(e.currentTarget, `
+        <button type="button" class="menu-item" data-lab-action="toggle-renderer">
+          <strong>${state.customRenderer ? "✓ " : ""}切换结构化终稿自定义渲染器</strong>
+          <small>对比通用分组字段卡片 vs 业务 OutputRenderer</small>
+        </button>
+        <button type="button" class="menu-item" data-lab-action="strict-wait">
+          <strong>演示强制依据核验等待态</strong>
+          <small>必查库核验完成前展示动态进度，通过后吐字</small>
+        </button>
+        <button type="button" class="menu-item" data-lab-action="toggle-debug">
+          <strong>${state.debug ? "✓ " : ""}开启研发 Debug 调试开关</strong>
+          <small>普通用户默认隐藏 run_id 与上下文起点</small>
+        </button>
+        <button type="button" class="menu-item" data-lab-action="switch-user">
+          <strong>切换演示用户（张三 ⇄ 李四）</strong>
+          <small>验证会话按用户隔离与旧链接 404</small>
+        </button>
+        <button type="button" class="menu-item" data-lab-action="revoke">
+          <strong>模拟运行中数据撤权（access_revoked）</strong>
+          <small>暂停输入区并支持手动重新读取已交付历史</small>
+        </button>
+        <button type="button" class="menu-item" data-lab-action="reset-demo">
+          <strong>重置全部演示数据</strong>
+          <small>恢复待确认工单卡片与初始多分支记录</small>
+        </button>
+      `);
+    };
+
+    $("#composerForm").onsubmit = (e) => {
+      e.preventDefault();
+      submitPrompt($("#composerInput").value);
+    };
+    $("#composerInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        const r = busy(current());
-        if (r) {
-          if (r.status !== "stopping") {
-            r.status = "stopping";
-            r.stopAt = Date.now() + 450;
-            saveRecord(current());
-            updateVisible();
-            renderList();
-            renderDetails();
-            syncInput();
-          }
-          return;
-        }
-        sendWeb($("input").value);
-      };
-      $("input").oninput = () => {
-        drafts[sid || "new"] = $("input").value;
-        persist();
-        syncInput();
-      };
-      $("input").onkeydown = (e) => {
-        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-          e.preventDefault();
-          if (!busy(current())) sendWeb($("input").value);
-        }
-      };
-      for (const q of ["帮我起草一封工作邮件", "如何把一个复杂任务拆成可执行的步骤？"]) {
-        $("prompts").append(button(q, () => sendWeb(q)));
+        submitPrompt($("#composerInput").value);
       }
-      $("remove").onclick = () => {
-        const s = sessions.find((item) => item.id === sid);
-        if (s && !busy(s)) {
-          sessions = sessions.filter((x) => x !== s);
-          try {
-            localStorage.removeItem(recordPrefix() + s.id);
-          } catch {}
-          $("input").value = "";
-          choose(null, null, "replaceState");
-          delete drafts[s.id];
-          persist();
-          toast("已删除会话");
-        }
-        $("confirm").close();
-      };
-      document
-        .querySelectorAll("[data-dismiss]")
-        .forEach((b) => (b.onclick = () => $(b.dataset.dismiss).close()));
-      document.addEventListener("keydown", (e) => {
-        if (document.querySelector("dialog[open]")) return;
-        if (e.key === "Escape" && !$("outline-card").hidden) {
-          setOutlineOpen(false);
-          $("outline-toggle").focus({ preventScroll: true });
-          return;
-        }
-        if (e.key === "Tab" && drawer) {
-          const buttons = $(drawer).querySelectorAll("button:not(:disabled)");
-          const first = buttons[0],
-            last = buttons[buttons.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-        if (e.key === "Escape") {
-          if (drawer) closeDrawer();
-          else if (detailVisible) $("close").click();
-          return;
-        }
-      });
-      mobile.onchange = () => {
-        drawer = "";
-        detailVisible = false;
-        setOutlineOpen(false);
-        paint();
-      };
-      $("labbtn").onclick = () => {
-        $("about").close();
-        $("viewer").textContent = viewer;
-        $("sid").value = sid || "";
-        $("mock-response").textContent = "";
-        $("openresult").hidden = true;
-        $("fail").disabled = !busy(current());
-        $("lab").showModal();
-      };
-      function closeAssistant(reason, runError) {
-        if (runError) {
-          for (const s of sessions) {
-            const r = busy(s);
-            if (!r) continue;
-            finish(s, r, "failed");
-            r.error = runError;
-            saveRecord(s);
-          }
-        }
-        generation++;
-        for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
-        $("app").hidden = true;
-        $("notice").hidden = true;
-        $("input").value = $("search-input").value = "";
-        $("api").reset();
-        $("openresult").removeAttribute("href");
-        $("search-results").replaceChildren();
-        $("delete-impact").textContent = $("mock-response").textContent = "";
-        sessions = [];
-        pausedHistory = lastAPI = null;
-        drafts = {};
-        showSession(null);
-        $("access-error").textContent = reason;
-        $("chat-access").hidden = false;
-        $("reopen").focus();
+    });
+    $("#btnStop").onclick = () => {
+      const s = currentSession();
+      const r = s?.runs.find((x) => x.status === "running" || x.status === "accepted");
+      if (!r) return;
+      if (r.pending_confirmation) {
+        const p = r.pending_confirmation;
+        r.pending_confirmation = null;
+        r.confirmations.push({
+          confirmation_id: p.confirmation_id,
+          action: p.action,
+          target: p.target,
+          resolution: "invalidated",
+          execution: "not_sent",
+          result_summary: "用户已主动停止本轮运行"
+        });
       }
-      function changeViewer(next) {
-        viewer = next === "李四" ? "李四" : "张三";
-        closeAssistant("身份已变更，请重新打开助手。");
-      }
-      $("switch-viewer").onclick = () => {
-        changeViewer(viewer === "张三" ? "李四" : "张三");
-        try {
-          localStorage.setItem(key + ".viewer", viewer);
-        } catch {}
-      };
-      $("denied").onclick = () => closeAssistant("无权使用助手。", "无权继续访问。");
-      $("unchecked").onclick = () => closeAssistant("暂时无法核验权限。", "暂时无法核验权限，请稍后再试。");
-      $("reopen").onclick = () => {
-        sessions = demoRecords();
-        $("chat-access").hidden = true;
-        $("app").hidden = false;
-        showSession(routeId());
-      };
-      $("revoked").onclick = () => {
-        const s = fixture("发布前先验证什么？", "先验证关键流程，并确认可以回退。");
-        sessions.unshift(s);
-        $("lab").close();
-        choose(s);
-        pausedHistory = { ...s, runs: s.runs.slice() };
-        const r = run("再查一下最新的归档记录。", s.head);
-        Object.assign(r, { status: "failed", error: "无权继续访问。" });
-        s.runs.push(r);
-        saveRecord(s);
-        paint(true);
-      };
-      $("reread").onclick = () => {
-        pausedHistory = null;
-        paint(true);
-      };
-      $("api").onsubmit = (e) => {
-        e.preventDefault();
-        const id = $("sid").value.trim(),
-          q = $("apiinput").value.trim(),
-          s = sessions.find((x) => x.id === id);
-        const result = $("mock-response");
-        $("openresult").hidden = true;
-        lastAPI = null;
-        if (!q) {
-          result.textContent = "422 · 输入不能为空";
-          return;
-        }
-        if (id && !s) {
-          result.textContent = "404 · 会话不存在";
-          return;
-        }
-        if (busy(s)) {
-          result.textContent = "409 · 本会话已有活动运行 " + busy(s).id;
-          return;
-        }
-        const priorLast = s?.runs.at(-1)?.id;
-        const scroll = $("scroll"),
-          offset = scroll.scrollTop,
-          atEnd = scroll.scrollHeight - scroll.clientHeight - offset < 55;
-        const outcome = startRun(s, q);
-        lastAPI = outcome.s.id;
-        $("sid").value = lastAPI;
-        $("openresult").hidden = false;
-        $("openresult").href = permalink(lastAPI);
-        result.textContent =
-          "202 Accepted\n" + JSON.stringify({ session_id: lastAPI, run_id: outcome.r.id }, null, 2);
-        if (current() === outcome.s) {
-          if (atEnd && !detailVisible && selected === priorLast) selected = outcome.r.id;
-          persist();
-          paint(atEnd);
-          if (!atEnd) {
-            scroll.scrollTop = offset;
-            updateJump();
-          }
-        } else renderList();
-        $("fail").disabled = !busy(current());
-      };
-      $("sampletools").onclick = () => {
-        const s = fixture(
-          "发布清单的工具调用样例",
-          "已读到发布清单。负责人和验收步骤已记录，外部归档的查询未完成，可稍后核对。",
-        );
-        const r = s.runs[0];
-        r.calls = [
-          {
-            id: "call_local_01",
-            name: "read_checklist",
-            source: "local",
-            initiator: "模型",
-            invocation: "inv_local_01",
-            status: "成功",
-            result: '{"items": ["负责人", "验收步骤"]}',
-          },
-          {
-            id: "call_mcp_02",
-            name: "lookup_archive",
-            source: "mcp",
-            initiator: "模型",
-            invocation: "inv_mcp_02",
-            status: "失败",
-            result: "未取得归档服务的结果。",
-          },
-        ];
-        sessions.unshift(s);
-        saveRecord(s);
-        $("lab").close();
-        choose(s, r);
-        openDetail(r, $("feed").querySelector(".actions button"));
-      };
-      $("sampletimeout").onclick = () => {
-        const s = fixture("发布前先验证什么？", "先验证关键流程，并确认可以回退。");
-        sessions.unshift(s);
-        const { r } = startRun(s, "展开成一份发布检查清单。", null, true);
-        $("lab").close();
-        choose(s, r);
-      };
-      $("crash").onclick = () => {
-        let count = 0;
-        for (const s of sessions) {
-          const r = busy(s);
-          if (r) {
-            finish(s, r, "interrupted");
-            saveRecord(s);
-            count++;
-          }
-        }
-        persist();
-        $("lab").close();
-        paint();
-        toast("服务已模拟重启，" + count + " 个未结束的运行标为中断");
-      };
-      $("fail").onclick = () => {
-        const s = current(),
-          r = busy(s);
-        if (r) {
-          finish(s, r, "failed");
-          saveRecord(s);
-        }
-        $("lab").close();
-        paint();
-      };
-      $("input").value = drafts[sid || "new"] || "";
-      tick();
-      paint(true);
-      document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
-      setInterval(tick, 100);
-    </script>
-  </body>
+      r.status = "stopped";
+      showToast("已停止本轮运行，未派发的确认请求已失效");
+      renderAll();
+    };
+
+    $("#feedScroll").addEventListener("scroll", () => {
+      const el = $("#feedScroll");
+      $("#btnJumpBottom").hidden = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    });
+    $("#btnJumpBottom").onclick = () => {
+      const el = $("#feedScroll");
+      el.scrollTop = el.scrollHeight;
+    };
+
+    window.addEventListener("popstate", () => { syncUrlFromRoute(); renderAll(); });
+    window.addEventListener("hashchange", () => { syncUrlFromRoute(); renderAll(); });
+
+    syncUrlFromRoute();
+    renderAll();
+  </script>
+</body>
 </html>

@@ -1,13 +1,22 @@
-import { toolKey, type Session, type Run, type ToolCall } from "./types";
+import {
+  toolKey,
+  type ConfirmationRecord,
+  type PendingConfirmation,
+  type Run,
+  type Session,
+  type ToolCall,
+} from "./types";
 
 export const events = [
   "reset", "session.deleted", "stream.ready", "answer.preview", "answer.delta",
   "run.accepted", "run.started", "run.stopping", "run.ended",
   "tool.started", "tool.output", "tool.finished",
+  "confirmation.requested", "confirmation.resolved",
 ];
 
 type Action =
-  | { type: "reset" | "deleted" | "ignore" | "accepted" | "update" }
+  | { type: "reset" | "deleted" | "ignore" | "accepted" }
+  | { type: "update"; syncRunId?: string }
   | { type: "answer" | "ended"; runId: string };
 
 interface Change extends Partial<ToolCall> {
@@ -17,24 +26,46 @@ interface Change extends Partial<ToolCall> {
   original_run_id?: string;
   base_run_id?: string | null;
   retry_of_run_id?: string | null;
+  output_type?: string | null;
   active_run_id?: string | null;
   cursor?: string;
   n?: number;
   first?: number;
   through?: number;
   text?: string;
+  confirmation?: PendingConfirmation | ConfirmationRecord;
 }
 
 function applyChange(run: Run, type: string, change: Change): Run {
   if (type === "run.started") return { ...run, status: "running" };
   if (type === "run.stopping") return { ...run, status: "stopping" };
+  if (type === "confirmation.requested") {
+    const confirmation = change.confirmation as PendingConfirmation | undefined;
+    if (!confirmation || !identifier(confirmation.confirmation_id)) return run;
+    return { ...run, pending_confirmation: confirmation };
+  }
+  if (type === "confirmation.resolved") {
+    const record = change.confirmation as ConfirmationRecord | undefined;
+    if (!record || !identifier(record.confirmation_id)) return run;
+    const pending =
+      run.pending_confirmation?.confirmation_id === record.confirmation_id
+        ? null
+        : (run.pending_confirmation ?? null);
+    const existing = run.confirmations ?? [];
+    const found = existing.some((item) => item.confirmation_id === record.confirmation_id);
+    const confirmations = found
+      ? existing.map((item) => (item.confirmation_id === record.confirmation_id ? record : item))
+      : [...existing, record];
+    return { ...run, pending_confirmation: pending, confirmations };
+  }
   if (!change.tool_call_id) return run;
   const key = toolKey(change);
   const previous = run.tools.find((tool) => toolKey(tool) === key);
-  const output = change.output ?? change.text;
+  const hasOutput = change.output !== undefined || change.text !== undefined;
+  const output = change.output !== undefined ? change.output : change.text;
   const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
-    invocation_id: change.invocation_id,
+    invocation_id: change.invocation_id ?? previous?.invocation_id,
     initiator: identity?.initiator ?? fallback?.initiator,
     reply_id: change.reply_id ?? previous?.reply_id,
     tool_call_id: change.tool_call_id,
@@ -44,7 +75,8 @@ function applyChange(run: Run, type: string, change: Change): Run {
     output:
       type === "tool.output" && typeof output === "string"
         ? (typeof previous?.output === "string" ? previous.output : "") + output
-        : (output ?? previous?.output),
+        : (hasOutput ? output : previous?.output),
+    output_status: change.output_status !== undefined ? change.output_status : (previous?.output_status ?? null),
   };
   return {
     ...run,
@@ -68,6 +100,7 @@ export function createStream(snapshot: Session) {
   let ready = false;
   let through = 0;
   const pending: string[] = [];
+  const hintedOutputTypes = new Map<string, string>();
   let published: { run?: Run; index: number; seq: number } = { run, index, seq };
 
   // Only the active run can change. Keep the committed answer separate from
@@ -126,15 +159,21 @@ export function createStream(snapshot: Session) {
     if (next !== seq + 1) return { type: "reset" };
     seq = next;
     if (type === "run.accepted") {
-      const { run_id, input, base_run_id, retry_of_run_id, original_run_id } = data;
+      const { run_id, input, base_run_id, retry_of_run_id, original_run_id, output_type } = data;
       // Older servers omit run relationships. Recover those from a snapshot.
       if (run || !identifier(run_id) || typeof input !== "string" || !identifier(original_run_id) ||
           (base_run_id !== null && !identifier(base_run_id)) ||
           (retry_of_run_id !== null && !identifier(retry_of_run_id))) return { type: "reset" };
+      const resolvedOutputType = identifier(output_type)
+        ? output_type
+        : hintedOutputTypes.get(run_id) ??
+          (retry_of_run_id ? snapshot.runs.find((r) => r.run_id === retry_of_run_id)?.output_type ?? null : null);
       index = snapshot.runs.length;
       run = {
         session_id: sid, run_id, input, base_run_id, retry_of_run_id, original_run_id,
-        status: "accepted", answer: "", error: null, tools: [],
+        status: "accepted", answer: "", error: null,
+        output_type: resolvedOutputType, structured_output: null, citations: [],
+        pending_confirmation: null, confirmations: [], tools: [],
       };
       through = 0;
       return { type: "accepted" };
@@ -156,13 +195,55 @@ export function createStream(snapshot: Session) {
       run = { ...run, answer: run.answer + text };
       return { type: "answer", runId: run.run_id };
     }
+    if ((type === "confirmation.requested" || type === "confirmation.resolved") &&
+        (!data.confirmation || !identifier(data.confirmation.confirmation_id))) {
+      return { type: "reset" };
+    }
     run = applyChange(run, type, data);
-    return { type: "update" };
+    const needsConfirmationSync =
+      type === "tool.finished" &&
+      !!run.confirmations?.some((item) => item.resolution === "approved" && item.execution === "pending");
+    return needsConfirmationSync ? { type: "update", syncRunId: run.run_id } : { type: "update" };
+  }
+
+  function mergeConfirmations(runId: string, records: readonly ConfirmationRecord[]): boolean {
+    if (!run || run.run_id !== runId || !records.length) return false;
+    const byId = new Map(records.map((item) => [item.confirmation_id, item]));
+    const existing = run.confirmations ?? [];
+    let updated = false;
+    const nextConfirmations = existing.map((item) => {
+      const latest = byId.get(item.confirmation_id);
+      if (
+        latest &&
+        (latest.execution !== item.execution ||
+          latest.executed_at !== item.executed_at ||
+          latest.result_summary !== item.result_summary ||
+          latest.resolution !== item.resolution ||
+          latest.reason !== item.reason)
+      ) {
+        updated = true;
+        return latest;
+      }
+      return item;
+    });
+    if (!updated) return false;
+    run = { ...run, confirmations: nextConfirmations };
+    return true;
+  }
+
+  function seedOutputType(runId: string, outputType: string | null): boolean {
+    if (!identifier(outputType)) return false;
+    hintedOutputTypes.set(runId, outputType);
+    if (run && run.run_id === runId && !run.output_type) {
+      run = { ...run, output_type: outputType };
+      return true;
+    }
+    return false;
   }
 
   function follows(id: string) {
     return ready || run?.run_id === id || snapshot.runs.some(r => r.run_id === id);
   }
 
-  return { accept, view, publishedPrefix, follows };
+  return { accept, view, publishedPrefix, follows, mergeConfirmations, seedOutputType };
 }

@@ -1,32 +1,132 @@
-import { useRef, useState } from "react";
-import { type AppInfo, useConversation, type ConversationActions } from "../core";
-import { Icon } from "./Icon";
-import { MessageInput } from "./MessageInput";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import {
+  type AppInfo,
+  type Run,
+  useConversation,
+  useTurnBranches,
+  type ConversationActions,
+} from "../core";
+import { SourcesPanel } from "./Citations";
+import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
-import { RunDetails } from "./RunDetails";
+import { Toast } from "./ui/Toast";
+import type { NoticeTone } from "./useCopy";
 
-interface Props extends ConversationActions {
+export interface ConversationProps extends ConversationActions {
   app?: AppInfo;
   openingInput?: string;
   readError: string;
   deleted: boolean;
   paused: boolean;
   copy: (text: string) => void;
+  notify?: (message: string, tone?: NoticeTone) => void;
+  sourcesMode?: "side" | "inline";
+  toolbarSlot?: ReactNode;
+  outputType?: string;
+  onOutputTypeChange?: (next: string) => void;
 }
 
-export function Conversation(props: Props) {
-  const { app, sid, session, readError, deleted, paused, navigate, copy } = props;
-  const { draft, setDraft, pending, awaitingInput, active, isStopping, error, sticky, send, control } = useConversation(props);
+export function Conversation(props: ConversationProps) {
+  const {
+    app,
+    sid,
+    session,
+    readError,
+    deleted,
+    paused,
+    navigate,
+    copy,
+    notify,
+    sourcesMode = "inline",
+    toolbarSlot,
+    outputType: controlledOutputType,
+    onOutputTypeChange,
+  } = props;
+  const [localToast, setLocalToast] = useState<{ message: string; tone: NoticeTone }>({
+    message: "",
+    tone: "info",
+  });
+  useEffect(() => {
+    if (!localToast.message) return;
+    const timer = window.setTimeout(
+      () => setLocalToast({ message: "", tone: "info" }),
+      localToast.tone === "error" ? 4500 : 3500,
+    );
+    return () => window.clearTimeout(timer);
+  }, [localToast]);
+
+  const noticeHandler = notify ?? props.onNotice;
+  const emitNotice = useCallback(
+    (message: string, tone: NoticeTone = "info") => {
+      if (noticeHandler) noticeHandler(message, tone);
+      else setLocalToast({ message, tone });
+    },
+    [noticeHandler],
+  );
+
+  const [localOutputType, setLocalOutputType] = useState("");
+  const availableOutputTypes = app?.output_types ?? [];
+  const rawOutputType =
+    onOutputTypeChange !== undefined ? (controlledOutputType ?? "") : localOutputType;
+  const effectiveOutputType =
+    availableOutputTypes.length > 0 &&
+    availableOutputTypes.some((item) => item.name === rawOutputType)
+      ? rawOutputType
+      : "";
+  const handleOutputTypeChange = useCallback(
+    (next: string) => {
+      if (onOutputTypeChange) onOutputTypeChange(next);
+      else setLocalOutputType(next);
+    },
+    [onOutputTypeChange],
+  );
+
+  const {
+    draft,
+    setDraft,
+    pending,
+    awaitingInput,
+    active,
+    isStopping,
+    error,
+    sticky,
+    send,
+    control,
+    openCitationOriginal,
+    confirming,
+    decide,
+  } = useConversation({ ...props, outputType: effectiveOutputType, onNotice: emitNotice });
+
+  const { groups: turnGroups, selectBranch } = useTurnBranches(session?.runs);
+  const [sideSources, setSideSources] = useState<{
+    originalRunId: string;
+    highlight: number | null;
+    highlightRunId: string | null;
+  } | null>(null);
+  const toggleSideSources = useCallback((run: Run, highlightNumber?: number) => {
+    const originalRunId = run.original_run_id || run.run_id;
+    setSideSources((prev) => {
+      if (prev?.originalRunId === originalRunId && highlightNumber === undefined) return null;
+      return { originalRunId, highlight: highlightNumber ?? null, highlightRunId: run.run_id };
+    });
+  }, []);
+
+  const sideRun =
+    sourcesMode === "side" && sideSources
+      ? turnGroups.find((group) => group.original_run_id === sideSources.originalRunId)?.selectedRun
+      : undefined;
+  const sideCitations = sideRun?.citations ?? [];
+  const activeSideRunId = sideRun && sideCitations.length > 0 ? sideRun.run_id : null;
+
+  useEffect(() => {
+    if (sideSources && !activeSideRunId) {
+      setSideSources(null);
+    }
+  }, [sideSources, activeSideRunId]);
   const submitted = session ? awaitingInput : props.openingInput;
-  const [detail, setDetail] = useState<string>();
-  const detailButton = useRef<HTMLButtonElement>(null);
-  function closeDetail() {
-    setDetail(undefined);
-    detailButton.current?.focus({ preventScroll: true });
-  }
-  const selected = session?.runs.find((r) => r.run_id === detail);
   const composer = (
-    <MessageInput
+    <Composer
       draft={draft}
       setDraft={setDraft}
       send={send}
@@ -34,78 +134,119 @@ export function Conversation(props: Props) {
       active={active}
       isStopping={isStopping}
       stop={(id) => void control(id, "stop")}
+      toolbarSlot={toolbarSlot}
+      outputTypes={availableOutputTypes}
+      outputType={effectiveOutputType}
+      onOutputTypeChange={handleOutputTypeChange}
     />
   );
   const welcome = sid ? null : (
-    <section className="welcome wrap">
-      <h1>
-        <span className="mark">
-          <Icon name="mark" />
-        </span>
-        {app?.welcome}
-      </h1>
-      {composer}
-      <div className="prompts">
-        {app?.suggestions.map((q) => (
-          <button key={q} disabled={pending} onClick={() => void send(q)}>
-            {q}
-          </button>
-        ))}
+    <section className="welcome welcome-stage wrap">
+      <div className="welcome-hero">
+        <h1>
+          <span className="mark brand-mark" aria-hidden="true">
+            <Sparkles size={18} />
+          </span>
+          {app?.welcome || app?.name}
+        </h1>
       </div>
+      {composer}
+      {!!app?.suggestions?.length && (
+        <div className="prompts suggestions">
+          {app.suggestions.map((q) => (
+            <button
+              type="button"
+              className="suggestion-chip"
+              key={q}
+              disabled={pending}
+              onClick={() => void send(q)}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
   return (
-    <div className="review">
-      <div className="conversation">
+    <div className="review workspace">
+      <div className="conversation chat-stage">
         <MessageList
-          turns={session?.runs}
+          groups={turnGroups}
+          selectBranch={selectBranch}
           name={app?.name}
+          outputTypes={availableOutputTypes}
+          contextHeadRunId={session?.context_head_run_id ?? null}
+          activeRunId={active ?? null}
+          isStopping={isStopping}
+          paused={paused}
+          confirming={confirming}
           sticky={sticky}
           welcome={welcome}
           copy={copy}
           retry={(id) => void control(id, "retry")}
+          openOriginal={openCitationOriginal}
+          sourcesMode={sourcesMode}
+          activeSourcesRunId={activeSideRunId}
+          toggleSideSources={sourcesMode === "side" ? toggleSideSources : undefined}
+          decideConfirmation={(rid, cid, decision) => void decide(rid, cid, decision)}
           disabled={paused || pending || !!active}
-          showDetail={(id, button) => {
-            detailButton.current = button;
-            setDetail(id);
-          }}
         >
           {sid && (!session || submitted) && !deleted && !readError && !paused && (
-            <>
-              {submitted && <p className="question">{submitted}</p>}
-              <p role="status">{submitted ? "消息已发送，正在加载对话…" : "正在加载对话…"}</p>
-            </>
+            <div className="pending-turn">
+              {submitted && (
+                <div className="user-row">
+                  <p className="question user-bubble">{submitted}</p>
+                </div>
+              )}
+              <p role="status" className="waiting-box">
+                <span className="dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                {submitted ? "消息已发送，正在加载对话…" : "正在加载对话…"}
+              </p>
+            </div>
           )}
           {(deleted || readError) && (
-            <div role="alert">
+            <div role="alert" className="state-banner">
               <p>{deleted ? "会话不存在或已删除" : readError}</p>
-              {paused && <button onClick={props.refresh}>重新读取会话</button>}
-              {deleted && <button onClick={() => navigate()}>新建对话</button>}
+              <div className="state-actions">
+                {paused && (
+                  <button type="button" className="btn-secondary" onClick={props.refresh}>
+                    重新读取会话
+                  </button>
+                )}
+                {deleted && (
+                  <button type="button" className="btn-secondary" onClick={() => navigate()}>
+                    新建对话
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </MessageList>
         {error && (
-          <p role="alert" className="wrap">
+          <p role="alert" className="wrap error-banner">
             {error}
           </p>
         )}
-        {session && !paused && composer}
+        {session && !paused && <div className="composer-dock">{composer}</div>}
       </div>
-      {selected && (
-        <>
-          <button
-            className="shade details-shade"
-            aria-label="收起详情"
-            onClick={closeDetail}
-          />
-          <RunDetails
-            run={selected}
-            head={session?.context_head_run_id ?? null}
-            close={closeDetail}
-            copy={copy}
-          />
-        </>
+      {activeSideRunId && (
+        <SourcesPanel
+          runId={activeSideRunId}
+          citations={sideCitations}
+          highlightedNumber={
+            sideSources?.highlightRunId === activeSideRunId ? (sideSources.highlight ?? null) : null
+          }
+          variant="side"
+          onOpenOriginal={openCitationOriginal}
+          onClose={() => setSideSources(null)}
+        />
       )}
+      {!noticeHandler && <Toast message={localToast.message} tone={localToast.tone} />}
     </div>
   );
 }

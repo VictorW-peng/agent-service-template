@@ -12,7 +12,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
-  const accepted = useRef<(id: string) => void>(undefined);
+  const accepted = useRef<(id: string, outputType?: string | null) => void>(undefined);
   useEffect(() => {
     setError("");
     setDeleted(false);
@@ -59,11 +59,14 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           return;
         }
         const stream = createStream(snapshot);
-        accepted.current = id => {
-          if (!stream.follows(id)) reload();
-        };
         const feed = new AbortController();
         const painter = createPainter(viewer, signal, stream.view, setSession);
+        accepted.current = (id, outputType) => {
+          if (outputType && stream.seedOutputType(id, outputType)) {
+            painter.flush();
+          }
+          if (!stream.follows(id)) reload();
+        };
         let closed = false;
         function closeFeed() {
           closed = true;
@@ -97,8 +100,11 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           try {
             const final = await getRun(runId, signal);
             if (signal.aborted) return;
+            const terminal = !["accepted", "running", "stopping"].includes(final.status);
             setSession(s => s && {
-              ...s, runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
+              ...s,
+              active_run_id: terminal && s.active_run_id === final.run_id ? null : s.active_run_id,
+              runs: s.runs.map(r => (r.run_id === final.run_id ? final : r)),
             });
           } catch {
             if (!signal.aborted) setSession(stream.view(false));
@@ -106,6 +112,18 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           if (!signal.aborted) {
             changed();
             reload();
+          }
+        }
+
+        async function syncConfirmations(runId: string) {
+          try {
+            const latest = await getRun(runId, signal);
+            if (signal.aborted || closed || !latest.confirmations?.length) return;
+            if (stream.mergeConfirmations(runId, latest.confirmations)) {
+              painter.flush();
+            }
+          } catch {
+            // Best-effort mid-run refresh; run.ended performs authoritative sync.
           }
         }
 
@@ -125,6 +143,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             if (action.type === "answer") return painter.answer(action.runId);
             painter.flush();
             if (action.type === "ended") void finish(action.runId);
+            else if (action.type === "update" && action.syncRunId) void syncConfirmations(action.syncRunId);
           },
         });
       } catch (e) {
@@ -146,6 +165,6 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     error,
     deleted,
     paused,
-    onAccepted: (id: string) => accepted.current?.(id),
+    onAccepted: (id: string, outputType?: string | null) => accepted.current?.(id, outputType),
   };
 }

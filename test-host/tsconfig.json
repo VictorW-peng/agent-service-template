@@ -20,11 +20,47 @@
       "react-dom": [
         "./node_modules/@types/react-dom"
       ],
-      "antd": [
-        "./node_modules/antd"
+      "react-dom/*": [
+        "./node_modules/@types/react-dom/*"
       ],
-      "react-markdown": [
-        "./node_modules/react-markdown"
+      "clsx": [
+        "./node_modules/clsx"
+      ],
+      "lucide-react": [
+        "./node_modules/lucide-react"
+      ],
+      "mdast-util-find-and-replace": [
+        "./node_modules/mdast-util-find-and-replace"
+      ],
+      "mdast-util-from-markdown": [
+        "./node_modules/mdast-util-from-markdown"
+      ],
+      "mdast-util-gfm": [
+        "./node_modules/mdast-util-gfm"
+      ],
+      "mdast-util-math": [
+        "./node_modules/mdast-util-math"
+      ],
+      "micromark-extension-gfm": [
+        "./node_modules/micromark-extension-gfm"
+      ],
+      "micromark-extension-llm-math": [
+        "./node_modules/micromark-extension-llm-math"
+      ],
+      "prismjs": [
+        "./node_modules/@types/prismjs"
+      ],
+      "prismjs/*": [
+        "./node_modules/prismjs/*"
+      ],
+      "katex": [
+        "./node_modules/@types/katex"
+      ],
+      "katex/*": [
+        "./node_modules/katex/*"
+      ],
+      "mermaid": [
+        "./node_modules/mermaid"
       ]
     }
   },
