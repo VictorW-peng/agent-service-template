@@ -40,7 +40,7 @@ from ..runtime.contracts import (
 )
 from ..runtime.errors import valid_public_text
 from .compiler import CompiledMCPTool
-from .credentials import DelegationError, arguments_digest
+from .credentials import ConfirmationConsumer, ConfirmationError, DelegationError, arguments_digest
 from .declarations import (
     MCPAccessContext,
     MCPAccessDecision,
@@ -70,12 +70,9 @@ def _sanitize_correlation_id(value: object, *, max_length: int) -> str | None:
 
 
 def _sanitize_operation_id(value: object) -> str | None:
-    if type(value) is not str or not valid_public_text(value):
+    if type(value) is not str or not _SAFE_ID_RE.fullmatch(value):
         return None
-    cleaned = value.strip()
-    if len(cleaned) > 128 or any(ch.isspace() for ch in cleaned):
-        return None
-    return cleaned
+    return value
 
 
 @dataclass(frozen=True)
@@ -109,6 +106,7 @@ class MCPToolRuntime:
         resources: AppResources,
         execution_policy: ExecutionPolicy,
         access_decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = None,
+        confirmation_consumer: ConfirmationConsumer | None = None,
         write_guard_hook: WriteGuardHook | None = None,
     ) -> None:
         self._ordered_tools = tuple(tools)
@@ -122,6 +120,7 @@ class MCPToolRuntime:
         self._resources = resources
         self._runner = CallRunner(execution_policy, name="mcp_inbound")
         self._access_decide = access_decide
+        self._confirmation_consumer = confirmation_consumer
         self._write_guard_hook = write_guard_hook
         self._stopping = False
 
@@ -266,6 +265,8 @@ class MCPToolRuntime:
     async def _default_write_guard(
         self,
         tool: CompiledMCPTool,
+        principal: MCPPrincipal,
+        digest: str,
         meta: Mapping[str, Any],
         request_id: str,
     ) -> WriteGuardOutcome:
@@ -280,9 +281,8 @@ class MCPToolRuntime:
                 ),
                 audit_reason="mcp_invalid_argument",
             )
-        if tool.confirmation_mode == "confirm":
-            raw_conf = meta.get("app/confirmation")
-            if type(raw_conf) is not str or not raw_conf.strip():
+        if tool.confirmation_mode == "direct":
+            if not tool.low_risk:
                 return WriteGuardOutcome(
                     operation_id=operation_id,
                     error=build_error_result(
@@ -292,6 +292,20 @@ class MCPToolRuntime:
                     ),
                     audit_reason="mcp_confirmation_required",
                 )
+            return WriteGuardOutcome(operation_id=operation_id)
+
+        raw_conf = meta.get("app/confirmation")
+        if raw_conf is None or (type(raw_conf) is str and not raw_conf.strip()):
+            return WriteGuardOutcome(
+                operation_id=operation_id,
+                error=build_error_result(
+                    code=PublicErrorCode.CONFIRMATION_REQUIRED,
+                    execution_state=UpstreamExecutionState.NOT_SENT,
+                    request_id=request_id,
+                ),
+                audit_reason="mcp_confirmation_required",
+            )
+        if type(raw_conf) is not str or self._confirmation_consumer is None:
             return WriteGuardOutcome(
                 operation_id=operation_id,
                 error=build_error_result(
@@ -300,6 +314,40 @@ class MCPToolRuntime:
                     request_id=request_id,
                 ),
                 audit_reason="mcp_confirmation_invalid",
+            )
+        try:
+            await self._confirmation_consumer.consume(
+                raw_conf,
+                principal=principal,
+                tool_name=tool.name,
+                operation_id=operation_id,
+                args_digest=digest,
+            )
+        except ConfirmationError:
+            return WriteGuardOutcome(
+                operation_id=operation_id,
+                error=build_error_result(
+                    code=PublicErrorCode.CONFIRMATION_INVALID,
+                    execution_state=UpstreamExecutionState.NOT_SENT,
+                    request_id=request_id,
+                ),
+                audit_reason="mcp_confirmation_invalid",
+            )
+        except Exception:
+            logger.warning(
+                "stage=mcp_confirmation_consume result=storage_error request_id=%s tool=%s",
+                request_id,
+                tool.name,
+            )
+            return WriteGuardOutcome(
+                operation_id=operation_id,
+                error=build_error_result(
+                    code=PublicErrorCode.DEPENDENCY_UNAVAILABLE,
+                    execution_state=UpstreamExecutionState.NOT_SENT,
+                    request_id=request_id,
+                    message="确认防重放存储暂不可用，请求未发出。",
+                ),
+                audit_reason="mcp_dependency_unavailable",
             )
         return WriteGuardOutcome(operation_id=operation_id)
 
@@ -317,7 +365,11 @@ class MCPToolRuntime:
         related_invocation_id = _sanitize_correlation_id(meta_map.get("app/invocation_id"), max_length=128)
         tool = self._tools.get(name) if isinstance(name, str) else None
         principal: MCPPrincipal | None = None
-        operation_id: str | None = _sanitize_operation_id(meta_map.get("app/operation_id"))
+        operation_id: str | None = (
+            None
+            if (tool is not None and tool.is_internal_receipt_tool)
+            else _sanitize_operation_id(meta_map.get("app/operation_id"))
+        )
 
         if self._stopping:
             res = build_error_result(
@@ -528,12 +580,12 @@ class MCPToolRuntime:
             )
             return res
 
-        # Stage 4: Write operation guard hook (extended by Ticket 03 with ConfirmationConsumer).
+        # Stage 4: Write operation guard (operation_id + ConfirmationConsumer single-use JTI).
         if tool.effect == "write":
             if self._write_guard_hook is not None:
                 guard_outcome = await self._write_guard_hook(tool, principal, digest, meta_map, request_id)
             else:
-                guard_outcome = await self._default_write_guard(tool, meta_map, request_id)
+                guard_outcome = await self._default_write_guard(tool, principal, digest, meta_map, request_id)
             if guard_outcome.operation_id is not None:
                 operation_id = guard_outcome.operation_id
             if guard_outcome.error is not None:
@@ -608,7 +660,7 @@ class MCPToolRuntime:
                     if write_dispatched:
                         raise DependencyError(
                             DependencyErrorCode.QUERY_SCOPE_DENIED,
-                            UpstreamExecutionState.NOT_SENT,
+                            UpstreamExecutionState.UNKNOWN,
                             "写入工具仅允许单次写派发。",
                         )
                     write_dispatched = True
@@ -625,7 +677,7 @@ class MCPToolRuntime:
             if write_dispatched:
                 raise DependencyError(
                     DependencyErrorCode.QUERY_SCOPE_DENIED,
-                    UpstreamExecutionState.NOT_SENT,
+                    UpstreamExecutionState.UNKNOWN,
                     "写入工具仅允许单次写派发。",
                 )
             write_dispatched = True
@@ -722,6 +774,11 @@ class MCPToolRuntime:
             else:
                 raw_result = await _invoke_tool()
         except asyncio.CancelledError:
+            effective_sent = (
+                write_dispatched
+                if (tool.effect == "write" and tool.contract.injected_resource is not None)
+                else (dispatched or write_dispatched)
+            )
             await self._persist_audit(
                 started=started,
                 run_no=run_no,
@@ -734,12 +791,12 @@ class MCPToolRuntime:
                 request_id=request_id,
                 authorization="allowed",
                 basis=auth_basis,
-                dispatch="uncertain" if (dispatched or write_dispatched) else "not_sent",
-                outcome="unknown" if (dispatched or write_dispatched) else "not_executed",
+                dispatch="uncertain" if effective_sent else "not_sent",
+                outcome="unknown" if effective_sent else "not_executed",
                 reason="mcp_cancelled",
                 upstream_state=(
                     UpstreamExecutionState.UNKNOWN.value
-                    if (dispatched or write_dispatched)
+                    if effective_sent
                     else UpstreamExecutionState.NOT_SENT.value
                 ),
             )
@@ -758,7 +815,12 @@ class MCPToolRuntime:
                 message=err_msg,
                 business_code=biz_code,
             )
-            audit_dispatch, audit_outcome = _audit_state_for_error(exec_state, dispatched=dispatched or write_dispatched)
+            effective_sent = (
+                write_dispatched
+                if (tool.effect == "write" and tool.contract.injected_resource is not None)
+                else (dispatched or write_dispatched)
+            )
+            audit_dispatch, audit_outcome = _audit_state_for_error(exec_state, dispatched=effective_sent)
             await self._persist_audit(
                 started=started,
                 run_no=run_no,
@@ -775,6 +837,32 @@ class MCPToolRuntime:
                 outcome=audit_outcome,
                 reason=f"mcp_{error_code.value.lower()}",
                 upstream_state=exec_state.value,
+            )
+            return res
+
+        if tool.effect == "write" and tool.contract.injected_resource is not None and not write_dispatched:
+            res = build_error_result(
+                code=PublicErrorCode.INTERNAL_ERROR,
+                execution_state=UpstreamExecutionState.NOT_SENT,
+                request_id=request_id,
+                message="写入工具未发出任何写入请求。",
+            )
+            await self._persist_audit(
+                started=started,
+                run_no=run_no,
+                audit_invocation_id=audit_invocation_id,
+                related_invocation_id=related_invocation_id,
+                principal=principal,
+                tool=tool,
+                requested_name=tool.name,
+                operation_id=operation_id,
+                request_id=request_id,
+                authorization="allowed",
+                basis=auth_basis,
+                dispatch="not_sent",
+                outcome="not_executed",
+                reason="mcp_internal_error",
+                upstream_state=UpstreamExecutionState.NOT_SENT.value,
             )
             return res
 
@@ -847,8 +935,13 @@ class MCPToolRuntime:
             state = failure.upstream_state
             if tool.effect == "write" and not write_dispatched and state is UpstreamExecutionState.COMPLETED:
                 state = UpstreamExecutionState.NOT_SENT
+            elif tool.effect == "write" and write_dispatched and state is UpstreamExecutionState.NOT_SENT:
+                state = UpstreamExecutionState.UNKNOWN
             return failure.public_code, state, failure.public_message, failure.business_code
-        state = UpstreamExecutionState.UNKNOWN if (dispatched or write_dispatched) else UpstreamExecutionState.NOT_SENT
+        if tool.effect == "write" and tool.contract.injected_resource is not None:
+            state = UpstreamExecutionState.UNKNOWN if write_dispatched else UpstreamExecutionState.NOT_SENT
+        else:
+            state = UpstreamExecutionState.UNKNOWN if (dispatched or write_dispatched) else UpstreamExecutionState.NOT_SENT
         return PublicErrorCode.INTERNAL_ERROR, state, None, None
 
 

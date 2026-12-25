@@ -1535,6 +1535,424 @@ def test_mcp_tool_runtime_7_stage_pipeline_auth_bridge_service_redline_and_audit
     asyncio.run(scenario())
 
 
+def test_confirmation_consumer_verifies_claims_alg_digest_ttl_and_single_use_jti():
+    import asyncio
+    import jwt
+
+    from app.framework.agentscope.confirmation_signer import StandardSigner
+    from app.framework.extensions import ConfirmationGrant
+    from app.framework.mcp_service.credentials import (
+        ConfirmationConsumer,
+        ConfirmationError,
+        arguments_digest,
+    )
+    from app.framework.mcp_service.declarations import MCPPrincipal, SubjectKind
+    from app.framework.mcp_service.store import MemoryMCPStore
+
+    secret = "k" * 48
+    now = 1_750_000_000.0
+    principal = MCPPrincipal(
+        subject_kind=SubjectKind.USER,
+        subject_id="alice",
+        application_id="caller-a",
+        scopes=frozenset({"alarm.write"}),
+    )
+    raw_args = {"alarm_id": "A-101"}
+    digest = arguments_digest(raw_args)
+
+    def make_conf(overrides: dict | None = None, *, alg: str = "HS256", sign_secret: str = secret) -> str:
+        claims = {
+            "typ": "confirmation",
+            "iss": "agent-a",
+            "aud": "equip-svc",
+            "sub": "alice",
+            "app": "caller-a",
+            "tool": "ack_alarm",
+            "operation_id": "op-001",
+            "args_digest": digest,
+            "jti": "jti-001",
+            "decision": "approved",
+            "iat": int(now) - 5,
+            "exp": int(now) + 120,
+        }
+        if overrides:
+            claims.update(overrides)
+        return jwt.encode(claims, sign_secret, algorithm=alg)
+
+    async def scenario():
+        store = MemoryMCPStore()
+        consumer = ConfirmationConsumer(
+            secret=secret,
+            audience="equip-svc",
+            allowed_issuers=("agent-a", "agent-b"),
+            max_ttl_seconds=300,
+            clock_skew_seconds=30,
+            store=store,
+            clock=lambda: now,
+        )
+
+        # 1. Valid confirmation token succeeds and atomically consumes jti.
+        tok = make_conf()
+        jti = await consumer.consume(
+            tok,
+            principal=principal,
+            tool_name="ack_alarm",
+            operation_id="op-001",
+            args_digest=digest,
+        )
+        assert jti == "jti-001"
+        assert ("agent-a", "equip-svc", "jti-001") in store.jtis
+
+        # 2. Exact replay is rejected with ConfirmationError.
+        with pytest.raises(ConfirmationError):
+            await consumer.consume(
+                tok,
+                principal=principal,
+                tool_name="ack_alarm",
+                operation_id="op-001",
+                args_digest=digest,
+            )
+
+        # 3. StandardSigner output is accepted by ConfirmationConsumer (using wall clock).
+        live_consumer = ConfirmationConsumer(
+            secret=secret,
+            audience="equip-svc",
+            allowed_issuers=("agent-a",),
+            max_ttl_seconds=300,
+            clock_skew_seconds=30,
+            store=store,
+        )
+        signer = StandardSigner(secret)
+        signed = await signer.sign(
+            ConfirmationGrant(
+                issuer="agent-a",
+                ttl_seconds=60,
+                audience="equip-svc",
+                subject="alice",
+                app="caller-a",
+                tool="ack_alarm",
+                operation_id="op-std-1",
+                args_digest=digest,
+            )
+        )
+        consumed_jti = await live_consumer.consume(
+            signed,
+            principal=principal,
+            tool_name="ack_alarm",
+            operation_id="op-std-1",
+            args_digest=digest,
+        )
+        assert consumed_jti
+
+        # 4. Omitted field vs explicit None changes args_digest and fails confirmation.
+        signed_for_null = make_conf({"jti": "jti-null", "args_digest": arguments_digest({"alarm_id": "A-101", "note": None})})
+        with pytest.raises(ConfirmationError):
+            await consumer.consume(
+                signed_for_null,
+                principal=principal,
+                tool_name="ack_alarm",
+                operation_id="op-001",
+                args_digest=digest,
+            )
+
+        # 5. Claim, signature, algorithm, and window rejections.
+        bad_cases = [
+            make_conf({"jti": "jti-bad-alg"}, alg="HS384"),
+            make_conf({"jti": "jti-bad-sig"}, sign_secret="z" * 48),
+            make_conf({"jti": "jti-bad-typ", "typ": "delegation"}),
+            make_conf({"jti": "jti-bad-dec", "decision": "rejected"}),
+            make_conf({"jti": "jti-bad-iss", "iss": "unknown-iss"}),
+            make_conf({"jti": "jti-bad-aud", "aud": "other-svc"}),
+            make_conf({"jti": "jti-bad-sub", "sub": "bob"}),
+            make_conf({"jti": "jti-bad-app", "app": "caller-b"}),
+            make_conf({"jti": "jti-bad-tool", "tool": "other_tool"}),
+            make_conf({"jti": "jti-bad-op", "operation_id": "op-999"}),
+            make_conf({"jti": "jti-bad-dig", "args_digest": arguments_digest({"alarm_id": "A-999"})}),
+            make_conf({"jti": "   "}),
+            make_conf({"jti": "jti-exp", "iat": int(now) - 200, "exp": int(now) - 31}),
+            make_conf({"jti": "jti-ttl", "iat": int(now), "exp": int(now) + 301}),
+            make_conf({"jti": "jti-fut", "iat": int(now) + 31, "exp": int(now) + 120}),
+            "not.a.jwt",
+            12345,
+        ]
+        for bad in bad_cases:
+            with pytest.raises(ConfirmationError):
+                await consumer.consume(
+                    bad,  # type: ignore[arg-type]
+                    principal=principal,
+                    tool_name="ack_alarm",
+                    operation_id="op-001",
+                    args_digest=digest,
+                )
+
+    asyncio.run(scenario())
+
+
+class _ReceiptTestAckResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alarm_id: str
+    result_meta: ResultMeta
+
+
+def test_write_tool_requires_receipt_provider_and_auto_registers_get_operation_receipt():
+    import asyncio
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    import time
+    import jwt
+
+    from app.bootstrap import application, create_app, validate_business
+    from app.extensions import (
+        ExposedMCPTool,
+        MCPAccessContext,
+        MCPAccessDecision,
+        MCPPrincipal,
+        OperationKey,
+        OperationReceipt,
+        Preview,
+        PublicErrorCode,
+        ReadOnly,
+        ResultSource,
+        SubjectKind,
+        UpstreamExecutionState,
+        WriteOperation,
+        build_result_meta,
+        tool_policy,
+    )
+    from app.framework.agentscope.mcp_receipts import receipt_evidence
+    from app.framework.integrations import AppResources, ExecutionPolicy
+    from app.framework.mcp_service.compiler import RESERVED_RECEIPT_TOOL_NAME, compile_exposed_tools
+    from app.framework.mcp_service.credentials import HS256DelegationVerifier
+    from app.framework.mcp_service.pipeline import MCPToolRuntime
+    from app.framework.mcp_service.store import MemoryMCPStore
+    from app.framework.tools.policy import Target, accepts_receipt
+    from app.framework.tools.schema import checked_validator
+    from support.access import TestAccess
+
+    write_op = WriteOperation(
+        identify=lambda ctx: OperationKey("alarm.ack", str(ctx.arguments["alarm_id"])),
+        describe=lambda ctx: Preview("确认报警", str(ctx.arguments["alarm_id"]), {}, "确认报警"),
+    )
+
+    @tool_policy(write_op)
+    async def ack_alarm(alarm_id: str) -> _ReceiptTestAckResult:
+        """Acknowledge an alarm."""
+        return _ReceiptTestAckResult(
+            alarm_id=alarm_id,
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    @tool_policy(ReadOnly())
+    async def read_alarm(alarm_id: str) -> _ReceiptTestAckResult:
+        """Read an alarm."""
+        return _ReceiptTestAckResult(
+            alarm_id=alarm_id,
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    access = TestAccess()
+
+    # Read-only only -> does NOT require mcp_receipt_provider and does NOT register get_operation_receipt.
+    ro_business = replace(application, access=access.policy, exposed_mcp_tools=(read_alarm,), mcp_receipt_provider=None)
+    ro_compiled = compile_exposed_tools(ro_business)
+    assert [t.name for t in ro_compiled] == ["read_alarm"]
+
+    # Write tool WITHOUT mcp_receipt_provider -> fails fast in compile_exposed_tools, validate_business, create_app.
+    bad_business = replace(application, access=access.policy, exposed_mcp_tools=(ack_alarm,), mcp_receipt_provider=None)
+    with pytest.raises(ValueError, match="mcp_receipt_provider"):
+        compile_exposed_tools(bad_business)
+    with pytest.raises(ValueError, match="mcp_receipt_provider"):
+        validate_business(bad_business)
+    with pytest.raises(ValueError, match="mcp_receipt_provider"):
+        create_app(business=bad_business)
+
+    # With mcp_receipt_provider -> auto-registers get_operation_receipt matching outbound receipt contract.
+    receipts: dict[tuple[str, SubjectKind, str, str], OperationReceipt] = {
+        ("caller-a", SubjectKind.USER, "alice", "210f4d1a254341b99ec37ff8d425b520"): OperationReceipt(
+            operation_id="210f4d1a254341b99ec37ff8d425b520",
+            execution_state=UpstreamExecutionState.COMPLETED,
+            recorded_at=datetime(2026, 12, 25, 10, 5, tzinfo=UTC),
+            public_message="报警已确认",
+            business_reference="ACK-2026-001",
+        ),
+        ("caller-a", SubjectKind.USER, "alice", "op-buggy-mismatch"): OperationReceipt(
+            operation_id="op-different-id",
+            execution_state=UpstreamExecutionState.COMPLETED,
+            recorded_at=datetime(2026, 12, 25, 10, 5, tzinfo=UTC),
+        ),
+    }
+
+    class DemoReceiptProvider:
+        source = ResultSource(code="mes", name="MES")
+
+        def authorize(self, context: MCPAccessContext) -> MCPAccessDecision:
+            if context.principal.subject_id == "blocked":
+                return MCPAccessDecision(allowed=False, business_code="NO_RECEIPT_ACCESS")
+            return MCPAccessDecision(allowed=True)
+
+        async def lookup(self, operation_id: str, *, principal: MCPPrincipal) -> OperationReceipt | None:
+            return receipts.get((principal.application_id, principal.subject_kind, principal.subject_id, operation_id))
+
+    good_business = replace(
+        application,
+        access=access.policy,
+        exposed_mcp_tools=(ExposedMCPTool(ack_alarm),),
+        mcp_receipt_provider=DemoReceiptProvider(),
+    )
+    compiled = compile_exposed_tools(good_business)
+    assert [t.name for t in compiled] == ["ack_alarm", RESERVED_RECEIPT_TOOL_NAME]
+    receipt_tool = compiled[1]
+    assert receipt_tool.is_internal_receipt_tool is True
+    assert receipt_tool.effect == "read"
+    assert receipt_tool.confirmation_mode == "direct"
+    assert receipt_tool.annotations.read_only_hint is True
+    assert receipt_tool.annotations.destructive_hint is False
+    assert receipt_tool.annotations.idempotent_hint is True
+
+    mcp_tool = receipt_tool.to_mcp_tool()
+    assert mcp_tool.input_schema["additionalProperties"] is False
+    assert mcp_tool.output_schema is not None
+    # Verify outbound accepts_receipt() accepts this exact generated Tool schema!
+    fake_target = Target(
+        binding=None,  # type: ignore[arg-type]
+        endpoint=None,  # type: ignore[arg-type]
+        definition=mcp_tool,
+        validator=checked_validator(dict(mcp_tool.input_schema)),
+        watch=None,
+    )
+    assert accepts_receipt(fake_target) is True
+
+    async def scenario():
+        secret = "r" * 48
+        verifier = HS256DelegationVerifier(
+            secret=secret,
+            audience="equip-svc",
+            allowed_issuers=("agent-a",),
+            max_ttl_seconds=300,
+            clock_skew_seconds=30,
+        )
+        store = MemoryMCPStore()
+        resources = AppResources()
+        await resources.start()
+        try:
+            runtime = MCPToolRuntime(
+                tools=compiled,
+                delegation_verifier=verifier,
+                store=store,
+                app_id="app-b",
+                app_name="equip-svc",
+                app_version="1.0.0",
+                contract_version="1.0.0",
+                resources=resources,
+                execution_policy=ExecutionPolicy(),
+                access_decide=access.policy.decide,
+            )
+
+            def tok(sub: str, *, app_name: str = "caller-a", sub_type: str = "user") -> str:
+                now = int(time.time())
+                return jwt.encode(
+                    {
+                        "typ": "delegation",
+                        "iss": "agent-a",
+                        "aud": "equip-svc",
+                        "sub": sub,
+                        "sub_type": sub_type,
+                        "app": app_name,
+                        "scopes": [],
+                        "iat": now - 5,
+                        "exp": now + 120,
+                    },
+                    secret,
+                    algorithm="HS256",
+                )
+
+            # 1. Invalid operation_id rejected as INVALID_ARGUMENT / not_sent.
+            for bad_args in ({}, {"operation_id": ""}, {"operation_id": "../evil"}, {"operation_id": "op with space"}):
+                bad = await runtime.call_tool(RESERVED_RECEIPT_TOOL_NAME, bad_args, {"app/delegation": tok("alice")})
+                assert bad.is_error is True
+                assert bad.meta["app/tool_error"]["code"] == PublicErrorCode.INVALID_ARGUMENT.value
+                assert bad.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+            # 2. Provider authorize denial -> ACCESS_DENIED / not_sent.
+            denied = await runtime.call_tool(
+                RESERVED_RECEIPT_TOOL_NAME,
+                {"operation_id": "210f4d1a254341b99ec37ff8d425b520"},
+                {"app/delegation": tok("blocked")},
+            )
+            assert denied.is_error is True
+            assert denied.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+            assert denied.meta["app/tool_error"]["business_code"] == "NO_RECEIPT_ACCESS"
+
+            # 3. Service account without public_only=True -> ACCESS_DENIED / not_sent.
+            svc_denied = await runtime.call_tool(
+                RESERVED_RECEIPT_TOOL_NAME,
+                {"operation_id": "210f4d1a254341b99ec37ff8d425b520"},
+                {"app/delegation": tok("svc-1", sub_type="service")},
+            )
+            assert svc_denied.is_error is True
+            assert svc_denied.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+            # 4. Owner match returns full OperationReceiptResult compatible with outbound receipt_evidence!
+            hit = await runtime.call_tool(
+                RESERVED_RECEIPT_TOOL_NAME,
+                {"operation_id": "210f4d1a254341b99ec37ff8d425b520"},
+                {"app/delegation": tok("alice"), "app/operation_id": "ignored-meta-op"},
+            )
+            assert hit.is_error is False
+            assert hit.structured_content["found"] is True
+            assert hit.structured_content["receipt"]["business_reference"] == "ACK-2026-001"
+            ev = receipt_evidence(hit, "210f4d1a254341b99ec37ff8d425b520")
+            assert ev is not None
+            assert ev.state == "completed"
+            assert ev.source == "receipt"
+            assert ev.business_reference == "ACK-2026-001"
+            # Audit row captures input operation_id (not meta), read effect, request_id.
+            audit = store.audits[-1]
+            assert audit.tool_name == RESERVED_RECEIPT_TOOL_NAME
+            assert audit.effect == "read"
+            assert audit.confirmation_mode == "direct"
+            assert audit.operation_id == "210f4d1a254341b99ec37ff8d425b520"
+            assert audit.request_id == hit.structured_content["result_meta"]["request_id"]
+            assert audit.upstream_state == "completed"
+
+            # 5. Missing, cross-user, and cross-application queries all return identical found=False, receipt=None.
+            for sub, app_name, op in (
+                ("alice", "caller-a", "op-missing-999"),
+                ("bob", "caller-a", "210f4d1a254341b99ec37ff8d425b520"),
+                ("alice", "caller-other", "210f4d1a254341b99ec37ff8d425b520"),
+            ):
+                miss = await runtime.call_tool(
+                    RESERVED_RECEIPT_TOOL_NAME,
+                    {"operation_id": op},
+                    {"app/delegation": tok(sub, app_name=app_name)},
+                )
+                assert miss.is_error is False
+                assert miss.structured_content["found"] is False
+                assert miss.structured_content["receipt"] is None
+                assert receipt_evidence(miss, op) is None
+
+            # 6. Buggy provider returning mismatched operation_id -> INTERNAL_ERROR.
+            mismatch = await runtime.call_tool(
+                RESERVED_RECEIPT_TOOL_NAME,
+                {"operation_id": "op-buggy-mismatch"},
+                {"app/delegation": tok("alice")},
+            )
+            assert mismatch.is_error is True
+            assert mismatch.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+
+
 
 
 

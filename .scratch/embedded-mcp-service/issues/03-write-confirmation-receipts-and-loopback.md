@@ -1,6 +1,6 @@
 # 03: 入站写确认防重放、自动回执注册、同仓双实例自环回归与清理旧脚本
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02: 工具编译、`/mcp` 安全隔离与只读七阶段调用管线
 
@@ -25,7 +25,11 @@ Blocked by: 02: 工具编译、`/mcp` 安全隔离与只读七阶段调用管线
 
 本单承接 `EM05`、`EM06`（写审计）与 `EM08`。
 
-- [ ] **写工具启动期强校验与自动回执隔离（EM05）**：暴露任意 `WriteOperation` 工具而未配置 `BusinessApp.mcp_receipt_provider` 时在启动和生产预检阶段直接失败；配置后自动注册 `get_operation_receipt(operation_id)`，验证同主体命中返回完整 `OperationReceiptResult`，无记录与跨应用/跨主体查询统一返回 `found=false, receipt=null`。
-- [ ] **入站写确认消费、多实例防重放与写守卫（EM05）**：验证服务账号调写工具被拒；验证缺失/非法 `app/operation_id` 返回 `INVALID_ARGUMENT`、`OperationConflictError` 返回 `OPERATION_CONFLICT`；验证需确认写工具缺确认返回 `CONFIRMATION_REQUIRED`，原始参数篡改/过期/错受众/同实例重放/双应用实例共享库重放均返回 `CONFIRMATION_INVALID` 且失败/取消后 `jti` 不退回；验证低风险免确认写工具必填 `app/operation_id` 且免 `app/confirmation`；验证 `@direct_tool(resource=...)` 写工具的 `before_http` 单次派发守卫与 `on_write_dispatch` 证据追踪正确生效。
-- [ ] **双端写入与回执审计对账（EM06）**：验证入站写工具与 `get_operation_receipt` 调用均落盘 `log_tool_audit`（含 `effect`、`confirmation_mode`、`operation_id`、`request_id`、`upstream_state`），不写入 `t_write_operation` 且不含 JWT 原文。
-- [ ] **同仓双实例自环回归与删除旧 `scripts/joint_mcp/`（EM08）**：应用实例 A（出站）直连应用实例 B（入站 `/mcp`）的自环集成测试全部通过，覆盖静态绑定、双用户权限、15 项错误码映射、写确认同意/拒绝/改参/重放/指纹冲突、模拟响应丢失自动查回执恢复与双端审计对账；`scripts/joint_mcp/` 目录已彻底删除，全仓无对 `joint_mcp` 的失效引用。
+- [x] **写工具启动期强校验与自动回执隔离（EM05）**：暴露任意 `WriteOperation` 工具而未配置 `BusinessApp.mcp_receipt_provider` 时在启动和生产预检阶段直接失败；配置后自动注册 `get_operation_receipt(operation_id)`，验证同主体命中返回完整 `OperationReceiptResult`，无记录与跨应用/跨主体查询统一返回 `found=false, receipt=null`。
+  - 验证：`pytest -q tests/framework/fast/test_mcp_service_rules.py tests/framework/test_mcp_service_server.py`（通过；覆盖 `test_write_tool_requires_receipt_provider_and_auto_registers_get_operation_receipt`、`test_check_production_and_custom_verifier_enforce_receipt_provider_and_confirmation_secret`、`test_mcp_write_confirmation_guards_conflict_direct_write_and_audit`，核对 `accepts_receipt` 与 `receipt_evidence` 兼容及跨应用/跨主体不泄露存在性）。
+- [x] **入站写确认消费、多实例防重放与写守卫（EM05）**：验证服务账号调写工具被拒；验证缺失/非法 `app/operation_id` 返回 `INVALID_ARGUMENT`、`OperationConflictError` 返回 `OPERATION_CONFLICT`；验证需确认写工具缺确认返回 `CONFIRMATION_REQUIRED`，原始参数篡改/过期/错受众/同实例重放/双应用实例共享库重放均返回 `CONFIRMATION_INVALID` 且失败/取消后 `jti` 不退回；验证低风险免确认写工具必填 `app/operation_id` 且免 `app/confirmation`；验证 `@direct_tool(resource=...)` 写工具的 `before_http` 单次派发守卫与 `on_write_dispatch` 证据追踪正确生效。
+  - 验证：`pytest -q tests/framework/fast/test_mcp_service_rules.py tests/framework/test_mcp_service_server.py tests/framework/test_mcp_service_store.py`（通过；覆盖 `test_confirmation_consumer_verifies_claims_alg_digest_ttl_and_single_use_jti`、`test_mcp_write_confirmation_guards_conflict_direct_write_and_audit`、`test_mcp_confirmation_jti_replay_across_two_app_instances_and_cancellation`）。
+- [x] **双端写入与回执审计对账（EM06）**：验证入站写工具与 `get_operation_receipt` 调用均落盘 `log_tool_audit`（含 `effect`、`confirmation_mode`、`operation_id`、`request_id`、`upstream_state`），不写入 `t_write_operation` 且不含 JWT 原文。
+  - 验证：`pytest -q tests/framework/test_mcp_service_server.py tests/framework/test_mcp_service_loopback.py`（通过；验证入站 `log_tool_audit` 完整落盘、`t_write_operation` 为 0 行、双端按 `related_invocation_id`/`request_id`/`operation_id` 对账且日志与表无 JWT/Bearer 泄露）。
+- [x] **同仓双实例自环回归与删除旧 `scripts/joint_mcp/`（EM08）**：应用实例 A（出站）直连应用实例 B（入站 `/mcp`）的自环集成测试全部通过，覆盖静态绑定、双用户权限、15 项错误码映射、写确认同意/拒绝/改参/重放/指纹冲突、模拟响应丢失自动查回执恢复与双端审计对账；`scripts/joint_mcp/` 目录已彻底删除，全仓无对 `joint_mcp` 的失效引用。
+  - 验证：`pytest -q tests/framework/fast/test_imports.py tests/framework/fast/test_mcp_service_rules.py tests/framework/test_mcp_service_server.py tests/framework/test_mcp_service_loopback.py tests/framework/test_mcp_service_store.py tests/framework/test_mcp_confirmation_signer.py tests/framework/test_mcp_operations.py tests/framework/test_mcp_receipts.py tests/framework/test_mcp_transport.py tests/framework/test_confirmation_flow.py tests/framework/test_write_reconciliation.py`（177 passed, 107 subtests passed）；`Test-Path scripts/joint_mcp` 为 `False`，`git grep -n "joint_mcp" -- ":!.scratch"` 仅余 `docs/adr/0030-embedded-mcp-service.md:30` 历史决策说明。

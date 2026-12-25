@@ -184,6 +184,20 @@ def validate_business(business: BusinessApp) -> None:
             raise ValueError(
                 "app.business.application.mcp_receipt_provider.lookup must accept operation_id and keyword principal"
             ) from exc
+    if _has_exposed_write_tool(exposed) and receipt_provider is None:
+        raise ValueError(
+            "app.business.application.mcp_receipt_provider is required when exposed_mcp_tools contains WriteOperation"
+        )
+
+
+def _has_exposed_write_tool(exposed_mcp_tools: tuple) -> bool:
+    for item in exposed_mcp_tools:
+        fn = item.function if isinstance(item, ExposedMCPTool) else item
+        policy = getattr(fn, "__tool_policy__", None)
+        operation = getattr(policy, "operation", None)
+        if isinstance(operation, WriteOperation):
+            return True
+    return False
 
 
 def _requires_mcp_confirmation_secret(exposed_mcp_tools: tuple) -> bool:
