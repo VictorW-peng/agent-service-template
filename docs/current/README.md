@@ -35,7 +35,7 @@
 | 0008 | [正文增量只用于短期回放](../adr/0008-answer-replay-window.md) | 已决策，待存储治理阶段启用定时回收 |
 | 0009 | [统一启动入口，按 PostgreSQL 配置选择 Agent 存储](../adr/0009-agent-storage-selection.md) | 现行 |
 | 0010 | [按服务选择 Nacos 发现或静态 MCP 绑定](../adr/0010-mcp-service-sources.md) | 现行，取代 0002 的单一来源约定 |
-| 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 现行，工具结果的可见范围见 0016 |
+| 0011 | [业务函数复用模板的 HTTP／SDK 调用能力](../adr/0011-direct-service-calls.md) | 工具结果的可见范围见 0016；受控外部资源、有界执行与系统集成底座由 0029 修订并向后兼容 |
 | 0012 | [模板组合系统提示词，业务团队维护角色和本次要求](../adr/0012-system-prompt-ownership.md) | 归属边界与数据隔离继续沿用，逐轮列出工具由 0020 取代，段落清单与文码组织由 0027 修订 |
 | 0013 | [业务推理与历史压缩共用模型，分别确定生成参数](../adr/0013-model-generation-parameters.md) | 现行 |
 | 0014 | [同一业务版本交付前后端两份镜像](../adr/0014-frontend-backend-images.md) | 前后端镜像绑定由 0022 取代 |
@@ -52,6 +52,8 @@
 | 0025 | [逐次确认工具操作，用户拒绝后停止本次运行的后续业务写入](../adr/0025-tool-operation-confirmation.md) | 任务 09 后端已实现。工具默认操作及结果规则就近声明、运行内确认与派发，补充 0016、0019、0024。见[规格](../../.scratch/tool-operation-confirmation/spec.md)、[设计](../../.scratch/tool-operation-confirmation/design.md)和[评审记录](../../.scratch/tool-operation-confirmation/review.md) |
 | 0026 | [同一笔业务写入跨重试沿用操作标识，用户同意仅对本次调用有效](../adr/0026-write-operation-identity.md) | 任务 09 后端已实现。补充 0005、0024、0025；源端继续负责实际幂等和回执。 |
 | 0027 | [提示词资产归入上下文管理，实现文码分离与声明式业务接入](../adr/0027-context-prompt-architecture.md) | 已实现。修订 0012 的段落清单与组织方式，补充 0020、0021、0023、0024。见[规格](../../.scratch/context-prompt-architecture/spec.md)与[评审记录](../../.scratch/context-prompt-architecture/review.md) |
+| 0029 | [应用内建受控外部资源与系统集成运行时底座](../adr/0029-system-integration-runtime.md) | 任务 11 已决策，待规格化实施。修订 0011，补充 0016、0021、0024。 |
+| 0030 | [Agent 模板内置对内 MCP Service 暴露端与同仓协议统一](../adr/0030-embedded-mcp-service.md) | 任务 12 已决策，待规格化实施。补充 0002、0003、0010、0024、0025、0026、0029。 |
 
 ## 模块文档模板
 
