@@ -18,6 +18,7 @@ from .declarations import (
     current_mcp_access_context,
     mcp_access_context,
 )
+from .nacos_publisher import MCPNacosPublisher, MCPNacosRegistrationError
 from .pipeline import MCPToolRuntime, WriteGuardHook, WriteGuardOutcome
 from .results import build_error_result, build_success_result, measure_call_tool_result_bytes
 from .security import MCPLogSanitizer, MCPSecurityMiddleware, install_mcp_log_sanitizer, scrub_sensitive_text
@@ -34,6 +35,8 @@ __all__ = [
     "MCPAccessDecision",
     "MCPDelegationVerifier",
     "MCPLogSanitizer",
+    "MCPNacosPublisher",
+    "MCPNacosRegistrationError",
     "MCPPrincipal",
     "MCPReceiptProvider",
     "MCPSecurityMiddleware",

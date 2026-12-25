@@ -1,6 +1,6 @@
 # 04: 共享 Nacos SDK 加固、同仓统一暴露注册降级与契约快照脚本
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02: 工具编译、`/mcp` 安全隔离与只读七阶段调用管线
 
@@ -25,7 +25,11 @@ Blocked by: 02: 工具编译、`/mcp` 安全隔离与只读七阶段调用管线
 
 本单承接 `EM07`。
 
-- [ ] **共享 Nacos SDK 重构零回归（EM07）**：出站消费端复用新抽离的共享 SDK 加固模块后，既有全部 Nacos 出站测试与静态依赖矩阵测试全部通过。
-- [ ] **同仓发布→消费协议往返闭环（EM07）**：验证 `MCPNacosPublisher` 复用 `NACOS_BASE_URL` 配置体系、写入 `mcp-streamable` 及 `protocol`/`address`/`port`/`path="/mcp"` 端点元数据，且其发布的定义与端点可直接被本仓消费端 `NacosRegistry.resolve()` 解析并通过完整规范化 Schema 比对；验证 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 完全解耦于 `application.json` 版本。
-- [ ] **同版本冲突保护与降级策略（EM07）**：验证远端同版本定义一致时幂等登记端点；验证协议不符、路径不符或嵌套 Schema/枚举变更时绝不覆盖远端，且在 `AGENT_MCP_NACOS_REQUIRED=false` 下主应用正常启动、`/api/health` 返回 200 并报告 `mcp_service.nacos_status="conflict"`（Nacos 不可达时为 `"error"`）且 `/mcp` 仍支持静态直连；验证 `AGENT_MCP_NACOS_REQUIRED=true` 时冲突或注册失败直接阻断启动；验证停机时先下线/关闭 Nacos 客户端且异常不阻断主进程收尾。
-- [ ] **契约快照脚本校验（EM07）**：验证 `scripts/mcp_contract_snapshot.py` 能发现新增/删减工具或参数/输出 Schema 变更并以非零退出码报错，`--write` 可显式写入规范快照且再次检查返回 0。
+- [x] **共享 Nacos SDK 重构零回归（EM07）**：出站消费端复用新抽离的共享 SDK 加固模块后，既有全部 Nacos 出站测试与静态依赖矩阵测试全部通过。
+  - 验证：`pytest -q tests/framework/fast/test_imports.py tests/framework/test_nacos.py tests/framework/test_mcp_acceptance.py`（60 passed, 172 subtests passed；`app/framework/tools/nacos_sdk.py` 抽离连接校验、日志脱敏、`_PasswordAuth`/`_LoginTransport`、隐藏登录任务捕获及 `redo_service.close_client()` 清理，出站 `NacosRegistry` 与全部静态依赖规则零回归）。
+- [x] **同仓发布→消费协议往返闭环（EM07）**：验证 `MCPNacosPublisher` 复用 `NACOS_BASE_URL` 配置体系、写入 `mcp-streamable` 及 `protocol`/`address`/`port`/`path="/mcp"` 端点元数据，且其发布的定义与端点可直接被本仓消费端 `NacosRegistry.resolve()` 解析并通过完整规范化 Schema 比对；验证 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 完全解耦于 `application.json` 版本。
+  - 验证：`pytest -q tests/framework/test_mcp_service_nacos.py`（9 passed, 14 subtests passed；覆盖 `test_publish_and_consume_protocol_round_trip_decoupled_from_app_version`、`test_shared_sdk_validation_applies_to_publisher_with_degradation_and_required_modes`）。
+- [x] **同版本冲突保护与降级策略（EM07）**：验证远端同版本定义一致时幂等登记端点；验证协议不符、路径不符或嵌套 Schema/枚举变更时绝不覆盖远端，且在 `AGENT_MCP_NACOS_REQUIRED=false` 下主应用正常启动、`/api/health` 返回 200 并报告 `mcp_service.nacos_status="conflict"`（Nacos 不可达时为 `"error"`）且 `/mcp` 仍支持静态直连；验证 `AGENT_MCP_NACOS_REQUIRED=true` 时冲突或注册失败直接阻断启动；验证停机时先下线/关闭 Nacos 客户端且异常不阻断主进程收尾。
+  - 验证：`pytest -q tests/framework/test_mcp_service_nacos.py tests/framework/test_mcp_service_server.py`（覆盖 `test_idempotent_same_version_registers_endpoint_without_re_releasing`、`test_conflict_protection_never_overwrites_on_protocol_path_or_schema_mismatch`、`test_conflict_on_added_removed_or_disabled_tools_never_overwrites`、`test_app_degrades_on_nacos_error_and_conflict_while_serving_direct_mcp_calls`、`test_app_blocks_startup_when_nacos_required_on_error_or_conflict`、`test_app_shutdown_deregisters_nacos_early_and_tolerates_nacos_errors`、`test_agent_server_shutdown_deregisters_nacos_and_marks_unhealthy`）。
+- [x] **契约快照脚本校验（EM07）**：验证 `scripts/mcp_contract_snapshot.py` 能发现新增/删减工具或参数/输出 Schema 变更并以非零退出码报错，`--write` 可显式写入规范快照且再次检查返回 0。
+  - 验证：`pytest -q tests/framework/fast/test_mcp_contract_snapshot.py`（3 passed, 4 subtests passed；覆盖缺失快照报错、`--write` 写入规范 JSON、再次检查返回 0、新增/删减工具与输入/输出 Schema 变更返回非零码及默认 `app.business:application` 独立 CLI 子进程往返）。

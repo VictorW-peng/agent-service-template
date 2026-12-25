@@ -35,6 +35,7 @@ class AgentServer(uvicorn.Server):
             mcp_service = getattr(state, "mcp_service", None)
             if mcp_service is not None:
                 mcp_service.begin_shutdown()
+                await mcp_service.close_nacos()
             supervisor = getattr(state, "supervisor", None)
             if supervisor is not None:
                 supervisor.stop_admission()

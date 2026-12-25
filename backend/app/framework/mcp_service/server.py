@@ -16,6 +16,7 @@ from .compiler import CompiledMCPTool
 from .config import MCPServiceSettings
 from .credentials import HS256DelegationVerifier
 from .declarations import MCPDelegationVerifier
+from .nacos_publisher import MCPNacosPublisher
 from .pipeline import MCPToolRuntime, WriteGuardHook
 from .security import install_mcp_log_sanitizer
 from .store import MCPStore
@@ -34,12 +35,14 @@ class MCPServiceHandle:
         runtime: MCPToolRuntime,
         server: Server[Any],
         session_manager: StreamableHTTPSessionManager,
+        nacos_publisher: MCPNacosPublisher | None = None,
     ) -> None:
         self._settings = settings
         self._compiled_tools = compiled_tools
         self._runtime = runtime
         self._server = server
         self._session_manager = session_manager
+        self._nacos_publisher = nacos_publisher
         self._asgi_app = StreamableHTTPASGIApp(session_manager)
         self._stack: AsyncExitStack | None = None
         self._started = False
@@ -92,7 +95,12 @@ class MCPServiceHandle:
         try:
             stack.enter_context(install_mcp_log_sanitizer())
             await stack.enter_async_context(self._session_manager.run())
+            if self._nacos_publisher is not None:
+                status = await self._nacos_publisher.start()
+                self.set_nacos_status(status)
         except BaseException:
+            if self._nacos_publisher is not None:
+                await self._nacos_publisher.close()
             await stack.aclose()
             raise
         self._stack = stack
@@ -102,9 +110,14 @@ class MCPServiceHandle:
         self._shutting_down = True
         self._runtime.begin_shutdown()
 
+    async def close_nacos(self) -> None:
+        if self._nacos_publisher is not None:
+            await self._nacos_publisher.close()
+
     async def close(self) -> None:
         self.begin_shutdown()
         self._started = False
+        await self.close_nacos()
         stack = self._stack
         self._stack = None
         if stack is not None:
@@ -124,6 +137,7 @@ def build_mcp_service(
     access_decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = None,
     delegation_verifier: MCPDelegationVerifier | None = None,
     write_guard_hook: WriteGuardHook | None = None,
+    nacos_publisher: MCPNacosPublisher | None = None,
 ) -> MCPServiceHandle:
     """Assemble the lowlevel MCP 2.3.0 Server, StreamableHTTPSessionManager, and runtime pipeline."""
     if not settings.enabled:
@@ -184,12 +198,19 @@ def build_mcp_service(
         stateless=False,
         security_settings=transport_security,
     )
+    publisher = nacos_publisher
+    if publisher is None and settings.nacos_enabled:
+        publisher = MCPNacosPublisher(
+            settings=settings,
+            compiled_tools=ordered_tools,
+        )
     return MCPServiceHandle(
         settings=settings,
         compiled_tools=ordered_tools,
         runtime=runtime,
         server=lowlevel_server,
         session_manager=session_manager,
+        nacos_publisher=publisher,
     )
 
 
