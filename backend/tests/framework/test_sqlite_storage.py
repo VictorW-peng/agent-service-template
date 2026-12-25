@@ -41,10 +41,12 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar(), 5000)
                     self.assertEqual(Path((await conn.exec_driver_sql("PRAGMA database_list")).first()[2]), self.path)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue(self.sdk.tables.keys() <= tables)
-            self.assertTrue({"t_session", "t_run", "log_session_event", "t_context_fragment"} <= tables)
+            self.assertTrue(
+                {"t_session", "t_run", "log_session_event", "t_context_fragment", "t_mcp_confirmation_jti"} <= tables
+            )
             for table, expected in (
                 ("t_session", ("session_no",)),
                 ("t_run_observation", ("run_id",)),
@@ -61,6 +63,8 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
                 keys = {tuple(c[2] for c in db.execute("SELECT * FROM pragma_index_info(?)", (index[1],)))
                         for index in db.execute(f"PRAGMA index_list({table})") if index[2]}
                 self.assertIn(expected, keys)
+            self.assertEqual([row[2] for row in db.execute("PRAGMA index_info(idx_t_mcp_confirmation_jti_expires)")],
+                             ["created_by", "expires_at"])
             self.assertEqual([row[2] for row in db.execute("PRAGMA index_info(idx_t_session_owner_updated)")],
                              ["created_by", "owner_kind", "owner_id", "is_deleted", "updated_at", "id"])
             self.assertIn("knowledge_delivery", {row[1] for row in db.execute("PRAGMA table_info(t_run)")})
@@ -95,7 +99,7 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_unrecognized_file_format_preserves_history(self):
         async with self.database() as (engine, _):
             await development_store(Store(engine, "test")).accept("keep")
-        for version in (0, 1, 2, 3, 4, 5, 6, 7, 99):
+        for version in (0, 1, 2, 3, 4, 5, 6, 7, 8, 99):
             with self.subTest(version=version):
                 with closing(sqlite3.connect(self.path)) as db:
                     db.execute(f"PRAGMA user_version={version}")

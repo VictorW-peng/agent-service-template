@@ -1,6 +1,6 @@
 # 01: 内置 MCP 声明、配置预检、Alembic 0010 迁移与持久化存储端口
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: None (can start immediately)
 
@@ -26,7 +26,11 @@ Blocked by: None (can start immediately)
 
 本单承接 `EM01` 与 `EM06`（迁移与存储基线）。
 
-- [ ] **声明导出与静态依赖矩阵（EM01）**：公开扩展层完整导出内置 MCP 声明类型与 `BusinessApp` 新字段；静态导入依赖矩阵测试锁定内置 MCP 层零代理 SDK 与零 ORM 依赖、声明与存储端口子模块零 Web/MCP 依赖、系统集成层零 MCP 依赖。
-- [ ] **配置白名单、默认关闭与生产预检（EM01）**：17 个 `AGENT_MCP_*` 变量纳入配置白名单与 `.env.example`（敏感项标“敏感”并留空）；`AGENT_MCP_SERVICE_ENABLED=false` 时不暴露 `/mcp` 且既有默认测试行为不变；启动与 `check production` 准确拦截 `api_prefix` 冲突、非 local/非回环缺失 Bearer 或 Host 白名单、密钥不足 32 位、非法契约版本及非法 TTL/字节上限。
-- [ ] **Alembic 0010 迁移、数据保护回退与表权限校验（EM06）**：升级迁移在 SQLite 与 PostgreSQL 均成功创建 `t_mcp_confirmation_jti`（复合自然主键 + 过期索引）并放宽 `log_tool_audit.owner_kind` 允许 `'service'`；存在新数据时 `downgrade()` 拒绝无损回退，空数据时可正常回退；运行时表权限校验覆盖 `t_mcp_confirmation_jti`（`SELECT`/`INSERT`/`DELETE`）。
-- [ ] **原子防重放与独立审计落盘（EM06）**：`DBMCPStore` 对同一 `(issuer, audience, jti)` 首次消费返回 `True`、重复消费（含并发或双实例共享库）返回 `False`，自动清理 `expires_at <= now` 过期记录；入站审计支持 `owner_kind='user'|'service'`、`source='mcp_inbound'`、本地唯一 `invocation_id`、关联 `related_invocation_id` 与 `request_id`，绝不写入 `t_write_operation`。
+- [x] **声明导出与静态依赖矩阵（EM01）**：公开扩展层完整导出内置 MCP 声明类型与 `BusinessApp` 新字段；静态导入依赖矩阵测试锁定内置 MCP 层零代理 SDK 与零 ORM 依赖、声明与存储端口子模块零 Web/MCP 依赖、系统集成层零 MCP 依赖。
+  - 验证：`pytest -q tests/framework/fast/test_imports.py tests/framework/fast/test_mcp_service_rules.py tests/framework/fast/test_environment.py tests/framework/test_mcp_service_store.py tests/framework/test_store_migrations.py tests/framework/test_run_context_migration.py tests/framework/test_sqlite_storage.py tests/framework/test_business_database.py tests/framework/test_observation_postgres.py`（108 passed, 7 skipped [需实时 PostgreSQL], 146 subtests passed；`app.extensions` 导出全部 13 项声明符号及 `BusinessApp` 3 项字段，依赖矩阵与第三方禁令全通过）。
+- [x] **配置白名单、默认关闭与生产预检（EM01）**：17 个 `AGENT_MCP_*` 变量纳入配置白名单与 `.env.example`（敏感项标“敏感”并留空）；`AGENT_MCP_SERVICE_ENABLED=false` 时不暴露 `/mcp` 且既有默认测试行为不变；启动与 `check production` 准确拦截 `api_prefix` 冲突、非 local/非回环缺失 Bearer 或 Host 白名单、密钥不足 32 位、非法契约版本及非法 TTL/字节上限。
+  - 验证：上述回归（108 passed）叠加 `test_extensions.py`、`test_api_prefix.py`、`test_storage_startup.py`、`test_service.py`（161 passed, 10 skipped [PostgreSQL/Linux], 162 subtests passed）与 `pytest -q scripts/tests/test_release.py`（17 passed, 1 skipped [Docker]）。
+- [x] **Alembic 0010 迁移、数据保护回退与表权限校验（EM06）**：升级迁移在 SQLite 与 PostgreSQL 均成功创建 `t_mcp_confirmation_jti`（复合自然主键 + 过期索引）并放宽 `log_tool_audit.owner_kind` 允许 `'service'`；存在新数据时 `downgrade()` 拒绝无损回退，空数据时可正常回退；运行时表权限校验覆盖 `t_mcp_confirmation_jti`（`SELECT`/`INSERT`/`DELETE`）。
+  - 验证：`test_mcp_service_store.py`、`test_store_migrations.py`、`test_run_context_migration.py`、`test_sqlite_storage.py`（含于上述 108 passed 回归：SQLite 实机升级/空数据回退/有数据拒绝回退、PostgreSQL 离线 DDL 升级与回退保护、`REQUIRED_TABLE_PRIVILEGES` 权限校验均通过；实时 PostgreSQL 专项因离线环境未配 `STORE_TEST_POSTGRESQL_URL` 跳过）。
+- [x] **原子防重放与独立审计落盘（EM06）**：`DBMCPStore` 对同一 `(issuer, audience, jti)` 首次消费返回 `True`、重复消费（含并发或双实例共享库）返回 `False`，自动清理 `expires_at <= now` 过期记录；入站审计支持 `owner_kind='user'|'service'`、`source='mcp_inbound'`、本地唯一 `invocation_id`、关联 `related_invocation_id` 与 `request_id`，绝不写入 `t_write_operation`。
+  - 验证：`test_mcp_service_store.py`（含于上述 108 passed 回归：覆盖单实例/并发/双引擎共享库原子防重放、过期清理及 `log_tool_audit` 独立写入且 `t_write_operation` 为 0 行）。
