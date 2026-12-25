@@ -66,6 +66,9 @@ class AcknowledgeReceipt:
     acknowledged_at: datetime
     source_code: str
     source_name: str
+    owner_application_id: str | None = None
+    owner_subject_kind: str | None = None
+    owner_subject_id: str | None = None
 
 
 def ensure_site_allowed(site_id: str, allowed_sites: frozenset[str]) -> None:

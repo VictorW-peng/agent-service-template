@@ -148,9 +148,14 @@ class ImportPolicy(unittest.TestCase):
         self.assertIsNone(application.resources)
         self.assertEqual(application.local_tools, ())
         self.assertIsNone(application.router)
+        self.assertEqual(application.exposed_mcp_tools, ())
+        self.assertIsNone(application.mcp_receipt_provider)
+        self.assertIsNone(application.mcp_delegation_verifier)
         source = (ROOT / "app/business/agent.py").read_text("utf-8-sig")
         self.assertNotIn("equipment", source.lower())
         self.assertNotIn("examples", source.lower())
+        env_example = (ROOT / ".env.example").read_text("utf-8-sig").splitlines()
+        self.assertIn("AGENT_MCP_SERVICE_ENABLED=false", env_example)
 
 
 def dynamic_loaders(nodes):

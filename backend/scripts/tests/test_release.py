@@ -341,6 +341,82 @@ class ImageRelease(unittest.TestCase):
             self.assertIn(f"app/framework/integrations/{name}", context_members)
         self.assertFalse(any("examples" in member or "equipment-integration" in member for member in context_members))
 
+    def test_release_includes_mcp_service_and_migration_and_excludes_snapshot_and_example(self):
+        mcp_service_dir = ROOT / "app/framework/mcp_service"
+        mcp_service_files = sorted(path.name for path in mcp_service_dir.glob("*.py"))
+        self.assertTrue(mcp_service_files)
+        migration_rel = "app/framework/db/alembic/versions/0010_embedded_mcp_service.py"
+        snapshot_rel = "scripts/mcp_contract_snapshot.py"
+        self.assertTrue((ROOT / migration_rel).is_file())
+        self.assertTrue((ROOT / snapshot_rel).is_file())
+
+        example_root = Path("examples/equipment-integration")
+        example_root.mkdir(parents=True)
+        (example_root / "application.py").write_text("# example only\n", encoding="utf-8")
+        (example_root / "verify.py").write_text("# example only\n", encoding="utf-8")
+
+        mount = Path("agent")
+        for path in ("Dockerfile", ".dockerignore", "build.env.example", migration_rel, snapshot_rel):
+            (mount / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, mount / path)
+        (mount / ".gitignore").write_text("/build.env\n/dist/\n", encoding="utf-8")
+        (mount / "build.env").write_text("PIP_INDEX_URL=https://mirror.lan/simple\n", encoding="utf-8")
+        for name in mcp_service_files:
+            target = mount / "app/framework/mcp_service" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(mcp_service_dir / name, target)
+
+        self.source_project("agent", "agent/v1.0.0")
+        result = self.source_release("agent/v1.0.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        archive = self.directory / "out/equipment-agent-1.0.0-source.tar.gz"
+        with tarfile.open(archive) as bundle:
+            source_members = {member.name.split("/", 1)[1] for member in bundle if member.isfile()}
+        for name in mcp_service_files:
+            self.assertIn(f"app/framework/mcp_service/{name}", source_members)
+        self.assertIn(migration_rel, source_members)
+        self.assertNotIn(snapshot_rel, source_members)
+        self.assertFalse(any("mcp_contract_snapshot" in member for member in source_members))
+        self.assertFalse(any("examples" in member or "equipment-integration" in member for member in source_members))
+
+        context_members: set[str] = set()
+        labels_captured: dict[str, str] = {}
+        popen = subprocess.Popen
+
+        def docker_mock(command, *args, **kwargs):
+            if command[0] != "docker":
+                return popen(command, *args, **kwargs)
+            op = command[1]
+            if op == "build":
+                with tarfile.open(fileobj=kwargs["stdin"], mode="r|") as tar:
+                    context_members.update(member.name for member in tar if member.isfile())
+                labels_captured.update(
+                    command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--label"
+                )
+                output = ""
+            elif op == "image" and command[2] == "ls":
+                output = "built" if labels_captured else ""
+            elif op == "image" and command[2] == "inspect":
+                output = json.dumps([{"Config": {"Labels": labels_captured}, "Id": "built"}])
+            elif op == "save":
+                output = "local/equipment-agent:1.0.0"
+            else:
+                output = ""
+            return popen([sys.executable, "-c", f"print({output!r})"], **kwargs)
+
+        with patch("subprocess.Popen", side_effect=docker_mock), patch.dict(
+            os.environ, {"PIP_INDEX_URL": "", "AGENT_DOCKER_WSL": ""}
+        ):
+            self.release("agent/v1.0.0", push=False)
+
+        for name in mcp_service_files:
+            self.assertIn(f"app/framework/mcp_service/{name}", context_members)
+        self.assertIn(migration_rel, context_members)
+        self.assertNotIn(snapshot_rel, context_members)
+        self.assertFalse(any("mcp_contract_snapshot" in member for member in context_members))
+        self.assertFalse(any("examples" in member or "equipment-integration" in member for member in context_members))
+
     def check_delivery(self, mount, tag, *, with_source=False):
         root = Path(mount)
         root.mkdir(parents=True, exist_ok=True)

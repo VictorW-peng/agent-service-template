@@ -1,6 +1,6 @@
 # 05: 设备集成示例 `/mcp` 暴露示范与发版交付纯净性收口
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 03: 入站写确认防重放、自动回执注册、同仓双实例自环回归与清理旧脚本, 04: 共享 Nacos SDK 加固、同仓统一暴露注册降级与契约快照脚本
 
@@ -25,7 +25,11 @@ Blocked by: 03: 入站写确认防重放、自动回执注册、同仓双实例�
 
 本单承接 `EM09` 并完成全特性交付纯净性复核。
 
-- [ ] **参考示例同源 `/mcp` 暴露与回执闭环（EM09）**：`examples/equipment-integration/` 使用同一组 `@direct_tool` 函数同时支持进程内直连与内置 `/mcp` 暴露；运行 `examples/equipment-integration/verify.py` 离线全部通过，新增覆盖 `/mcp` 双用户厂区权限隔离、确认写告警、防重放与 `get_operation_receipt` 回执查询，且原有进程内 7 项校验保持全部通过。
-- [ ] **默认助手纯净与零新增依赖（EM09）**：核对默认 `backend/app/business/agent.py` 未注册示例工具且默认关闭 `/mcp`；`pyproject.toml` 与 `uv.lock` 零新增第三方包且 `uv lock --check --offline` 通过；`test_imports` 确认无任何 `app/` 或 `tests/` 对 `examples/` 的导入。
-- [ ] **镜像、源码包与模板挂载纯净性（EM09）**：运行模板生命周期与发布测试（`test_lifecycle`、`test_release` 等），确认新框架模块与迁移完整纳入运行时交付物，同时 `examples/equipment-integration/` 与 `scripts/mcp_contract_snapshot.py` 均不进入业务挂载与运行时镜像/源码包。
-- [ ] **旧跨仓资产彻底清理复核（EM08）**：确认 `scripts/joint_mcp/` 目录不存在且全仓代码/测试中无指向 `scripts/joint_mcp` 或兄弟仓虚拟环境的残留引用。
+- [x] **参考示例同源 `/mcp` 暴露与回执闭环（EM09）**：`examples/equipment-integration/` 使用同一组 `@direct_tool` 函数同时支持进程内直连与内置 `/mcp` 暴露；运行 `examples/equipment-integration/verify.py` 离线全部通过，新增覆盖 `/mcp` 双用户厂区权限隔离、确认写告警、防重放与 `get_operation_receipt` 回执查询，且原有进程内 7 项校验保持全部通过。
+  - 验证：`python -E -X utf8 examples/equipment-integration/verify.py`（`ALL 8 EQUIPMENT INTEGRATION VERIFICATION CHECKS PASSED`；原有 7 项进程内校验与导入边界校验全通过，新增 Check 8 验证真实 MCP 2.3.0 Streamable HTTP 暴露 4 个工具、`@direct_tool(resource=...)` 参数剥离、`alice`/`bob` 双用户厂区隔离（`ACCESS_DENIED`）、确认写告警与 `jti` 防重放（`CONFIRMATION_INVALID`）、`get_operation_receipt` 按 `(application_id, subject_kind, subject_id, operation_id)` 隔离查询以及入站 `log_tool_audit` / `t_mcp_confirmation_jti` 持久化）；另执行 `backend/scripts/mcp_contract_snapshot.py --app application:application` 写入并核对 4 工具快照通过。
+- [x] **默认助手纯净与零新增依赖（EM09）**：核对默认 `backend/app/business/agent.py` 未注册示例工具且默认关闭 `/mcp`；`pyproject.toml` 与 `uv.lock` 零新增第三方包且 `uv lock --check --offline` 通过；`test_imports` 确认无任何 `app/` 或 `tests/` 对 `examples/` 的导入。
+  - 验证：`uv lock --check --offline`（Resolved 144 packages in 1ms，`git diff main..HEAD -- backend/pyproject.toml backend/uv.lock` 为空）；`pytest -q tests/framework/fast/test_imports.py`（全通过，扩展 `test_default_business_application_registers_no_example_assets` 显式断言 `exposed_mcp_tools == ()`、`mcp_receipt_provider is None`、`mcp_delegation_verifier is None` 且 `.env.example` 保持 `AGENT_MCP_SERVICE_ENABLED=false`）。
+- [x] **镜像、源码包与模板挂载纯净性（EM09）**：运行模板生命周期与发布测试（`test_lifecycle`、`test_release` 等），确认新框架模块与迁移完整纳入运行时交付物，同时 `examples/equipment-integration/` 与 `scripts/mcp_contract_snapshot.py` 均不进入业务挂载与运行时镜像/源码包。
+  - 验证：`pytest -q tests/framework/fast/test_imports.py scripts/tests/test_release.py scripts/tests/test_lifecycle.py ../scripts/tests/test_release_template.py`（54 passed, 1 skipped [requires Docker], 103 subtests passed）与 `pytest -q scripts/tests/test_container.py`（3 passed）；新增 `test_release_includes_mcp_service_and_migration_and_excludes_snapshot_and_example` 验证 `app/framework/mcp_service/*.py` 与 `0010_embedded_mcp_service.py` 完整纳入 Linux 源码包与 Docker 构建上下文，同时 `scripts/mcp_contract_snapshot.py` 与 `examples/equipment-integration/` 均被排除；新增 `test_init_and_upgrade_include_mcp_service_and_migration_and_exclude_example` 验证模板挂载与升级纳入新框架模块与迁移且不引入 `examples/equipment-integration/`（注：`scripts/mcp_contract_snapshot.py` 作为开发/CI 脚本保留在模板 `backend/scripts/` 中供业务仓发版前比对契约，不进入任何运行时镜像或源码发布包）。
+- [x] **旧跨仓资产彻底清理复核（EM08）**：确认 `scripts/joint_mcp/` 目录不存在且全仓代码/测试中无指向 `scripts/joint_mcp` 或兄弟仓虚拟环境的残留引用。
+  - 验证：`Test-Path scripts/joint_mcp` 返回 `False`；`git grep -n "joint_mcp" -- . ':!.scratch'` 仅余历史架构决策记录 `docs/adr/0030-embedded-mcp-service.md:30`，全仓代码与测试零残留引用。

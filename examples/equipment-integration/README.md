@@ -1,6 +1,6 @@
 # 四数据源系统集成防腐层参考示例（`examples/equipment-integration/`）
 
-本示例展示如何基于模板的[系统集成运行时底座](../../docs/adr/0029-system-integration-runtime.md)，将 **HTTP 接口**、**异步 SDK**、**同步阻塞 SDK** 与 **受控只读查询视图** 四类厂内源系统统一收敛在单一领域防腐层（`EquipmentGateway`）之后，并由 **Agent 进程内工具** 与 **普通业务路由（`business.router`）** 共用同一套受控外部资源。
+本示例展示如何基于模板的[系统集成运行时底座](../../docs/adr/0029-system-integration-runtime.md)与[内置 MCP Service 暴露端](../../docs/adr/0030-embedded-mcp-service.md)，将 **HTTP 接口**、**异步 SDK**、**同步阻塞 SDK** 与 **受控只读查询视图** 四类厂内源系统统一收敛在单一领域防腐层（`EquipmentGateway`）之后，并由 **Agent 进程内工具**、**内置 `/mcp` 服务间暴露** 与 **普通业务路由（`business.router`）** 共用同一套受控外部资源和同一组工具函数。
 
 > 本目录位于仓库根级 `examples/`，**不注册**到默认 `backend/app/business/agent.py`，也不随模板子树挂载、升级、源码发布包或容器上下文进入业务仓库。
 
@@ -35,6 +35,10 @@ examples/equipment-integration/
    - 列表查询经 `QueryLimits` 统一校验条数与游标，`truncate` 输出 `ListResult` 截断事实，`reject` 拒绝为 `QUERY_LIMIT_EXCEEDED`；
    - 慢阻塞 SDK 经 `CallRunner.run_blocking` 隔离，超时后返回 `DEPENDENCY_TIMEOUT(unknown)` 并提示“执行结果未知，请勿自动重试”，后台晚结束线程在真正退出前持续占用并发名额以防线程雪崩；
    - 告警确认写操作使用 `@direct_tool(resource="equipment.http", operation=WriteOperation(...))`，先读后写、人工确认批准后单次派发，发生超时歧义时经 `AckAlarmReceipt.lookup` 自动向源端回执接口核对并恢复结果。
+5. **同源内置 `/mcp` 暴露与回执隔离**：
+   - `BusinessApp.exposed_mcp_tools` 直接复用上述同一组三个 `@direct_tool` 函数（`get_equipment_status`、`list_equipment_alarms`、`acknowledge_equipment_alarm`），默认 `AGENT_MCP_SERVICE_ENABLED=false` 时零影响，按需开启后在同一进程 `/mcp` 路径对外提供服务间共享；
+   - 工具内部通过 `current_mcp_access_context()` 自动识别入站 `/mcp` 调用并应用委托员工的授权厂区范围（进程内直连保持原行为不变）；
+   - `BusinessApp.mcp_receipt_provider`（`EquipmentMCPReceiptProvider`）直接复用同一 `HttpEquipmentAdapter`，按 `(application_id, subject_kind, subject_id, operation_id)` 严格隔离回执查询，并由框架自动注册只读 `get_operation_receipt` 工具。
 
 ## 离线一键验证
 
@@ -58,7 +62,8 @@ examples/equipment-integration/
 4. 慢阻塞 SDK 超时隔离（`DEPENDENCY_TIMEOUT` + 晚结束线程持续占槽触发 `CONCURRENCY_EXCEEDED` + 线程退出后自动恢复）；
 5. 写入确认闭环与超时歧义后的源端回执自动核对（`WriteOperation` + `lookup_receipt`）；
 6. `/api/health` 非敏感资源状态与普通业务路由（`business.router`）和 Agent 工具共用完全相同的受控资源实例；
-7. 静态导入边界（零 `app.framework.*`）与默认 `backend/app/business/agent.py` 纯净性。
+7. 静态导入边界（零 `app.framework.*`）与默认 `backend/app/business/agent.py` 纯净性；
+8. 开启 `AGENT_MCP_SERVICE_ENABLED=true` 后的同源 `/mcp` 暴露闭环：双用户厂区隔离查询（`ACCESS_DENIED`）、带 `app/operation_id` + `app/confirmation` 的确认写告警、确认凭证 `jti` 防重放（`CONFIRMATION_INVALID`）以及 `get_operation_receipt` 按 `(application_id, subject_kind, subject_id, operation_id)` 归属隔离查询。
 
 ## 迁移到真实业务项目
 

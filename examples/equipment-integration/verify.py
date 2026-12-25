@@ -9,14 +9,18 @@ Or from backend/:
 from __future__ import annotations
 
 import ast
+import asyncio
+import hashlib
 import json
 import os
+import socket
 import sqlite3
 import sys
 import tempfile
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -229,6 +233,377 @@ def _configure_offline_env(workspace: Path, model_base_url: str) -> None:
         os.environ.pop(proxy_key, None)
 
 
+def _sign_delegation_jwt(
+    *,
+    secret: str,
+    aud: str,
+    sub: str,
+    app_id: str,
+    scopes: list[str],
+    iss: str = "agent-service-template",
+    sub_type: str = "user",
+) -> str:
+    import jwt
+
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "typ": "delegation",
+            "iss": iss,
+            "aud": aud,
+            "sub": sub,
+            "sub_type": sub_type,
+            "app": app_id,
+            "scopes": scopes,
+            "iat": now - 5,
+            "exp": now + 120,
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+
+def _sign_confirmation_jwt(
+    *,
+    secret: str,
+    aud: str,
+    sub: str,
+    app_id: str,
+    tool: str,
+    operation_id: str,
+    arguments: dict[str, Any],
+    jti: str,
+    iss: str = "agent-service-template",
+) -> str:
+    import jwt
+
+    canonical = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    digest = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "typ": "confirmation",
+            "iss": iss,
+            "aud": aud,
+            "sub": sub,
+            "app": app_id,
+            "tool": tool,
+            "operation_id": operation_id,
+            "args_digest": digest,
+            "jti": jti,
+            "decision": "approved",
+            "iat": now - 5,
+            "exp": now + 120,
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+
+async def _verify_embedded_mcp_loopback(
+    *,
+    build_equipment_application: Any,
+    dataset_cls: Any,
+    create_app: Any,
+    model_base_url: str,
+) -> None:
+    """Check 8: Offline embedded /mcp exposure, plant-scope isolation, confirmed write & receipts."""
+    import httpx2
+    import uvicorn
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    service_name = "equipment-assistant"
+    bearer = "demo-mcp-bearer-token-0123456789"
+    secret = "demo-mcp-delegation-secret-0123456789"
+
+    with tempfile.TemporaryDirectory(prefix="equipment-mcp-verify-") as mcp_tmp:
+        mcp_workspace = Path(mcp_tmp)
+        _configure_offline_env(mcp_workspace, model_base_url)
+        mcp_env_overrides = {
+            "AGENT_MCP_SERVICE_ENABLED": "true",
+            "AGENT_MCP_SERVICE_NAME": service_name,
+            "AGENT_MCP_BEARER_TOKEN": bearer,
+            "AGENT_MCP_DELEGATION_SECRET": secret,
+            "AGENT_MCP_ALLOWED_ISSUERS": "agent-service-template",
+            "AGENT_MCP_ALLOWED_HOSTS": "127.0.0.1,127.0.0.1:*,localhost,localhost:*",
+            "AGENT_MCP_ALLOWED_ORIGINS": "http://127.0.0.1,http://127.0.0.1:*",
+        }
+        previous_env = {key: os.environ.get(key) for key in mcp_env_overrides}
+        os.environ.update(mcp_env_overrides)
+        try:
+            mcp_dataset = dataset_cls()
+            mcp_business = build_equipment_application(dataset=mcp_dataset)
+            assert mcp_business.exposed_mcp_tools, "Expected exposed_mcp_tools on equipment example BusinessApp"
+            assert mcp_business.mcp_receipt_provider is not None, "Expected mcp_receipt_provider on equipment example"
+
+            mcp_fastapi_app = create_app(business=mcp_business)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(64)
+            port = sock.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(mcp_fastapi_app, host="127.0.0.1", port=port, log_level="warning"))
+            server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+            async def _serve() -> None:
+                try:
+                    await server.serve(sockets=[sock])
+                finally:
+                    sock.close()
+
+            serve_task = asyncio.create_task(_serve())
+            deadline = time.monotonic() + 10.0
+            while not server.started:
+                if serve_task.done():
+                    serve_task.result()
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Embedded /mcp verification server did not start in time")
+                await asyncio.sleep(0.02)
+
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                async with httpx2.AsyncClient(trust_env=False) as probe_http:
+                    health_resp = await probe_http.get(f"{base_url}/api/health")
+                    assert health_resp.status_code == 200, health_resp.text
+                    health_json = health_resp.json()
+                    assert health_json["mcp_service"] == {
+                        "enabled": True,
+                        "ready": True,
+                        "nacos_status": "disabled",
+                    }, health_json
+
+                mcp_headers = {
+                    "Authorization": f"Bearer {bearer}",
+                    "Origin": base_url,
+                }
+                async with httpx2.AsyncClient(headers=mcp_headers, trust_env=False) as mcp_http:
+                    async with Client(
+                        streamable_http_client(f"{base_url}/mcp", http_client=mcp_http),
+                        mode="auto",
+                    ) as mcp_client:
+                        listed = await mcp_client.list_tools()
+                        tools_by_name = {tool.name: tool for tool in listed.tools}
+                        assert set(tools_by_name) == {
+                            "get_equipment_status",
+                            "list_equipment_alarms",
+                            "acknowledge_equipment_alarm",
+                            "get_operation_receipt",
+                        }, set(tools_by_name)
+                        ack_props = tools_by_name["acknowledge_equipment_alarm"].input_schema.get("properties", {})
+                        assert "client" not in ack_props, ack_props
+
+                        alice_app_a = _sign_delegation_jwt(
+                            secret=secret,
+                            aud=service_name,
+                            sub="alice",
+                            app_id="caller-app-a",
+                            scopes=["equipment.read", "equipment.write"],
+                        )
+                        bob_app_a = _sign_delegation_jwt(
+                            secret=secret,
+                            aud=service_name,
+                            sub="bob",
+                            app_id="caller-app-a",
+                            scopes=["equipment.read", "equipment.write"],
+                        )
+                        alice_app_b = _sign_delegation_jwt(
+                            secret=secret,
+                            aud=service_name,
+                            sub="alice",
+                            app_id="caller-app-b",
+                            scopes=["equipment.read", "equipment.write"],
+                        )
+
+                        # 8a. Two-user plant-scope isolation over /mcp
+                        alice_ok = await mcp_client.session.call_tool(
+                            "get_equipment_status",
+                            {"device_id": "EQ-101", "mode": "http"},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-1", "app/invocation_id": "inv-1"},
+                        )
+                        assert alice_ok.is_error is False, alice_ok
+                        assert alice_ok.structured_content["device_id"] == "EQ-101"
+                        assert alice_ok.structured_content["site_id"] == "FAB-A"
+                        assert len(alice_ok.structured_content["result_meta"]["request_id"]) == 32
+
+                        alice_alarms_ok = await mcp_client.session.call_tool(
+                            "list_equipment_alarms",
+                            {"site_id": "FAB-A", "mode": "query", "limit": 10},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-1", "app/invocation_id": "inv-2"},
+                        )
+                        assert alice_alarms_ok.is_error is False, alice_alarms_ok
+                        assert alice_alarms_ok.structured_content["count"] == 6
+
+                        alice_denied_dev = await mcp_client.session.call_tool(
+                            "get_equipment_status",
+                            {"device_id": "EQ-201", "mode": "http"},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-1", "app/invocation_id": "inv-3"},
+                        )
+                        assert alice_denied_dev.is_error is True, alice_denied_dev
+                        assert alice_denied_dev.meta["app/tool_error"]["code"] == "ACCESS_DENIED"
+                        assert alice_denied_dev.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+                        alice_denied_alarms = await mcp_client.session.call_tool(
+                            "list_equipment_alarms",
+                            {"site_id": "FAB-B", "mode": "http", "limit": 10},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-1", "app/invocation_id": "inv-4"},
+                        )
+                        assert alice_denied_alarms.is_error is True, alice_denied_alarms
+                        assert alice_denied_alarms.meta["app/tool_error"]["code"] == "ACCESS_DENIED"
+                        assert alice_denied_alarms.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+                        bob_ok = await mcp_client.session.call_tool(
+                            "get_equipment_status",
+                            {"device_id": "EQ-201", "mode": "http"},
+                            meta={"app/delegation": bob_app_a, "app/run_id": "mcp-run-2", "app/invocation_id": "inv-5"},
+                        )
+                        assert bob_ok.is_error is False, bob_ok
+                        assert bob_ok.structured_content["device_id"] == "EQ-201"
+                        assert bob_ok.structured_content["site_id"] == "FAB-B"
+
+                        bob_denied = await mcp_client.session.call_tool(
+                            "get_equipment_status",
+                            {"device_id": "EQ-101", "mode": "http"},
+                            meta={"app/delegation": bob_app_a, "app/run_id": "mcp-run-2", "app/invocation_id": "inv-6"},
+                        )
+                        assert bob_denied.is_error is True, bob_denied
+                        assert bob_denied.meta["app/tool_error"]["code"] == "ACCESS_DENIED"
+                        assert bob_denied.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+                        # 8b. Confirmed write over /mcp + single-use confirmation JTI replay defense
+                        ack_args = {"alarm_id": "ALM-1003", "reason": "跨服务巡检已复位"}
+                        ack_op_id = "op-mcp-ack-1003"
+                        alice_conf = _sign_confirmation_jwt(
+                            secret=secret,
+                            aud=service_name,
+                            sub="alice",
+                            app_id="caller-app-a",
+                            tool="acknowledge_equipment_alarm",
+                            operation_id=ack_op_id,
+                            arguments=ack_args,
+                            jti="jti-mcp-ack-1003",
+                        )
+                        ack_res = await mcp_client.session.call_tool(
+                            "acknowledge_equipment_alarm",
+                            ack_args,
+                            meta={
+                                "app/delegation": alice_app_a,
+                                "app/operation_id": ack_op_id,
+                                "app/confirmation": alice_conf,
+                                "app/run_id": "mcp-run-3",
+                                "app/invocation_id": "inv-7",
+                            },
+                        )
+                        assert ack_res.is_error is False, ack_res
+                        assert ack_res.structured_content["alarm_id"] == "ALM-1003"
+                        assert ack_res.structured_content["operation_id"] == ack_op_id
+                        assert ack_res.structured_content["acknowledged_by"] == "alice"
+
+                        # Replay of the exact same confirmation JWT must be rejected with CONFIRMATION_INVALID
+                        replay_res = await mcp_client.session.call_tool(
+                            "acknowledge_equipment_alarm",
+                            ack_args,
+                            meta={
+                                "app/delegation": alice_app_a,
+                                "app/operation_id": ack_op_id,
+                                "app/confirmation": alice_conf,
+                                "app/run_id": "mcp-run-3",
+                                "app/invocation_id": "inv-8",
+                            },
+                        )
+                        assert replay_res.is_error is True, replay_res
+                        assert replay_res.meta["app/tool_error"]["code"] == "CONFIRMATION_INVALID"
+                        assert replay_res.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+                        # Cross-plant write by bob on FAB-A alarm must be denied before upstream write
+                        bob_write_args = {"alarm_id": "ALM-1004", "reason": "越权厂区尝试"}
+                        bob_conf = _sign_confirmation_jwt(
+                            secret=secret,
+                            aud=service_name,
+                            sub="bob",
+                            app_id="caller-app-a",
+                            tool="acknowledge_equipment_alarm",
+                            operation_id="op-mcp-bob-cross-site",
+                            arguments=bob_write_args,
+                            jti="jti-mcp-bob-cross-site",
+                        )
+                        bob_write_denied = await mcp_client.session.call_tool(
+                            "acknowledge_equipment_alarm",
+                            bob_write_args,
+                            meta={
+                                "app/delegation": bob_app_a,
+                                "app/operation_id": "op-mcp-bob-cross-site",
+                                "app/confirmation": bob_conf,
+                                "app/run_id": "mcp-run-4",
+                                "app/invocation_id": "inv-9",
+                            },
+                        )
+                        assert bob_write_denied.is_error is True, bob_write_denied
+                        assert bob_write_denied.meta["app/tool_error"]["code"] == "ACCESS_DENIED"
+                        assert bob_write_denied.meta["app/tool_error"]["execution_state"] == "not_sent"
+                        assert mcp_dataset.get_alarm("ALM-1004").acknowledged is False
+
+                        # 8c. get_operation_receipt strict 4-tuple (app, subject_kind, subject_id, operation_id) isolation
+                        owner_receipt = await mcp_client.session.call_tool(
+                            "get_operation_receipt",
+                            {"operation_id": ack_op_id},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-3", "app/invocation_id": "inv-10"},
+                        )
+                        assert owner_receipt.is_error is False, owner_receipt
+                        assert owner_receipt.structured_content["found"] is True
+                        receipt_data = owner_receipt.structured_content["receipt"]
+                        assert receipt_data["operation_id"] == ack_op_id
+                        assert receipt_data["execution_state"] == "completed"
+                        recorded_dt = datetime.fromisoformat(receipt_data["recorded_at"])
+                        assert recorded_dt.tzinfo is not None and recorded_dt.utcoffset() is not None
+                        assert owner_receipt.structured_content["result_meta"]["sources"][0]["code"] == "mes_http"
+
+                        # Different user in same app -> found=False, receipt=None
+                        other_user_receipt = await mcp_client.session.call_tool(
+                            "get_operation_receipt",
+                            {"operation_id": ack_op_id},
+                            meta={"app/delegation": bob_app_a, "app/run_id": "mcp-run-4", "app/invocation_id": "inv-11"},
+                        )
+                        assert other_user_receipt.is_error is False, other_user_receipt
+                        assert other_user_receipt.structured_content["found"] is False
+                        assert other_user_receipt.structured_content["receipt"] is None
+
+                        # Same user in different app -> found=False, receipt=None
+                        other_app_receipt = await mcp_client.session.call_tool(
+                            "get_operation_receipt",
+                            {"operation_id": ack_op_id},
+                            meta={"app/delegation": alice_app_b, "app/run_id": "mcp-run-5", "app/invocation_id": "inv-12"},
+                        )
+                        assert other_app_receipt.is_error is False, other_app_receipt
+                        assert other_app_receipt.structured_content["found"] is False
+                        assert other_app_receipt.structured_content["receipt"] is None
+
+                        # Missing operation_id -> found=False, receipt=None
+                        missing_receipt = await mcp_client.session.call_tool(
+                            "get_operation_receipt",
+                            {"operation_id": "op-missing-999"},
+                            meta={"app/delegation": alice_app_a, "app/run_id": "mcp-run-3", "app/invocation_id": "inv-13"},
+                        )
+                        assert missing_receipt.is_error is False, missing_receipt
+                        assert missing_receipt.structured_content["found"] is False
+                        assert missing_receipt.structured_content["receipt"] is None
+            finally:
+                server.should_exit = True
+                await serve_task
+
+            mcp_db_path = mcp_workspace / ".storage" / "agent.sqlite3"
+            mcp_audits = _read_sqlite_rows(mcp_db_path, "log_tool_audit")
+            inbound_audits = [row for row in mcp_audits if row["source"] == "mcp_inbound"]
+            assert len(inbound_audits) >= 10, inbound_audits
+            jti_rows = _read_sqlite_rows(mcp_db_path, "t_mcp_confirmation_jti")
+            assert any(row["jti"] == "jti-mcp-ack-1003" for row in jti_rows), jti_rows
+        finally:
+            for key, value in previous_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
 def main() -> None:
     # Check 7a: Static AST import purity across all example files
     _check_static_imports()
@@ -249,6 +624,9 @@ def main() -> None:
             assert default_application.resources is None, "Default app must not register example resources"
             assert default_application.local_tools == (), "Default app must not register example tools"
             assert default_application.router is None, "Default app must not register example router"
+            assert default_application.exposed_mcp_tools == (), "Default app must not expose example MCP tools"
+            assert default_application.mcp_receipt_provider is None, "Default app must not register MCP receipt provider"
+            assert default_application.mcp_delegation_verifier is None, "Default app must not register MCP verifier"
             print("[PASS] 7b. Default backend/app/business/agent.py purity verified")
 
             from application import build_equipment_application
@@ -370,7 +748,6 @@ def main() -> None:
 
                 # Also verify cross-site write denial on async_sdk and sync_sdk adapters
                 # and URL path escaping in HttpEquipmentAdapter.
-                import asyncio
                 from app.extensions import BusinessError, DependencyError, DependencyErrorCode, UpstreamExecutionState
 
                 async def _check_adapter_guards() -> None:
@@ -553,10 +930,23 @@ def main() -> None:
                 assert dataset.ack_attempts.get("ALM-1002") == 1, dataset.ack_attempts
                 print("[PASS] 6. Ordinary business routes share exact managed resource instances with Agent tools")
 
+            # Check 8: Embedded /mcp exposure using the exact same tools, plant-scope isolation, write confirmation & receipts
+            equipment_tools.resolve_gateway = original_resolve  # type: ignore[assignment]
+            eq_routes.resolve_gateway = original_resolve  # type: ignore[assignment]
+            asyncio.run(
+                _verify_embedded_mcp_loopback(
+                    build_equipment_application=build_equipment_application,
+                    dataset_cls=MockEquipmentDataset,
+                    create_app=create_app,
+                    model_base_url=llm.base_url,
+                )
+            )
+            print("[PASS] 8. Embedded /mcp exposure, two-user plant-scope isolation, confirmed write, replay defense & receipts verified")
+
     finally:
         llm.close()
 
-    print("\nALL 7 EQUIPMENT INTEGRATION VERIFICATION CHECKS PASSED.")
+    print("\nALL 8 EQUIPMENT INTEGRATION VERIFICATION CHECKS PASSED.")
 
 
 if __name__ == "__main__":
