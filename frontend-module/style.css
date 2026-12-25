@@ -916,6 +916,12 @@
     display: block;
   }
 
+  .composer-textarea:focus,
+  .composer-textarea:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
   .composer-textarea::placeholder {
     color: var(--ag-text-caption);
   }
@@ -1138,6 +1144,14 @@
     border: 1px solid var(--ag-border);
     background: var(--ag-bg-subtle);
     font-size: 14px;
+    outline: none;
+    transition: border-color 0.16s var(--ag-ease);
+  }
+
+  .search-input:focus,
+  .search-input:focus-visible {
+    outline: none;
+    border-color: var(--ag-brand-border);
   }
 
   .search-results {
@@ -1659,6 +1673,14 @@
     border: 1px solid var(--ag-border);
     background: var(--ag-bg-subtle);
     font-size: 13px;
+    outline: none;
+    transition: border-color 0.16s var(--ag-ease);
+  }
+
+  .history-search:focus,
+  .history-search:focus-visible {
+    outline: none;
+    border-color: var(--ag-brand-border);
   }
 
   .history-list {

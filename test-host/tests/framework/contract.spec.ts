@@ -21,6 +21,9 @@ test("welcome uses application configuration and only creates history on submit"
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "今天想讨论什么？" })).toBeVisible();
+  const textbox = page.getByRole("textbox", { name: "本轮问题" });
+  await textbox.click();
+  expect(await textbox.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
   expect(posted).toBeUndefined();
   const historyLength = await page.evaluate(() => history.length);
   await page.getByRole("button", { name: "上线清单" }).click();
