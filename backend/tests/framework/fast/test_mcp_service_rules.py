@@ -1951,6 +1951,233 @@ def test_write_tool_requires_receipt_provider_and_auto_registers_get_operation_r
     asyncio.run(scenario())
 
 
+def test_max_output_bytes_above_default_65536_allowed_by_create_app_and_enforced_at_runtime(
+    monkeypatch, tmp_path
+):
+    from dataclasses import replace
+    from app import bootstrap
+    from app.extensions import ExposedMCPTool, ReadOnly, ResultSource, build_result_meta, tool_policy
+    from app.framework.config import settings
+    from app.framework.config.health import CheckError
+    from support.access import TestAccess
+
+    @tool_policy(ReadOnly())
+    async def large_report(site_id: str) -> _RuleGoodResult:
+        """Return a larger structured report within configured runtime byte limit."""
+        return _RuleGoodResult(
+            item=_RuleAlarmItem(alarm_id=site_id, level=1),
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    business = replace(
+        bootstrap.application,
+        access=TestAccess().policy,
+        exposed_mcp_tools=(ExposedMCPTool(large_report, max_output_bytes=131072),),
+    )
+
+    # Pre-lifespan create_app() must accept valid tool max_output_bytes in (65536, 1048576].
+    app = bootstrap.create_app(business=business)
+    assert app is not None
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "PROJECT", {"name": "fixture", "version": "1.2.3"})
+    monkeypatch.setattr(bootstrap, "application", business)
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
+    monkeypatch.setenv("OPENAI_MODEL", "fixture")
+    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    monkeypatch.setenv("AGENT_MCP_SERVICE_ENABLED", "true")
+    monkeypatch.setenv("AGENT_MCP_BEARER_TOKEN", "prod-bearer-token-012345")
+    monkeypatch.setenv("AGENT_MCP_DELEGATION_SECRET", "s" * 32)
+    monkeypatch.setenv("AGENT_MCP_ALLOWED_HOSTS", "agent.internal:15002")
+
+    # With AGENT_MCP_MAX_OUTPUT_BYTES=262144, both _runtime_settings and check_production succeed.
+    monkeypatch.setenv("AGENT_MCP_MAX_OUTPUT_BYTES", "262144")
+    runtime = bootstrap._runtime_settings(app, business, False, None)
+    assert runtime.compiled_mcp_tools[0].max_output_bytes == 131072
+    bootstrap.check_production("fixture", "1.2.3")
+
+    # With default 65536, runtime enforcement still rejects tool max_output_bytes=131072.
+    monkeypatch.delenv("AGENT_MCP_MAX_OUTPUT_BYTES", raising=False)
+    with pytest.raises(ValueError, match="AGENT_MCP_MAX_OUTPUT_BYTES"):
+        bootstrap._runtime_settings(app, business, False, None)
+    with pytest.raises(CheckError):
+        bootstrap.check_production("fixture", "1.2.3")
+
+
+class _SiteAlarmListResult(ListResult[_RuleAlarmItem]):
+    model_config = ConfigDict(extra="forbid")
+    site_id: str
+    generated_by: str
+
+
+class _FloatMetricResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reading: float
+    result_meta: ResultMeta
+
+
+def test_list_result_subclass_truncation_preserves_extra_required_fields():
+    from app.extensions import QueryLimits, ResultSource, TruncationReason
+    from app.framework.mcp_service.results import build_success_result, measure_call_tool_result_bytes
+
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    meta = ResultMeta(
+        sources=[ResultSource(code="mes", name="MES")],
+        data_time=now,
+        generated_at=now,
+        request_id="req-subclass-trunc",
+    )
+    items = [_RuleAlarmItem(alarm_id=f"ALM-{i:03d}", level=i, detail="x" * 80) for i in range(1, 9)]
+    full = _SiteAlarmListResult(
+        site_id="FAB-A",
+        generated_by="mes-sync",
+        items=items,
+        count=len(items),
+        total=len(items),
+        truncated=False,
+        result_meta=meta,
+    )
+    three_prefix = _SiteAlarmListResult(
+        site_id="FAB-A",
+        generated_by="mes-sync",
+        items=items[:3],
+        count=3,
+        total=len(items),
+        truncated=True,
+        truncation_reason=TruncationReason.SIZE_LIMIT,
+        result_meta=meta,
+    )
+    budget = measure_call_tool_result_bytes(
+        build_success_result(
+            three_prefix,
+            expected_model=_SiteAlarmListResult,
+            request_id="req-subclass-trunc",
+            max_output_bytes=65536,
+        )
+    ) + 5
+
+    truncated = build_success_result(
+        full,
+        expected_model=_SiteAlarmListResult,
+        request_id="req-subclass-trunc",
+        max_output_bytes=budget,
+        query_limits=QueryLimits(max_rows=50, overflow_mode="truncate"),
+    )
+    assert truncated.is_error is False
+    assert measure_call_tool_result_bytes(truncated) <= budget
+    sc = truncated.structured_content
+    assert sc is not None
+    assert sc["site_id"] == "FAB-A"
+    assert sc["generated_by"] == "mes-sync"
+    assert sc["count"] == 3
+    assert sc["total"] == 8
+    assert sc["truncated"] is True
+    assert sc["truncation_reason"] == "size_limit"
+
+
+def test_pipeline_catches_unexpected_result_serialization_error_and_persists_audit():
+    from dataclasses import replace
+    import time
+    import jwt
+
+    from app.bootstrap import application
+    from app.extensions import (
+        PublicErrorCode,
+        ReadOnly,
+        ResultSource,
+        UpstreamExecutionState,
+        build_result_meta,
+        tool_policy,
+    )
+    from app.framework.integrations import AppResources, ExecutionPolicy
+    from app.framework.mcp_service.compiler import compile_exposed_tools
+    from app.framework.mcp_service.credentials import HS256DelegationVerifier
+    from app.framework.mcp_service.pipeline import MCPToolRuntime
+    from app.framework.mcp_service.store import MemoryMCPStore
+    from support.access import TestAccess
+
+    @tool_policy(ReadOnly())
+    async def read_nan_metric(sensor_id: str) -> _FloatMetricResult:
+        """Return a float reading that triggers JSON NaN serialization failure."""
+        return _FloatMetricResult(
+            reading=float("nan"),
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    access = TestAccess()
+    business = replace(application, access=access.policy, exposed_mcp_tools=(read_nan_metric,))
+    compiled = compile_exposed_tools(business)
+
+    async def scenario():
+        secret = "z" * 48
+        verifier = HS256DelegationVerifier(
+            secret=secret,
+            audience="metric-svc",
+            allowed_issuers=("agent-a",),
+            max_ttl_seconds=300,
+            clock_skew_seconds=30,
+        )
+        store = MemoryMCPStore()
+        resources = AppResources()
+        await resources.start()
+        try:
+            runtime = MCPToolRuntime(
+                tools=compiled,
+                delegation_verifier=verifier,
+                store=store,
+                app_id="app-b",
+                app_name="metric-svc",
+                app_version="1.0.0",
+                contract_version="1.0.0",
+                resources=resources,
+                execution_policy=ExecutionPolicy(),
+                access_decide=access.policy.decide,
+            )
+            now = int(time.time())
+            token = jwt.encode(
+                {
+                    "typ": "delegation",
+                    "iss": "agent-a",
+                    "aud": "metric-svc",
+                    "sub": "alice",
+                    "sub_type": "user",
+                    "app": "caller-a",
+                    "scopes": [],
+                    "iat": now - 5,
+                    "exp": now + 120,
+                },
+                secret,
+                algorithm="HS256",
+            )
+            result = await runtime.call_tool("read_nan_metric", {"sensor_id": "S-1"}, {"app/delegation": token})
+            assert result.is_error is True
+            assert result.structured_content is None
+            assert result.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+            assert result.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.COMPLETED.value
+
+            assert len(store.audits) == 1
+            audit = store.audits[0]
+            assert audit.tool_name == "read_nan_metric"
+            assert audit.dispatch == "dispatched"
+            assert audit.outcome == "failed"
+            assert audit.reason == "mcp_internal_error"
+            assert audit.upstream_state == UpstreamExecutionState.COMPLETED.value
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+
+
 
 
 

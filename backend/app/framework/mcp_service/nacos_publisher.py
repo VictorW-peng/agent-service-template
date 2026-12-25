@@ -264,25 +264,31 @@ class MCPNacosPublisher:
                 ) from None
             return self._status
 
-    async def close(self) -> None:
+    async def close(self, timeout: float | None = None) -> None:
         if self._closed:
             return
         self._closed = True
         client = self._client
         if client is not None and self._registered and self._settings.nacos_public_host:
             self._registered = False
-            try:
-                await asyncio.wait_for(
-                    deregister_mcp_server_endpoint(
-                        client,
-                        name=self._settings.service_name,
-                        host=self._settings.nacos_public_host,
-                        port=self._settings.nacos_endpoint_port,
-                    ),
-                    timeout=self._deregister_timeout,
-                )
-            except Exception:
-                logger.warning("stage=mcp_nacos result=deregister_failed")
+            effective_timeout = self._deregister_timeout
+            if timeout is not None:
+                effective_timeout = min(effective_timeout, timeout)
+            if effective_timeout > 0:
+                try:
+                    await asyncio.wait_for(
+                        deregister_mcp_server_endpoint(
+                            client,
+                            name=self._settings.service_name,
+                            host=self._settings.nacos_public_host,
+                            port=self._settings.nacos_endpoint_port,
+                        ),
+                        timeout=effective_timeout,
+                    )
+                except Exception:
+                    logger.warning("stage=mcp_nacos result=deregister_failed")
+            else:
+                logger.warning("stage=mcp_nacos result=deregister_skipped")
         await self._close_stack()
 
 

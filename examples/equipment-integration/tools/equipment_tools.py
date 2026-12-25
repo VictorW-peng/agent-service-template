@@ -29,7 +29,7 @@ from app.extensions import (
 from integrations.adapters.http import SOURCE_CODE as HTTP_SOURCE_CODE
 from integrations.adapters.http import SOURCE_NAME as HTTP_SOURCE_NAME
 from integrations.adapters.http import HttpEquipmentAdapter
-from integrations.gateway import EquipmentMode, OverflowMode
+from integrations.gateway import EquipmentMode, OverflowMode, ReceiptOwner
 from integrations.resources import resolve_gateway
 from tools.schemas import AckResult, AlarmItem, AlarmListResult, DeviceStatusResult
 
@@ -224,20 +224,19 @@ async def acknowledge_equipment_alarm(
     """确认一条设备告警（需人工确认并带上游幂等回执核对）。"""
     mcp_ctx = current_mcp_access_context()
     allowed_sites = _resolve_allowed_sites()
+    call = current_tool_call()
     if mcp_ctx is not None:
-        call = current_tool_call()
         operator = mcp_ctx.principal.subject_id
         operation_id = mcp_ctx.operation_id or call.operation_id or call.invocation_id
-        owner_application_id: str | None = mcp_ctx.principal.application_id
-        owner_subject_kind: str | None = mcp_ctx.principal.subject_kind.value
-        owner_subject_id: str | None = mcp_ctx.principal.subject_id
+        owner: ReceiptOwner | None = ReceiptOwner(
+            application_id=mcp_ctx.principal.application_id,
+            subject_kind=mcp_ctx.principal.subject_kind.value,
+            subject_id=mcp_ctx.principal.subject_id,
+        )
     else:
-        call = current_tool_call()
         operator = current_tool_principal().user_id
         operation_id = call.operation_id or call.invocation_id
-        owner_application_id = None
-        owner_subject_kind = None
-        owner_subject_id = None
+        owner = None
     adapter = HttpEquipmentAdapter(client)
     receipt = await adapter.acknowledge_alarm(
         alarm_id=alarm_id,
@@ -245,9 +244,7 @@ async def acknowledge_equipment_alarm(
         reason=reason,
         operation_id=operation_id,
         allowed_sites=allowed_sites,
-        owner_application_id=owner_application_id,
-        owner_subject_kind=owner_subject_kind,
-        owner_subject_id=owner_subject_id,
+        owner=owner,
     )
     meta = build_result_meta(
         sources=[ResultSource(code=receipt.source_code, name=receipt.source_name)],
@@ -283,9 +280,11 @@ class EquipmentMCPReceiptProvider:
         adapter = HttpEquipmentAdapter(http_client)
         receipt = await adapter.lookup_ack_receipt(
             operation_id=operation_id,
-            owner_application_id=principal.application_id,
-            owner_subject_kind=principal.subject_kind.value,
-            owner_subject_id=principal.subject_id,
+            owner=ReceiptOwner(
+                application_id=principal.application_id,
+                subject_kind=principal.subject_kind.value,
+                subject_id=principal.subject_id,
+            ),
         )
         if receipt is None:
             return None

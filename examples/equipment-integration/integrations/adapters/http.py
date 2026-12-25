@@ -22,6 +22,7 @@ from integrations.gateway import (
     AlarmRecord,
     DeviceStatus,
     OverflowMode,
+    ReceiptOwner,
     ensure_site_allowed,
 )
 
@@ -67,6 +68,25 @@ def _parse_alarm(item: dict[str, Any]) -> AlarmRecord:
         acknowledged_by=item.get("acknowledged_by"),
         operation_id=item.get("operation_id"),
     )
+
+
+def _owner_wire_fields(owner: ReceiptOwner | None) -> dict[str, str]:
+    if owner is None:
+        return {}
+    return {
+        "owner_application_id": owner.application_id,
+        "owner_subject_kind": owner.subject_kind,
+        "owner_subject_id": owner.subject_id,
+    }
+
+
+def _parse_receipt_owner(payload: dict[str, Any]) -> ReceiptOwner | None:
+    app_id = payload.get("owner_application_id")
+    kind = payload.get("owner_subject_kind")
+    subject_id = payload.get("owner_subject_id")
+    if isinstance(app_id, str) and isinstance(kind, str) and isinstance(subject_id, str) and app_id and kind and subject_id:
+        return ReceiptOwner(application_id=app_id, subject_kind=kind, subject_id=subject_id)
+    return None
 
 
 class HttpEquipmentAdapter:
@@ -182,9 +202,7 @@ class HttpEquipmentAdapter:
         reason: str,
         operation_id: str,
         allowed_sites: frozenset[str],
-        owner_application_id: str | None = None,
-        owner_subject_kind: str | None = None,
-        owner_subject_id: str | None = None,
+        owner: ReceiptOwner | None = None,
     ) -> AcknowledgeReceipt:
         # 1. Pre-flight read to check existence and site ownership BEFORE issuing write
         encoded_alarm_id = quote(alarm_id, safe="")
@@ -216,13 +234,8 @@ class HttpEquipmentAdapter:
             "operator": operator,
             "reason": reason,
             "operation_id": operation_id,
+            **_owner_wire_fields(owner),
         }
-        if owner_application_id is not None:
-            request_body["owner_application_id"] = owner_application_id
-        if owner_subject_kind is not None:
-            request_body["owner_subject_kind"] = owner_subject_kind
-        if owner_subject_id is not None:
-            request_body["owner_subject_id"] = owner_subject_id
         response = await self._client.post(
             f"/alarms/{encoded_alarm_id}/ack",
             json=request_body,
@@ -263,27 +276,17 @@ class HttpEquipmentAdapter:
             acknowledged_at=acked_at,
             source_code=SOURCE_CODE,
             source_name=SOURCE_NAME,
-            owner_application_id=payload.get("owner_application_id"),
-            owner_subject_kind=payload.get("owner_subject_kind"),
-            owner_subject_id=payload.get("owner_subject_id"),
+            owner=_parse_receipt_owner(payload),
         )
 
     async def lookup_ack_receipt(
         self,
         *,
         operation_id: str,
-        owner_application_id: str | None = None,
-        owner_subject_kind: str | None = None,
-        owner_subject_id: str | None = None,
+        owner: ReceiptOwner | None = None,
     ) -> AcknowledgeReceipt | None:
         encoded_operation_id = quote(operation_id, safe="")
-        params: dict[str, str] = {}
-        if owner_application_id is not None:
-            params["owner_application_id"] = owner_application_id
-        if owner_subject_kind is not None:
-            params["owner_subject_kind"] = owner_subject_kind
-        if owner_subject_id is not None:
-            params["owner_subject_id"] = owner_subject_id
+        params = _owner_wire_fields(owner)
         response = await self._client.get(
             f"/receipts/{encoded_operation_id}",
             params=params or None,
@@ -309,16 +312,8 @@ class HttpEquipmentAdapter:
             acknowledged_at=acked_at,
             source_code=SOURCE_CODE,
             source_name=SOURCE_NAME,
-            owner_application_id=payload.get("owner_application_id"),
-            owner_subject_kind=payload.get("owner_subject_kind"),
-            owner_subject_id=payload.get("owner_subject_id"),
+            owner=_parse_receipt_owner(payload),
         )
-        if owner_application_id is not None or owner_subject_kind is not None or owner_subject_id is not None:
-            if (
-                receipt.owner_application_id != owner_application_id
-                or receipt.owner_subject_kind != owner_subject_kind
-                or receipt.owner_subject_id != owner_subject_id
-                or receipt.operation_id != operation_id
-            ):
-                return None
+        if owner is not None and (receipt.owner != owner or receipt.operation_id != operation_id):
+            return None
         return receipt

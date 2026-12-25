@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
@@ -120,6 +121,38 @@ def _validate_time_window(
     return iat, exp
 
 
+@dataclass(frozen=True)
+class _JWTConfig:
+    secret: str
+    audience: str
+    allowed_issuers: frozenset[str]
+    max_ttl_seconds: int
+    clock_skew_seconds: int
+
+
+def _validate_jwt_settings(
+    *,
+    secret: str,
+    audience: str,
+    allowed_issuers: tuple[str, ...],
+    max_ttl_seconds: int,
+    clock_skew_seconds: int,
+) -> _JWTConfig:
+    if type(secret) is not str or len(secret.strip()) < 32:
+        raise ValueError("secret must be at least 32 characters")
+    if not valid_public_text(audience):
+        raise ValueError("audience must be a non-empty string")
+    if not allowed_issuers or any(not valid_public_text(iss) for iss in allowed_issuers):
+        raise ValueError("allowed_issuers must be non-empty")
+    return _JWTConfig(
+        secret=secret,
+        audience=audience.strip(),
+        allowed_issuers=frozenset(iss.strip() for iss in allowed_issuers),
+        max_ttl_seconds=max_ttl_seconds,
+        clock_skew_seconds=clock_skew_seconds,
+    )
+
+
 class HS256DelegationVerifier:
     """Strict HS256 verifier for inbound params._meta['app/delegation'] tokens."""
 
@@ -133,33 +166,29 @@ class HS256DelegationVerifier:
         clock_skew_seconds: int,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if type(secret) is not str or len(secret.strip()) < 32:
-            raise ValueError("secret must be at least 32 characters")
-        if not valid_public_text(audience):
-            raise ValueError("audience must be a non-empty string")
-        if not allowed_issuers or any(not valid_public_text(iss) for iss in allowed_issuers):
-            raise ValueError("allowed_issuers must be non-empty")
-        self._secret = secret
-        self._audience = audience.strip()
-        self._allowed_issuers = frozenset(iss.strip() for iss in allowed_issuers)
-        self._max_ttl_seconds = max_ttl_seconds
-        self._clock_skew_seconds = clock_skew_seconds
+        self._config = _validate_jwt_settings(
+            secret=secret,
+            audience=audience,
+            allowed_issuers=allowed_issuers,
+            max_ttl_seconds=max_ttl_seconds,
+            clock_skew_seconds=clock_skew_seconds,
+        )
         self._clock = clock
 
     def verify(self, token: str) -> MCPPrincipal:
         claims = _decode_hs256_claims(
             token,
-            secret=self._secret,
+            secret=self._config.secret,
             required_claims=("typ", "iss", "aud", "sub", "sub_type", "app", "iat", "exp"),
             error_cls=DelegationError,
         )
         if claims.get("typ") != "delegation":
             raise DelegationError("invalid typ")
         issuer = _require_claim_text(claims, "iss")
-        if issuer not in self._allowed_issuers:
+        if issuer not in self._config.allowed_issuers:
             raise DelegationError("issuer not allowed")
         audience = _require_claim_text(claims, "aud")
-        if audience != self._audience:
+        if audience != self._config.audience:
             raise DelegationError("audience mismatch")
         subject_id = _require_claim_text(claims, "sub")
         sub_type = claims.get("sub_type")
@@ -169,8 +198,8 @@ class HS256DelegationVerifier:
         _validate_time_window(
             claims,
             now=self._clock(),
-            max_ttl_seconds=self._max_ttl_seconds,
-            clock_skew_seconds=self._clock_skew_seconds,
+            max_ttl_seconds=self._config.max_ttl_seconds,
+            clock_skew_seconds=self._config.clock_skew_seconds,
             error_cls=DelegationError,
         )
         raw_scopes = claims.get("scopes", [])
@@ -203,19 +232,15 @@ class ConfirmationConsumer:
         store: MCPStore,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if type(secret) is not str or len(secret.strip()) < 32:
-            raise ValueError("secret must be at least 32 characters")
-        if not valid_public_text(audience):
-            raise ValueError("audience must be a non-empty string")
-        if not allowed_issuers or any(not valid_public_text(iss) for iss in allowed_issuers):
-            raise ValueError("allowed_issuers must be non-empty")
+        self._config = _validate_jwt_settings(
+            secret=secret,
+            audience=audience,
+            allowed_issuers=allowed_issuers,
+            max_ttl_seconds=max_ttl_seconds,
+            clock_skew_seconds=clock_skew_seconds,
+        )
         if not isinstance(store, MCPStore):
             raise ValueError("store must implement MCPStore")
-        self._secret = secret
-        self._audience = audience.strip()
-        self._allowed_issuers = frozenset(iss.strip() for iss in allowed_issuers)
-        self._max_ttl_seconds = max_ttl_seconds
-        self._clock_skew_seconds = clock_skew_seconds
         self._store = store
         self._clock = clock
 
@@ -230,7 +255,7 @@ class ConfirmationConsumer:
     ) -> str:
         claims = _decode_hs256_claims(
             token,
-            secret=self._secret,
+            secret=self._config.secret,
             required_claims=(
                 "typ",
                 "iss",
@@ -252,10 +277,10 @@ class ConfirmationConsumer:
         if claims.get("decision") != "approved":
             raise ConfirmationError("confirmation decision must be approved")
         issuer = _require_claim_text(claims, "iss", error_cls=ConfirmationError)
-        if issuer not in self._allowed_issuers:
+        if issuer not in self._config.allowed_issuers:
             raise ConfirmationError("issuer not allowed")
         audience = _require_claim_text(claims, "aud", error_cls=ConfirmationError)
-        if audience != self._audience:
+        if audience != self._config.audience:
             raise ConfirmationError("audience mismatch")
         subject = _require_claim_text(claims, "sub", error_cls=ConfirmationError)
         if subject != principal.subject_id:
@@ -278,12 +303,12 @@ class ConfirmationConsumer:
         _iat, exp = _validate_time_window(
             claims,
             now=now_ts,
-            max_ttl_seconds=self._max_ttl_seconds,
-            clock_skew_seconds=self._clock_skew_seconds,
+            max_ttl_seconds=self._config.max_ttl_seconds,
+            clock_skew_seconds=self._config.clock_skew_seconds,
             error_cls=ConfirmationError,
         )
         now_dt = datetime.fromtimestamp(now_ts, tz=UTC)
-        expires_at = datetime.fromtimestamp(exp + self._clock_skew_seconds, tz=UTC)
+        expires_at = datetime.fromtimestamp(exp + self._config.clock_skew_seconds, tz=UTC)
         consumed = await self._store.consume_confirmation_jti(
             issuer=issuer,
             audience=audience,

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from inspect import iscoroutinefunction
+from inspect import iscoroutinefunction, isfunction, signature
 from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
@@ -67,6 +67,81 @@ class CompiledMCPTool:
             "outputSchema": normalize_schema(dict(self.contract.output_schema)),
             "annotations": self.annotations.model_dump(by_alias=True, exclude_none=True),
         }
+
+
+def _unwrap_exposed_function(raw_item: Any) -> Any:
+    return raw_item.function if isinstance(raw_item, ExposedMCPTool) else raw_item
+
+
+def _exposed_tool_operations(exposed_mcp_tools: tuple[Any, ...]) -> tuple[Any, ...]:
+    operations: list[Any] = []
+    for item in exposed_mcp_tools:
+        fn = _unwrap_exposed_function(item)
+        policy = getattr(fn, "__tool_policy__", None)
+        operations.append(getattr(policy, "operation", None))
+    return tuple(operations)
+
+
+def requires_mcp_confirmation_secret(exposed_mcp_tools: tuple[Any, ...]) -> bool:
+    """Return True when any exposed MCP tool declares a confirm-mode write operation."""
+    return any(
+        getattr(op, "kind", None) == "write" and getattr(op, "confirmation", None) == "confirm"
+        for op in _exposed_tool_operations(exposed_mcp_tools)
+    )
+
+
+def validate_receipt_provider(
+    receipt_provider: Any,
+    *,
+    field_prefix: str = "BusinessApp.mcp_receipt_provider",
+) -> tuple[ResultSource, Callable[..., Any], Callable[..., Any]]:
+    """Validate an MCPReceiptProvider's source, authorize, and async lookup contract."""
+    source = getattr(receipt_provider, "source", None)
+    if not isinstance(source, ResultSource):
+        raise ValueError(f"{field_prefix}.source must be a ResultSource")
+    authorize = getattr(receipt_provider, "authorize", None)
+    if not callable(authorize):
+        raise ValueError(f"{field_prefix}.authorize must be callable")
+    try:
+        signature(authorize).bind(None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_prefix}.authorize must accept context") from exc
+    lookup = getattr(receipt_provider, "lookup", None)
+    if not iscoroutinefunction(lookup):
+        raise ValueError(f"{field_prefix}.lookup must be async")
+    try:
+        signature(lookup).bind("op", principal=None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_prefix}.lookup must accept operation_id and keyword principal") from exc
+    return source, authorize, lookup
+
+
+def validate_mcp_business_config(
+    business: Any,
+    *,
+    field_prefix: str = "app.business.application",
+) -> None:
+    """Validate structural BusinessApp MCP exposure fields before compilation."""
+    exposed = getattr(business, "exposed_mcp_tools", ())
+    if not isinstance(exposed, tuple) or not all(
+        isfunction(item) or isinstance(item, ExposedMCPTool) for item in exposed
+    ):
+        raise ValueError(f"{field_prefix}.exposed_mcp_tools must be a tuple of functions or ExposedMCPTool")
+    if (verifier := getattr(business, "mcp_delegation_verifier", None)) is not None:
+        verify = getattr(verifier, "verify", None)
+        if not callable(verify):
+            raise ValueError(f"{field_prefix}.mcp_delegation_verifier.verify must be callable")
+        try:
+            signature(verify).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field_prefix}.mcp_delegation_verifier.verify must accept token") from exc
+    receipt_provider = getattr(business, "mcp_receipt_provider", None)
+    if receipt_provider is not None:
+        validate_receipt_provider(receipt_provider, field_prefix=f"{field_prefix}.mcp_receipt_provider")
+    if any(getattr(op, "kind", None) == "write" for op in _exposed_tool_operations(exposed)) and receipt_provider is None:
+        raise ValueError(
+            f"{field_prefix}.mcp_receipt_provider is required when exposed_mcp_tools contains WriteOperation"
+        )
 
 
 def _resolve_resource_names(registered_resources: AppResources | Collection[str] | None) -> frozenset[str] | None:
@@ -197,15 +272,7 @@ def _build_receipt_tool(
     *,
     max_output_bytes: int,
 ) -> CompiledMCPTool:
-    source = getattr(receipt_provider, "source", None)
-    if not isinstance(source, ResultSource):
-        raise ValueError("BusinessApp.mcp_receipt_provider.source must be a ResultSource")
-    authorize = getattr(receipt_provider, "authorize", None)
-    if not callable(authorize):
-        raise ValueError("BusinessApp.mcp_receipt_provider.authorize must be callable")
-    lookup = getattr(receipt_provider, "lookup", None)
-    if not iscoroutinefunction(lookup):
-        raise ValueError("BusinessApp.mcp_receipt_provider.lookup must be async")
+    source, authorize, lookup = validate_receipt_provider(receipt_provider)
 
     async def get_operation_receipt(
         operation_id: Annotated[str, Field(pattern=OPERATION_ID_PATTERN, min_length=1, max_length=128)],
@@ -273,4 +340,7 @@ __all__ = [
     "RESERVED_RECEIPT_TOOL_NAME",
     "compile_exposed_tools",
     "export_tool_contracts",
+    "requires_mcp_confirmation_secret",
+    "validate_mcp_business_config",
+    "validate_receipt_provider",
 ]
