@@ -12,6 +12,8 @@
 
 每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
 
+共享停机排空预算由 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 控制（默认 10 秒，范围 1 至 60 秒），应用级默认系统集成策略由 `AGENT_INTEGRATION_*` 环境变量配置（详见 [`.env.example`](../../backend/.env.example)），均在应用启动、`scripts/listener.py` 预检和 Linux `check production` 阶段按硬上限统一校验。Windows（`service.json` 的 `shutdownSeconds` 与 Job 停止窗口）和 Linux（`.runtime/<项目名>.wait-seconds` 动态等待记录）的启停脚本据此计算外层停机等待窗口，覆盖最长 60 秒排空预算。
+
 本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
 
 Windows 的 `service.ps1` 和 Linux 的 `service.sh` 都从服务根目录的 `.venv` 运行 `app.serve`。[本机开发](../../README.md#启动开发服务)默认使用 `local`，也可指定 `test`。Linux 还支持 `production`。前台和后台共用监听地址和鉴权配置。
@@ -42,7 +44,7 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 | 入口 | 准入和归属要求 |
 | --- | --- |
-| `GET /api/health` | 无须登录。健康检查成功只表示服务可响应。 |
+| `GET /api/health` | 无须登录。返回基础信息及非敏感 `resources` 就绪状态；必要外部资源未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。 |
 | `/api/business` 下的业务路由 | 核对应用准入。业务代码通过 `principal_for(request)` 取得身份，自行校验对象和字段权限。 |
 | 助手信息、会话、运行与 SSE | 同时核对应用准入和 Agent 准入。列表和搜索仅含本人会话。详情、订阅、补读、追问、停止、重试及删除均按当前应用与用户限定范围。 |
 
@@ -131,6 +133,16 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 业务代码可用 `run.call_local`、`run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在工具定义的 `result` 参数或 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。结果声明与操作策略独立，应用映射可按目标替换默认结果规则。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
 
+### 系统集成与受控外部资源
+
+模板在 [`app/framework/integrations/`](../../backend/app/framework/integrations/) 提供零 SDK、零 Web 框架、零 ORM 依赖的系统集成运行时底座，全部公开类型经 [`app.extensions`](../../backend/app/extensions.py) 导出，零数据库表结构变更，详见 [ADR 0029](../adr/0029-system-integration-runtime.md) 与[接入指南](../business-agent.md#接入受控外部资源与系统集成)。
+
+- **应用级资源生命周期与分级就绪**：业务通过 `BusinessApp.resources` 向 `ResourceRegistry` 声明受控外部资源（`required=True/False`、`enabled=True/False`），每个应用实例独占一份 `AppResources` 与全局 `ExecutionSupervisor`。启动阶段按登记顺序探活并初始化：必要资源失败时回滚已启动资源并阻止应用启动；可选资源失败时记为 `error` 但允许主应用启动。退出阶段按逆序释放资源，单项关闭失败不阻断其余清理。工具内 `current_resource(name)`、业务路由 `resource_for(request, name)` 与运行钩子 `run.resource(name)` 共用同一资源实例。`/api/health` 返回非敏感 `resources` 状态映射；任意必要资源未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。
+- **不可变执行策略与阻塞隔离**：`ExecutionPolicy` 定义应用级默认超时、并发、排队、查询行数与响应字节硬上限，`with_overrides` 只允许合法窄化或范围内调整，拒绝越界与非法值。`CallRunner` 提供单调只缩不延的 `budget()`、有界并发与排队拒载（`CONCURRENCY_EXCEEDED` / `not_sent`）；`run_blocking` 通过有界 `BlockingExecutor` 隔离同步阻塞 SDK，超时或取消后不阻塞调用方，但并发名额一直保留至后台线程真正退出后归还，`finish_with` 支持资源在最后一个在途调用退出后延迟收尾。
+- **无状态受控 `HttpClient` 与直连守卫协同**：`HttpClient` 强制固定 Origin、禁重定向、禁自动重试、禁环境代理与无跨调用 Cookie，并对未压缩、`gzip`（含 RFC 1952 多段拼接流）与 `deflate` 响应执行流式增量解压字节硬上限拦截（不得超过 `policy.http_max_response_bytes`）。现有 `@direct_tool(http=...)` 保持向后兼容；新增 `@direct_tool(resource="...")` 直接绑定受控 `HttpClient`，在成功取得并发槽位后、紧邻发包前执行 `before_http` 守卫（复核权限/委托、校验读写标记、写工具单次 `permit.arm()`/`permit.claim()`，并在返回后按 `pause_execution_budget()` 重算传输超时），确保并发满、排队超时或排队期间撤权时零发包且不提前消费写确认。显式开启 `propagate_correlation=True` 且目标 Origin 匹配时透传 `X-Agent-Run-ID` 与 `X-Agent-Invocation-ID`。
+- **受控查询、结果元数据与异常映射**：`QueryLimits` 提供前置请求校验、`truncate`/`reject` 裁剪拒绝及游标与总数完整性校验。`ResultMeta`、`build_result_meta` 与 `ListResult[T]`（字段 `result_meta`、`page_info`、`extra="forbid"`）在活动工具调用外拒绝构建，保证公开 `request_id` 与工具审计对齐。工具抛出 `DependencyError`、`BusinessError` 或 `CapabilityUnavailableError` 时，框架按 15 项 `PublicErrorCode` 自动映射至 `log_tool_audit` 安全 `reason` 与 `upstream_state`、返回脱敏文案（绝不泄露资源名或底层异常原文），并在状态为 `unknown` 时追加“执行结果未知，请勿自动重试”提醒、触发写入工具的回执核对与本轮后续写阻断。
+- **共享停机排空**：`AgentServer` 收到停机信号后立即置 `/api/health` 为 503、停止受理并调用 `ExecutionSupervisor` 拒绝新集成调用、唤醒排队等待者；Uvicorn 优雅停机与 `lifespan` 在途排空共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算，超时后取消可取消异步任务并逆序关闭托管资源。
+
 ### 工具操作确认与写入恢复
 
 业务团队在工具定义或受信配置中显式声明读写属性和确认策略。未声明或不满足 MCP 契约的工具不会供模型选择，也不能由业务代码主动调用。应用可以收紧确认要求，不能放宽工具自身的要求。静态 MCP 和 Nacos 工具提示不代替应用声明；具体声明及签发配置见[业务开发指南](../business-agent.md#声明本地和远程工具)。
@@ -216,7 +228,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 每次请求模型分别限制连接、首次有效响应和后续流空闲，默认依次为 10、60、60 秒。非空正文、可识别的推理或有效工具调用增量算进展，心跳和空帧不延长等待。只有等待模型的时间计入空闲。工具结束后再次调用模型，重新计算首次响应时间。
 
-MCP 和 HTTP／SDK 直连的单次调用时限默认为 20 秒。MCP 通过 [`MCP_CALL_TIMEOUT_SECONDS`](../../README.md#运行与模型超时) 设置，直连函数通过 `@direct_tool(timeout=...)` 单独设置。超时或停止后，下游仍可能完成已发出的操作。未收到确认时记为结果未知，模板不会自动重放。
+MCP 和 HTTP／SDK 直连的单次调用时限默认为 20 秒。MCP 通过 [`MCP_CALL_TIMEOUT_SECONDS`](../../README.md#运行与模型超时) 设置，直连函数通过 `@direct_tool(timeout=...)` 单独设置。超时或停止后，下游仍可能完成已发出的操作。未收到确认时记为结果未知，模板不会自动重放。系统集成层的受控 `HttpClient`、`CallRunner` 与停机排空另受 `AGENT_INTEGRATION_*` 与 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 约束，内层 `budget()` 只能缩短不能延长整轮或工具剩余时限。
 
 整轮执行默认上限 600 秒，覆盖工具发现、所有模型和工具调用、SDK 保存和必要的保存后处理，持续出字不重置总时限。先到的时限生效。模型或整轮执行超时均显示“本次请求超时。”，超时前接收的正文仍可查询。按 `run_id` 查看日志中的 `stage` 和 `elapsed_ms`。若同一轮先记录模型阶段超时，收尾又记录整体超时，按同一个运行排查。变量与阶段名称见[运行与模型超时](../../README.md#运行与模型超时)。
 

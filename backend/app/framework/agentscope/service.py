@@ -116,9 +116,11 @@ def delivered_state(state, reply_ids, answer):
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
                  debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None,
-                 knowledge=None, prompts=None):
+                 knowledge=None, prompts=None, resources=None, execution_policy=None):
         self.knowledge = knowledge
         self.prompts = prompts
+        self.resources = resources
+        self.execution_policy = execution_policy
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
@@ -217,7 +219,8 @@ class AgentService(SessionStorage):
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
                           generation=self.generation, debug_secrets=self.debug_secrets,
-                          observation=accepted.observation, operations=accepted.operations)
+                          observation=accepted.observation, operations=accepted.operations,
+                          resources=self.resources, execution_policy=self.execution_policy)
         attempt.custom_compression = self.prompts.custom_compression if self.prompts is not None else False
         attempt.policies = self.policies
         attempt.access = accepted.access
@@ -241,6 +244,7 @@ class AgentService(SessionStorage):
                           _check_active=attempt.check_active, _transaction=partial(run_transaction, attempt, self.transaction),
                           _update_prompt=attempt.update_prompt,
                           _render_prompt=self.prompts.render_requirement if self.prompts is not None else None,
+                          _get_resource=attempt.get_resource,
                           _search_knowledge=attempt.search_knowledge,
                           _read_asset=lambda name, path: read_asset(attempt, name, path),
                           _call_direct=lambda fn, args, summary: call_direct(attempt, fn, args, summary),
@@ -476,7 +480,7 @@ class AgentService(SessionStorage):
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
                              generation=None, debug_model_requests=False, output_types=None,
                              tool_results=None, window=None, skills_dir=None, knowledge=None,
-                             policies=None, prompts=None):
+                             policies=None, prompts=None, resources=None, execution_policy=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
     bus = RunBus()
     workspace = SessionWorkspaceManager(workspace_directory(), *service_identity())
@@ -486,7 +490,8 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
         prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types,
-                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts)
+                           tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts,
+                           resources=resources, execution_policy=execution_policy)
     service.policies = policies if policies is not None else compile_policies(business)
     service.policies.install(catalog)
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,

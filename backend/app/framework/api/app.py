@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from . import events, knowledge, runs, sessions
 from .access import RequestAccess
@@ -13,8 +14,20 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
 
     @app.get(f"{api_prefix}/health")
     async def health(request: Request):
-        return {"status": "ok", "app": name, "version": version,
-                "model_configured": not request.app.state.missing, "template_version": template_version}
+        state = request.app.state
+        resources = getattr(state, "resources", None)
+        statuses = resources.statuses() if resources is not None else {}
+        shutting_down = bool(getattr(state, "shutting_down", False))
+        ready = (not shutting_down) and (resources.ready() if resources is not None else True)
+        payload = {
+            "status": "ok" if ready else "unavailable",
+            "app": name,
+            "version": version,
+            "model_configured": not state.missing,
+            "template_version": template_version,
+            "resources": statuses,
+        }
+        return JSONResponse(payload, status_code=200 if ready else 503)
 
     @app.get(f"{api_prefix}/app")
     async def application(request: Request):

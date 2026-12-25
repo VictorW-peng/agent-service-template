@@ -80,6 +80,9 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 | `MCP_CALL_TIMEOUT_SECONDS` | 20 | 每次 MCP 工具调用独立计时，扣除发送前的权限核验时间。工具超时后不会自动重放已发出的请求 |
 | `AGENT_CONFIRMATION_TIMEOUT_SECONDS` | 120 | 每项确认的最长等待秒数。等待计入整轮时限，超时阻止本轮后续业务写入 |
 | `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
+| `AGENT_SHUTDOWN_TIMEOUT_SECONDS` | 10 | 停机在途调用共享排空预算与优雅停机窗口（范围 1–60 秒）；双端启停脚本按此预算计算外层等待窗口 |
+
+系统集成层另提供 `AGENT_INTEGRATION_*` 应用级默认策略配置（超时、HTTP/异步并发、阻塞线程池、排队长度与超时、查询最大行数、解压后最大响应字节数），默认值、单位与硬上限见 [backend/.env.example](backend/.env.example) 与[系统集成与受控外部资源](docs/current/agent-service.md#系统集成与受控外部资源)。
 
 非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
 
@@ -225,7 +228,7 @@ if ($run.status -eq 'completed') {
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
 | 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
-| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本及模型配置状态。 |
+| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本、模型配置状态及非敏感 `resources` 就绪状态；必要外部资源未就绪或停机排空时返回 503。 |
 
 网页在对话请求中用 `X-Chat-Viewer` 回传 `/api/app` 提供的 `viewer_key`。标记与当前身份不符时，后端在写入前返回 409 `viewer_changed`。该标记不能代替认证。普通 API 调用方可省略此头。单次对象拒绝返回 403 `object_denied`，不影响用户读取本人仍有权访问的历史。
 

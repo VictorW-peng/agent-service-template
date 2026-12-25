@@ -24,7 +24,12 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/agentscope/service.py", "from ..knowledge.run import RunKnowledge"),
             ("app/framework/prompts/loader.py", "from ..config import paths"),
             ("app/framework/prompts/declarations.py", "from ..runtime.errors import valid_public_text"),
+            ("app/framework/integrations/errors.py", "from ..runtime.errors import valid_public_text"),
+            ("app/framework/integrations/policy.py", "from ..config.environment import resolve_shutdown_timeout"),
             ("app/framework/extensions.py", "from .prompts.declarations import BusinessPrompts"),
+            ("app/framework/extensions.py", "from .integrations import ExecutionPolicy"),
+            ("app/framework/api/app.py", "from ..integrations.resources import AppResources"),
+            ("app/framework/agentscope/service.py", "from ..integrations.policy import ExecutionPolicy"),
             ("app/framework/agentscope/context/prompt.py", "from ...prompts.loader import compile_prompts"),
             ("app/business/agent.py", "from agentscope.agent import Agent\nfrom app.extensions import BusinessPrompts, Run"),
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
@@ -51,6 +56,23 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/prompts/loader.py", "from ..agentscope import service"),
             ("app/framework/prompts/loader.py", "from ..db import store"),
             ("app/framework/prompts/loader.py", "from ...business import application"),
+            ("app/framework/integrations/errors.py", "import agentscope"),
+            ("app/framework/integrations/errors.py", "import fastapi"),
+            ("app/framework/integrations/errors.py", "import starlette"),
+            ("app/framework/integrations/errors.py", "import sqlalchemy"),
+            ("app/framework/integrations/errors.py", "import alembic"),
+            ("app/framework/integrations/errors.py", "import mcp"),
+            ("app/framework/integrations/resources.py", "from ..extensions import BusinessApp"),
+            ("app/framework/integrations/resources.py", "from ..api import app"),
+            ("app/framework/integrations/resources.py", "from ..agentscope import service"),
+            ("app/framework/integrations/resources.py", "from ..db import store"),
+            ("app/framework/integrations/resources.py", "from ..runtime import runs"),
+            ("app/framework/integrations/resources.py", "from ...business import application"),
+            ("app/framework/config/settings.py", "from ..integrations import ExecutionPolicy"),
+            ("app/business/agent.py", "from app.framework.integrations import ExecutionPolicy"),
+            ("app/business/agent.py", "import examples.equipment_integration"),
+            ("app/business/agent.py", "from examples import equipment_integration"),
+            ("app/business/agent.py", "import importlib\nimportlib.import_module('examples.equipment_integration')"),
             ("app/framework/extensions.py", "from .prompts import loader"),
             ("app/framework/extensions.py", "from .agentscope.context import prompt"),
             ("app/framework/extensions.py", "from .config import paths"),
@@ -92,6 +114,16 @@ class ImportPolicy(unittest.TestCase):
             for path in sorted((ROOT / folder).rglob("*.py")):
                 errors.extend(violations(path.relative_to(ROOT).as_posix(), path.read_text("utf-8-sig")))
         self.assertFalse(errors, "\n".join(errors))
+
+    def test_default_business_application_registers_no_example_assets(self):
+        from app.business import application
+
+        self.assertIsNone(application.resources)
+        self.assertEqual(application.local_tools, ())
+        self.assertIsNone(application.router)
+        source = (ROOT / "app/business/agent.py").read_text("utf-8-sig")
+        self.assertNotIn("equipment", source.lower())
+        self.assertNotIn("examples", source.lower())
 
 
 def dynamic_loaders(nodes):
@@ -164,11 +196,12 @@ CONTRACTS = ("runtime.contracts", "runtime.errors")
 DEPENDENCIES = {
     "runtime": (),
     "config": (),
+    "integrations": (*CONTRACTS, "config"),
     "prompts": (*CONTRACTS, "config"),
-    "extensions": (*CONTRACTS, "db.declarations", "prompts.declarations"),
+    "extensions": (*CONTRACTS, "db.declarations", "prompts.declarations", "integrations"),
     "knowledge": (*CONTRACTS, "config"),
-    "api": ("runtime", "extensions", "knowledge"),
-    "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge", "prompts"),
+    "api": ("runtime", "extensions", "knowledge", "integrations"),
+    "agentscope": (*CONTRACTS, "extensions", "tools", "config", "knowledge", "prompts", "integrations"),
     "tools": ("config",),
     "db": (*CONTRACTS, "config"),
     "outputs": ("runtime", "extensions"),
@@ -191,6 +224,8 @@ def allowed(file, target):
     if file.startswith("app/framework/runtime/") and target.partition(".")[0] in sys.stdlib_module_names:
         return True
     if not under(target, "app"):
+        if file.startswith("app/framework/integrations/"):
+            return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic", "mcp")
         if file.startswith(("app/framework/knowledge/", "app/framework/prompts/")):
             return not under(target, "agentscope", "fastapi", "starlette", "sqlalchemy", "alembic")
         if file.startswith(("app/framework/api/", "app/framework/tools/", "app/framework/db/")):

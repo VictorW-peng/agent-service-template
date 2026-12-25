@@ -4,10 +4,11 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../project.ps1')
 
 # Simulate an owned worker without launching a service or reading local configuration.
+$script:listenerLines = "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health"
 function Assert-PythonReady {}
 function Invoke-Tool($File, $Arguments, [switch]$Capture) {
     if ($Arguments -contains 'scripts/service_identity.py') { return 'chat-agent' }
-    if ($Arguments -contains 'scripts.listener') { return "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health" }
+    if ($Arguments -contains 'scripts.listener') { return $script:listenerLines }
 }
 function Get-OwnedProcess($State) { return $true }
 function Get-ServiceProcessId($State, $HealthUrl) { return 12345 }
@@ -21,7 +22,11 @@ $script:record = [pscustomobject]@{
     listener = '127.0.0.1 http://127.0.0.1:15002/api/health'
 }
 if ((Invoke-ProjectAction start local) -ne 'Service ready: PID 12345, local, http://127.0.0.1:15002/api/health') {
-    throw 'An unchanged listener must allow repeated start.'
+    throw 'An unchanged 3-line legacy listener must allow repeated start.'
+}
+$script:listenerLines = "127.0.0.1`n15002`nhttp://127.0.0.1:15002/api/health`n10"
+if ((Invoke-ProjectAction start local) -ne 'Service ready: PID 12345, local, http://127.0.0.1:15002/api/health') {
+    throw 'An unchanged 4-line listener must allow repeated start.'
 }
 
 function Assert-RestartRequired {

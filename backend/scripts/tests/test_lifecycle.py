@@ -477,3 +477,38 @@ def test_symlink_in_release_is_rejected_even_on_windows(repos):
     git(source, "tag", "v0.2.1")
     initialize(root, source, tag="v0.2.1", error="regular template path")
     assert not (root / "agent").exists()
+
+
+def test_init_and_upgrade_include_integrations_and_exclude_equipment_example(untagged_repos):
+    root, source = untagged_repos
+    integrations_dir = SCRIPT.parents[1] / "app/framework/integrations"
+    integration_files = sorted(path.name for path in integrations_dir.glob("*.py"))
+    assert integration_files, "expected app/framework/integrations modules"
+    for name in integration_files:
+        put(source / "backend/app/framework/integrations" / name, f"# v1 {name}\n")
+    for rel in ("application.py", "verify.py", "integrations/gateway.py", "tools/equipment_tools.py"):
+        put(source / "examples/equipment-integration" / rel, "# example only\n")
+    release(source, "0.2.0")
+
+    initialize(root, source, "--frontend-dir", FRONT)
+    for name in integration_files:
+        assert (root / "agent/app/framework/integrations" / name).read_bytes() == f"# v1 {name}\n".encode()
+    assert not list(root.rglob("*equipment-integration*"))
+    assert not (root / "examples").exists() and not (root / "agent/examples").exists()
+
+    # Business integrations/ and tools/ under app/business/ are protected across template upgrades.
+    put(root / "agent/app/business/integrations/mes.py", "business mes\n")
+    put(root / "agent/app/business/tools/mes_tools.py", "business tools\n")
+    commit(root)
+
+    put(source / "backend/app/framework/integrations/http.py", "# v2 http.py\n")
+    put(source / "examples/equipment-integration/README.md", "# updated example\n")
+    release(source, "0.3.0")
+
+    cli(root, "agent/scripts/template.py", "upgrade", "v0.3.0")
+    cli(root, "agent/scripts/template.py", "finish")
+    assert (root / "agent/app/framework/integrations/http.py").read_bytes() == b"# v2 http.py\n"
+    assert (root / "agent/app/business/integrations/mes.py").read_bytes() == b"business mes\n"
+    assert (root / "agent/app/business/tools/mes_tools.py").read_bytes() == b"business tools\n"
+    assert not list(root.rglob("*equipment-integration*"))
+    assert not (root / "examples").exists() and not (root / "agent/examples").exists()

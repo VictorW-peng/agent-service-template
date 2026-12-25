@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack
 from contextvars import ContextVar
 from functools import partial
 from inspect import Parameter, iscoroutinefunction, signature
+from uuid import uuid4
 
 import httpx
 
@@ -13,13 +14,17 @@ from agentscope.tool import FunctionTool, ToolChunk
 from ..extensions import (
     DirectCallError, current_delegation, current_tool_call, current_tool_principal, http_request_kind,
 )
+from ..integrations import HttpClient, integration_call_context, pause_execution_budget, validate_resource_name
 from ..runtime.errors import OperationNotExecuted
 from ..tools.audit import public_copy, publish_summary
 from ..tools.mcp_transport import origin
 from ..tools.runtime import pause_transport_timeout
 from .operations import controlled_function, dispatch_result
 from .results import direct_status, filtered_chunk, operation_feedback, record_outcome
-from .tool_access import TRANSPORT_ERRORS, bind_arguments, finish_error, function_identity
+from .tool_access import (
+    TRANSPORT_ERRORS, bind_arguments, finish_error, function_identity, handle_integration_error,
+    lightweight_http_guard, tool_budget_context, write_dispatch_guard,
+)
 
 
 _before_send = ContextVar("direct_before_send", default=None)
@@ -40,7 +45,7 @@ def request_guard(client, attempt, invocation, permit, timer):
             if permit.write and invocation.dispatched:
                 raise DirectCallError("denied")
             dispatch = not invocation.dispatched and (not permit.write or kind == "write")
-            with pause_transport_timeout(timer):
+            with pause_transport_timeout(timer), pause_execution_budget():
                 access = await permit.arm() if dispatch else await permit.revalidate()
             # Only the business adapter knows where it placed the grant.
             if access.delegation != current_delegation():
@@ -85,12 +90,19 @@ def business_callable(fn):
     if rule is None:
         return fn
     parameters = list(signature(fn).parameters.values())
+    if rule.http is not None and rule.resource is not None:
+        raise ValueError("direct_tool cannot specify both http and resource")
     if rule.http is not None:
         if iscoroutinefunction(rule.http) or iscoroutinefunction(rule.http.__call__):
             raise ValueError("HTTP factory must be synchronous")
         signature(rule.http).bind()
         if not iscoroutinefunction(fn) or not parameters or parameters.pop(0).kind != Parameter.POSITIONAL_ONLY:
             raise ValueError("HTTP tools require an async function with a positional-only client")
+        fn = partial(fn, None)
+    elif rule.resource is not None:
+        validate_resource_name(rule.resource)
+        if not iscoroutinefunction(fn) or not parameters or parameters.pop(0).kind != Parameter.POSITIONAL_ONLY:
+            raise ValueError("Resource HTTP tools require an async function with a positional-only client")
         fn = partial(fn, None)
     for param in parameters:
         if param.name == "summarize" or param.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY):
@@ -140,8 +152,11 @@ async def execute(attempt, fn, arguments, invocation):
 
 
 async def dispatch(attempt, invocation, fn, rule, arguments, permit):
-    access = await permit.arm() if rule.http is None else await permit.revalidate()
+    deferred_http = rule.http is not None or rule.resource is not None
+    access = await permit.arm() if not deferred_http else await permit.revalidate()
     limit = asyncio.timeout(None)
+    request_id = uuid4().hex
+    invocation.request_id = request_id
     try:
         async with AsyncExitStack() as stack:
             if rule.http is not None:
@@ -150,14 +165,33 @@ async def dispatch(attempt, invocation, fn, rule, arguments, permit):
                 guard = request_guard(client, attempt, invocation, permit, limit)
                 stack.callback(_before_send.reset, _before_send.set(guard))
                 fn = partial(fn, client)
+            elif rule.resource is not None:
+                client = attempt.get_resource(rule.resource)
+                if not isinstance(client, HttpClient):
+                    raise DirectCallError("failed")
+                guard = request_guard(client, attempt, invocation, permit, limit)
+                fn = partial(fn, client)
+            else:
+                guard = lightweight_http_guard(attempt, invocation, permit, timer=limit)
             attempt.check_active()
             async with limit:
-                loop = asyncio.get_running_loop()
-                deadline = loop.time() + rule.timeout
-                limit.reschedule(deadline)
-                with function_identity(attempt, invocation, access):
+                with (
+                    function_identity(attempt, invocation, access),
+                    integration_call_context(
+                        run_id=attempt.run_id,
+                        invocation_id=invocation.invocation_id,
+                        request_id=request_id,
+                        operation_id=invocation.operation_id,
+                        before_http=guard,
+                        on_write_dispatch=write_dispatch_guard(attempt, permit),
+                    ),
+                    tool_budget_context(attempt, rule.timeout),
+                ):
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + rule.timeout
+                    limit.reschedule(deadline)
                     if iscoroutinefunction(fn):
-                        if rule.http is None:
+                        if not deferred_http:
                             permit.claim(invocation.dispatch)
                         result = await fn(**arguments)
                     else:
@@ -183,7 +217,12 @@ async def dispatch(attempt, invocation, fn, rule, arguments, permit):
         if attempt.stopping:
             raise asyncio.CancelledError from None
         attempt.access.check_active()
-        if isinstance(exc, OperationNotExecuted) or (isinstance(exc, DirectCallError) and exc.kind == "denied"):
+        if isinstance(exc, OperationNotExecuted):
+            raise
+        handled = handle_integration_error(invocation, permit, exc, request_id=request_id)
+        if handled is not None:
+            raise handled from None
+        if isinstance(exc, DirectCallError) and (exc.kind == "denied" or exc.code is not None):
             raise
         if limit.expired() or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
             raise DirectCallError("timeout") from None
@@ -212,7 +251,8 @@ def model_tool(fn, attempt, permission):
             if rule is not None and invocation is not None:
                 record_outcome(attempt, invocation, direct_status(error.kind))
             denied = error.kind == "denied"
-            return ToolChunk(content=[TextBlock(text="无权调用该工具。" if denied else str(error))],
+            text = "无权调用该工具。" if (denied and error.code is None) else str(error)
+            return ToolChunk(content=[TextBlock(text=text)],
                              state=ToolResultState.DENIED if denied else ToolResultState.ERROR)
         except asyncio.CancelledError:
             raise

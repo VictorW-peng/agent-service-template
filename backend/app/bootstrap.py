@@ -19,8 +19,15 @@ from .framework.config.settings import (
 )
 from .framework.config import health, settings
 from .framework.config.health import CheckError
-from .framework.config.environment import CONFIG_KEYS
+from .framework.config.environment import CONFIG_KEYS, resolve_shutdown_timeout
 from .framework.config.paths import skills_directory, static_mcp_file, workspace_directory
+from .framework.integrations import (
+    AppResources,
+    ExecutionPolicy,
+    ExecutionSupervisor,
+    ResourceRegistry,
+    load_execution_policy,
+)
 from .framework.db.connection import parse_database_url
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
@@ -122,6 +129,15 @@ def validate_business(business: BusinessApp) -> None:
             signature(factory).bind(None)
         except (TypeError, ValueError) as exc:
             raise ValueError("app.business.application.memory must accept an owner") from exc
+    if (resources := business.resources) is not None:
+        if not callable(resources) or iscoroutinefunction(resources) or (
+            not isinstance(resources, type) and iscoroutinefunction(getattr(resources, "__call__", None))
+        ):
+            raise ValueError("app.business.application.resources must be synchronous")
+        try:
+            signature(resources).bind(None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("app.business.application.resources must accept a registry") from exc
     if business.router is not None and not isinstance(business.router, APIRouter):
         raise ValueError("app.business.application.router must be an APIRouter")
     if business.database is not None and not isinstance(business.database, BusinessSchema):
@@ -138,11 +154,15 @@ class _RuntimeSettings:
     static_bindings: dict
     skills_dir: Path | None
     knowledge: KnowledgeConfig | None
+    execution_policy: ExecutionPolicy
+    shutdown_timeout: float
+    supervisor: ExecutionSupervisor
+    resources: AppResources
 
 
 def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
-    from .framework.agentscope.tools import validate_internal_names
+    from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
 
@@ -153,6 +173,19 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     generation = resolve_generation(business, os.environ)
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
+    shutdown_timeout = resolve_shutdown_timeout(os.environ)
+    supervisor = ExecutionSupervisor(shutdown_timeout)
+    execution_policy = load_execution_policy(os.environ).with_supervisor(supervisor)
+    resources = AppResources()
+    if business.resources is not None:
+        registry = ResourceRegistry(
+            resources,
+            execution=execution_policy,
+            environment=settings.APP_ENV,
+        )
+        business.resources(registry)
+        registry.freeze()
+    validate_tool_resources(business.local_tools, resources)
     app.state.missing = missing_settings()
     branding = business.branding
     suggestions = os.getenv("AGENT_SUGGESTIONS")
@@ -173,7 +206,9 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
     knowledge_plan(knowledge, business.knowledge)
     return _RuntimeSettings(auth_mode=mode, generation=generation, window=window, timeouts=timeouts,
                             token_limit=token_limit, static_bindings=static, skills_dir=skills_dir,
-                            knowledge=knowledge)
+                            knowledge=knowledge, execution_policy=execution_policy,
+                            shutdown_timeout=shutdown_timeout, supervisor=supervisor,
+                            resources=resources)
 
 
 def check_production(expected_name, expected_version):
@@ -232,47 +267,70 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 raise ValueError(
                     f"app.business.application.local_tools[{index}] ({tool.__name__}): "
                     "name is reserved for structured output")
-    validate_local_tools(business.local_tools, tool_results, policies=policies)
+    validate_local_tools(
+        business.local_tools,
+        tool_results,
+        policies=policies,
+        declared_resources=frozenset() if business.resources is None else None,
+    )
 
     @asynccontextmanager
     async def lifespan(app):
         runtime = _runtime_settings(app, business, debug_model_requests, catalog_factory)
         if debug_model_requests:
             print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
-        tools = catalog_factory() if catalog_factory else open_catalog(
-            local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
-            static_bindings=runtime.static_bindings, allow_tool=policies.allow_tool,
-            validate_policy=policies.validate_remote)
-        db = database() if database else runtime_database(sdk_schema(), business.database)
-        async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
-                    db as (engine, url), tools as catalog):
-            app.state.knowledge = knowledge
-            app.state.open_original = business.open_original
-            app.state.business_transaction = engine.begin
-            app.state.catalog = catalog
-            app.state.public_tools = lambda: public_tools(catalog, policies=policies, structured_enabled=bool(output_types),
-                                                         skills_enabled=runtime.skills_dir is not None)
-            async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
-                                          timeouts=runtime.timeouts, generation=runtime.generation,
-                                          window=runtime.window, knowledge=knowledge,
-                                          debug_model_requests=debug_model_requests,
-                                          output_types=output_types, tool_results=tool_results, policies=policies,
-                                          skills_dir=runtime.skills_dir, prompts=prompts) as service:
-                app.state.app_id = service.agent_id
-                app.state.auth_mode = runtime.auth_mode
-                app.state.access_policy = business.access
-                app.state.timeouts = runtime.timeouts
-                store = Store(engine, service.agent_id)
-                runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
-                                            token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
-                                            confirmation_timeout=runtime.timeouts.confirmation,
-                                            app_name=PROJECT["name"],
-                                            app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
-                await runs.restore()
-                try:
-                    yield
-                finally:
-                    await runs.close()
+        supervisor = runtime.supervisor
+        execution_policy = runtime.execution_policy
+        resources = runtime.resources
+        app.state.supervisor = supervisor
+        app.state.resources = resources
+        app.state.shutting_down = False
+        await resources.start()
+        try:
+            tools = catalog_factory() if catalog_factory else open_catalog(
+                local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
+                static_bindings=runtime.static_bindings, allow_tool=policies.allow_tool,
+                validate_policy=policies.validate_remote)
+            db = database() if database else runtime_database(sdk_schema(), business.database)
+            async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
+                        db as (engine, url), tools as catalog):
+                app.state.knowledge = knowledge
+                app.state.open_original = business.open_original
+                app.state.business_transaction = engine.begin
+                app.state.catalog = catalog
+                app.state.public_tools = lambda: public_tools(catalog, policies=policies, structured_enabled=bool(output_types),
+                                                             skills_enabled=runtime.skills_dir is not None)
+                async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
+                                              timeouts=runtime.timeouts, generation=runtime.generation,
+                                              window=runtime.window, knowledge=knowledge,
+                                              debug_model_requests=debug_model_requests,
+                                              output_types=output_types, tool_results=tool_results, policies=policies,
+                                              skills_dir=runtime.skills_dir, prompts=prompts,
+                                              resources=resources,
+                                              execution_policy=execution_policy) as service:
+                    app.state.app_id = service.agent_id
+                    app.state.auth_mode = runtime.auth_mode
+                    app.state.access_policy = business.access
+                    app.state.timeouts = runtime.timeouts
+                    store = Store(engine, service.agent_id)
+                    runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
+                                                token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
+                                                confirmation_timeout=runtime.timeouts.confirmation,
+                                                app_name=PROJECT["name"],
+                                                app_version=PROJECT["version"], template_version=TEMPLATE_VERSION)
+                    await runs.restore()
+                    try:
+                        yield
+                    finally:
+                        app.state.shutting_down = True
+                        supervisor.stop_admission()
+                        await supervisor.shutdown()
+                        await runs.close()
+        finally:
+            app.state.shutting_down = True
+            supervisor.stop_admission()
+            await supervisor.shutdown()
+            await resources.close()
 
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
                      lifespan=lifespan, business=business, api_prefix=prefix,
@@ -280,6 +338,9 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))
     app.state.tool_policies = policies
+    app.state.supervisor = None
+    app.state.resources = AppResources()
+    app.state.shutting_down = False
     # Business routes can own SQLAlchemy operations outside the template store.
     app.add_exception_handler(SQLAlchemyError, unavailable)
     return app
