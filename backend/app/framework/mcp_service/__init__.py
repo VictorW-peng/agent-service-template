@@ -1,7 +1,13 @@
 """Embedded MCP service-to-service server package."""
 from .compiler import CompiledMCPTool, RESERVED_RECEIPT_TOOL_NAME, compile_exposed_tools, export_tool_contracts
 from .config import MCPServiceSettings, is_loopback_host, load_mcp_service_settings
-from .credentials import DelegationError, HS256DelegationVerifier, arguments_digest
+from .credentials import (
+    ConfirmationConsumer,
+    ConfirmationError,
+    DelegationError,
+    HS256DelegationVerifier,
+    arguments_digest,
+)
 from .declarations import (
     ExposedMCPTool,
     MCPAccessContext,
@@ -26,6 +32,8 @@ from .store import InboundAuditRecord, MCPStore, MemoryMCPStore
 
 __all__ = [
     "CompiledMCPTool",
+    "ConfirmationConsumer",
+    "ConfirmationError",
     "DelegationError",
     "ExposedMCPTool",
     "HS256DelegationVerifier",

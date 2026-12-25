@@ -14,7 +14,7 @@ from ..integrations import AppResources, ExecutionPolicy
 from ..runtime.contracts import AccessTarget, Login, Permit
 from .compiler import CompiledMCPTool
 from .config import MCPServiceSettings
-from .credentials import HS256DelegationVerifier
+from .credentials import ConfirmationConsumer, HS256DelegationVerifier
 from .declarations import MCPDelegationVerifier
 from .pipeline import MCPToolRuntime, WriteGuardHook
 from .security import install_mcp_log_sanitizer
@@ -144,6 +144,22 @@ def build_mcp_service(
         )
 
     ordered_tools = tuple(compiled_tools)
+    has_confirm_write = any(
+        tool.effect == "write" and tool.confirmation_mode == "confirm" for tool in ordered_tools
+    )
+    confirmation_consumer: ConfirmationConsumer | None = None
+    if settings.delegation_secret is not None:
+        confirmation_consumer = ConfirmationConsumer(
+            secret=settings.delegation_secret,
+            audience=settings.service_name,
+            allowed_issuers=settings.allowed_issuers,
+            max_ttl_seconds=settings.confirmation_max_ttl_seconds,
+            clock_skew_seconds=settings.access_clock_skew_seconds,
+            store=store,
+        )
+    elif has_confirm_write and write_guard_hook is None:
+        raise ValueError("AGENT_MCP_DELEGATION_SECRET is required when confirm-mode write tools are exposed")
+
     runtime = MCPToolRuntime(
         tools=ordered_tools,
         delegation_verifier=verifier,
@@ -155,6 +171,7 @@ def build_mcp_service(
         resources=resources,
         execution_policy=execution_policy,
         access_decide=access_decide,
+        confirmation_consumer=confirmation_consumer,
         write_guard_hook=write_guard_hook,
     )
 

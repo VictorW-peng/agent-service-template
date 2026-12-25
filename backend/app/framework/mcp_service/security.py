@@ -25,11 +25,17 @@ _SANITIZED_LOGGERS = (
     "mcp.server._streamable_http_modern",
     "mcp.server.runner",
     "mcp.server.connection",
+    "mcp.server.context",
+    "mcp.server.request_state",
     "mcp.server.session",
+    "mcp.server.subscriptions",
     "mcp.server.transport_security",
     "mcp.server.validation",
+    "mcp.shared.dispatcher",
+    "mcp.shared.direct_dispatcher",
     "mcp.shared.jsonrpc_dispatcher",
     "httpx",
+    "httpx2",
     "httpcore",
 )
 

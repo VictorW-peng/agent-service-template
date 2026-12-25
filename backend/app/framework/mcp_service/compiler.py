@@ -3,18 +3,29 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from typing import Any, Literal
+from inspect import iscoroutinefunction
+from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from ..integrations import AppResources, QueryLimits
+from ..integrations import AppResources, QueryLimits, ResultSource, build_result_meta
 from ..tools.mcp_transport import contract as normalize_schema
 from .config import DEFAULT_MAX_OUTPUT_BYTES
-from .declarations import ExposedMCPTool, MCPAccessContext, MCPAccessDecision, OutputPolicy
+from .declarations import (
+    ExposedMCPTool,
+    MCPAccessContext,
+    MCPAccessDecision,
+    MCPReceiptProvider,
+    OperationReceipt,
+    OperationReceiptResult,
+    OutputPolicy,
+    current_mcp_access_context,
+)
 from .validation import InspectedToolContract, build_tool_annotations, inspect_tool_contract
 
 RESERVED_RECEIPT_TOOL_NAME = "get_operation_receipt"
+OPERATION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 
 
 @dataclass(frozen=True)
@@ -165,8 +176,90 @@ def compile_exposed_tools(
             )
         )
 
-    # Hook point for Ticket 03: enforce mcp_receipt_provider & append get_operation_receipt when write tools exist.
+    if any(item.effect == "write" for item in compiled):
+        receipt_provider = getattr(business, "mcp_receipt_provider", None)
+        if receipt_provider is None:
+            raise ValueError(
+                "BusinessApp.mcp_receipt_provider is required when exposed_mcp_tools includes any WriteOperation tool"
+            )
+        compiled.append(
+            _build_receipt_tool(
+                receipt_provider,
+                max_output_bytes=max_output_bytes,
+            )
+        )
+
     return tuple(compiled)
+
+
+def _build_receipt_tool(
+    receipt_provider: MCPReceiptProvider,
+    *,
+    max_output_bytes: int,
+) -> CompiledMCPTool:
+    source = getattr(receipt_provider, "source", None)
+    if not isinstance(source, ResultSource):
+        raise ValueError("BusinessApp.mcp_receipt_provider.source must be a ResultSource")
+    authorize = getattr(receipt_provider, "authorize", None)
+    if not callable(authorize):
+        raise ValueError("BusinessApp.mcp_receipt_provider.authorize must be callable")
+    lookup = getattr(receipt_provider, "lookup", None)
+    if not iscoroutinefunction(lookup):
+        raise ValueError("BusinessApp.mcp_receipt_provider.lookup must be async")
+
+    async def get_operation_receipt(
+        operation_id: Annotated[str, Field(pattern=OPERATION_ID_PATTERN, min_length=1, max_length=128)],
+    ) -> OperationReceiptResult:
+        """Query the source-of-truth execution receipt for a delegated write operation."""
+        ctx = current_mcp_access_context()
+        if ctx is None:
+            raise RuntimeError("Missing active MCP access context")
+        receipt = await lookup(operation_id, principal=ctx.principal)
+        if receipt is not None:
+            if not isinstance(receipt, OperationReceipt):
+                raise RuntimeError("mcp_receipt_provider.lookup must return OperationReceipt or None")
+            if receipt.operation_id != operation_id:
+                raise RuntimeError("mcp_receipt_provider.lookup returned mismatched operation_id")
+            return OperationReceiptResult(
+                found=True,
+                receipt=receipt,
+                result_meta=build_result_meta(
+                    sources=[source],
+                    data_time=receipt.recorded_at,
+                ),
+            )
+        return OperationReceiptResult(
+            found=False,
+            receipt=None,
+            result_meta=build_result_meta(
+                sources=[source],
+                data_time=None,
+            ),
+        )
+
+    inspected = inspect_tool_contract(get_operation_receipt)
+    return CompiledMCPTool(
+        name=RESERVED_RECEIPT_TOOL_NAME,
+        description=inspected.description,
+        function=get_operation_receipt,
+        contract=inspected,
+        effect="read",
+        confirmation_mode="direct",
+        low_risk=False,
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        required_scopes=(),
+        authorize=authorize,
+        output_policy=None,
+        max_output_bytes=max_output_bytes,
+        summary_builder=None,
+        query_limits=None,
+        is_internal_receipt_tool=True,
+    )
 
 
 def export_tool_contracts(compiled_tools: Collection[CompiledMCPTool]) -> list[dict[str, Any]]:
@@ -176,6 +269,7 @@ def export_tool_contracts(compiled_tools: Collection[CompiledMCPTool]) -> list[d
 
 __all__ = [
     "CompiledMCPTool",
+    "OPERATION_ID_PATTERN",
     "RESERVED_RECEIPT_TOOL_NAME",
     "compile_exposed_tools",
     "export_tool_contracts",
