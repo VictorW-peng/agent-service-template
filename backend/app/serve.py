@@ -32,6 +32,9 @@ class AgentServer(uvicorn.Server):
             runs = getattr(state, "runs", None)
             if runs is not None:
                 runs.begin_shutdown()
+            mcp_service = getattr(state, "mcp_service", None)
+            if mcp_service is not None:
+                mcp_service.begin_shutdown()
             supervisor = getattr(state, "supervisor", None)
             if supervisor is not None:
                 supervisor.stop_admission()

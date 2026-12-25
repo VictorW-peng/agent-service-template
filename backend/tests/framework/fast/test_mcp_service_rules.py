@@ -5,7 +5,9 @@ import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from app.extensions import ListResult, ResultMeta
 
 
 def test_public_extensions_export_embedded_mcp_declarations_and_business_app_fields():
@@ -687,5 +689,854 @@ def test_default_disabled_mcp_service_exposes_no_mcp_route():
     assert "/mcp" not in paths
     client = TestClient(app)
     assert client.post("/mcp", json={}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Ticket 02: Credentials, Validation, Results, Compiler, Runtime Rules
+# ---------------------------------------------------------------------------
+
+
+def test_arguments_digest_matches_standard_signer_and_canonical_json():
+    from hashlib import sha256
+    from app.framework.mcp_service.credentials import arguments_digest
+
+    # Known worked example: sorted keys, compact separators, UTF-8 without ASCII escaping.
+    args_a = {"b": [1, "中文"], "a": None}
+    args_b = {"a": None, "b": [1, "中文"]}
+    expected = "sha256:" + sha256('{"a":null,"b":[1,"中文"]}'.encode("utf-8")).hexdigest()
+    assert arguments_digest(args_a) == expected
+    assert arguments_digest(args_b) == expected
+    assert arguments_digest({"x": 1}) != arguments_digest({"x": "1"})
+    assert arguments_digest({"x": 1}) != arguments_digest({"x": True})
+
+    with pytest.raises(ValueError):
+        arguments_digest("not-a-mapping")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        arguments_digest({"bad": float("nan")})
+
+
+def test_hs256_delegation_verifier_validates_claims_issuers_alg_ttl_and_skew():
+    import base64
+    import json
+    import jwt
+    from app.extensions import SubjectKind
+    from app.framework.mcp_service.credentials import DelegationError, HS256DelegationVerifier
+
+    secret = "k" * 32
+    now = 1_700_000_000
+    verifier = HS256DelegationVerifier(
+        secret=secret,
+        audience="equipment-agent",
+        allowed_issuers=("agent-a", "agent-b"),
+        max_ttl_seconds=300,
+        clock_skew_seconds=30,
+        clock=lambda: float(now),
+    )
+
+    def sign(claims: dict, *, key: str = secret, alg: str = "HS256") -> str:
+        return jwt.encode(claims, key, algorithm=alg)
+
+    base = {
+        "typ": "delegation",
+        "iss": "agent-b",
+        "aud": "equipment-agent",
+        "sub": "emp-07",
+        "sub_type": "user",
+        "app": "caller-agent",
+        "scopes": ["alarm.read", "status.read"],
+        "iat": now - 10,
+        "exp": now + 120,
+    }
+
+    principal = verifier.verify(sign(base))
+    assert principal.subject_kind is SubjectKind.USER
+    assert principal.subject_id == "emp-07"
+    assert principal.application_id == "caller-agent"
+    assert principal.scopes == frozenset({"alarm.read", "status.read"})
+
+    # Service account & empty scopes.
+    svc_claims = {**base, "sub": "svc-batch", "sub_type": "service", "scopes": []}
+    svc = verifier.verify(sign(svc_claims))
+    assert svc.subject_kind is SubjectKind.SERVICE
+    assert svc.scopes == frozenset()
+
+    # Within clock skew (expired 20s ago, skew 30s -> allowed; expired 30s ago -> rejected).
+    assert verifier.verify(sign({**base, "iat": now - 100, "exp": now - 20})).subject_id == "emp-07"
+    assert verifier.verify(sign({**base, "iat": now + 25, "exp": now + 120})).subject_id == "emp-07"
+
+    # Reject alg=none forged token.
+    h = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
+    p = base64.urlsafe_b64encode(json.dumps(base).encode()).rstrip(b"=").decode()
+    none_token = f"{h}.{p}."
+
+    bad_tokens = [
+        "",
+        "not.a.jwt",
+        none_token,
+        sign(base, key="wrong" + "k" * 28),
+        sign(base, alg="HS384"),
+        sign({**base, "typ": "confirmation"}),
+        sign({**base, "iss": "unknown-issuer"}),
+        sign({**base, "aud": "other-agent"}),
+        sign({**base, "aud": ["equipment-agent"]}),
+        sign({**base, "sub_type": "admin"}),
+        sign({**base, "sub": "   "}),
+        sign({**base, "app": ""}),
+        sign({**base, "scopes": "alarm.read"}),
+        sign({**base, "scopes": ["ok", ""]}),
+        sign({**base, "iat": float(now) - 10.5}),
+        sign({**base, "exp": float(now) + 120.5}),
+        sign({**base, "iat": now - 100, "exp": now - 30}),
+        sign({**base, "iat": now + 31, "exp": now + 120}),
+        sign({**base, "iat": now, "exp": now + 301}),
+        sign({**base, "iat": now, "exp": now}),
+        sign({**base, "nbf": now + 31}),
+    ]
+    for bad in bad_tokens:
+        with pytest.raises(DelegationError):
+            verifier.verify(bad)
+
+
+class _RuleAlarmItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alarm_id: str
+    level: int
+    detail: str | None = None
+
+
+class _RuleGoodResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item: _RuleAlarmItem
+    result_meta: ResultMeta
+
+
+def test_validation_strict_return_models_direct_tool_stripping_and_input_precheck():
+    from typing import Any
+    from pydantic import ConfigDict, Field
+    from app.extensions import (
+        HttpClient,
+        ListResult,
+        ReadOnly,
+        ResultMeta,
+        WriteOperation,
+        direct_tool,
+    )
+    from app.framework.mcp_service.validation import (
+        InputValidationError,
+        build_tool_annotations,
+        inspect_tool_contract,
+        validate_and_bind_arguments,
+        validate_strict_return_model,
+    )
+
+    class MissingMeta(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        value: str
+
+    class OpenExtra(BaseModel):
+        value: str
+        result_meta: ResultMeta
+
+    class NestedOpenExtra(BaseModel):
+        value: str
+
+    class OuterWithOpenChild(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        child: NestedOpenExtra
+        result_meta: ResultMeta
+
+    class WithDict(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        payload: dict[str, str]
+        result_meta: ResultMeta
+
+    class WithAny(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        payload: Any
+        result_meta: ResultMeta
+
+    class ArbitraryObj:
+        pass
+
+    class WithArbitrary(BaseModel):
+        model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+        payload: ArbitraryObj
+        result_meta: ResultMeta
+
+    assert validate_strict_return_model(_RuleGoodResult) is _RuleGoodResult
+    assert validate_strict_return_model(ListResult[_RuleAlarmItem]) is ListResult[_RuleAlarmItem]
+
+    for bad_model in (MissingMeta, OpenExtra, OuterWithOpenChild, WithDict, WithAny, WithArbitrary, dict, str, None):
+        with pytest.raises(ValueError):
+            validate_strict_return_model(bad_model)
+
+    # @direct_tool(resource=...) strips positional-only HttpClient parameter.
+    @direct_tool(resource="equipment.http", operation=ReadOnly())
+    async def get_alarm(
+        client: HttpClient,
+        /,
+        alarm_id: str,
+        limit: int = Field(default=10, ge=1, le=50),
+        include_closed: bool = False,
+        since: datetime | None = None,
+    ) -> _RuleGoodResult:
+        """Fetch a single equipment alarm."""
+        raise NotImplementedError
+
+    spec = inspect_tool_contract(get_alarm)
+    assert spec.injected_resource == "equipment.http"
+    assert "client" not in spec.input_schema["properties"]
+    assert spec.input_schema["additionalProperties"] is False
+    assert set(spec.input_schema["properties"]) == {"alarm_id", "limit", "include_closed", "since"}
+    assert "result_meta" in spec.output_schema["properties"]
+
+    # Legacy @direct_tool(http=factory) must be rejected.
+    @direct_tool(http=lambda: None, operation=ReadOnly())
+    async def legacy_tool(client, /, alarm_id: str) -> _RuleGoodResult:
+        """Legacy direct tool."""
+        raise NotImplementedError
+
+    with pytest.raises(ValueError, match="resource"):
+        inspect_tool_contract(legacy_tool)
+
+    # Annotations for read vs write.
+    ro_ann = build_tool_annotations(ReadOnly())
+    assert ro_ann.read_only_hint is True
+    assert ro_ann.destructive_hint is False
+    assert ro_ann.idempotent_hint is True
+
+    wo_confirm = build_tool_annotations(
+        WriteOperation(identify=lambda ctx: None, describe=lambda ctx: None, confirmation="confirm")
+    )
+    assert wo_confirm.read_only_hint is False
+    assert wo_confirm.destructive_hint is True
+
+    wo_low_risk = build_tool_annotations(
+        WriteOperation(identify=lambda ctx: None, confirmation="direct", low_risk=True)
+    )
+    assert wo_low_risk.read_only_hint is False
+    assert wo_low_risk.destructive_hint is False
+
+    # Strict pre-Pydantic raw JSON argument validation.
+    bound = validate_and_bind_arguments(
+        {"alarm_id": "A-1", "limit": 5, "include_closed": True, "since": "2026-12-25T10:00:00Z"},
+        spec,
+    )
+    assert bound["alarm_id"] == "A-1"
+    assert bound["limit"] == 5
+    assert bound["include_closed"] is True
+    assert isinstance(bound["since"], datetime)
+
+    # Unknown top-level key rejected without echoing unknown key or secret value.
+    with pytest.raises(InputValidationError) as unknown_err:
+        validate_and_bind_arguments({"alarm_id": "A-1", "secret_unknown_field": "TOP_SECRET_VALUE"}, spec)
+    assert "secret_unknown_field" not in str(unknown_err.value)
+    assert "TOP_SECRET_VALUE" not in str(unknown_err.value)
+
+    # Primitive type mismatches rejected before Pydantic coercion.
+    for bad_args in (
+        "not-an-object",
+        ["list-not-object"],
+        {"alarm_id": 12345},  # int for str
+        {"alarm_id": "A-1", "limit": True},  # bool for int
+        {"alarm_id": "A-1", "limit": "5"},  # str for int
+        {"alarm_id": "A-1", "limit": 5.0},  # float for int
+        {"alarm_id": "A-1", "include_closed": "true"},  # str for bool
+        {"alarm_id": "A-1", "limit": 999},  # Field(le=50) constraint
+        {},  # missing required alarm_id
+    ):
+        with pytest.raises(InputValidationError) as err:
+            validate_and_bind_arguments(bad_args, spec)  # type: ignore[arg-type]
+        assert "12345" not in str(err.value)
+        assert "999" not in str(err.value)
+
+
+def test_results_output_policy_truncation_summary_and_15_error_envelopes():
+    from app.extensions import (
+        ListResult,
+        OutputContext,
+        PageInfo,
+        PublicErrorCode,
+        QueryLimits,
+        ResultMeta,
+        ResultSource,
+        TruncationReason,
+        UpstreamExecutionState,
+    )
+    from app.framework.mcp_service.results import (
+        build_error_result,
+        build_success_result,
+        measure_call_tool_result_bytes,
+    )
+
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    meta = ResultMeta(
+        sources=[ResultSource(code="mes", name="MES")],
+        data_time=now,
+        generated_at=now,
+        request_id="req-res-1",
+    )
+    items = [_RuleAlarmItem(alarm_id=f"ALM-{i:03d}", level=i, detail="x" * 60) for i in range(1, 9)]
+    non_paginated = ListResult[_RuleAlarmItem](
+        items=items,
+        count=len(items),
+        total=len(items),
+        truncated=False,
+        page_info=None,
+        result_meta=meta,
+    )
+    paginated = ListResult[_RuleAlarmItem](
+        items=items,
+        count=len(items),
+        total=50,
+        truncated=True,
+        truncation_reason=TruncationReason.PAGINATION,
+        page_info=PageInfo(has_next=True, next_cursor="cur-2"),
+        result_meta=meta,
+    )
+
+    # 1. Valid OutputPolicy narrows optional detail field only.
+    class StripDetailPolicy:
+        def apply(self, result, context):
+            return result.model_copy(
+                update={"items": [item.model_copy(update={"detail": None}) for item in result.items]}
+            )
+
+    narrowed = build_success_result(
+        non_paginated,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=65536,
+        output_policy=StripDetailPolicy(),
+        output_context=OutputContext(tool_name="list_alarms", request_id="req-res-1"),
+    )
+    assert narrowed.is_error is False
+    assert all(item["detail"] is None for item in narrowed.structured_content["items"])
+
+    # 2. Tampering OutputPolicies (altering result_meta, item count, order, or total) -> INTERNAL_ERROR.
+    class TamperMetaPolicy:
+        def apply(self, result, context):
+            bad_meta = result.result_meta.model_copy(update={"request_id": "forged"})
+            return result.model_copy(update={"result_meta": bad_meta})
+
+    class DropItemPolicy:
+        def apply(self, result, context):
+            return result.model_copy(update={"items": result.items[:-1], "count": len(result.items) - 1, "total": len(result.items) - 1})
+
+    class ReorderPolicy:
+        def apply(self, result, context):
+            return result.model_copy(update={"items": list(reversed(result.items))})
+
+    for bad_policy in (TamperMetaPolicy(), DropItemPolicy(), ReorderPolicy()):
+        err_res = build_success_result(
+            non_paginated,
+            expected_model=ListResult[_RuleAlarmItem],
+            request_id="req-res-1",
+            max_output_bytes=65536,
+            output_policy=bad_policy,
+            output_context=OutputContext(tool_name="list_alarms", request_id="req-res-1"),
+        )
+        assert err_res.is_error is True
+        assert err_res.structured_content is None
+        assert err_res.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+        assert err_res.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.COMPLETED.value
+
+    # 3. Binary-search prefix truncation on non-paginated ListResult keeps page_info=None & original total.
+    full_bytes = measure_call_tool_result_bytes(
+        build_success_result(non_paginated, expected_model=ListResult[_RuleAlarmItem], request_id="req-res-1", max_output_bytes=65536)
+    )
+    three_item_model = ListResult[_RuleAlarmItem](
+        items=items[:3],
+        count=3,
+        total=len(items),
+        truncated=True,
+        truncation_reason=TruncationReason.SIZE_LIMIT,
+        page_info=None,
+        result_meta=meta,
+    )
+    target_limit = measure_call_tool_result_bytes(
+        build_success_result(three_item_model, expected_model=ListResult[_RuleAlarmItem], request_id="req-res-1", max_output_bytes=65536)
+    ) + 5
+    assert target_limit < full_bytes
+
+    trunc_non_pag = build_success_result(
+        non_paginated,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=target_limit,
+        query_limits=QueryLimits(max_rows=50, overflow_mode="truncate"),
+    )
+    assert trunc_non_pag.is_error is False
+    assert measure_call_tool_result_bytes(trunc_non_pag) <= target_limit
+    sc = trunc_non_pag.structured_content
+    assert sc["count"] == 3
+    assert sc["total"] == 8
+    assert sc["truncated"] is True
+    assert sc["truncation_reason"] == "size_limit"
+    assert sc["page_info"] is None
+
+    # 4. Paginated ListResult truncation resets page_info to PageInfo(has_next=True, next_cursor=None).
+    trunc_pag = build_success_result(
+        paginated,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=target_limit + 40,
+        query_limits=QueryLimits(max_rows=50, overflow_mode="truncate"),
+    )
+    assert trunc_pag.is_error is False
+    assert trunc_pag.structured_content["total"] == 50
+    assert trunc_pag.structured_content["truncation_reason"] == "size_limit"
+    assert trunc_pag.structured_content["page_info"] == {"has_next": True, "next_cursor": None}
+
+    # 5. Non-truncatable (overflow_mode="reject" or single item too large) -> OUTPUT_TOO_LARGE (completed), never empty list.
+    rejected_limit = build_success_result(
+        non_paginated,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=target_limit,
+        query_limits=QueryLimits(max_rows=50, overflow_mode="reject"),
+    )
+    assert rejected_limit.is_error is True
+    assert rejected_limit.meta["app/tool_error"]["code"] == PublicErrorCode.OUTPUT_TOO_LARGE.value
+    assert rejected_limit.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.COMPLETED.value
+
+    too_small = build_success_result(
+        non_paginated,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=120,
+        query_limits=QueryLimits(max_rows=50, overflow_mode="truncate"),
+    )
+    assert too_small.is_error is True
+    assert too_small.meta["app/tool_error"]["code"] == PublicErrorCode.OUTPUT_TOO_LARGE.value
+
+    # 6. summary_builder: included when fits, dropped when summary alone pushes over limit, INTERNAL_ERROR on exception.
+    with_sum = build_success_result(
+        three_item_model,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=65536,
+        summary_builder=lambda res: f"共 {res.count} 条告警",
+    )
+    assert with_sum.is_error is False
+    assert len(with_sum.content) == 1
+    assert with_sum.content[0].text == "共 3 条告警"
+
+    dropped_sum = build_success_result(
+        three_item_model,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=target_limit,
+        summary_builder=lambda res: "S" * 500,
+    )
+    assert dropped_sum.is_error is False
+    assert dropped_sum.content == []
+    assert dropped_sum.structured_content["count"] == 3
+
+    broken_sum = build_success_result(
+        three_item_model,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-res-1",
+        max_output_bytes=65536,
+        summary_builder=lambda res: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    assert broken_sum.is_error is True
+    assert broken_sum.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+
+    # 7. All 15 PublicErrorCode values produce valid native error envelopes.
+    assert len(PublicErrorCode) == 15
+    for code in PublicErrorCode:
+        env = build_error_result(
+            code=code,
+            execution_state=UpstreamExecutionState.NOT_SENT,
+            request_id="req-15",
+            message=f"error {code.value}",
+            business_code="ERR_CODE" if code is PublicErrorCode.BUSINESS_ERROR else None,
+        )
+        assert env.is_error is True
+        assert env.structured_content is None
+        assert len(env.content) == 1
+        err_meta = env.meta["app/tool_error"]
+        assert err_meta["code"] == code.value
+        assert err_meta["execution_state"] == "not_sent"
+        assert err_meta["request_id"] == "req-15"
+        if code is PublicErrorCode.BUSINESS_ERROR:
+            assert err_meta["business_code"] == "ERR_CODE"
+        else:
+            assert err_meta["business_code"] is None
+
+
+def test_compile_exposed_tools_validates_all_startup_invariants():
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import (
+        ExposedMCPTool,
+        HttpClient,
+        ListResult,
+        MCPAccessDecision,
+        QueryLimits,
+        ReadOnly,
+        direct_tool,
+        tool_policy,
+    )
+    from app.framework.mcp_service.compiler import compile_exposed_tools, export_tool_contracts
+    from support.access import TestAccess
+
+    @tool_policy(ReadOnly())
+    async def list_alarms(site: str) -> ListResult[_RuleAlarmItem]:
+        """List alarms for a site."""
+        raise NotImplementedError
+
+    @direct_tool(resource="equipment.http", operation=ReadOnly())
+    async def get_alarm(client: HttpClient, /, alarm_id: str) -> _RuleGoodResult:
+        """Read one alarm."""
+        raise NotImplementedError
+
+    # Works when referencing both local_tools and pure integration functions.
+    business = replace(
+        application,
+        access=TestAccess().policy,
+        local_tools=(list_alarms,),
+        exposed_mcp_tools=(
+            ExposedMCPTool(list_alarms, required_scopes=("alarm.read",), query_limits=QueryLimits(max_rows=20)),
+            get_alarm,
+        ),
+    )
+    compiled = compile_exposed_tools(
+        business,
+        max_output_bytes=8192,
+        registered_resources=frozenset({"equipment.http"}),
+    )
+    assert [t.name for t in compiled] == ["list_alarms", "get_alarm"]
+    assert compiled[0].contract.is_list_result is True
+    assert compiled[1].contract.injected_resource == "equipment.http"
+    contracts = export_tool_contracts(compiled)
+    assert [c["name"] for c in contracts] == ["list_alarms", "get_alarm"]
+    assert contracts[1]["inputSchema"]["additionalProperties"] is False
+    assert "client" not in contracts[1]["inputSchema"]["properties"]
+
+    # Missing tool policy rejected.
+    async def no_policy(alarm_id: str) -> _RuleGoodResult:
+        """Missing policy."""
+        raise NotImplementedError
+
+    with pytest.raises(ValueError, match="policy"):
+        compile_exposed_tools(
+            replace(application, access=TestAccess().policy, exposed_mcp_tools=(no_policy,)),
+            max_output_bytes=8192,
+        )
+
+    # Missing docstring rejected.
+    @tool_policy(ReadOnly())
+    async def no_doc(alarm_id: str) -> _RuleGoodResult:
+        raise NotImplementedError
+
+    with pytest.raises(ValueError, match="docstring"):
+        compile_exposed_tools(
+            replace(application, access=TestAccess().policy, exposed_mcp_tools=(no_doc,)),
+            max_output_bytes=8192,
+        )
+
+    # Duplicate names rejected.
+    with pytest.raises(ValueError, match="Duplicate"):
+        compile_exposed_tools(
+            replace(application, access=TestAccess().policy, exposed_mcp_tools=(list_alarms, list_alarms)),
+            max_output_bytes=8192,
+        )
+
+    # Reserved name get_operation_receipt rejected.
+    @tool_policy(ReadOnly())
+    async def get_operation_receipt(operation_id: str) -> _RuleGoodResult:
+        """Reserved conflict."""
+        raise NotImplementedError
+
+    with pytest.raises(ValueError, match="reserved"):
+        compile_exposed_tools(
+            replace(application, access=TestAccess().policy, exposed_mcp_tools=(get_operation_receipt,)),
+            max_output_bytes=8192,
+        )
+
+    # Unregistered @direct_tool(resource=...) rejected when registered_resources is provided.
+    with pytest.raises(ValueError, match="resource"):
+        compile_exposed_tools(
+            replace(application, access=TestAccess().policy, exposed_mcp_tools=(get_alarm,)),
+            max_output_bytes=8192,
+            registered_resources=frozenset(),
+        )
+
+    # max_output_bytes cannot exceed global limit.
+    with pytest.raises(ValueError, match="max_output_bytes"):
+        compile_exposed_tools(
+            replace(
+                application,
+                access=TestAccess().policy,
+                exposed_mcp_tools=(ExposedMCPTool(list_alarms, max_output_bytes=16384),),
+            ),
+            max_output_bytes=8192,
+        )
+
+    # query_limits only allowed on ListResult.
+    with pytest.raises(ValueError, match="ListResult"):
+        compile_exposed_tools(
+            replace(
+                application,
+                access=TestAccess().policy,
+                exposed_mcp_tools=(ExposedMCPTool(get_alarm, query_limits=QueryLimits(max_rows=10)),),
+            ),
+            max_output_bytes=8192,
+            registered_resources=frozenset({"equipment.http"}),
+        )
+
+    # Tool without authorize when business.access is None rejected; WITH authorize passes.
+    with pytest.raises(ValueError, match="authorize|access"):
+        compile_exposed_tools(
+            replace(application, access=None, exposed_mcp_tools=(list_alarms,)),
+            max_output_bytes=8192,
+        )
+    ok_custom_auth = compile_exposed_tools(
+        replace(
+            application,
+            access=None,
+            exposed_mcp_tools=(
+                ExposedMCPTool(list_alarms, authorize=lambda ctx: MCPAccessDecision(allowed=True)),
+            ),
+        ),
+        max_output_bytes=8192,
+    )
+    assert len(ok_custom_auth) == 1
+
+
+def test_mcp_tool_runtime_7_stage_pipeline_auth_bridge_service_redline_and_audit():
+    import httpx
+    import jwt
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import (
+        BusinessError,
+        ExposedMCPTool,
+        HttpClient,
+        MCPAccessDecision,
+        MCPPrincipal,
+        PublicErrorCode,
+        ReadOnly,
+        ResourceRegistry,
+        ResultSource,
+        SubjectKind,
+        UpstreamExecutionState,
+        build_result_meta,
+        current_mcp_access_context,
+        current_tool_call,
+        current_tool_principal,
+        direct_tool,
+        read_request_extensions,
+        tool_policy,
+        write_request_extensions,
+    )
+    from app.framework.integrations import AppResources, ExecutionPolicy, ExecutionSupervisor
+    from app.framework.mcp_service.compiler import compile_exposed_tools
+    from app.framework.mcp_service.credentials import HS256DelegationVerifier
+    from app.framework.mcp_service.pipeline import MCPToolRuntime
+    from app.framework.mcp_service.store import MemoryMCPStore
+    from support.access import TestAccess
+
+    secret = "p" * 32
+    now = 1_700_000_000
+
+    def make_token(*, sub="emp-1", sub_type="user", app_name="caller-a", scopes=None):
+        return jwt.encode(
+            {
+                "typ": "delegation",
+                "iss": "agent-service-template",
+                "aud": "equip-svc",
+                "sub": sub,
+                "sub_type": sub_type,
+                "app": app_name,
+                "scopes": list(scopes or ()),
+                "iat": now - 5,
+                "exp": now + 120,
+            },
+            secret,
+            algorithm="HS256",
+        )
+
+    observed_contexts = []
+
+    @direct_tool(resource="equipment.http", operation=ReadOnly())
+    async def fetch_alarm(client: HttpClient, /, alarm_id: str, try_write_mark: bool = False) -> _RuleGoodResult:
+        """Fetch an alarm through managed HttpClient."""
+        observed_contexts.append(
+            (
+                current_tool_principal().user_id,
+                current_tool_call().invocation_id,
+                current_mcp_access_context().principal.application_id,
+            )
+        )
+        exts = write_request_extensions() if try_write_mark else read_request_extensions()
+        resp = await client.get(f"/alarms/{alarm_id}", extensions=exts)
+        data = resp.json()
+        return _RuleGoodResult(
+            item=_RuleAlarmItem(alarm_id=data["id"], level=data["level"]),
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    @tool_policy(ReadOnly())
+    async def public_catalog(code: str) -> _RuleGoodResult:
+        """Publicly readable catalog item."""
+        if code == "FAIL_BIZ":
+            raise BusinessError(
+                business_code="ITEM_NOT_FOUND",
+                public_message="设备不存在",
+                execution_state=UpstreamExecutionState.REJECTED,
+            )
+        return _RuleGoodResult(
+            item=_RuleAlarmItem(alarm_id=code, level=1),
+            result_meta=build_result_meta(
+                sources=[ResultSource(code="mes", name="MES")],
+                data_time=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    def service_public_authorize(ctx):
+        if ctx.principal.subject_kind is SubjectKind.SERVICE:
+            if ctx.arguments["code"] == "PUBLIC":
+                return MCPAccessDecision(allowed=True, result_scope={"public_only": True})
+            return MCPAccessDecision(allowed=True, result_scope={"public_only": False})
+        return MCPAccessDecision(allowed=True)
+
+    async def scenario():
+        access = TestAccess()
+        supervisor = ExecutionSupervisor(shutdown_timeout=5.0)
+        policy = ExecutionPolicy().with_supervisor(supervisor)
+        resources = AppResources()
+        registry = ResourceRegistry(resources, execution=policy, environment="local")
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"id": req.url.path.split("/")[-1], "level": 2})
+        )
+        registry.register(
+            "equipment.http",
+            factory=lambda: HttpClient("http://mes.invalid", policy=policy, name="equipment.http", transport=transport),
+            required=True,
+        )
+        registry.freeze()
+        await resources.start()
+
+        try:
+            business = replace(
+                application,
+                access=access.policy,
+                exposed_mcp_tools=(
+                    ExposedMCPTool(fetch_alarm, required_scopes=("alarm.read",)),
+                    ExposedMCPTool(public_catalog, authorize=service_public_authorize),
+                ),
+            )
+            compiled = compile_exposed_tools(business, max_output_bytes=65536, registered_resources=resources)
+            store = MemoryMCPStore()
+            verifier = HS256DelegationVerifier(
+                secret=secret,
+                audience="equip-svc",
+                allowed_issuers=("agent-service-template",),
+                max_ttl_seconds=300,
+                clock_skew_seconds=30,
+                clock=lambda: float(now),
+            )
+            runtime = MCPToolRuntime(
+                tools=compiled,
+                delegation_verifier=verifier,
+                store=store,
+                app_id="app-b",
+                app_name="equip-agent",
+                app_version="1.0.0",
+                contract_version="1.0.0",
+                resources=resources,
+                execution_policy=policy,
+                access_decide=access.policy.decide,
+            )
+
+            # 1. Missing delegation -> UNAUTHENTICATED (not_sent) + audit persisted.
+            res_unauth = await runtime.call_tool("fetch_alarm", {"alarm_id": "A-1"}, {})
+            assert res_unauth.is_error is True
+            assert res_unauth.meta["app/tool_error"]["code"] == PublicErrorCode.UNAUTHENTICATED.value
+            assert res_unauth.meta["app/tool_error"]["execution_state"] == "not_sent"
+            assert store.audits[-1].owner_kind == "service"
+            assert store.audits[-1].owner_id == "unauthenticated"
+            assert store.audits[-1].reason == "mcp_unauthenticated"
+
+            # 2. Missing required scope -> ACCESS_DENIED.
+            tok_no_scope = make_token(sub="alice", scopes=())
+            res_scope = await runtime.call_tool("fetch_alarm", {"alarm_id": "A-1"}, {"app/delegation": tok_no_scope})
+            assert res_scope.is_error is True
+            assert res_scope.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+            # 3. AccessPolicy.decide bridge denies when TestAccess denies alice.
+            tok_alice = make_token(sub="alice", scopes=("alarm.read",))
+            access.denied.add(("alice", "tool"))
+            res_denied = await runtime.call_tool("fetch_alarm", {"alarm_id": "A-1"}, {"app/delegation": tok_alice})
+            assert res_denied.is_error is True
+            assert res_denied.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+            access.denied.discard(("alice", "tool"))
+
+            # 4. Authorized @direct_tool(resource=...) injects HttpClient & binds contexts.
+            res_ok = await runtime.call_tool(
+                "fetch_alarm",
+                {"alarm_id": "A-9"},
+                {"app/delegation": tok_alice, "app/run_id": "run-77", "app/invocation_id": "call-88"},
+            )
+            assert res_ok.is_error is False
+            assert res_ok.structured_content["item"]["alarm_id"] == "A-9"
+            assert observed_contexts[-1][0] == "alice"
+            assert observed_contexts[-1][1].startswith("mcp:")
+            assert observed_contexts[-1][2] == "caller-a"
+            audit = store.audits[-1]
+            assert audit.source == "mcp_inbound"
+            assert audit.run_no == "run-77"
+            assert audit.related_invocation_id == "call-88"
+            assert audit.invocation_id.startswith("mcp:")
+            assert audit.request_id == res_ok.structured_content["result_meta"]["request_id"]
+            assert audit.outcome == "success"
+
+            # 5. Read-only before_http anti-write guard blocks write_request_extensions().
+            res_write_guard = await runtime.call_tool(
+                "fetch_alarm",
+                {"alarm_id": "A-9", "try_write_mark": True},
+                {"app/delegation": tok_alice},
+            )
+            assert res_write_guard.is_error is True
+            assert res_write_guard.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+            assert res_write_guard.meta["app/tool_error"]["execution_state"] == "not_sent"
+
+            # 6. Service account redline: allowed ONLY when authorize returns public_only=True.
+            tok_svc = make_token(sub="svc-worker", sub_type="service", scopes=("alarm.read",))
+            res_svc_ok = await runtime.call_tool("public_catalog", {"code": "PUBLIC"}, {"app/delegation": tok_svc})
+            assert res_svc_ok.is_error is False
+            assert store.audits[-1].owner_kind == "service"
+            assert store.audits[-1].owner_id == "svc-worker"
+
+            res_svc_non_public = await runtime.call_tool("public_catalog", {"code": "PRIVATE"}, {"app/delegation": tok_svc})
+            assert res_svc_non_public.is_error is True
+            assert res_svc_non_public.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+            # Service account calling tool without explicit tool.authorize (only AccessPolicy) -> denied!
+            res_svc_no_hook = await runtime.call_tool("fetch_alarm", {"alarm_id": "A-9"}, {"app/delegation": tok_svc})
+            assert res_svc_no_hook.is_error is True
+            assert res_svc_no_hook.meta["app/tool_error"]["code"] == PublicErrorCode.ACCESS_DENIED.value
+
+            # 7. BusinessError classification preserves business_code and execution_state.
+            res_biz = await runtime.call_tool("public_catalog", {"code": "FAIL_BIZ"}, {"app/delegation": tok_alice})
+            assert res_biz.is_error is True
+            assert res_biz.meta["app/tool_error"]["code"] == PublicErrorCode.BUSINESS_ERROR.value
+            assert res_biz.meta["app/tool_error"]["business_code"] == "ITEM_NOT_FOUND"
+            assert res_biz.meta["app/tool_error"]["execution_state"] == "rejected"
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+
+
+
 
 

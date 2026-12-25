@@ -1,6 +1,8 @@
 """Ports supplied to the runtime by the composition root."""
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
@@ -522,3 +524,79 @@ class RunAccess(Protocol):
                       arguments: dict, delegated: bool = False) -> "Permit": ...
     def track_tool(self, source: tuple[str, ...], initiator: str, available: Callable[[Source], bool]) -> None: ...
     async def adopt(self, sources: tuple[Source, ...], *, available: Callable[[Source], bool]) -> bool: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolCallRef:
+    run_id: str
+    invocation_id: str
+    operation_id: str | None = field(default=None, kw_only=True)
+
+
+_tool_identity: ContextVar["_ToolBinding | None"] = ContextVar("current_tool_identity", default=None)
+
+
+@dataclass(repr=False)
+class _ToolBinding:
+    principal: Principal
+    delegation: str | None
+    check_active: Callable[[], None]
+    call: ToolCallRef
+    active: bool = True
+    http_read: object = field(default_factory=object)
+    http_write: object = field(default_factory=object)
+
+
+@contextmanager
+def tool_identity(principal: Principal, delegation: str | None, check_active: Callable[[], None], call: ToolCallRef):
+    # Copied contexts in background tasks and threads share this revocable binding.
+    binding = _ToolBinding(principal, delegation, check_active, call)
+    token = _tool_identity.set(binding)
+    try:
+        yield
+    finally:
+        binding.active = False
+        binding.delegation = None
+        _tool_identity.reset(token)
+
+
+def _active_tool_binding() -> _ToolBinding:
+    binding = _tool_identity.get()
+    if binding is None or not binding.active:
+        raise RuntimeError("No active tool invocation")
+    binding.check_active()
+    return binding
+
+
+def current_tool_principal() -> Principal:
+    return _active_tool_binding().principal
+
+
+def current_tool_call() -> ToolCallRef:
+    return _active_tool_binding().call
+
+
+def current_delegation() -> str | None:
+    return _active_tool_binding().delegation
+
+
+def read_request_extensions() -> dict[str, object]:
+    """Mark a read-only HTTPX request within the current operation."""
+    return {"agent.operation": _active_tool_binding().http_read}
+
+
+def write_request_extensions() -> dict[str, object]:
+    """Mark the single write request for the current HTTP operation."""
+    return {"agent.operation": _active_tool_binding().http_write}
+
+
+def classify_http_request_kind(extensions: Mapping[str, object]) -> Literal["read", "write", "invalid"] | None:
+    binding = _active_tool_binding()
+    marker = extensions.get("agent.operation")
+    if marker is binding.http_write:
+        return "write"
+    if marker is binding.http_read:
+        return "read"
+    if "agent.operation" in extensions:
+        return "invalid"
+    return None
