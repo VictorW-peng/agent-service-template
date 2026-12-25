@@ -66,6 +66,7 @@ class MockEquipmentDataset:
             acknowledged=False,
         )
         self._receipts: dict[str, AcknowledgeReceipt] = {}
+        self._scoped_receipts: dict[tuple[str, str, str, str], AcknowledgeReceipt] = {}
         self._timeout_fault_alarms: set[str] = set()
         self.observed_correlation_headers: list[dict[str, str]] = []
         self.ack_attempts: dict[str, int] = {}
@@ -143,10 +144,22 @@ class MockEquipmentDataset:
         operation_id: str,
         source_code: str,
         source_name: str,
+        owner_application_id: str | None = None,
+        owner_subject_kind: str | None = None,
+        owner_subject_id: str | None = None,
     ) -> tuple[AcknowledgeReceipt | None, str | None]:
         """Apply idempotent alarm acknowledgement. Returns (receipt, error_code)."""
+        owner_fields = (owner_application_id, owner_subject_kind, owner_subject_id)
+        is_scoped = any(field is not None for field in owner_fields)
+        if is_scoped and not all(field for field in owner_fields):
+            raise ValueError("Scoped receipt ownership requires application_id, subject_kind, and subject_id")
+        scoped_key = (
+            (str(owner_application_id), str(owner_subject_kind), str(owner_subject_id), operation_id)
+            if is_scoped
+            else None
+        )
         with self._lock:
-            existing = self._receipts.get(operation_id)
+            existing = self._scoped_receipts.get(scoped_key) if scoped_key is not None else self._receipts.get(operation_id)
             if existing is not None:
                 return existing, None
             alarm = self._alarms.get(alarm_id)
@@ -171,10 +184,30 @@ class MockEquipmentDataset:
                 acknowledged_at=now,
                 source_code=source_code,
                 source_name=source_name,
+                owner_application_id=owner_application_id,
+                owner_subject_kind=owner_subject_kind,
+                owner_subject_id=owner_subject_id,
             )
-            self._receipts[operation_id] = receipt
+            if scoped_key is not None:
+                self._scoped_receipts[scoped_key] = receipt
+            else:
+                self._receipts[operation_id] = receipt
             return receipt, None
 
-    def get_receipt(self, operation_id: str) -> AcknowledgeReceipt | None:
+    def get_receipt(
+        self,
+        operation_id: str,
+        *,
+        owner_application_id: str | None = None,
+        owner_subject_kind: str | None = None,
+        owner_subject_id: str | None = None,
+    ) -> AcknowledgeReceipt | None:
+        owner_fields = (owner_application_id, owner_subject_kind, owner_subject_id)
+        if any(field is not None for field in owner_fields):
+            if not all(field for field in owner_fields):
+                return None
+            scoped_key = (str(owner_application_id), str(owner_subject_kind), str(owner_subject_id), operation_id)
+            with self._lock:
+                return self._scoped_receipts.get(scoped_key)
         with self._lock:
             return self._receipts.get(operation_id)

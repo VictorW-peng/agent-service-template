@@ -105,6 +105,9 @@ def build_mock_transport(dataset: MockEquipmentDataset) -> httpx.MockTransport:
                 operation_id=str(body.get("operation_id", "")),
                 source_code=SOURCE_CODE,
                 source_name=SOURCE_NAME,
+                owner_application_id=body.get("owner_application_id"),
+                owner_subject_kind=body.get("owner_subject_kind"),
+                owner_subject_id=body.get("owner_subject_id"),
             )
             if err == "ALARM_NOT_FOUND":
                 return httpx.Response(404, json={"error": err})
@@ -122,12 +125,20 @@ def build_mock_transport(dataset: MockEquipmentDataset) -> httpx.MockTransport:
                     "operation_id": receipt.operation_id,
                     "acknowledged_by": receipt.acknowledged_by,
                     "acknowledged_at": receipt.acknowledged_at.isoformat(),
+                    "owner_application_id": receipt.owner_application_id,
+                    "owner_subject_kind": receipt.owner_subject_kind,
+                    "owner_subject_id": receipt.owner_subject_id,
                 },
             )
 
         if request.method == "GET" and path.startswith("/receipts/"):
             operation_id = path.removeprefix("/receipts/")
-            receipt = dataset.get_receipt(operation_id)
+            receipt = dataset.get_receipt(
+                operation_id,
+                owner_application_id=request.url.params.get("owner_application_id"),
+                owner_subject_kind=request.url.params.get("owner_subject_kind"),
+                owner_subject_id=request.url.params.get("owner_subject_id"),
+            )
             if receipt is None:
                 return httpx.Response(404, json={"error": "RECEIPT_NOT_FOUND"})
             return httpx.Response(
@@ -138,6 +149,9 @@ def build_mock_transport(dataset: MockEquipmentDataset) -> httpx.MockTransport:
                     "operation_id": receipt.operation_id,
                     "acknowledged_by": receipt.acknowledged_by,
                     "acknowledged_at": receipt.acknowledged_at.isoformat(),
+                    "owner_application_id": receipt.owner_application_id,
+                    "owner_subject_kind": receipt.owner_subject_kind,
+                    "owner_subject_id": receipt.owner_subject_id,
                 },
             )
 
