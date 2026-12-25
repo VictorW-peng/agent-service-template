@@ -1,6 +1,6 @@
 # MVP 任务 11 · 系统集成与受控外部资源运行时底座
 
-Status: ready-for-agent
+Status: done
 
 对应架构决策 [ADR 0029](../../docs/adr/0029-system-integration-runtime.md)，修订 [ADR 0011](../../docs/adr/0011-direct-service-calls.md) 的进程内直连执行约定，补充 [ADR 0016](../../docs/adr/0016-tool-result-visibility.md)、[ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md)、[ADR 0024](../../docs/adr/0024-run-usage-and-tool-audit.md) 与 [ADR 0025](../../docs/adr/0025-tool-operation-confirmation.md)。
 

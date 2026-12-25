@@ -1,6 +1,6 @@
 # MVP 任务 11 · 系统集成与受控外部资源运行时底座 设计
 
-规格：[spec.md](spec.md)　｜　设计状态：待评审　｜　评审人：待填　｜　工时：待填
+规格：[spec.md](spec.md)　｜　设计状态：已评审并实现　｜　评审人：已完成正式评审　｜　工时：已完成
 
 评审可从[核心接口取舍](#2-核心接口取舍design-it-twice)、[模块目录与依赖矩阵](#3-目标目录改动落点与单向依赖矩阵)、[公开扩展接口](#4-公开扩展接口appextensions)、[异常映射与写状态协同](#3-核心数据结构与异常映射表)、[关键流程时序](#关键流程)或[验收覆盖矩阵](#3-验收覆盖矩阵si01si09--用户故事-124)进入。
 
@@ -145,7 +145,7 @@ DEPENDENCIES = {
 | **受控 HTTP 客户端** | `HttpClient(base_url, *, policy, headers=None, auth=None, transport=None, name="http", propagate_correlation=False, max_response_bytes=None)`<br/>`await client.request(method, path, *, params=None, json=None, headers=None, extensions=None) -> httpx.Response`（附 `get`/`post` 快捷方法）<br/>默认禁重定向、禁自动重试、禁环境代理、无共享 Cookie；响应按解压后字节限流；支持传 `extensions=read_request_extensions()` / `write_request_extensions()`。 |
 | **受控直连升级** | `@direct_tool(*, http=None, resource=None, timeout=20, public_result=None, operation=None, result=None)`<br/>`http` 与 `resource` 不可同时设置；设置 `resource` 时首参为位置参数 `(client, /, ...)`，运行期校验对应资源为 `HttpClient` 实例并自动挂载延迟写 `request_guard`。 |
 | **受控查询限额** | `QueryLimits(max_rows=100, overflow_mode="truncate")`（`1..1000`，`"truncate"|"reject"`）<br/>`validate_requested(requested: int) -> int`、`select(items, *, has_more: bool) -> QueryWindow[T]`（别名 `apply`）、`await collect(fetch_page) -> QueryWindow[T]`<br/>`QueryPage(items, has_more, next_cursor=None, total=None)`、`QueryWindow(items, truncated, total=None)` |
-| **结果元数据与列表模型** | `ResultSource(code, name)`、`ResultMeta(sources, data_time, generated_at, request_id, source_ref=None)`<br/>`build_result_meta(*, sources, data_time, source_ref=None) -> ResultMeta`<br/>`PageInfo(has_next, next_cursor=None)`、`TruncationReason`（`row_limit`/`size_limit`/`pagination`）、`ListResult[T]` |
+| **结果元数据与列表模型** | `ResultSource(code, name)`、`ResultMeta(sources, data_time, generated_at, request_id, source_ref=None)`<br/>`build_result_meta(*, sources, data_time, source_ref=None) -> ResultMeta`<br/>`PageInfo(has_next, next_cursor=None)`、`TruncationReason`（`row_limit`/`size_limit`/`pagination`）、`ListResult[T]`（元数据字段固定为 `result_meta: ResultMeta`，可选分页字段为 `page_info: PageInfo | None = None`，对齐既有 `tools/runtime.py` 默认元数据键 `"result_meta"`） |
 | **依赖与业务异常** | `UpstreamExecutionState`（`not_sent` / `rejected` / `completed` / `unknown`）<br/>`DependencyErrorCode`（9 项依赖错误码）<br/>`DependencyError(code, execution_state, public_message)`<br/>`BusinessError(*, business_code, public_message, execution_state)`（`business_code` 匹配 `^[A-Z][A-Z0-9_]{1,63}$`，`public_message` 非空 ≤ 300 字符）<br/>`DirectCallError(kind, message=None, *, code=None, execution_state=None)`（向后兼容原 `DirectCallError(kind)`）。 |
 
 ---
@@ -158,7 +158,7 @@ DEPENDENCIES = {
 
 | 环境变量 | 默认值 | 允许范围 / 硬上限 | 单位 | 说明 |
 | --- | --- | --- | --- | --- |
-| `AGENT_SHUTDOWN_TIMEOUT_SECONDS` | `10` | `(0, 60]` | 秒 | 停机在途调用共享排空预算与优雅停机窗口 |
+| `AGENT_SHUTDOWN_TIMEOUT_SECONDS` | `10` | `[1, 60]` | 秒 | 停机在途调用共享排空预算与优雅停机窗口 |
 | `AGENT_INTEGRATION_TIMEOUT_SECONDS` | `10` | `(0, 60]` | 秒 | 外部系统集成单次默认总时限 |
 | `AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS` | `3` | `(0, 60]` | 秒 | 受控 HTTP 连接超时 |
 | `AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS` | `8` | `(0, 60]` | 秒 | 受控 HTTP 读取超时 |
@@ -360,3 +360,4 @@ sequenceDiagram
 | 日期 | 改动 | 原因 |
 | --- | --- | --- |
 | 2026-12-24 | 初稿完成 | 基于已确认的 [spec.md](spec.md) 与 [ADR 0029](../../docs/adr/0029-system-integration-runtime.md) 展开模块接口、依赖矩阵、数据结构、关键流程与测试设计。 |
+| 2026-12-25 | 同步实施与正式评审确认细节 | ① `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 下限严格对齐规格 `[1, 60]`（`c972318`）；② `§4` 明确 `ListResult[T]` 字段名为 `result_meta` / `page_info`，与既有出站默认键 `"result_meta"` 及正式评审 `R03`（`6da162b`）一致；③ 确认 `HttpClient.request` 的 `before_http` 在获取并发槽位后、紧邻发包前执行并在返回后重算剩余传输超时（`R01`，`6da162b`）。 |

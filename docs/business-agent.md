@@ -41,7 +41,7 @@ flowchart LR
 | [test-host/](../test-host/src/main.tsx) | 不挂载 | 测试宿主、开发代理、导入检查及浏览器回归 |
 | `scripts/`、`docs/`、`.scratch/`、`examples/` | 不挂载 | 模板发版、文档、规格、工单与参考示例 |
 
-业务单仓根目录维护自己的协作规则和工单，服务内的 [AGENTS.md](../backend/AGENTS.md) 只描述局部技术约定。模板仓的示例分为[直连工具](../examples/direct-tools/)和 [Nacos 配置](../examples/nacos/)。[本地 Skill 包](package-skill.md)及其启用清单由开发者或部署方在仓库外维护，按需设置 `AGENT_SKILLS_DIR`。
+业务单仓根目录维护自己的协作规则和工单，服务内的 [AGENTS.md](../backend/AGENTS.md) 只描述局部技术约定。模板仓的示例分为[直连工具](../examples/direct-tools/)、[系统集成防腐层](../examples/equipment-integration/)和 [Nacos 配置](../examples/nacos/)。[本地 Skill 包](package-skill.md)及其启用清单由开发者或部署方在仓库外维护，按需设置 `AGENT_SKILLS_DIR`。
 
 ### 后端
 
@@ -50,7 +50,8 @@ flowchart LR
 | `backend/app/` 下的模块 | 职责与依赖 |
 | --- | --- |
 | `business/` | 定义助手和业务扩展。使用原生 AgentScope、[app.extensions](../backend/app/extensions.py) 和业务自己的依赖。 |
-| `framework/extensions.py` | 实现公开声明和本轮能力，向业务代码提供受控工具调用和短事务。 |
+| `framework/extensions.py` | 实现公开声明和本轮能力，向业务代码提供受控工具调用、外部资源读取和短事务。 |
+| `framework/integrations/` | 提供应用级受控外部资源、不可变执行策略、有界并发与阻塞线程隔离、受控 `HttpClient`、`QueryLimits`、`ResultMeta`/`ListResult` 及依赖/业务异常统一映射（零 SDK、零 Web、零 ORM 依赖）。 |
 | `framework/api/` | 处理 HTTP 校验、公开响应和 SSE，调用运行服务。 |
 | `framework/runtime/` | 协调会话、执行、停止、重试和恢复。只依赖标准库和运行层自身，由装配入口注入执行与存储实现。 |
 | `framework/agentscope/` | 对接 SDK 的模型、队列、状态和工具，按运行契约转发事件、确认回复已保存。 |
@@ -100,6 +101,16 @@ backend/
 │   │   └── db/versions/.gitkeep      为业务数据库修订保留目录
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
+│       ├── integrations/             系统集成运行时底座（零 SDK、Web、ORM 依赖）
+│       │   ├── resources.py          ManagedClient、ResourceRegistry、AppResources 生命周期
+│       │   ├── policy.py             不可变 ExecutionPolicy 与硬上限配置校验
+│       │   ├── runner.py             CallRunner 并发排队/单调预算与 ExecutionSupervisor 停机排空
+│       │   ├── blocking.py           有界 BlockingExecutor 线程池与 ContextVar 快照复制
+│       │   ├── http.py               无状态固定 Origin HttpClient、流式解压限流与对账头透传
+│       │   ├── query.py              QueryLimits、QueryPage、QueryWindow 游标完整性校验
+│       │   ├── results.py            ResultSource、ResultMeta、PageInfo、ListResult[T]
+│       │   ├── errors.py             DependencyError、BusinessError、PublicErrorCode 与统一映射
+│       │   └── context.py            IntegrationCallContext 与 current_resource 上下文接缝
 │       ├── outputs.py                编译和校验业务声明的输出类型
 │       ├── prompts/                  平台提示词资产、声明、渲染与段落构建（零 SDK 依赖）
 │       │   ├── declarations.py       BusinessPrompts 声明
@@ -348,6 +359,7 @@ sequenceDiagram
 | 按应用和用户创建记忆中间件 | `agent.py` | [BusinessApp.memory](#注册长期记忆中间件) |
 | 每轮检查条件、调整推理或执行流程 | `agent.py`，可新建 `hooks.py` | [bind、RunHooks 或 agent_cls](#扩展原生执行过程) |
 | 增加本地函数或远程工具 | `agent.py`、可新建的 `tools.py`、环境配置 | [local_tools 与 MCP](#接入工具) |
+| 托管外部系统资源、并发限流与受控直连 | `agent.py`、可新建的 `integrations/` 与 `tools/`、环境配置 | [受控外部资源与系统集成](#接入受控外部资源与系统集成) |
 | 让助手知道当前页面选中的对象 | 宿主页面、`agent.py` | [useChatBinding 与 ContextPolicy](#关联页面对象) |
 | 回复后归档、避免重试重复写入 | `agent.py` 或 `hooks.py` | [after_saved 与 Run](#保存结果与重试) |
 | 新增独立 API 或业务表 | `agent.py`，可新建 `routes.py`，业务修订放在 `db/versions/` | [router 与 database](#增加业务接口和表) |
@@ -763,6 +775,19 @@ mcp_result_meta_aliases={("equipment", "status"): "metadata"},
 该声明只改变审计取值位置。上例仅读取 `structuredContent.metadata.request_id`，缺失或非法时留空，既不回退到默认字段，也不使用 HTTP 请求号。若业务需补充工单号，可在 `RunHooks.audit_fields` 的 `finish` 阶段从通过结果复核的 `view.receipt.structured_content` 选择允许留存的标识，先检查 `view.receipt` 是否为空。
 
 返回 `isError` 时，框架从响应 `_meta["app/tool_error"]` 分别读取 `request_id`、标准错误码 `code` 和源端执行状态 `execution_state`。例如，Agent 本地拒绝时，审计显示未派发，远端请求号留空。MCP 收到后拒绝时，审计可同时显示已派发、失败原因 `mcp_access_denied` 和源端 `not_sent`。已派发后丢失回执时，按操作标识和调用记录向下游核实，模板不会自动重发。
+
+#### 接入受控外部资源与系统集成
+
+对接 MES、FDC、WMS 等厂内业务源系统时，推荐在 `app/business/integrations/` 封装系统集成防腐层，统一从 `app.extensions` 导入运行时能力（完整四数据源参考见 [examples/equipment-integration/](../examples/equipment-integration/README.md)，该示例不随挂载交付）：
+
+1. **声明受控外部资源**：在 `BusinessApp(..., resources=register_resources)` 中注册 `ManagedClient`（或直接使用内置 `HttpClient`）。按重要性区分 `required=True`（启动失败回滚并阻断启动、未就绪时 `/api/health` 返回 503）与 `required=False`（失败记 `error` 但主应用仍可启动）。关闭时按逆序释放。
+2. **跨层共用同一资源**：工具函数与 Gateway 内用 `current_resource(name)`，普通业务路由（`BusinessApp.router`）内用 `resource_for(request, name)`，运行钩子（`bind` / `after_result`）内用 `run.resource(name)`。
+3. **受控 HTTP、异步与同步阻塞隔离**：
+   - 使用 `registry.execution.with_overrides(...)` 在硬上限内派生单系统策略；
+   - HTTP 源系统使用受控 `HttpClient`（固定 Origin、禁重定向/重试/跨调用 Cookie、流式增量解压字节上限；受信下游可开启 `propagate_correlation=True` 透传 `X-Agent-Run-ID` 与 `X-Agent-Invocation-ID`），配合 `@direct_tool(resource="mes.http", ...)` 在拿到并发槽位后自动执行权限复核与延迟写守卫；存量 `@direct_tool(http=...)` 保持兼容；
+   - 异步 SDK 与同步阻塞 SDK 通过 `CallRunner.run_async` / `CallRunner.run_blocking` 执行，`run_blocking` 在超时后持续占住并发名额直至后台线程真正退出，资源关闭通过 `runner.finish_with` 延迟释放。
+4. **受控查询、结果元数据与规范异常**：分页与只读列表使用 `QueryLimits`（`validate_requested` / `select` / `collect`）防范超限与异常游标；工具结果按需使用 `build_result_meta`、`ResultMeta` 与 `ListResult[T]`（字段名统一为 `result_meta` 与 `page_info`）；失败时抛出 `DependencyError` 或 `BusinessError`，框架自动写入脱敏审计 `reason` 与 `upstream_state`，对 `unknown` 状态追加防自动重试提示并联动写回执核对与本轮写阻断。
+5. **停机排空与策略配置**：部署时通过 `AGENT_SHUTDOWN_TIMEOUT_SECONDS`（1–60 秒，默认 10 秒）与 `AGENT_INTEGRATION_*` 调整全局默认上限，详见 [`.env.example`](../backend/.env.example) 与 [系统集成与受控外部资源](current/agent-service.md#系统集成与受控外部资源)。
 
 #### 分别设置模型和公开工具结果
 
