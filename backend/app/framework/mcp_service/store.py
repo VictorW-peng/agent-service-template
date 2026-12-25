@@ -15,7 +15,7 @@ _VALID_EFFECTS = frozenset({"read", "write"})
 _VALID_MODES = frozenset({"direct", "confirm"})
 
 
-def _require_aware_utc(value: datetime, name: str) -> datetime:
+def require_aware_utc(value: datetime, name: str) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be a timezone-aware datetime")
     return value.astimezone(UTC)
@@ -120,8 +120,8 @@ class MemoryMCPStore:
         issuer = _require_text(issuer, "issuer", 255)
         audience = _require_text(audience, "audience", 255)
         jti = _require_text(jti, "jti", 255)
-        expires_utc = _require_aware_utc(expires_at, "expires_at")
-        now_utc = _require_aware_utc(now, "now")
+        expires_utc = require_aware_utc(expires_at, "expires_at")
+        now_utc = require_aware_utc(now, "now")
 
         key = (issuer, audience, jti)
         consumed = key not in self.jtis
@@ -142,4 +142,5 @@ __all__ = [
     "InboundAuditRecord",
     "MCPStore",
     "MemoryMCPStore",
+    "require_aware_utc",
 ]

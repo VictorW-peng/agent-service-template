@@ -20,7 +20,7 @@ from pydantic.fields import FieldInfo
 from ..integrations import ListResult, ResultMeta
 from ..runtime.errors import valid_public_text
 
-_ALLOWED_RETURN_LEAF_TYPES = (
+_ALLOWED_LEAF_TYPES = (
     str,
     int,
     float,
@@ -59,25 +59,47 @@ def _is_pydantic_model_type(tp: Any) -> bool:
     return isinstance(tp, type) and issubclass(tp, BaseModel)
 
 
-def _validate_return_type(annotation: Any, *, path: str, visited: set[type[BaseModel]]) -> None:
+def _validate_model_fields(
+    model: type[BaseModel],
+    *,
+    path: str,
+    visited: set[type[BaseModel]],
+    role: Literal["return", "input"],
+) -> None:
+    if model in visited:
+        return
+    if model.model_config.get("extra") != "forbid":
+        raise ValueError(f"{path}: {role} model {model.__name__} must set model_config extra='forbid'")
+    visited.add(model)
+    for field_name, field_info in model.model_fields.items():
+        _validate_strict_type(field_info.annotation, path=f"{path}.{field_name}", visited=visited, role=role)
+
+
+def _validate_strict_type(
+    annotation: Any,
+    *,
+    path: str,
+    visited: set[type[BaseModel]],
+    role: Literal["return", "input"],
+) -> None:
     tp = _unwrap_annotated(annotation)
     if tp is Any or tp is object or tp is Parameter.empty:
-        raise ValueError(f"{path}: Any/object is forbidden in strict MCP return models")
+        raise ValueError(f"{path}: Any/object is forbidden in strict MCP {role} types")
 
     origin = get_origin(tp)
     if origin is None:
-        if tp in _ALLOWED_RETURN_LEAF_TYPES:
+        if tp in _ALLOWED_LEAF_TYPES:
             return
         if isinstance(tp, type) and issubclass(tp, Enum):
             return
         if _is_pydantic_model_type(tp):
             if tp is BaseModel or tp is ListResult:
                 raise ValueError(f"{path}: unparameterized BaseModel/ListResult is forbidden")
-            _validate_model_recursive(tp, path=path, visited=visited)
+            _validate_model_fields(tp, path=path, visited=visited, role=role)
             return
         if tp in _FORBIDDEN_MAPPING_TYPES or tp in (list, tuple, set, frozenset, Sequence):
-            raise ValueError(f"{path}: untyped mapping or container ({tp!r}) is forbidden")
-        raise ValueError(f"{path}: unsupported return field type {tp!r}")
+            raise ValueError(f"{path}: untyped mapping or container ({tp!r}) is forbidden in MCP {role} types")
+        raise ValueError(f"{path}: unsupported {role} type {tp!r}")
 
     if origin is Literal:
         args = get_args(tp)
@@ -87,41 +109,31 @@ def _validate_return_type(annotation: Any, *, path: str, visited: set[type[BaseM
 
     if origin in (Union, types.UnionType):
         for branch in get_args(tp):
-            _validate_return_type(branch, path=path, visited=visited)
+            _validate_strict_type(branch, path=path, visited=visited, role=role)
         return
 
     if origin in _FORBIDDEN_MAPPING_TYPES or (isinstance(origin, type) and issubclass(origin, Mapping)):
-        raise ValueError(f"{path}: dict/Mapping types are forbidden in strict MCP return models")
+        raise ValueError(f"{path}: dict/Mapping types are forbidden in strict MCP {role} types")
 
     if origin in _SEQUENCE_ORIGINS:
         args = get_args(tp)
         if len(args) != 1:
-            raise ValueError(f"{path}: sequence type must specify an element type")
-        _validate_return_type(args[0], path=f"{path}[]", visited=visited)
+            raise ValueError(f"{path}: sequence {role} type must specify an element type")
+        _validate_strict_type(args[0], path=f"{path}[]", visited=visited, role=role)
         return
 
     if origin is tuple:
         args = get_args(tp)
         if not args:
-            raise ValueError(f"{path}: untyped tuple is forbidden")
+            raise ValueError(f"{path}: untyped tuple is forbidden in MCP {role} types")
         if len(args) == 2 and args[1] is Ellipsis:
-            _validate_return_type(args[0], path=f"{path}[]", visited=visited)
+            _validate_strict_type(args[0], path=f"{path}[]", visited=visited, role=role)
         else:
             for idx, item_tp in enumerate(args):
-                _validate_return_type(item_tp, path=f"{path}[{idx}]", visited=visited)
+                _validate_strict_type(item_tp, path=f"{path}[{idx}]", visited=visited, role=role)
         return
 
-    raise ValueError(f"{path}: unsupported generic return type {tp!r}")
-
-
-def _validate_model_recursive(model: type[BaseModel], *, path: str, visited: set[type[BaseModel]]) -> None:
-    if model in visited:
-        return
-    if model.model_config.get("extra") != "forbid":
-        raise ValueError(f"{path}: return model {model.__name__} must set model_config extra='forbid'")
-    visited.add(model)
-    for field_name, field_info in model.model_fields.items():
-        _validate_return_type(field_info.annotation, path=f"{path}.{field_name}", visited=visited)
+    raise ValueError(f"{path}: unsupported generic {role} type {tp!r}")
 
 
 def validate_strict_return_model(annotation: Any) -> type[BaseModel]:
@@ -135,66 +147,8 @@ def validate_strict_return_model(annotation: Any) -> type[BaseModel]:
     if meta_field is None or _unwrap_annotated(meta_field.annotation) is not ResultMeta:
         raise ValueError(f"Return model {tp.__name__} must declare top-level result_meta: ResultMeta")
     visited: set[type[BaseModel]] = set()
-    _validate_model_recursive(tp, path=tp.__name__, visited=visited)
+    _validate_model_fields(tp, path=tp.__name__, visited=visited, role="return")
     return tp
-
-
-def _validate_input_type(annotation: Any, *, path: str, visited: set[type[BaseModel]]) -> None:
-    tp = _unwrap_annotated(annotation)
-    if tp is Any or tp is object or tp is Parameter.empty:
-        raise ValueError(f"{path}: input parameter must declare a concrete type (Any/object forbidden)")
-    origin = get_origin(tp)
-    if origin is None:
-        if tp in _ALLOWED_RETURN_LEAF_TYPES:
-            return
-        if isinstance(tp, type) and issubclass(tp, Enum):
-            return
-        if _is_pydantic_model_type(tp):
-            if tp in visited:
-                return
-            if tp.model_config.get("extra") != "forbid":
-                raise ValueError(f"{path}: input model {tp.__name__} must set extra='forbid'")
-            visited.add(tp)
-            for field_name, field_info in tp.model_fields.items():
-                _validate_input_type(field_info.annotation, path=f"{path}.{field_name}", visited=visited)
-            return
-        if tp in _FORBIDDEN_MAPPING_TYPES or tp in (list, tuple, set, frozenset, Sequence):
-            raise ValueError(f"{path}: untyped container or dict is forbidden in MCP input parameters")
-        raise ValueError(f"{path}: unsupported input parameter type {tp!r}")
-
-    if origin is Literal:
-        args = get_args(tp)
-        if not args or any(not isinstance(val, (str, int, bool, type(None), Enum)) for val in args):
-            raise ValueError(f"{path}: Literal values must be primitive constants")
-        return
-
-    if origin in (Union, types.UnionType):
-        for branch in get_args(tp):
-            _validate_input_type(branch, path=path, visited=visited)
-        return
-
-    if origin in _FORBIDDEN_MAPPING_TYPES or (isinstance(origin, type) and issubclass(origin, Mapping)):
-        raise ValueError(f"{path}: dict/Mapping input parameters are forbidden")
-
-    if origin in _SEQUENCE_ORIGINS:
-        args = get_args(tp)
-        if len(args) != 1:
-            raise ValueError(f"{path}: sequence input type must specify an element type")
-        _validate_input_type(args[0], path=f"{path}[]", visited=visited)
-        return
-
-    if origin is tuple:
-        args = get_args(tp)
-        if not args:
-            raise ValueError(f"{path}: untyped tuple input is forbidden")
-        if len(args) == 2 and args[1] is Ellipsis:
-            _validate_input_type(args[0], path=f"{path}[]", visited=visited)
-        else:
-            for idx, item_tp in enumerate(args):
-                _validate_input_type(item_tp, path=f"{path}[{idx}]", visited=visited)
-        return
-
-    raise ValueError(f"{path}: unsupported generic input type {tp!r}")
 
 
 @dataclass(frozen=True)
@@ -280,7 +234,7 @@ def inspect_tool_contract(fn: Callable[..., Any]) -> InspectedToolContract:
         if param.name not in hints:
             raise ValueError(f"Exposed MCP tool '{name}' parameter '{param.name}' must declare a type annotation")
         annotation = hints[param.name]
-        _validate_input_type(annotation, path=f"{name}.{param.name}", visited=visited_input_models)
+        _validate_strict_type(annotation, path=f"{name}.{param.name}", visited=visited_input_models, role="input")
         param_names.append(param.name)
         param_types[param.name] = annotation
         if param.default is Parameter.empty:

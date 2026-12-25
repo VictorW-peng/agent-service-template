@@ -13,7 +13,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.framework.mcp_service import compile_exposed_tools, export_tool_contracts
+from app.framework.mcp_service import MAX_OUTPUT_BYTES_LIMIT, compile_exposed_tools, export_tool_contracts
 
 DEFAULT_APP_SPEC = "app.business:application"
 DEFAULT_SNAPSHOT_PATH = BACKEND_ROOT / "mcp-contract-snapshot.json"
@@ -32,7 +32,7 @@ def load_business_app(app_spec: str) -> Any:
 
 def build_contract_snapshot(business: Any) -> dict[str, Any]:
     """Compile exposed_mcp_tools and return a canonical JSON-serializable snapshot payload."""
-    compiled = compile_exposed_tools(business)
+    compiled = compile_exposed_tools(business, max_output_bytes=MAX_OUTPUT_BYTES_LIMIT)
     contracts = sorted(export_tool_contracts(compiled), key=lambda entry: entry["name"])
     return {"tools": contracts}
 

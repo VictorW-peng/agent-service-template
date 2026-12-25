@@ -5,7 +5,7 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from integrations.gateway import AcknowledgeReceipt, AlarmRecord, DeviceStatus
+from integrations.gateway import AcknowledgeReceipt, AlarmRecord, DeviceStatus, ReceiptOwner
 
 BASE_TIME = datetime(2026, 12, 20, 8, 30, 0, tzinfo=UTC)
 
@@ -66,7 +66,7 @@ class MockEquipmentDataset:
             acknowledged=False,
         )
         self._receipts: dict[str, AcknowledgeReceipt] = {}
-        self._scoped_receipts: dict[tuple[str, str, str, str], AcknowledgeReceipt] = {}
+        self._scoped_receipts: dict[tuple[ReceiptOwner, str], AcknowledgeReceipt] = {}
         self._timeout_fault_alarms: set[str] = set()
         self.observed_correlation_headers: list[dict[str, str]] = []
         self.ack_attempts: dict[str, int] = {}
@@ -144,20 +144,10 @@ class MockEquipmentDataset:
         operation_id: str,
         source_code: str,
         source_name: str,
-        owner_application_id: str | None = None,
-        owner_subject_kind: str | None = None,
-        owner_subject_id: str | None = None,
+        owner: ReceiptOwner | None = None,
     ) -> tuple[AcknowledgeReceipt | None, str | None]:
         """Apply idempotent alarm acknowledgement. Returns (receipt, error_code)."""
-        owner_fields = (owner_application_id, owner_subject_kind, owner_subject_id)
-        is_scoped = any(field is not None for field in owner_fields)
-        if is_scoped and not all(field for field in owner_fields):
-            raise ValueError("Scoped receipt ownership requires application_id, subject_kind, and subject_id")
-        scoped_key = (
-            (str(owner_application_id), str(owner_subject_kind), str(owner_subject_id), operation_id)
-            if is_scoped
-            else None
-        )
+        scoped_key = (owner, operation_id) if owner is not None else None
         with self._lock:
             existing = self._scoped_receipts.get(scoped_key) if scoped_key is not None else self._receipts.get(operation_id)
             if existing is not None:
@@ -184,9 +174,7 @@ class MockEquipmentDataset:
                 acknowledged_at=now,
                 source_code=source_code,
                 source_name=source_name,
-                owner_application_id=owner_application_id,
-                owner_subject_kind=owner_subject_kind,
-                owner_subject_id=owner_subject_id,
+                owner=owner,
             )
             if scoped_key is not None:
                 self._scoped_receipts[scoped_key] = receipt
@@ -198,16 +186,10 @@ class MockEquipmentDataset:
         self,
         operation_id: str,
         *,
-        owner_application_id: str | None = None,
-        owner_subject_kind: str | None = None,
-        owner_subject_id: str | None = None,
+        owner: ReceiptOwner | None = None,
     ) -> AcknowledgeReceipt | None:
-        owner_fields = (owner_application_id, owner_subject_kind, owner_subject_id)
-        if any(field is not None for field in owner_fields):
-            if not all(field for field in owner_fields):
-                return None
-            scoped_key = (str(owner_application_id), str(owner_subject_kind), str(owner_subject_id), operation_id)
+        if owner is not None:
             with self._lock:
-                return self._scoped_receipts.get(scoped_key)
+                return self._scoped_receipts.get((owner, operation_id))
         with self._lock:
             return self._receipts.get(operation_id)

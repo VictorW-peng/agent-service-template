@@ -32,13 +32,14 @@ class AgentServer(uvicorn.Server):
             runs = getattr(state, "runs", None)
             if runs is not None:
                 runs.begin_shutdown()
-            mcp_service = getattr(state, "mcp_service", None)
-            if mcp_service is not None:
-                mcp_service.begin_shutdown()
-                await mcp_service.close_nacos()
             supervisor = getattr(state, "supervisor", None)
             if supervisor is not None:
                 supervisor.stop_admission()
+            mcp_service = getattr(state, "mcp_service", None)
+            if mcp_service is not None:
+                mcp_service.begin_shutdown()
+                remaining = supervisor.remaining_shutdown_seconds() if supervisor is not None else None
+                await mcp_service.close_nacos(timeout=remaining)
         await super().shutdown(sockets)
 
 

@@ -232,3 +232,38 @@ class MCPContractSnapshotTests(unittest.TestCase):
             self.assertEqual(json.loads(snapshot.read_text(encoding="utf-8")), {"tools": []})
             code, _out, err = _invoke_in_process(self.cli, "--snapshot", str(snapshot))
             self.assertEqual(code, 0, err)
+
+    def test_snapshot_allows_tool_max_output_bytes_above_default_65536(self):
+        app_large_output = _APP_V1.replace(
+            "    Branding,\n",
+            "    Branding,\n    ExposedMCPTool,\n",
+        ).replace(
+            "exposed_mcp_tools=(list_alarms,),",
+            "exposed_mcp_tools=(ExposedMCPTool(list_alarms, max_output_bytes=131072),),",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            _write_app_module(tmp_path, "snap_large_output", app_large_output)
+            snapshot = tmp_path / "large-output.json"
+            sys.path.insert(0, str(tmp_path))
+            try:
+                code, _out, err = _invoke_in_process(
+                    self.cli,
+                    "--app",
+                    "snap_large_output:application",
+                    "--snapshot",
+                    str(snapshot),
+                    "--write",
+                )
+                self.assertEqual(code, 0, err)
+                code, _out, err = _invoke_in_process(
+                    self.cli,
+                    "--app",
+                    "snap_large_output:application",
+                    "--snapshot",
+                    str(snapshot),
+                )
+                self.assertEqual(code, 0, err)
+            finally:
+                sys.path.remove(str(tmp_path))
+                sys.modules.pop("snap_large_output", None)

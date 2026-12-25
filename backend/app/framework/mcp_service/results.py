@@ -141,7 +141,8 @@ def _to_structured_call_result(model: BaseModel) -> CallToolResult:
 def _truncated_list_prefix(result: ListResult[Any], prefix_len: int) -> ListResult[Any]:
     model_cls = type(result)
     next_page = PageInfo(has_next=True, next_cursor=None) if result.page_info is not None else None
-    return model_cls(
+    values = {field_name: getattr(result, field_name) for field_name in model_cls.model_fields}
+    values.update(
         items=list(result.items[:prefix_len]),
         count=prefix_len,
         total=result.total,
@@ -150,6 +151,7 @@ def _truncated_list_prefix(result: ListResult[Any], prefix_len: int) -> ListResu
         page_info=next_page,
         result_meta=result.result_meta,
     )
+    return model_cls(**values)
 
 
 def build_success_result(

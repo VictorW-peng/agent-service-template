@@ -757,6 +757,60 @@ class MCPServiceNacosAppIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(hub.deregister_calls, [("fab-prod", "equipment-mcp", "10.20.30.40", 8765)])
             self.assertEqual(hub.endpoints[("fab-prod", "equipment-mcp", "2.4.0")], [])
 
+    async def test_stalled_nacos_deregister_bounded_by_shutdown_timeout(self):
+        import socket
+
+        hub = InMemoryNacosAIHub()
+        env = _base_env(
+            AGENT_AUTH_MODE="development",
+            AGENT_MCP_BEARER_TOKEN="service-bearer-token-0123456789",
+            AGENT_MCP_NACOS_REQUIRED="true",
+            AGENT_SHUTDOWN_TIMEOUT_SECONDS="1",
+        )
+        access = TestAccess()
+        business = _demo_business_with_tools(access, query_alarms)
+        admission_stopped_before_deregister: list[bool] = []
+
+        with (
+            model_environment(None, **env) as database,
+            patch("app.framework.tools.nacos_sdk.NacosAIService", side_effect=hub.client_factory()),
+        ):
+            app = create_app(business=business, database=database)
+
+            async def stalled_deregister(_proxy_self, _mcp_name: str, _address: str, _port: int) -> None:
+                admission_stopped_before_deregister.append(app.state.supervisor.stopping)
+                await asyncio.sleep(10.0)
+
+            with patch.object(_FakeGrpcProxy, "deregister_mcp_server_endpoint", new=stalled_deregister):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(("127.0.0.1", 0))
+                sock.listen(64)
+                port = sock.getsockname()[1]
+                server = AgentServer(app, host="127.0.0.1", port=port)
+
+                async def _serve():
+                    try:
+                        await server.serve(sockets=[sock])
+                    finally:
+                        sock.close()
+
+                serve_task = asyncio.create_task(_serve())
+                try:
+                    for _ in range(150):
+                        if server.started:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertTrue(server.started)
+                finally:
+                    started_shutdown = time.monotonic()
+                    server.should_exit = True
+                    await serve_task
+                    elapsed = time.monotonic() - started_shutdown
+
+        self.assertEqual(admission_stopped_before_deregister, [True])
+        # Must be cut off by AGENT_SHUTDOWN_TIMEOUT_SECONDS=1 (well below the 5.0s default).
+        self.assertLess(elapsed, 3.0)
+
     async def test_shared_sdk_validation_applies_to_publisher_with_degradation_and_required_modes(self):
         compiled = _compile_tools(query_alarms)
         for bad_env in (

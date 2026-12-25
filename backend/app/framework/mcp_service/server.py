@@ -17,7 +17,7 @@ from .config import MCPServiceSettings
 from .credentials import ConfirmationConsumer, HS256DelegationVerifier
 from .declarations import MCPDelegationVerifier
 from .nacos_publisher import MCPNacosPublisher
-from .pipeline import MCPToolRuntime, WriteGuardHook
+from .pipeline import MCPToolRuntime
 from .security import install_mcp_log_sanitizer
 from .store import MCPStore
 
@@ -110,14 +110,14 @@ class MCPServiceHandle:
         self._shutting_down = True
         self._runtime.begin_shutdown()
 
-    async def close_nacos(self) -> None:
+    async def close_nacos(self, timeout: float | None = None) -> None:
         if self._nacos_publisher is not None:
-            await self._nacos_publisher.close()
+            await self._nacos_publisher.close(timeout=timeout)
 
-    async def close(self) -> None:
+    async def close(self, timeout: float | None = None) -> None:
         self.begin_shutdown()
         self._started = False
-        await self.close_nacos()
+        await self.close_nacos(timeout=timeout)
         stack = self._stack
         self._stack = None
         if stack is not None:
@@ -136,7 +136,6 @@ def build_mcp_service(
     execution_policy: ExecutionPolicy,
     access_decide: Callable[[Login, AccessTarget], Awaitable[Permit | None]] | None = None,
     delegation_verifier: MCPDelegationVerifier | None = None,
-    write_guard_hook: WriteGuardHook | None = None,
     nacos_publisher: MCPNacosPublisher | None = None,
 ) -> MCPServiceHandle:
     """Assemble the lowlevel MCP 2.3.0 Server, StreamableHTTPSessionManager, and runtime pipeline."""
@@ -171,7 +170,7 @@ def build_mcp_service(
             clock_skew_seconds=settings.access_clock_skew_seconds,
             store=store,
         )
-    elif has_confirm_write and write_guard_hook is None:
+    elif has_confirm_write:
         raise ValueError("AGENT_MCP_DELEGATION_SECRET is required when confirm-mode write tools are exposed")
 
     runtime = MCPToolRuntime(
@@ -186,7 +185,6 @@ def build_mcp_service(
         execution_policy=execution_policy,
         access_decide=access_decide,
         confirmation_consumer=confirmation_consumer,
-        write_guard_hook=write_guard_hook,
     )
 
     async def on_list_tools(_ctx: Any, _params: Any) -> ListToolsResult:

@@ -1,20 +1,14 @@
 """Database adapter implementing the embedded MCP persistence port (SQLite & PostgreSQL)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sqlalchemy.dialects import postgresql, sqlite
 
-from ..mcp_service.store import InboundAuditRecord
+from ..mcp_service.store import InboundAuditRecord, require_aware_utc
 from ..runtime.errors import valid_public_text
 from .schema import audits, mcp_confirmation_jtis
 from .store import _Database, storage_operation
-
-
-def _require_aware_utc(value: datetime, name: str) -> datetime:
-    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError(f"{name} must be a timezone-aware datetime")
-    return value.astimezone(UTC)
 
 
 def _require_key_part(value: object, name: str) -> str:
@@ -42,8 +36,8 @@ class DBMCPStore(_Database):
         issuer = _require_key_part(issuer, "issuer")
         audience = _require_key_part(audience, "audience")
         jti = _require_key_part(jti, "jti")
-        expires_utc = _require_aware_utc(expires_at, "expires_at")
-        now_utc = _require_aware_utc(now, "now")
+        expires_utc = require_aware_utc(expires_at, "expires_at")
+        now_utc = require_aware_utc(now, "now")
 
         async with self._write() as conn:
             dialect_insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert

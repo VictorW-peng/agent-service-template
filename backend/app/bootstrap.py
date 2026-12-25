@@ -34,14 +34,17 @@ from .framework.db.startup import postgres_database as open_database, runtime_da
 from .business import application
 from .framework.extensions import (
     AccessPolicy, Branding, BusinessApp, BusinessPrompts, BusinessSchema, ContextPolicy,
-    ExposedMCPTool, OutputType, ResultSource, WriteOperation, knowledge_plan,
+    OutputType, knowledge_plan,
 )
 from .framework.mcp_service import (
     CompiledMCPTool,
+    MAX_OUTPUT_BYTES_LIMIT,
     MCPServiceSettings,
     build_mcp_service,
     compile_exposed_tools,
     load_mcp_service_settings,
+    requires_mcp_confirmation_secret,
+    validate_mcp_business_config,
 )
 from .framework.outputs import compile_output_types
 from .framework.knowledge.config import KnowledgeConfig, load_config
@@ -150,64 +153,7 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.router must be an APIRouter")
     if business.database is not None and not isinstance(business.database, BusinessSchema):
         raise ValueError("app.business.application.database must be BusinessSchema")
-    exposed = business.exposed_mcp_tools
-    if not isinstance(exposed, tuple) or not all(
-        isfunction(item) or isinstance(item, ExposedMCPTool) for item in exposed
-    ):
-        raise ValueError("app.business.application.exposed_mcp_tools must be a tuple of functions or ExposedMCPTool")
-    if (verifier := business.mcp_delegation_verifier) is not None:
-        verify = getattr(verifier, "verify", None)
-        if not callable(verify):
-            raise ValueError("app.business.application.mcp_delegation_verifier.verify must be callable")
-        try:
-            signature(verify).bind(None)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("app.business.application.mcp_delegation_verifier.verify must accept token") from exc
-    if (receipt_provider := business.mcp_receipt_provider) is not None:
-        if not isinstance(getattr(receipt_provider, "source", None), ResultSource):
-            raise ValueError("app.business.application.mcp_receipt_provider.source must be a ResultSource")
-        authorize = getattr(receipt_provider, "authorize", None)
-        if not callable(authorize):
-            raise ValueError("app.business.application.mcp_receipt_provider.authorize must be callable")
-        try:
-            signature(authorize).bind(None)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "app.business.application.mcp_receipt_provider.authorize must accept context"
-            ) from exc
-        lookup = getattr(receipt_provider, "lookup", None)
-        if not iscoroutinefunction(lookup):
-            raise ValueError("app.business.application.mcp_receipt_provider.lookup must be async")
-        try:
-            signature(lookup).bind("op", principal=None)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "app.business.application.mcp_receipt_provider.lookup must accept operation_id and keyword principal"
-            ) from exc
-    if _has_exposed_write_tool(exposed) and receipt_provider is None:
-        raise ValueError(
-            "app.business.application.mcp_receipt_provider is required when exposed_mcp_tools contains WriteOperation"
-        )
-
-
-def _has_exposed_write_tool(exposed_mcp_tools: tuple) -> bool:
-    for item in exposed_mcp_tools:
-        fn = item.function if isinstance(item, ExposedMCPTool) else item
-        policy = getattr(fn, "__tool_policy__", None)
-        operation = getattr(policy, "operation", None)
-        if isinstance(operation, WriteOperation):
-            return True
-    return False
-
-
-def _requires_mcp_confirmation_secret(exposed_mcp_tools: tuple) -> bool:
-    for item in exposed_mcp_tools:
-        fn = item.function if isinstance(item, ExposedMCPTool) else item
-        policy = getattr(fn, "__tool_policy__", None)
-        operation = getattr(policy, "operation", None)
-        if isinstance(operation, WriteOperation) and operation.confirmation == "confirm":
-            return True
-    return False
+    validate_mcp_business_config(business)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -278,7 +224,7 @@ def _runtime_settings(app, business, debug_model_requests, catalog_factory) -> _
         app_name=settings.PROJECT["name"],
         api_prefix=getattr(app.state, "api_prefix", None) or configured_api_prefix(),
         has_custom_verifier=business.mcp_delegation_verifier is not None,
-        requires_confirmation_secret=_requires_mcp_confirmation_secret(business.exposed_mcp_tools),
+        requires_confirmation_secret=requires_mcp_confirmation_secret(business.exposed_mcp_tools),
     )
     compiled_mcp_tools = (
         compile_exposed_tools(
@@ -363,6 +309,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     if business.exposed_mcp_tools:
         compile_exposed_tools(
             business,
+            max_output_bytes=MAX_OUTPUT_BYTES_LIMIT,
             registered_resources=frozenset() if business.resources is None else None,
         )
     mcp_enabled = os.getenv("AGENT_MCP_SERVICE_ENABLED", "").strip().lower() == "true"
@@ -439,10 +386,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                             mcp_handle.begin_shutdown()
                         supervisor.stop_admission()
                         if mcp_handle is not None:
-                            await mcp_handle.close_nacos()
+                            await mcp_handle.close_nacos(timeout=supervisor.remaining_shutdown_seconds())
                         await supervisor.shutdown()
                         if mcp_handle is not None:
-                            await mcp_handle.close()
+                            await mcp_handle.close(timeout=supervisor.remaining_shutdown_seconds())
                             app.state.mcp_service = None
                         await runs.close()
         finally:
