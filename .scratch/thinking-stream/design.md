@@ -83,16 +83,16 @@
 
 同一别名可能有多条路由。只有所有可达部署及回退目标都满足相同的参数、输出、工具和历史契约，才能按统一能力开放。否则由网关拆分别名或限制路由。Agent 不绕过网关直连模型。联调记录版本和字段，不保存凭据、原始推理或业务报文。参考 [LiteLLM 对接 vLLM](https://docs.litellm.ai/docs/providers/vllm) 和[不支持参数的处理](https://docs.litellm.ai/docs/completion/drop_params)。HTTP 200 不能证明开关生效。
 
-**运行级开关（接口提案）**
+**运行级开关**
 
 1. [应用信息](../../backend/app/framework/api/app.py)的 `GET /api/app` 增加 `thinking_control: {supported: boolean, default_enabled: boolean | null}`。只公开可切换性和已知默认值，未知用 `null`。未返回该对象的旧服务按不支持处理。动态能力由部署显式声明并按实际别名验证，不根据一次回复有无推理推断。
 2. [前端请求](../../frontend-module/core/api.ts)通过 `POST /api/runs` 只提交可选 `thinking_enabled`。必须保留显式 `false`，不使用真值判断省略。缺省继承部署值，未知默认值时显示“跟随服务端”。[请求模型](../../backend/app/framework/api/schemas.py)只接受严格布尔值或缺省，拒绝显式 null、字符串、数字及模型原生参数。与响应的 `Run.thinking` 步骤数组分开。
 3. [运行受理](../../backend/app/framework/api/runs.py)先按能力校验，再进入[运行管理](../../backend/app/framework/runtime/runs.py)。受理时固定本次选择，不存整份网关设置。现有 `POST /api/runs/{rid}/retry` 拒绝所有请求体，修订为兼容旧版空请求体，并只允许额外提交当前界面的 `thinking_enabled`。拒绝查询参数以及替换问题、上下文或输出类型的请求。保留原有重新授权、分支起点与写操作幂等约束。
 4. 每次运行独立复制配置，显式选择只覆盖已声明的思考字段，其他生成参数不变。该运行内回答、工具选择、工具结果后的继续推理共享此次选择，自动压缩保持独立。不得改写共享的 `generation`、嵌套 `extra_body`、环境变量或模型实例默认值。用户在发送后切换开关只影响后续运行。
-5. 目标部署验证支持动态切换后，后端初始配置为开启。前端优先采用当前用户在同一应用和 Agent 下跨会话保存的选择，无偏好时使用后端默认值。切换身份时清除前一用户在界面中的选择，待新身份确认后再加载对应偏好。重新生成使用当前选择，不复制旧运行的开关值。
+5. 目标部署验证支持动态切换后，后端初始配置为开启。前端优先采用当前用户在同一应用和 Agent 下跨会话保存的选择，无偏好时使用后端默认值。切换身份时清除前一用户在界面中的选择，待新身份确认后再加载对应偏好。重新生成使用当前选择，不复制旧运行的开关值。实现采用浏览器 localStorage，键由支持切换时应用信息顶层返回的 `thinking_preference_key` 确定。它基于应用、Agent、身份类型和用户的摘要，独立于登录会话标记，只用于偏好隔离。存储受限时在当前页面保留选择。
 6. 不支持时禁用开关并提示原因，前端省略该字段。旧客户端仍可按原接口使用。显式请求不支持的能力时在受理前返回可识别错误，不创建运行、不静默忽略。工具与思考不能同时使用的部署不得宣称支持完整 Agent 动态开关。
 
-**请求参数映射**。在[配置清单](../../backend/app/framework/config/environment.py)与 `backend/.env.example` 提案新增 `MODEL_THINKING_PARAM`，由[启动入口](../../backend/app/bootstrap.py)传给[生成参数校验](../../backend/app/framework/agentscope/generation.py)。该配置只声明可接受的字段，不设置开关值，不切换格式器。名称和取值均为设计稿，现有版本尚未实现。
+**请求参数映射**。在[配置清单](../../backend/app/framework/config/environment.py)与 `backend/.env.example` 新增 `MODEL_THINKING_PARAM`，由[启动入口](../../backend/app/bootstrap.py)传给[生成参数校验](../../backend/app/framework/agentscope/generation.py)。该配置只声明可接受的字段，不设置开关值，不切换格式器。具体部署按以下声明核实。
 
 | 声明值 | `MODEL_GENERATION_PARAMS` 示例 | 行为 |
 | --- | --- | --- |
@@ -196,7 +196,7 @@
 
 ## 待确认问题
 
-见[规格待确认项](spec.md#待确认项)。本次未执行实施验收，不代表试作可上线。
+见[规格待确认项](spec.md#待确认项)。离线验证见各工单。[内网联调及升级演练](issues/08-gateway-and-upgrade-verification.md)未完成，暂不开放未验证路由。
 
 ## 修订记录
 

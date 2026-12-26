@@ -239,6 +239,10 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 `GET /api/app` 的 `thinking_control` 返回可切换性 `supported` 和默认值 `default_enabled`，未知默认值为 `null`。新提问和重新生成可传严格布尔值 `thinking_enabled`。省略时继承部署配置，显式关闭传 `false`。能力未声明时显式传值返回 422。受理后本次选择固定，工具续接沿用，自动压缩独立。
 
+支持切换时，应用信息另返回顶层 `thinking_preference_key`。这是按应用、Agent、身份类型和用户生成的稳定摘要，只用于浏览器本地保存布尔偏好。鉴权和身份变化检测仍用原有机制。退出后清空当前内存选择，下次确认身份后读取该身份的偏好。
+
+[升级与回退](../adr/0031-thinking-stream.md#公开与恢复)需要先确认宿主和长连接兼容新事件。无法同步升级的宿主继续使用原服务端。回退先停写，保留兼容读取和旧事件脱敏。
+
 默认 `MODEL_THINKING_PARAM=none`，旧部署请求不变。接入前核实 LiteLLM 别名所有可达路由和回退目标的参数透传、模板、解析器、工具续接和最小窗口。若推理混入正文、字段冲突或需要回传私有历史，先停用该路由并复核。不能依赖页面过滤。声明开关只影响请求，关闭开关也不能阻止端点按自身默认值返回思考信号。
 
 已验证使用 `chat_template_kwargs.enable_thinking` 的目标部署可将 `MODEL_THINKING_PARAM` 设为该路径，并配置 `MODEL_GENERATION_PARAMS={"chat_template_kwargs":{"enable_thinking":true}}` 初始开启。另一种声明是 `chat_template_kwargs.thinking`，相应更换对象内的字段。省略整个对象或设为 `null` 时遵从服务端默认值。两种声明互斥，不能与业务同名扩展并用。
