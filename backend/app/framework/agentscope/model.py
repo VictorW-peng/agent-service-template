@@ -69,7 +69,8 @@ def show_request(request, attempt):
               "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
-    if (attempt.knowledge or attempt.tool_rules and (attempt.tool_rules.local or attempt.tool_rules.remote or attempt.tool_rules.scripts)
+    rules = attempt.tool_rules
+    if (attempt.knowledge or rules and (rules.local or rules.remote or rules.scripts)
             or any("reasoning" in msg or "reasoning_content" in msg for msg in body.get("messages", []))):
         # Messages can contain temporary fragments and private lookup arguments.
         selected.pop("messages", None)
@@ -356,7 +357,9 @@ class EnvironmentModel(OpenAIChatModel):
 
     async def request_tokens(self, messages, tools, tool_choice):
         """Measure an assembled request without re-injecting the business prompt."""
-        messages = protocol_messages(messages)
+        return await self._protocol_tokens(protocol_messages(messages), tools, tool_choice)
+
+    async def _protocol_tokens(self, messages, tools, tool_choice):
         sdk = await super().count_tokens(messages, tools)
         payload = {"messages": await self.formatter.format(messages)}
         functions, choice = self._format_tools(tools, tool_choice)
@@ -373,7 +376,7 @@ class EnvironmentModel(OpenAIChatModel):
 
     async def _call_api(self, model_name, messages, tools=None, tool_choice=None, *, measure_only=False, **kwargs):
         messages = protocol_messages(messages)
-        tokens = await self.request_tokens(messages, tools, tool_choice)
+        tokens = await self._protocol_tokens(messages, tools, tool_choice)
         if measure_only:
             raise RequestSize(tokens)
         if tokens > self.attempt.window.available:

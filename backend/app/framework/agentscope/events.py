@@ -1,7 +1,7 @@
 import asyncio
 from collections import defaultdict
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
@@ -340,5 +340,5 @@ def thinking_duration_ms(started, finished):
         elapsed = datetime.fromisoformat(finished) - datetime.fromisoformat(started)
     except (TypeError, ValueError, OverflowError):
         return None
-    ms = int(elapsed.total_seconds() * 1000)
+    ms = elapsed // timedelta(milliseconds=1)
     return ms if ms > 0 else None

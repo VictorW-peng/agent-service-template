@@ -245,9 +245,8 @@ class UserRuns:
         base = info["base_state"]
         if base is None:
             return None
-        # Legacy summaries and offloaded material cannot prove a private-free origin.
-        uncertain = (isinstance(base, dict) and not base.get("reasoning_filtered") and
-                     (base.get("sdk", base).get("summary") or base.get("hidden_summaries") or base.get("refs")))
+        can_restore = getattr(self.service, "can_restore", None)
+        uncertain = can_restore is not None and not can_restore(base)
         if not uncertain and self.access.decide is None:
             return base
         branch = info["base_branch"]

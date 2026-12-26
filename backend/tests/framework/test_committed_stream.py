@@ -577,3 +577,149 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                          [(0, "finished"), (1, "interrupted")])
         self.assertNotIn("duration_ms", str(view))
         self.assertNotIn("private", str(await self.store.events(self.sid, 0)))
+
+    async def test_description_timer_and_same_block_in_two_runs(self):
+        from app.framework.runtime.errors import StorageError
+        from app.framework.runtime.output import RunOutput
+
+        block = dict(reply_id="same", block_index=0)
+        sources = []
+        original = self.store.append
+
+        async def capture(target, kind, data, **source):
+            if kind.startswith("thinking."):
+                key = source["source_entry_id"]
+                self.assertIn(target, key)
+                self.assertLessEqual(len(key), 128)
+                sources.append(key)
+            return await original(target, kind, data, **source)
+
+        async def produce(rid):
+            published = []
+            output = RunOutput(self.store, self.sid, rid, "boot", published.append, self.events.preview,
+                               description_source=lambda *args: "公开")
+            try:
+                await output.emit("run.started", {"_entry_id": rid})
+                await output.emit("thinking.started", block)
+                await output.drain()
+                with patch.object(asyncio.get_running_loop(), "call_later") as timer:
+                    await output.emit("thinking.delta", block)
+                    delay, seal = timer.call_args.args
+                    self.assertEqual(delay, 0.1)
+                    seal()
+                    timer.return_value.cancel.assert_called_once()
+                await output.drain()
+                self.assertEqual(published[-1]["text"], "公开")
+                await output.emit("thinking.finished", block)
+            finally:
+                await output.close()
+            self.assertEqual([e["type"] for e in published],
+                             ["run.started", "thinking.started", "thinking.delta", "thinking.finished"])
+            with self.assertRaisesRegex(StorageError, "Conflicting event source"):
+                await original(rid, "thinking.started", dict(block, block_index=1),
+                               boot_id="boot", source_entry_id=sources[-3])
+            await self.store.finish(rid, "completed", state={})
+
+        with patch.object(self.store, "append", capture):
+            await produce(self.rid)
+            other = await self.store.accept("next", self.sid)
+            await produce(other["run_id"])
+        self.assertEqual(len(set(sources)), 6)
+
+    async def test_interleaved_replies_number_their_own_thinking_blocks(self):
+        from app.framework.agentscope.events import Attempt
+
+        emitted = []
+
+        async def observe(kind, data):
+            if kind.startswith("thinking."):
+                emitted.append((kind, data["reply_id"], data["block_index"]))
+
+        attempt = Attempt(self.rid, "msg", observe)
+        for i, key in enumerate("ab"):
+            await attempt.event(dict(_entry_id=i, type="REPLY_START", reply_id=key))
+        for i, (key, action) in enumerate([
+            ("a", "START"), ("b", "START"), ("b", "DELTA"), ("a", "DELTA"),
+            ("a", "END"), ("b", "END"), ("a", "DELTA"),
+        ], 2):
+            await attempt.event(dict(_entry_id=i, type="THINKING_BLOCK_" + action, reply_id=key,
+                                     block_id=1, delta="private"))
+        self.assertEqual(emitted, [("thinking.started", "b", 0), ("thinking.started", "a", 0),
+                                   ("thinking.finished", "a", 0), ("thinking.finished", "b", 0)])
+
+    async def test_deadline_wakes_blocked_thinking_and_only_drains_started_block(self):
+        from app.framework.runtime.contracts import Executor, ReplyReader
+        from app.framework.runtime.sessions import Sessions
+        from support.run_tasks import development_runs
+
+        release, blocked, woke = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        append = self.store.append
+
+        async def delay(target, kind, data, **source):
+            if kind == "thinking.started":
+                blocked.set()
+                await release.wait()
+            return await append(target, kind, data, **source)
+
+        async def execute(sid, rid, question, msg, base, emit, stopping, **kwargs):
+            block = dict(reply_id="a", block_index=0)
+            await emit("run.started", {"_entry_id": "start"})
+            await emit("thinking.started", block)
+            try:
+                await emit("thinking.finished", block)
+            finally:
+                woke.set()
+
+        executor = AsyncMock(spec=Executor)
+        executor.execute.side_effect = execute
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader), timeout=0.5)
+        self.addAsyncCleanup(runs.manager.close)
+        with patch.object(self.store, "append", delay), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
+            ids = await runs.accept("pressure")
+            rid = ids["run_id"]
+            task = active_task(runs, rid)
+            try:
+                await asyncio.wait_for(blocked.wait(), 1)
+                await asyncio.wait_for(woke.wait(), 2)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+                await asyncio.wait_for(task, 2)
+        view = await Sessions(self.store).run(rid)
+        self.assertEqual(view["status"], "failed")
+        self.assertEqual([item["status"] for item in view["thinking"]], ["interrupted"])
+
+    async def test_thinking_failure_at_capacity_wakes_waiter_without_publishing_a_finish(self):
+        from app.framework.runtime.contracts import Executor, ReplyReader
+        from app.framework.runtime.errors import StorageError
+        from support.run_tasks import development_runs
+
+        waiting, woke = asyncio.Event(), asyncio.Event()
+        append = self.store.append
+
+        async def broken(target, kind, data, **source):
+            if kind == "thinking.started":
+                await waiting.wait()
+                raise StorageError("injected failure")
+            return await append(target, kind, data, **source)
+
+        async def execute(sid, rid, question, msg, base, emit, stopping, **kwargs):
+            block = dict(reply_id="a", block_index=0)
+            await emit("run.started", {"_entry_id": "start"})
+            await emit("thinking.started", block)
+            waiting.set()
+            try:
+                await emit("thinking.finished", block)
+            finally:
+                woke.set()
+
+        executor = AsyncMock(spec=Executor)
+        executor.execute.side_effect = execute
+        runs = development_runs(self.store, executor, AsyncMock(spec=ReplyReader))
+        self.addAsyncCleanup(runs.manager.close)
+        with patch.object(self.store, "append", broken), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
+            ids = await runs.accept("pressure")
+            await asyncio.wait_for(active_task(runs, ids["run_id"]), 2)
+        self.assertTrue(woke.is_set())
+        self.assertEqual(await self.store.revision(ids["session_id"]), 2)
+        self.assertEqual((await self.store.stream_head(ids["session_id"])).active_run_id, ids["run_id"])

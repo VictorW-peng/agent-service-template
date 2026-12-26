@@ -8,12 +8,13 @@ from .context import window
 from .context.prompt import BasePrompt, assemble_system_message
 from .context.readback import knowledge_turn_tools
 from .events import active_attempt
+from .reasoning import without_thinking
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, KnowledgeOutput, StructuredRun
 from .tools import RunToolkit
 
 
-class KnowledgeMemory:
+class MemoryView:
     """Give the memory hook a separate view of the in-progress reply."""
 
     def __init__(self, memory, attempt):
@@ -26,6 +27,8 @@ class KnowledgeMemory:
 
     def _visible(self, message):
         attempt = self.attempt
+        if not attempt.knowledge:
+            return without_thinking(message)
         tools = []
         for block in knowledge_turn_tools(message.content):
             key = message.id, block.id
@@ -37,7 +40,8 @@ class KnowledgeMemory:
     async def on_model_call(self, agent, input_kwargs, next_handler):
         messages = input_kwargs["messages"]
         replies = {msg.id: msg for msg in messages
-                   if msg.role == "assistant" and msg.id in self.attempt.reply_ids}
+                   if msg.role == "assistant" and msg.id in self.attempt.reply_ids
+                   and (self.attempt.knowledge or any(b.type == "thinking" for b in msg.content))}
         visible = [self._visible(msg) if msg.id in replies else msg for msg in messages]
         view = dict(input_kwargs, messages=visible)
 

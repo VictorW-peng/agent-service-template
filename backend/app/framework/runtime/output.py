@@ -15,6 +15,15 @@ MAX_PENDING_BYTES = 256 * 1024
 MAX_PENDING_PARTS = 1024
 
 
+class Batch(NamedTuple):
+    kind: str
+    payload: dict
+    source: str
+    parts: int
+    size: int
+    thinking_through: int
+
+
 class Fragment(NamedTuple):
     n: int
     text: str
@@ -200,8 +209,9 @@ class RunOutput:
         size = len(json.dumps(block, ensure_ascii=False).encode())
         await self.reserve(size)
         self.thinking_number += 1
-        source = f"think/{self.rid}/{kind[9]}/{self.thinking_number}"
-        self.batches.put_nowait((kind, block, source, 1, size, self.thinking_number))
+        code = "s" if kind == "thinking.started" else "f"
+        source = f"think/{self.rid}/{code}/{self.thinking_number}"
+        self.batches.put_nowait(Batch(kind, block, source, 1, size, self.thinking_number))
 
     async def accept_text(self, data, kind="answer.delta"):
         text = data.pop("text")
@@ -242,24 +252,24 @@ class RunOutput:
         else:
             source = f"think/{self.rid}/d/{self.thinking_number - count + 1}"
             payload = ApprovedBatch(data, text=text)
-        self.batches.put_nowait((kind, payload, source, count, self.batch_bytes, self.thinking_number))
+        self.batches.put_nowait(Batch(kind, payload, source, count, self.batch_bytes, self.thinking_number))
         self.batch.clear()
         self.batch_bytes = 0
 
     async def write(self):
         try:
             while item := await self.batches.get():
-                kind, payload, source, count, size, through = item
-                await self.append(kind, payload, source)
-                if kind == "answer.delta":
-                    while self.pending and self.pending[0].n <= payload["through"]:
+                await self.append(item.kind, item.payload, item.source)
+                if item.kind == "answer.delta":
+                    through = item.payload["through"]
+                    while self.pending and self.pending[0].n <= through:
                         self.pending.popleft()
-                    if payload["through"] >= self.suppressed_until:
+                    if through >= self.suppressed_until:
                         self.suppressed_until = 0
                 else:
-                    self.confirmed_thinking = through
-                self.pending_parts -= count
-                self.pending_bytes -= size
+                    self.confirmed_thinking = item.thinking_through
+                self.pending_parts -= item.parts
+                self.pending_bytes -= item.size
                 self.progress.set()
         except Exception as exc:
             # Abort even if the executor is waiting for the model, outside emit().

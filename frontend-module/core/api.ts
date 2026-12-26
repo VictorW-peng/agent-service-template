@@ -24,6 +24,7 @@ function isSafeOriginalUrl(value: unknown): value is string {
 
 export interface AppInfo {
   viewer_key: string;
+  thinking_preference_key?: string;
   thinking_control?: { supported: boolean; default_enabled: boolean | null };
   name: string;
   welcome: string;
@@ -49,7 +50,7 @@ const runUrl = (id: string) => "runs/" + encodeURIComponent(id);
 
 export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string) => void) {
   const control = app.thinking_control;
-  const preferenceKey = "agent-chat-thinking:" + app.viewer_key;
+  const preferenceKey = "agent-chat-thinking:" + (app.thinking_preference_key ?? app.viewer_key);
   let thinking = control?.supported ? control.default_enabled : null;
   if (control?.supported) {
     try {

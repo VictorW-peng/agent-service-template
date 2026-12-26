@@ -127,6 +127,8 @@ export function Conversation(props: ConversationProps) {
     }
   }, [sideSources, activeSideRunId]);
   const submitted = session ? awaitingInput : props.openingInput;
+  const supported = app?.thinking_control?.supported;
+  const hint = !supported ? "当前模型不支持切换" : thinkingEnabled === null ? "跟随服务端" : "";
   const composer = (
     <Composer
       draft={draft}
@@ -140,14 +142,15 @@ export function Conversation(props: ConversationProps) {
         <button
           type="button"
           className={thinkingEnabled ? "tool-pill active" : "tool-pill"}
-          disabled={!app?.thinking_control?.supported}
+          disabled={!supported}
           aria-label="深度思考"
-          aria-pressed={thinkingEnabled ?? (app?.thinking_control?.supported ? "mixed" : false)}
-          title={app?.thinking_control?.supported ? "用于下一次提问或重新生成" : "当前模型不支持切换深度思考"}
+          aria-pressed={thinkingEnabled ?? (supported ? "mixed" : false)}
+          aria-description={hint || "用于下一次提问或重新生成"}
+          title={hint || "用于下一次提问或重新生成"}
           onClick={toggleThinking}
         >
           <Brain size={14} aria-hidden="true" />
-          <span>深度思考{app?.thinking_control?.supported && thinkingEnabled === null ? " · 跟随服务端" : ""}</span>
+          <span>深度思考{hint && (supported ? " · 跟随服务端" : " · 模型不支持")}</span>
         </button>
         {toolbarSlot}
       </>}

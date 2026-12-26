@@ -23,7 +23,7 @@ from ..runtime.errors import (
 )
 from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
-from .agent import KnowledgeMemory, RunToolBinding, template_agent
+from .agent import MemoryView, RunToolBinding, template_agent
 from .generation import for_run
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
@@ -138,6 +138,18 @@ class AgentService(SessionStorage):
         self.output_types = output_types if output_types is not None else {}
         self.tool_results = tool_results
 
+    @staticmethod
+    def can_restore(base):
+        # Only the adapter knows whether older derived material can be trusted.
+        if not isinstance(base, dict):
+            return False
+        sdk = base.get("sdk", base)
+        if not isinstance(sdk, dict):
+            return False
+        return base.get("reasoning_filtered") is True or not (
+            sdk.get("summary") or base.get("hidden_summaries") or base.get("refs")
+        )
+
     def can_reuse(self, source):
         if source.kind == "object":
             policy = self.business.context
@@ -184,8 +196,7 @@ class AgentService(SessionStorage):
                         )
                 if self.business.memory is not None:
                     memory = self.business.memory(attempt.access.owner)
-                    if attempt.knowledge:
-                        memory = KnowledgeMemory(memory, attempt)
+                    memory = MemoryView(memory, attempt)
                     attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
                 if attempt.hooks.token_limit is not None:
                     if attempt.observation is None:

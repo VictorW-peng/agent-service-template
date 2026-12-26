@@ -6,7 +6,7 @@ from app.bootstrap import application
 from app.extensions import ContextPolicy, Documents, KnowledgePlan, ReadOnly, RunHooks, tool_policy
 from support.access import TestAccess
 from support.knowledge import chunk, deployment, search_response, weknora
-from support.runs import find_first, model_stream, read_marker, wait_run, with_model
+from support.runs import find_first, model_stream, read_marker, replay, wait_run, with_model
 from .test_history_access import Device, Grants, authorize
 from .test_knowledge_auto import ask, assistant, configure, whole
 
@@ -176,6 +176,10 @@ def test_restart_and_authorization_rebuild_explain_only_delivered_sources(deploy
     with with_model(model, **options) as client:
         first = ask(client, context=dict(name="A08"))
         sid = first["session_id"]
+        for live in (False, True):
+            frames = replay(client, sid, live=live)
+            assert "session-private" not in str(frames) and "unused-title" not in str(frames)
+            assert all(e["type"] != "thinking.delta" for e in frames)
     assert first["status"] == "completed" and "session-private" in requests[0]
     assert "out-of-scope" not in str(requests)
     assert "session-private" not in first["answer"]
