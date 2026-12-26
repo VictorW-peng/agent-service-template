@@ -1,174 +1,208 @@
-# 思考事件流与 chat demo 样式思考区 设计
+# 思考事件流与对话步骤区设计
 
-规格：[spec.md](spec.md)
-
-2026-12-25
-
-本设计按已确认口径给出实现落点。沿用现有公开事件、快照读取和会话恢复机制，不新建另一套通道。相关约束见 [ADR 0024](../../docs/adr/0024-run-usage-and-tool-audit.md)、[ADR 0028](../../docs/adr/0028-self-contained-chat-ui-and-user-focused-disclosure.md) 与 [ADR 0013](../../docs/adr/0013-model-generation-parameters.md)。
+2026-12-26 · 用户已确认修订设计。对应[规格](spec.md)与[设计评审](design-review.md)。下文为实施依据，验证结果见各工单。
 
 ## 模块与接口
 
-### 1. AgentScope 事件桥接
+### 1. AgentScope 事件桥接与公开边界（D01、D03）
 
-`Attempt._receive`（`backend/app/framework/agentscope/events.py`）是唯一把 AgentScope 事件转成模板公开事件的入口。新增 `thinking_indices`、`thinking_started` 两个回复级映射，在 `REPLY_START` 时初始化，并增加三个分支：
+[Attempt._receive](../../backend/app/framework/agentscope/events.py) 只接收本次运行所属业务回复的事件。沿用 `Attempt.event` 的来源去重、执行状态检查和回复绑定。每个回复单独维护 SDK 块标识到公开序号的映射，与 `text_indices` 隔离。
 
-- `THINKING_BLOCK_START`：按该回复内 thinking 块首次出现的顺序分配 `block_index`（独立于 `text_indices`），记录 `created_at`，发 `thinking.started`。
-- `THINKING_BLOCK_DELTA`：按 `block_id` 找到 `block_index`，发 `thinking.delta`，`text` 取 `event["delta"]`。
-- `THINKING_BLOCK_END`：发 `thinking.finished`；`duration_ms` 由起止 `created_at` 计算，无法计算时省略。
+| 输入 | 处理 | 可公开输出 |
+| --- | --- | --- |
+| `REPLY_START` | 绑定回复，重置该回复的思考计数 | 沿用现有流程 |
+| `THINKING_BLOCK_START` | 记录块标识和开始时间，暂不分配公开序号 | 无 |
+| 第一条非空 `THINKING_BLOCK_DELTA` | 仅判断是否存在实际信号，分配下一个序号，后续私有增量不再触发开始 | `thinking.started` |
+| 独立、已审核的公开说明 | 校验来源、所属活动块和可见范围，再走第 4 节 | 可选 `thinking.delta` |
+| `THINKING_BLOCK_END` | 只结束已公开且未结束的块，释放映射 | `thinking.finished`，可缺耗时 |
 
-统一走现有 `emit`（带 `_entry_id`），不另写事件路径。thinking 文本不调用 `knowledge.verify_text`，也不改变引用编号状态。`model.has_text_delta` 已经把 reasoning/content 都当作有效增量来调用 `budget.progress()`，保持现状。
+- 未匹配、重复或迟到的信号不得新建块或覆盖其他块。没有非空信号的 START/END 对不产生事件。若流被停止，保留已提交前缀，不合成正常 END。
+- 以同一块的两个 `created_at` 求差，时间可比较且差值至少 1 毫秒时取整到毫秒。错误格式、时区不兼容、倒序、缺失或过小均省略。以 SDK 边界为准，不使用数据库提交时间、浏览器时钟或工具运行时间。
+- 原始推理仅在内部模型协议路径使用。[模型流](../../backend/app/framework/agentscope/model.py)保留 `has_text_delta` 的超时进展语义。桥接层不得把原文放进公开载荷、排队片段、诊断异常或知识校验器。正文块的引用解析状态可跨思考段延续。
+- **当前来源清单为空。** 两个原始推理字段会被 SDK 归入同一类事件，名称和格式器都不能证明可公开。本期不从该事件的 `delta` 构造任何文本。未来接入说明必须显式注册可信服务端来源，只消费已授权公开的数据，输出与原始模型事件分型。测试夹具可注入受信说明，不能以请求参数、模型 JSON 标记或任意业务字符串绕过来源校验。
+- 说明必须在发出前就能证明整段可公开。涉及知识检索、仅模型可见的数据、隐藏或受限工具结果、待核验交付，以及来源或权限不确定的运行，禁止说明。不能等运行结束后再决定已经发出的文本是否安全。后续新增工具或中间件使可见性无法事先确定时，整轮仅发布阶段。未通过审核的输入直接舍弃，不写入公开存储。
 
-抽出一个纯函数如 `thinking_duration_ms(started, finished) -> int | None`（ISO 字符串 → 毫秒，异常或缺失返回 `None`）；`agentscope/storage.py` 的读回也复用它，避免两个地方各算一次。
+### 2. 事件契约、兼容与发布（D01、D04）
 
-### 2. 公开事件与字段白名单
+[API 编码](../../backend/app/framework/api/events.py)按下表构造新对象，公共信封保留 `type/session_id/run_id`。仅已提交事件有 `id: {session_id}:{seq}`，序号不重复写入 JSON。无思考预览帧。
 
-`backend/app/framework/api/events.py` 的 `PUBLIC_FIELDS` 增加：
+| 类型 | 载荷白名单 |
+| --- | --- |
+| `thinking.started` | `reply_id, block_index` |
+| `thinking.delta` | `reply_id, block_index, text` |
+| `thinking.finished` | `reply_id, block_index, duration_ms?` |
 
-```
-"thinking.started":  ("reply_id", "block_index")
-"thinking.delta":    ("reply_id", "block_index", "text")
-"thinking.finished": ("reply_id", "block_index", "duration_ms")
-```
+[存储](../../backend/app/framework/db/store.py)只接受上述已校验事件。新说明由受信写入路径附加内部来源版本，存储前再校验，外部不能提供或覆盖。已提交的说明按写入时的可信版本识别，版本不进入 SSE 或快照。未标记的试作 `thinking.delta` 在快照忽略，补读以同序号、同块、`text: ""` 的无内容帧占位，客户端只推进游标。不能直接跳过一条已分配序号的记录。旧原文即使仍在数据库也不得重新公开，若试作曾部署，发布前盘点历史副本并按数据治理流程处置。读取过滤不等于物理删除。
 
-`encode_event` 仍按白名单输出，所有事件带 `session_id`、`run_id`，带 `seq` 的帧仍由 `id: {session_id}:{seq}` 去重。不增加 thinking 的无 ID 预览帧，也不需要新增 `LIVE_FIELDS`。
+复用[订阅机制](../../backend/app/framework/runtime/events.py)。登记后复核准入，补读至同一快照游标，实时模式再发 `stream.ready`。只有正文更新 `through`。订阅超限沿用 `reset`，权限失效按 `access.closed` 清队列并中断，禁止补发。直接发布和数据库补读共用同一公开投影，不能只在网页隐藏。
 
-`backend/app/framework/api/schemas.py` 的 `public_run` 增加 `thinking`（可直接 `run.get("thinking", [])`）。同时在 `backend/app/framework/runtime/content.py` 的 `project` 里保证每个 run 都有这个键，避免只有一部分 API 带字段。
+**发布顺序**。当前[客户端](../../frontend-module/core/stream.ts)按事件名注册监听器，并要求下一条已提交事件为 `seq + 1`。旧版漏听新事件后会在下一帧判断缺口。先发布能识别三种事件的客户端，确认所有受支持的宿主和长连接已更新，再启用后端写入。无法同步升级的宿主保持原后端，不能声称任意版本混用兼容。回退先停新写入，仍有新事件可回放时保留新版读取与脱敏逻辑，禁止回退至会公开原文的试作。
 
-### 3. 快照投影与读回
+### 3. 快照投影与顺序（D01、D03、D05）
 
-`content.project(run, events, final_blocks)`：
+[会话读取](../../backend/app/framework/runtime/sessions.py)的会话、单运行两条路径统一交给 [content.project](../../backend/app/framework/runtime/content.py)。保留现有已核验正文优先级和工具合并权限。思考只有一个来源，即按 `seq` 升序排列的已提交公开事件。
 
-- 新增 `thinkings: dict[(reply_id, block_index), str]` 与 `thinking_durations: dict[(reply_id, block_index), int]`。
-- 遍历已提交事件时累计 `thinking.started` / `thinking.delta` / `thinking.finished`；不改动 `answer.delta`、`answer` 和知识引用分支。
-- 对 `final_blocks` 中 `type == "thinking"` 的块回填文本与可用耗时。最终回复读取走 `SessionStorage.read_replies`，其中加入 `block.type == "thinking"` 分支，按块出现顺序生成 `block_index`，并把 `ThinkingBlock.created_at/finished_at` 换算为 `duration_ms`。
-- 在 `order = {reply: index ...}` 之后生成 `run["thinking"]`，按 `(回复顺序, block_index)` 排序，过滤空文本。
+1. 在当前运行内按 `(reply_id, block_index)` 索引，开始时写入 `start_seq=event.seq, status="active", text=""`。仅向活动块追加获准说明。结束置 `finished`，只接受正整数耗时。孤立或非法记录不补造文本。
+2. 运行进入任一终态时，将未结束块置为 `interrupted`，不追加耗时。活动块与只有元数据的块都保留。按 `start_seq` 排序，旧数据无事件即为空数组。
+3. 工具以 `invocation_id` 优先，旧记录沿用 `(reply_id, tool_call_id)`。首次可归属的公开事件确定 `start_seq`，并行调用逆序完成也不换位。确认以 `confirmation_id` 关联请求及决定，用请求序号，只有决定时取决定序号。确认仍由原操作记录提供正文和执行事实。
+4. [public_run 与 public_confirmation](../../backend/app/framework/api/schemas.py)逐字段输出。会话快照、运行详情均为工具和确认带上可得的 `start_seq`。不把 `event.payload` 或 SDK 对象整包透出。若旧工具或确认缺少序号，已知顺序的项在前，未知项按原列表稳定置后，不猜时间。纯工具运行沿用原版排序。
+5. [SessionStorage.read_replies](../../backend/app/framework/agentscope/storage.py)不提供思考回填。`final_blocks` 即使含思考也忽略。成功、停止、崩溃恢复和旧会话均不得通过 SDK 读回绕过公开事件。
 
-新读取的 `Run.thinking` 同时进入会话快照和单次运行详情，不另建 API 路由。`run["thinking"]` 的形状见 `spec.md` 的「快照」；事件 payload 与它使用同一组字段名。它不参与 `answer` 拼接，也不参与 `citations` 生成。
+**SDK 事实核对**。本地锁定的 AgentScope 2.0.12 中，`app/_service/_chat.py` 通过 `reply_msg.append_event` 构造并保存回复，`message/_base.py` 在思考结束时会写 `finished_at`。另一路是 `agent/_agent.py` 的 `_save_to_context` 保存累计响应，`model/_openai_chat/_model.py` 在单次流里复用 `thinking_id`。事件转换遇到非思考、非数据片段可关闭并重开思考段。两种表示服务不同用途，不能推断所有持久化块都无结束时间，也不能假设它们可以按下标互补。以公开事件为准同时解决越权补录和时间线漂移。
 
-### 4. 写入调度与批处理
+### 4. 写入调度、背压与预览（D04）
 
-`backend/app/framework/runtime/output.py` 的 `RunOutput` 用单个 writer 任务串行落库，顺序由 `log_session_event.seq` 固定。
+[RunOutput](../../backend/app/framework/runtime/output.py)沿用一个输入锁和一个串行写入任务。输入锁只决定接收顺序。写入、释放配额、唤醒和取消不得反向等待输入锁。
 
-- `emit` 除 `answer.delta` 外原来先 `drain()` 再 `append()`。thinking 不能这样做：它是对外公开的增量事件，而且正文回执停在等待中（`store.append` 尚未返回），若在 `emit` 中 `drain()`，会卡住模型循环、整轮超时和收尾。因此 thinking 事件进入 `seal()` + writer 队列，而不是等待 pending 完成。
-- `seal()` 把正文批与 thinking 批统一成队列项；用一个 `outstanding` 计数涵盖「已入队、writer 尚未完成」的项。`drain()` 的条件改为 `while self.pending or self.outstanding: await self.wait_for_progress()`，让其他需要确定性顺序的事件（工具事件、`reply.saved`、确认、run 收尾）仍等在它们之前入队的所有写入做完。
-- 批处理：thinking 有自己的 `parts / bytes / block` 状态，按约 100ms、4 KiB、64 段封批（沿用 `BATCH_SECONDS` 等常量）；换 thinking 块、块结束或 `close` 时提前封批。`thinking.started/finished` 立即入队。正文和 thinking 的队列项通用化为 `(kind, payload, source)`；`source_entry_id` 要稳定（可用块身份 + 首段序号），保证重试和重复投递幂等。
-- `answer.preview` 与 `Fragment` 的编号逻辑不改变。`thinking.delta` 不进预览缓冲区。
-- 现有 `accept_text` 的 pending 上限控制保留。
+**接收与封批**
 
-### 5. 模型生成参数与模型能力
+1. 只允许已启动运行接收。正文和已审核说明复用 `valid_public_text`、`split_text` 的 UTF-8 规则。拒绝空说明、NUL 和不可编码文本，非法说明不落库，不回显载荷。正文错误沿用现行语义。说明单次输入最多 256 KiB，超限整次舍弃，合规输入分片处理，避免为整段无限输入构造临时副本。
+2. 使用一个当前批，键为 `(kind, reply_id, block_index)`。切换键、下一片会超限、遇边界或收尾先封批。首片起 100 毫秒或达到 4 KiB、64 片即封批。封批取消计时器，过期回调不得封下一批。开始和结束各自立即入队，不对每个思考事件执行全量 `drain()`。
+3. 未封批、排队中和写入中的数据合计最多 `MAX_PENDING_PARTS=1024` 项、`MAX_PENDING_BYTES=256 KiB`。按每片 UTF-8 字节计费，边界计一项并计载荷字节，标识另做有限长度校验。入队前预留，封批只转移配额，提交确认后释放一次。队列也设有限容量，最多 1,024 个数据项并为关闭信号预留位置。无容量先封当前批，再等待进展并复查停止、权限、写入失败与容量。不能仅用 `outstanding` 计数代替限流。
+4. 正文保留独立连续的 `n/first/through` 和 `Fragment`。思考使用运行内独立递增的接收序号，边界也编号。来源键为 `think/{run_id}/{kind简码}/{首片序号}`，包括边界，不超过[表定义](../../backend/app/framework/db/schema.py)的 128 字符。封批后冻结载荷和键，丢回执重试复用原值。SDK 重投先按 `_entry_id` 去重。存储按 `session_id, boot_id, source_entry_id` 查重，同键不同运行、类型或内容仍报冲突。
 
-`backend/app/business/agent.py`：
+**正文预览顺序**
 
-```
-class Thinking(BaseModel):
-    type: Literal["enabled", "disabled"]
+只为正文保留预览。若存在更早且尚未确认发布的思考事件，后来的正文片段照常编号、计费和合批，标记为仅通过提交发送。记录最后一个被抑制的正文序号，在它所处批次提交前，后续片段也不得单独预览。在线 `preview` 与新连接的 `replay_pending` 必须使用相同判断。写入任务先按队列顺序确认并发布，随后更新已确认序号，清除已覆盖的限制。被抑制的片段不事后补预览，客户端直接追加 `answer.delta`。没有前置思考积压的正常正文仍可立即预览。
 
-application = BusinessApp(
-    ...,
-    generation_extensions={"thinking": Thinking},
-    generation_defaults={"thinking": {"type": "enabled"}},
-)
-```
+例如 `thinking.finished` 写入受阻，正文 1、2 已接收，重连此时不能看到 1、2。释放后先交付结束事件，再交付 `answer.delta(first=1, through=2)`。随后正文 3 可预览。其他已预览的正文按原规则从预览前缀去重。
 
-`resolve_generation`（`backend/app/framework/agentscope/generation.py`）已把非标准扩展放进 `extra_body`，并校验 Pydantic 模型；不需要新增第二套参数通道。`MODEL_GENERATION_PARAMS` 的 `null` 覆盖仍意味着取消该字段，`{"thinking": {"type": "disabled"}}` 关闭。此默认开启只在声明了对应模型能力的部署中生效；不支持该参数的端点由部署覆盖。
+**收尾与失败**
 
-模型能力由显式配置声明，不根据 `OPENAI_MODEL` 或 `OPENAI_BASE_URL` 推断。建议新增配置项 `MODEL_CHAT_FORMATTER`（`openai` 默认、`deepseek` 表示使用 `DeepSeekChatFormatter`），在配置读取处校验为这两个值。`EnvironmentModel` 构造父类 `OpenAIChatModel` 时传入对应 formatter 实例（默认保持 `OpenAIChatFormatter`）；当前项目未传 formatter。也可以在服务能力配置中以同等语义命名，但必须显式、默认 `openai`。
+工具、确认、回复保存前封批并等待此前全部写入。容量等待与正常 `drain` 都要检查关闭状态。停止、超时使生产方停止接受新片段并唤醒等待者，`close` 独立封存已接收前缀、发送关闭信号并等待写入任务，不能复用遇 `closed` 就抛错的生产方等待。撤权后禁止新交付和迟到预览。不可恢复写入错误沿用 `UnconfirmedOutput`，通知订阅重连，禁止伪造完成。数据库暂不可用仍按[现有恢复策略](../../backend/app/framework/runtime/recovery.py)重试，终态可能推迟。进程中断后仅以已提交数据恢复。
 
-### 6. 历史上下文回传 `reasoning_content`
+### 5. 内网模型接入与升级边界（D02）
 
-DeepSeek 在请求带 `tools` 时要求所有后续请求回传历史 `reasoning_content`，否则 400。当前 `OpenAIChatFormatter` 明确跳过 `ThinkingBlock`，`service.rebuild` 也只拼正文。
+已确认链路为 `EnvironmentModel → LiteLLM Proxy → vLLM → DeepSeek 系列模型`。前端提供开关，Agent 后端按运行传参。具体 DeepSeek 版本、聊天模板、网关映射与解析器待联调。沿用 [EnvironmentModel](../../backend/app/framework/agentscope/model.py) 的 OpenAI Chat Completions 接口和 `OpenAIChatFormatter`。本期撤回此前按 `MODEL_CHAT_FORMATTER=deepseek` 自动开启思考的提案。DeepSeek Chat Demo 仅用于参考展示行为。
 
-- `DeliveredTurn`（`backend/app/framework/runtime/contracts.py`）增加保存 thinking 的字段；`runtime/runs.py` 的 `_starting_point` 从每个历史成功 `run["thinking"]` 填充它。
-- `service.rebuild` 为每个历史成功轮次构造 `AssistantMsg` 时，把该轮 thinking 块作为 AgentScope 的 `ThinkingBlock` 放在正文前；顺序按 `block_index`。只使用已交付成功轮次的公开 thinking，失败/停止/中断以及当前不进入历史的轮次不补。
-- 选中的 formatter 是 `DeepSeekChatFormatter` 时输出 `reasoning_content`；`OpenAIChatFormatter` 仍会丢弃 `ThinkingBlock`，保持其他模型兼容。
+| 层级 | 负责的内容 | 联调证据 |
+| --- | --- | --- |
+| Agent 服务 | `OPENAI_BASE_URL` 指向网关 API 根路径，`OPENAI_MODEL` 填网关别名，只用网关凭据。按声明校验生成参数，消费流式事件 | 脱敏后的出站选项、响应字段名、事件顺序 |
+| LiteLLM | 别名路由、上游参数映射和默认值、重试与回退 | 别名实际指向的部署、转发后的选项及返回字段，检查过滤和覆盖 |
+| 推理服务 | 模型版本、聊天模板、推理解析器、工具解析与结构化输出能力 | 生效模板和启动配置、非敏感样例的流式字段与工具调用结果 |
 
-### 7. 前端
+同一别名可能有多条路由。只有所有可达部署及回退目标都满足相同的参数、输出、工具和历史契约，才能按统一能力开放。否则由网关拆分别名或限制路由。Agent 不绕过网关直连模型。联调记录版本和字段，不保存凭据、原始推理或业务报文。参考 [LiteLLM 对接 vLLM](https://docs.litellm.ai/docs/providers/vllm) 和[不支持参数的处理](https://docs.litellm.ai/docs/completion/drop_params)。HTTP 200 不能证明开关生效。
 
-`frontend-module/core/types.ts`：
+**运行级开关（接口提案）**
 
-```
-interface ThinkingBlock { reply_id: string; block_index: number; text: string; duration_ms?: number | null }
-Run.thinking?: ThinkingBlock[]
-```
+1. [应用信息](../../backend/app/framework/api/app.py)的 `GET /api/app` 增加 `thinking_control: {supported: boolean, default_enabled: boolean | null}`。只公开可切换性和已知默认值，未知用 `null`。未返回该对象的旧服务按不支持处理。动态能力由部署显式声明并按实际别名验证，不根据一次回复有无推理推断。
+2. [前端请求](../../frontend-module/core/api.ts)通过 `POST /api/runs` 只提交可选 `thinking_enabled`。必须保留显式 `false`，不使用真值判断省略。缺省继承部署值，未知默认值时显示“跟随服务端”。[请求模型](../../backend/app/framework/api/schemas.py)只接受严格布尔值或缺省，拒绝显式 null、字符串、数字及模型原生参数。与响应的 `Run.thinking` 步骤数组分开。
+3. [运行受理](../../backend/app/framework/api/runs.py)先按能力校验，再进入[运行管理](../../backend/app/framework/runtime/runs.py)。受理时固定本次选择，不存整份网关设置。现有 `POST /api/runs/{rid}/retry` 拒绝所有请求体，修订为兼容旧版空请求体，并只允许额外提交当前界面的 `thinking_enabled`。拒绝查询参数以及替换问题、上下文或输出类型的请求。保留原有重新授权、分支起点与写操作幂等约束。
+4. 每次运行独立复制配置，显式选择只覆盖已声明的思考字段，其他生成参数不变。该运行内回答、工具选择、工具结果后的继续推理共享此次选择，自动压缩保持独立。不得改写共享的 `generation`、嵌套 `extra_body`、环境变量或模型实例默认值。用户在发送后切换开关只影响后续运行。
+5. 目标部署验证支持动态切换后，后端初始配置为开启。前端优先采用当前用户在同一应用和 Agent 下跨会话保存的选择，无偏好时使用后端默认值。切换身份时清除前一用户在界面中的选择，待新身份确认后再加载对应偏好。重新生成使用当前选择，不复制旧运行的开关值。
+6. 不支持时禁用开关并提示原因，前端省略该字段。旧客户端仍可按原接口使用。显式请求不支持的能力时在受理前返回可识别错误，不创建运行、不静默忽略。工具与思考不能同时使用的部署不得宣称支持完整 Agent 动态开关。
 
-`frontend-module/core/stream.ts`：`events` 数组加入三个 thinking 类型；`Change` 增加 `block_index`、`duration_ms`；`applyChange` 以 `(reply_id, block_index)` 寻找或创建块，增量追加 `text`，finished 写入 `duration_ms`；新 `run.accepted` 初始时 `thinking: []`。缺失 `thinking` 的旧快照按 `[]`。思考事件与 `answer.delta` 使用同一条 `seq` 校验／去重，不需要另一套逻辑。
+**请求参数映射**。在[配置清单](../../backend/app/framework/config/environment.py)与 `backend/.env.example` 提案新增 `MODEL_THINKING_PARAM`，由[启动入口](../../backend/app/bootstrap.py)传给[生成参数校验](../../backend/app/framework/agentscope/generation.py)。该配置只声明可接受的字段，不设置开关值，不切换格式器。名称和取值均为设计稿，现有版本尚未实现。
 
-`frontend-module/components/StepTrace.tsx` 改为唯一的合并步骤区：
+| 声明值 | `MODEL_GENERATION_PARAMS` 示例 | 行为 |
+| --- | --- | --- |
+| 未配置或 `none` | `{}` | 不新增扩展，保留既有业务参数和部署校验 |
+| `chat_template_kwargs.enable_thinking` | `{"chat_template_kwargs":{"enable_thinking":true}}` | 仅供已核实支持该模板参数的路由 |
+| `chat_template_kwargs.thinking` | `{"chat_template_kwargs":{"thinking":false}}` | 仅供已核实支持另一布尔字段的路由 |
+| 已声明但部署值省略或顶层设 null，运行未覆盖 | `{"chat_template_kwargs":null}` | 省略该对象，遵从网关与模板默认行为 |
+| 未知声明、双开关、非布尔值、额外字段或与业务同名扩展冲突 | 拒绝 | 启动时报明配置路径，不发模型请求 |
 
-- 先用 `run.thinking ?? []` 渲染 thinking 块（每块一个 `RichMarkdown`，不传 `citations`），随后保留现有 `run.tools` 与 `confirmations` 项。
-- 若只有工具、没有 thinking，继续走现有默认标题「已执行 N 项步骤」与自动收起规则。
-- 有 thinking 时：默认展开，不随后续正文出现而自动收起；用户点击标题才切换。标题计算：streaming 且尚无 answer/structured_output →「正在思考」；有 answer/structured_output →「已思考（用时 N 秒）」；终态且没有 answer/structured_output →「已停止」；没有 `duration_ms` 时省略秒数。耗时 = 所有 thinking 块 `duration_ms` 之和 / 1000 四舍五入、最少 1 秒。
-- 无 thinking 时完全不渲染思考区。思考开始后，`TurnItem.getWaitingMessage` 不再输出通用「正在处理并核验请求…」占位。
-- 用 `ThinkingTrace.tsx` 的展示标记与样式（可保留为内部子组件）进入同一折叠区；不再在 `TurnItem` 里另放一个独立 `ThinkingTrace`。
+上述两种模板参数来自 [vLLM 推理输出文档](https://docs.vllm.ai/en/stable/features/reasoning_outputs/)，属于候选示例。须先确认网关允许透传及具体模板支持。若网关只允许通过别名固定模式，使用 `none` 保留原有问答能力，并标记动态开关不支持，不能通过 A10 的目标部署验收。若网关暴露其他开关，先确认其明确语义再增加对应的严格声明，不开放任意 JSON，也不把 `reasoning_effort` 当成通用布尔值。
 
-样式沿用 chat demo 的尺寸与层级（34px 标题、16/14px 图标、16px 圆点容器内 5px 圆点、1px 竖线、内容 22px 左缩进、次要色小号 Markdown），但颜色全部使用 `.agent-chat-root` 的现有变量，进入深色主题同样成立。thinking 的标题按钮要带 `aria-expanded`。`style.css` 中可沿用当前 `thinking-trace` 类名。
+使用框架预定义的严格嵌套模型，只允许所选路径。继续分别验证业务默认与部署覆盖，按顶层合并，禁止覆盖受保护字段。不修改 [business/agent.py](../../backend/app/business/agent.py)，遵守 [ADR 0021](../../docs/adr/0021-split-delivery-and-subtree-mounting.md)。已用业务扩展声明同名对象的应用可保持原配置。SDK 入参 `extra_body.chat_template_kwargs` 合并为 HTTP JSON 顶层 `chat_template_kwargs`，网关是否继续传递须独立验证。框架业务开关不注入自动压缩请求，网关或服务端默认值仍可能作用于压缩。400/422 不在 Agent 端删参重试。
 
-## 数据结构
+**流式响应**。当前本地 AgentScope 2.0.12 与 `has_text_delta` 都优先读取字符串 `reasoning_content`，仅在它不是字符串时回退到 `reasoning`。若前者为空串、后者有值，现有逻辑可能漏掉进展。优先约定网关每个增量只给一个有效字段。若需在 Agent 兼容双字段，在超时判断与 SDK 解析前共用一次规范化，选取非空值，同值去重，冲突时停止该路由的思考接入。保留同帧的正文与工具片段，工具参数不得当作正文。增量仍按第 1 节处理。
 
-```
-// 已提交 SSE 事件
-thinking.started  -> { reply_id, block_index }
-thinking.delta    -> { reply_id, block_index, text }
-thinking.finished -> { reply_id, block_index, duration_ms? }
+没有推理字段可正常回答，不能据此断定模型已关思考。若路由将原始推理包装在 `content` 中，须先修复服务端解析或网关映射并重验，不能依赖前端隐藏或逐片正则删除标签。上线前测试标签跨帧和同帧正文，防止未经核验的内容通过 `answer.preview` 提前公开。
 
-// Run 快照（同时用于 /api/sessions/{sid} 与 /api/runs/{rid}）
-thinking: [{
-  reply_id, block_index, text, duration_ms?
-}]
-```
+### 6. 模型历史、工具续接与权限（D01、D03）
 
-排序规则：先按 `run.reply_ids` 中的 reply 顺序，再按 `block_index`。`block_index` 只在同一 reply 的 thinking 块内连续编号，不与正文块序号共享；空文本块不进入快照。
+以实际网关别名的协议为准。默认沿用 SDK 的上下文和消息角色，不把旧轮次改写为新的用户输入，不追加新的原始推理存储。工具续接是否需要推理字段与是否向用户公开说明相互独立。
 
-持久化：沿用 `log_session_event` 事件表；新事件类型加入 `store.append` 白名单。thinking 文本和现有公开事件一样随会话保留，不新增表，不设 TTL。
+| 场景 | 处理 |
+| --- | --- |
+| 普通对话和工具调用 | 保持既有消息与调用 ID 配对，先验证默认格式器可完成工具返回后的第二次请求。分别覆盖带工具未调用、单次、连续和并行调用。 |
+| 别名要求当前工具链回传推理 | 默认格式器不能满足时，不启用该组合。单独评审适配器，明确消息边界、字段名、可用权限与预算，仅在必要范围内使用当前链的原始响应。禁止使用空串、公开说明或展示块补齐。 |
+| 需要跨运行回传原始推理 | 与本期隔离约定冲突。选择兼容路由，或在评审历史存储及授权方案后再接入。 |
+| 知识交付 | 保持 `delivered_state` 清理未核验草稿和临时信息，保留获准的工具对与已核验终稿。 |
+| 权限变化或旧状态不可信 | 沿用 `_starting_point → DeliveredTurn → service.rebuild` 的已交付信息范围，禁止补入思考块、未交付工具明细或旧知识片段。 |
+| 失败、停止、中断 | 不更新成功起点。重试重新授权，使用当前配置，从原分支起点恢复。 |
 
-模型能力配置建议值：`MODEL_CHAT_FORMATTER=openai|deepseek`（默认 `openai`）；thinking 生成参数经现有 `extra_body` 转发，不新增数据库列或接口字段。
+[DeepSeek 官方工具协议](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/#工具调用)仅适用于明确采用该协议的端点。相同模型权重、同名别名或相同输出字段均不足以证明网关采用这一协议。
 
-## 关键流程
+**跨运行。** [服务保存](../../backend/app/framework/agentscope/service.py)在知识交付和普通成功路径均对成功状态副本清除原始思考块，再交给 [Retention.save](../../backend/app/framework/agentscope/context/retention.py)。旧状态在恢复进入历史处理前做同样清理。保留工具配对、事实来源和授权元数据。不得向 [DeliveredTurn](../../backend/app/framework/runtime/contracts.py) 增加思考字段。[重建入口](../../backend/app/framework/runtime/runs.py)继续使用原问题、已交付回答、结构化终稿及公开引用。历史摘要或回读材料若无法证明未包含私有推理，回退到已交付历史重建。
 
-### 正常一轮：思考 → 正文
+**窗口估算与实际请求。** 本地 AgentScope 2.0.12 的默认 `OpenAIChatFormatter` 跳过思考块，但 SDK 的 `count_tokens` 会估算这些块。[EnvironmentModel.request_tokens](../../backend/app/framework/agentscope/model.py) 取 SDK 估算与格式化请求字节估算的较大值。因此即使请求不含原始推理，保留在状态中的长思考也可能提前触发压缩或 `ContextCapacityExceeded`。
 
-1. 模型请求带 `extra_body.thinking` 发出。
-2. AgentScope 生成 `THINKING_BLOCK_START/DELTA/END`；`_receive` 依次 `emit` 三类 thinking 事件。
-3. `RunOutput` 把边界事件和按阈值封批的 delta 送入同一 writer 队列，`store.append` 分配会话 seq；在线订阅收到已提交事件，补读按 seq 回放。
-4. `content.project` 聚合 `run.thinking`；`public_run` 增发该字段，前端 reducer 更新 thinking 块。
-5. 前端 `StepTrace` 在回答上方展示标题「正在思考」；完成且有正文后换为「已思考（用时 N 秒）」。
+1. 保存和恢复时先清理历史思考块，包含旧检查点中重新获准读取的消息。保持消息 ID、原角色、授权来源和工具配对。不能只改发送副本，否则[窗口选择](../../backend/app/framework/agentscope/context/window.py)的 `history_groups` 可能因消息与状态不相等而漏选可压缩历史。
+2. 本轮按模型协议构造请求副本。默认路径剔除不会发送的思考块，要求回传的工具链仅保留协议必需部分。SDK 长度提示、`request_tokens` 的两路估算、[摘要](../../backend/app/framework/agentscope/context/history.py)的试算和实际发送共用该规则。保留两路估算取较大值的保护，不原地改写 SDK 当前回复，不从预算里事后扣减猜测值。
+3. 按 LiteLLM 别名可达部署的最小有效窗口配置 [MODEL_CONTEXT_WINDOW](../../backend/app/framework/config/settings.py)，不得直接假定模板默认的 1,000,000 可用。用 `MODEL_OUTPUT_RESERVE` 为本轮生成的思考和回答共同留空间。先压缩可复用历史、卸载可回读的大工具结果，仍放不下必需链时在发送前报 `ContextCapacityExceeded`。不截断必需推理、不拆散工具对、不自动重跑工具。
 
-### 工具轮次
+**用量与日志。** 输入窗口清理不扣减已产生的模型用量。禁止记录推理正文。包括 `show_request` 的本地调试输出在内，移除原始推理字段，涉及私有上下文时省略整个消息列表。
 
-thinking 块 1 → 工具事件 → thinking 块 2 → 正文。同一回复的 thinking 按 block_index 排序；不同回复按 reply_ids 顺序排序。UI 只保证同一折叠区中 thinking 块在前、工具步骤在后，不做真实步骤顺序混排（已明确 out of scope）。
+**存储界限。** SDK 自身可将回复和会话状态写入私有存储，不能据此宣称原文从未落盘。不得新增可公开的原文副本，不从 SDK 私有记录补公开事件、检查点、长期记忆或后续消息。SDK 私有会话沿用现有归属与删除流程。若要求全链路不落盘，需单独评审 SDK 存储策略。
 
-收到工具结果后再次请求模型时，DeepSeek 要求上次 assistant 消息的 `reasoning_content` 一并回传；`DeepSeekChatFormatter` 负责当前运行的上下文，`service.rebuild` 负责跨轮已交付历史。
+### 7. 前端时间线与状态（D05）
 
-### 停止、失败、超时
+[core/types.ts](../../frontend-module/core/types.ts) 增加规格中的块类型、可选 `Run.thinking` 及工具、确认的可选 `start_seq`。[core/stream.ts](../../frontend-module/core/stream.ts) 保持纯状态处理。先校验会话、活动运行和连续序号，再将解析出的 `seq` 传给合并函数。已处理序号忽略，缺口、非法身份或不可能的状态变化触发快照恢复。缺失块号不得默认为 0。无内容的旧说明帧只推进游标。确认从待处理转为记录或同步执行状态时保留原序号。终态以权威快照校准。
 
-`thinking.started` 后没有 `thinking.finished` 时，没有可靠时长，不显示秒数。运行进入终态且 `answer`/`structured_output` 都为空时，标题为「已停止」。已在 `output` 路径排队的 thinking 事件仍照常落库；`drain` 因计入 `outstanding` 不会提前返回，超时收尾不会卡住。
+[StepTrace](../../frontend-module/components/StepTrace.tsx) 为唯一入口，按第 3 节归并稳定条目。保留原有工具自定义渲染、结果可见性、异常徽标及确认决定记录。[TurnItem](../../frontend-module/components/TurnItem.tsx) 仅在已有过程反馈时抑制重复等待提示。操作确认卡保持可见、可操作，不因折叠隐藏或重复渲染。无思考块继续走既有步骤区逻辑，无步骤时不显示过程区。
 
-### 断线重连与刷新
+有思考块时按下表自上而下命中第一项。标题以状态为准，正文是否非空不能推断思考是否结束。
 
-重连先按快照重建 `run.thinking`，再从游标补读已提交 thinking 事件（同现有 answer.delta 语义）；`stream.ready` 只用于 answer.preview 的 `through`，与 thinking 无关。快照中已合并进去的文本按 `run_id` 归一，不重复附加。
+| 条件 | 标题或反馈 |
+| --- | --- |
+| `failed / stopped / interrupted` | 分别显示“运行失败 / 已停止 / 已中断”，保留原有超时或失败原因 |
+| `completed` 且有未结束的块 | “思考记录不完整”，不报用时 |
+| `completed` 且块均正常结束 | “已思考”，可附总用时，纯结构化交付同样适用 |
+| `stopping` | “正在停止” |
+| 存在待确认操作 | “等待你的确认” |
+| 有运行中工具 | “正在调用 ××…”或并行调用数量 |
+| 有活动思考块 | “正在思考”，包括过渡正文后的第二段思考 |
+| 其余活动状态 | “正在生成回答”或“正在核验回答”，后者只在有明确核验信号时使用 |
 
-### 模型能力未声明或旧数据
+- 全部块均有正整数毫秒值且正常结束时，先求和再按秒四舍五入，最少 1 秒。缺任一段不显示总时长。保留“含失败步骤”“含被拒调用”“含中断步骤”和复合徽标，折叠时仍可见。
+- 混合步骤在思考、工具和待确认阶段默认展开。无活动步骤且开始回答时收起，终态及历史默认收起。新的活动阶段可重新展开。用户手动选择按 `run_id` 覆盖当前页面的自动规则，重试版本不继承，刷新后恢复默认。无真实思考的纯工具轮次保持原行为。
+- 沿用主题变量，标题高 34px、图标 16px、箭头 14px、圆点 5px、竖线 1px、内容缩进 22px。按钮支持键盘及 `aria-expanded`。说明只渲染安全文本与基础 Markdown，禁用原始 HTML、外部资源和引用角标。复制只取回答。界面实施前在 [HTML 原型目录](../../docs/prototype/) 确认各状态。
 
-未声明 DeepSeek 能力时保持 `OpenAIChatFormatter`；没有 thinking 的 run/旧快照按空数组处理，不渲染思考区。
+## 数据结构与关键流程
+
+公开字段以[规格](spec.md#公开事件)和[快照定义](spec.md#快照)为准。以下为同一运行内的示例，省略公共信封和正文批次范围字段。
+
+| 会话序号 | 事件 | 结果 |
+| --- | --- | --- |
+| 41 | `thinking.started`，回复 R 块 0 | 条目 41 活动，无文本 |
+| 42 | `thinking.finished`，块 0，1800 ms | 条目 41 结束 |
+| 43 | `tool.started`，调用 T | 新增条目 43 |
+| 44 | `tool.finished`，调用 T | 更新 43 的公开结果 |
+| 45 | `thinking.started`，回复 R 块 1 | 新增条目 45，标题重新显示“正在思考” |
+| 46 | `thinking.finished`，块 1，1200 ms | 条目 45 结束 |
+| 47 | `answer.delta` | 正文独立显示 |
+| 48 | `run.ended`，成功 | 收起后显示“已思考（用时 3 秒）” |
+
+在 45 刷新，快照已经含两段思考和一次工具调用，第二段处于活动状态。从 45 补读时只处理 46 及以后的事件。若 46 改为停止且没有结束事件，第二段为中断，不显示合计时长。若没有任何思考信号，则不出现思考条目。
 
 ## 测试设计
 
-沿用既有两个最高切缝，不引入第三套专用接口：
+按工单记录实施结果。先用最小关联用例覆盖改动，再按实际影响选择专项。现有试作里将私有标记改为必须出现在快照的断言不符合本提案。
 
-1. **离线 FastAPI/API 切缝**：用 `with_model` 模拟模型流（可返回 `reasoning_content`），通过 `POST /api/runs` 创建运行，用 `replay`/live SSE 读事件，用 `GET /api/runs/{rid}` 与 `GET /api/sessions/{sid}` 读快照，并用 `request` 捕获模型请求体。复用 `backend/tests/framework/test_timeouts.py`、`test_live_stream.py`、`test_store.py`、`test_knowledge_required.py`、`test_knowledge_history.py` 的夹具与断言风格。
-2. **浏览器契约切缝**：在 `test-host/tests/framework/contract.spec.ts` 用 `controlledStream` 推 SSE 帧并断言页面可见文本、按钮 `aria-expanded`、折叠/展开、默认展开状态与标题文案；复用现有 StepTrace 的 contract 测试方式。
-3. **构建门禁**：`test-host` 的 import 边界检查、TypeScript 编译与 `vite build`。
-
-新增/调整的用例：`thinking.started/delta/finished` 在模拟 reasoning 流下的事件顺序、字段和 `run.thinking` 文本；`duration_ms` 累加及缺省；停止／失败无正文的「已停止」；重连补读与快照一致；thinking delta 批处理边界；默认请求带 thinking 参数且 `MODEL_GENERATION_PARAMS` 可覆盖；`MODEL_CHAT_FORMATTER=deepseek` + `tools` 时后续请求 messages 含历史 `reasoning_content`，默认 OpenAI 格式不包含；前端合并区标题、默认展开、手动折叠、纯工具行为不变。
-
-旧测试的期望需要同步：以 `private-marker`／`private-thought` 断言思考文本不出现在 run、事件、日志的测试，改为「不出现在 answer，出现在 thinking 事件与快照」；`test_marker_continues_across_thinking_blocks_of_one_step` 继续成立。
+| 验收 | 方法与重点反例 |
+| --- | --- |
+| A01 | 复用 `test_timeouts.py`、`test_knowledge_required.py`、`test_knowledge_history.py`，分别注入两种推理字段、隐藏工具原值、临时知识、未引用标题、无效引用。检查普通与实时订阅、数据库公开载荷、快照、调试日志均无私有标记。跨段引用和空闲计时不退化。 |
+| A02 | 捕获普通及知识运行的下一次模型请求、摘要、历史回读和撤权重建。构造旧 SDK 私有块、试作事件及旧检查点，验证空帧保序、无原文回流。断开订阅前触发复核失败，确认不再交付。 |
+| A03 | 用 `test_generation.py` 逐行覆盖第 5 节并模拟丢参、覆盖与拒绝。内网联调对照省略、开启、关闭三组请求的 Agent 出站、网关上游选项和模板生效值。固定模式路由只验约定默认值及不支持覆盖的行为。分别记录 Agent 与网关重试。 |
+| A04 | 用 `with_model`、`wait_run`、`replay` 模拟交错片段、空块、多回复、缺失 END、异常时间和不一致 SDK 读回。逐字段比较两种快照、实时与补读投影。 |
+| A05 | 固定问题、正文、工具和预算，仅改变旧检查点中的思考长度，使未清理的估算超过窗口。恢复后对比模型请求、估算值和摘要调用次数，均应一致。反例为本轮协议要求的推理确实超窗，应拒绝发送且不重放工具。另测两种推理字段、空串遮蔽、冲突、同帧正文、跨帧标签及工具参数分片。内网逐路由核对版本、模板、解析器、工具续接、结构化纠错、追问、重试、权限重建和网关报告的输入用量。 |
+| A06 | 在受信测试入口注入 64 段、4 KiB 边界中文、NUL、定时封批和只含边界的压力流。通过 `test_store.py` 模拟同会话两次运行同块号、丢回执与重复提交，断言序号唯一、预算有界。 |
+| A07 | 用 `test_live_stream.py` 和超时夹具阻塞正文及思考回执。覆盖阻塞中登记新连接、队列满时取消、解除阻塞、永久写错、撤权、进程中断。检查预览无越序、无序号空洞、无假终态。 |
+| A08 | 先确认 HTML 原型，再用 [Playwright 契约](../../test-host/tests/framework/contract.spec.ts) 的 `controlledStream` 验证第 7 节全状态、预查在前、工具逆序结束、确认转记录、过渡正文后二次思考、纯工具及纯结构化交付。 |
+| A09 | 旧客户端与新后端缺口风险按发布顺序验证。新版对旧快照、重复帧、缺口和重试版本隔离做契约测试。检查键盘、明暗主题、手动折叠、复制、导入方向、TypeScript 和 Vite 构建。 |
+| A10 | 从默认开启切到关闭，新会话沿用关闭，换用户不沿用。再开启后重新生成旧回答，核对当前选择、原问题和重新授权。验证旧版空体重试、拒绝替换业务输入、能力缺失时禁用提示。对照浏览器和网关请求，两个会话并发一开一关，确认工具续接不串参，自动压缩无覆盖。 |
 
 ## 待确认问题
 
-无。已确认的设计决策见 [spec.md](spec.md)；剩余属于实现的命名细节（如能力配置键名），不改变行为。
+见[规格待确认项](spec.md#待确认项)。本次未执行实施验收，不代表试作可上线。
 
 ## 修订记录
 
 | 日期 | 改动 | 原因 |
 | --- | --- | --- |
-| 2026-12-25 | 初稿 | 根据两轮 grill 的 Q1–Q14 确认方案 |
+| 2026-12-25 | 初稿 | 思考事件、模型参数与合并展示 |
+| 2026-12-26 | 修订提案 | 复核 D01–D05，区分模型上下文与公开事件，补充顺序、背压、权限和验收 |
+| 2026-12-26 | 内网接入补充 | 以 LiteLLM 别名为接入边界，撤回默认绑定 DeepSeek 及改写历史角色的提议 |
+| 2026-12-26 | 接入决策确认 | vLLM 部署 DeepSeek 系列，经 LiteLLM 暴露。按运行传参，跨会话记住偏好，重新生成用当前选择，不支持时禁用提示，公开内容受业务可见性约束。 |

@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
+from ..runtime.content import public_description
 from .schemas import public_confirmation
 
 api = APIRouter()
@@ -52,6 +53,9 @@ PUBLIC_FIELDS = {
     "run.stopping": ("status",),
     "run.ended": ("status", "error"),
     "answer.delta": ("text",),
+    "thinking.started": ("reply_id", "block_index"),
+    "thinking.delta": ("reply_id", "block_index", "text"),
+    "thinking.finished": ("reply_id", "block_index", "duration_ms"),
 }
 LIVE_FIELDS = {
     "run.accepted": ("base_run_id", "retry_of_run_id", "original_run_id"),
@@ -71,6 +75,8 @@ def encode_event(event, *, live=False):
     if live:
         fields += LIVE_FIELDS.get(kind, ())
     data = {k: event[k] for k in ("type", "session_id", "run_id", *fields) if k in event}
+    if kind == "thinking.delta":
+        data["text"] = public_description(event)
     if "confirmation" in data:
         data["confirmation"] = public_confirmation(data["confirmation"], resolved=kind == "confirmation.resolved")
     identity = "" if kind in {"stream.ready", "answer.preview"} else f"id: {event['session_id']}:{event['seq']}\n"

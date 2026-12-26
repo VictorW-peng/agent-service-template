@@ -183,7 +183,7 @@ def _runtime_settings(
     server_host: str | None = None,
     server_port: int | None = None,
 ) -> _RuntimeSettings:
-    from .framework.agentscope.generation import resolve_generation
+    from .framework.agentscope.generation import resolve_generation, thinking_field
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
@@ -193,6 +193,10 @@ def _runtime_settings(
     if mode == "required" and business.access is None:
         raise CheckError("app.business.application.access is required for formal authentication")
     generation = resolve_generation(business, os.environ)
+    app.state.thinking_field = field = thinking_field(os.environ)
+    defaults = generation.get("extra_body", {}).get("chat_template_kwargs", {})
+    app.state.thinking_control = {"supported": field is not None,
+                                  "default_enabled": defaults.get(field) if field else None}
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
     shutdown_timeout = resolve_shutdown_timeout(os.environ)
@@ -375,6 +379,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                                                              skills_enabled=runtime.skills_dir is not None)
                 async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                               timeouts=runtime.timeouts, generation=runtime.generation,
+                                              thinking_field=app.state.thinking_field,
                                               window=runtime.window, knowledge=knowledge,
                                               debug_model_requests=debug_model_requests,
                                               output_types=output_types, tool_results=tool_results, policies=policies,

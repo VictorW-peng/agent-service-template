@@ -208,15 +208,15 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 | 操作 | 调用方可观察到的结果 |
 | --- | --- |
-| 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
+| 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id`、`thinking_enabled` 与 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
 | 应用信息 | `GET /api/app` 返回 `viewer_key`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
+| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`thinking`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
 | 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |
 | 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 核对本人已交付的引用、当前实例和库绑定，在解析入口前后复核文档权限。未接入原文入口时返回 404，撤权返回 403，核验异常返回 503。 |
 | 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
 | 操作确认 | `POST /api/runs/{rid}/confirmations/{cid}` 接收 `{"decision":"approve"}` 或 `{"decision":"reject"}`。首次有效决定或相同决定重交返回 200；相反决定或已失效请求返回 409，标识或归属错误返回 404，非法输入返回 422。决定已受理不代表业务写入成功。 |
-| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
+| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送不带查询参数的 POST（空请求体或仅传布尔值 `thinking_enabled`），获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
 | 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
 
 模型未配置、受理时数据库不可用或事务提交确认丢失都可能返回 503。若无法确认是否受理，先查询本人会话历史，避免重复提交。服务会核对未确认的事务，将已提交但未派发的运行标为中断。
@@ -229,7 +229,19 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 两种订阅都在登记后先复核准入，再交付历史。权限失效时停止补读并清空待发内容。若连接可写，最后一帧为 `access.closed`，只含 `code`，没有 SSE ID，不写入历史。客户端应关闭连接、停止自动重连，根据[网页处理规则](web-chat.md#身份变化与权限提示)恢复。运行详情和会话快照可用 `error_code` 区分 `access_revoked` 和 `access_unavailable`。结构化终稿只从运行详情或会话快照读取。
 
+收到真实的非空推理信号才发布 `thinking.started`，正常结束发布 `thinking.finished`，耗时 `duration_ms` 可省略。事件按运行、`reply_id` 和 `block_index` 关联。快照中的 `thinking` 只源于已提交事件，保留空文本，状态为 `active`、`finished` 或 `interrupted`。工具、确认和思考按首次公开事件的 `start_seq` 排序。思考没有预览帧，不推进正文序号。先前思考事件还在等待写入时，后续正文直接随提交交付，重连也遵守这个顺序。
+
+`thinking.delta` 只用于独立审核的公开说明，目前没有生产来源。历史试作的未审核文本在快照中忽略，补读以原序号的空文本帧占位。部署过试作的环境需要单独盘点与治理历史副本。SDK 私有存储仍遵守原有保留和删除规则，不能用它补录公开文本。历史上下文、输入估算和自动压缩均排除原始推理，已发生的输出用量仍计入预算。
+
 普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。`confirmation.requested`、`confirmation.resolved` 通知确认变化；断线后以当前快照中的待确认项为准，不从旧事件重新激活请求。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
+
+### 思考与模型配置
+
+`GET /api/app` 的 `thinking_control` 返回可切换性 `supported` 和默认值 `default_enabled`，未知默认值为 `null`。新提问和重新生成可传严格布尔值 `thinking_enabled`。省略时继承部署配置，显式关闭传 `false`。能力未声明时显式传值返回 422。受理后本次选择固定，工具续接沿用，自动压缩独立。
+
+默认 `MODEL_THINKING_PARAM=none`，旧部署请求不变。接入前核实 LiteLLM 别名所有可达路由和回退目标的参数透传、模板、解析器、工具续接和最小窗口。若推理混入正文、字段冲突或需要回传私有历史，先停用该路由并复核。不能依赖页面过滤。声明开关只影响请求，关闭开关也不能阻止端点按自身默认值返回思考信号。
+
+已验证使用 `chat_template_kwargs.enable_thinking` 的目标部署可将 `MODEL_THINKING_PARAM` 设为该路径，并配置 `MODEL_GENERATION_PARAMS={"chat_template_kwargs":{"enable_thinking":true}}` 初始开启。另一种声明是 `chat_template_kwargs.thinking`，相应更换对象内的字段。省略整个对象或设为 `null` 时遵从服务端默认值。两种声明互斥，不能与业务同名扩展并用。
 
 ### 超时与排查
 

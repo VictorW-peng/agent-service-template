@@ -12,9 +12,10 @@ from asyncpg import PostgresError
 from . import observation, operation_recovery, operations
 from .schema import observations, steps
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
+from ..runtime.contracts import ApprovedBatch, thinking_identity
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
-    AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
+    valid_public_text, AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
     OutputTypeUnavailable, StorageError,
 )
 
@@ -733,8 +734,26 @@ class _OwnerStore(_Database):
 
     @storage_operation
     async def append(self, rid, event_type, payload, *, boot_id=None, source_entry_id=None, check_active=None):
-        if event_type not in {"run.started", "answer.delta", "tool.started", "tool.output", "tool.finished"}:
+        if event_type not in {"run.started", "answer.delta", "thinking.started", "thinking.delta",
+                             "thinking.finished", "tool.started", "tool.output", "tool.finished"}:
             raise ValueError("Unsupported run event")
+        if event_type.startswith("thinking."):
+            allowed = {"reply_id", "block_index"}
+            if not thinking_identity(payload):
+                raise ValueError("Invalid thinking block")
+            if event_type == "thinking.delta":
+                text = payload.get("text")
+                if (not isinstance(payload, ApprovedBatch) or not text
+                        or not valid_public_text(text, allow_blank=True) or len(text.encode()) > 4096):
+                    raise ValueError("Unapproved description")
+                payload = dict(payload, _public_source="approved-v1")
+                allowed.update(("text", "_public_source"))
+            elif event_type == "thinking.finished" and "duration_ms" in payload:
+                if type(payload["duration_ms"]) is not int or payload["duration_ms"] <= 0:
+                    raise ValueError("Invalid duration")
+                allowed.add("duration_ms")
+            if payload.keys() - allowed:
+                raise ValueError("Unexpected thinking fields")
         if (boot_id is None) != (source_entry_id is None):
             raise ValueError("Source identity requires boot_id and source_entry_id")
         async with self._write(check_active) as conn:

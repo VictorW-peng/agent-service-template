@@ -178,6 +178,7 @@ def test_restart_and_authorization_rebuild_explain_only_delivered_sources(deploy
         sid = first["session_id"]
     assert first["status"] == "completed" and "session-private" in requests[0]
     assert "out-of-scope" not in str(requests)
+    assert "session-private" not in first["answer"]
     assert "session-private" not in str(first)
     allowed.clear()
     with with_model(model, **options) as client:

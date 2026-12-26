@@ -63,7 +63,7 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
     @app.get(f"{api_prefix}/app")
     async def application(request: Request):
         state = request.app.state
-        return {**state.branding, "viewer_key": request.state.viewer_key, "tools": await state.public_tools(),
+        return {**state.branding, "thinking_control": state.thinking_control, "viewer_key": request.state.viewer_key, "tools": await state.public_tools(),
                 "output_types": [dict(item) for item in public_output_types]}
 
     register_errors(app)

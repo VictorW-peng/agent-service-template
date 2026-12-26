@@ -3084,3 +3084,147 @@ test("standalone side SourcesPanel tracks retry branch switches and closes when 
   await expect(switcher).toContainText("2 / 3");
   await expect(page.getByRole("complementary", { name: "参考资料" })).toHaveCount(0);
 });
+test("thinking events and tools form one ordered, recoverable timeline", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const running = { ...run, status: "running", answer: "" };
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({
+    json: { ...snapshot, active_run_id: "R1", runs: [running] },
+  }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+  const block = { run_id: "R1", reply_id: "rep1", block_index: 0 };
+  const tool = { run_id: "R1", tool_call_id: "tool", name: "查询订单" };
+  await emit("thinking.started", block, 4);
+  await emit("thinking.delta", { ...block, text: "**已授权** [1] ![](https://example.invalid/x) <img src=x>" }, 5);
+  const trace = page.locator("article .step-trace");
+  const button = trace.locator(".step-trigger");
+  await expect(button).toContainText("正在思考");
+  await expect(trace.locator("strong")).toHaveText("已授权");
+  await expect(trace.locator("img,a")).toHaveCount(0);
+  await expect(page.locator(".waiting-box")).toHaveCount(0);
+  await emit("thinking.finished", { ...block, duration_ms: 1800 }, 6);
+  await emit("tool.started", tool, 7);
+  await expect(button).toContainText("正在调用 查询订单");
+  await emit("tool.finished", { ...tool, status: "denied" }, 8);
+  await emit("answer.delta", { run_id: "R1", first: 1, through: 1, text: "过渡" }, 9);
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await emit("thinking.started", { ...block, block_index: 1 }, 10);
+  await expect(button).toContainText("正在思考");
+  await expect(trace.locator(".step-list > *")).toHaveCount(3);
+  await expect(trace.locator(".step-list > *").nth(1)).toContainText("查询订单");
+  await button.press("Enter");
+  await emit("thinking.finished", { ...block, block_index: 1, duration_ms: 1200 }, 11);
+  await expect(button).toContainText("正在生成回答");
+  await expect(button).toContainText("含被拒调用");
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+test("thinking preference follows viewer and retry takes the current explicit choice", async ({ page }) => {
+  let viewer = "A";
+  let supported = true;
+  let data: unknown;
+  await controlledStream(page);
+  await page.route("**/api/agent/app", r => r.fulfill({ json: {
+    viewer_key: viewer, name: "助手", tools: [], suggestions: [],
+    thinking_control: { supported, default_enabled: true },
+  }}));
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+  await page.route("**/api/agent/runs/R1/retry", r => {
+    data = r.request().postDataJSON();
+    return r.fulfill({ status: 202, json: { run_id: "R2" } });
+  });
+  await page.goto("/");
+  const toggle = page.getByRole("button", { name: "深度思考", exact: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await toggle.click();
+  await page.goto("/chat/S1");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "重新生成" }).click();
+  await expect.poll(() => data).toEqual({ thinking_enabled: false });
+  viewer = "B";
+  await page.reload();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  supported = false;
+  await page.reload();
+  await expect(toggle).toBeDisabled();
+});
+
+test("thinking prototype keeps confirmation accessible and supports keyboard toggling", async ({ page }) => {
+  await page.goto("file://" + path.resolve("../docs/prototype/thinking-stream.html"));
+  await expect(page.locator("#steps")).toBeHidden();
+  await page.locator("#state").selectOption({ index: 2 });
+  await page.locator("#trigger").press("Enter");
+  await expect(page.locator("#steps")).toBeHidden();
+  await page.locator("#approve").click();
+  await expect(page.locator("#trigger")).toHaveText("正在思考");
+  await page.locator("#mode").selectOption({ index: 2 });
+  await expect(page.locator("#choice")).toBeDisabled();
+});
+
+test("thinking history sums only complete timings and keeps copied answers clean", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await controlledStream(page);
+  const block = { reply_id: "rep", block_index: 0, status: "finished", text: "说明 [1]", start_seq: 3, duration_ms: 1800 };
+  const second = { ...block, block_index: 1, start_seq: 7, duration_ms: 1200 };
+  const tool = { name: "预查", tool_call_id: "t", status: "success", output: null, start_seq: 2 };
+  const first = { ...run, thinking: [block, second], tools: [tool, { ...tool, name: "旧步骤", tool_call_id: "old", start_seq: undefined }] };
+  const runs = [
+    first,
+    { ...run, run_id: "R2", thinking: [{ ...block, duration_ms: undefined }] },
+    { ...run, run_id: "R3", thinking: [{ ...block, status: "interrupted" }] },
+    { ...run, run_id: "R4", thinking: [block], status: "stopped" },
+    { ...run, run_id: "R5", thinking: [block], status: "failed" },
+    { ...run, run_id: "R6", thinking: [block], status: "interrupted" },
+    { ...run, run_id: "R7", thinking: [{ ...block, duration_ms: 30 }], answer: "", structured_output: { ok: true } },
+  ];
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: { ...snapshot, runs, cursor: "S1:50" } }));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/chat/S1");
+  await expect(page.locator(".step-summary-text")).toHaveText([
+    "已思考（用时 3 秒）", "已思考", "思考记录不完整", "已停止", "运行失败", "已中断", "已思考（用时 1 秒）",
+  ]);
+  const trace = page.locator(".step-trace").first();
+  await expect(trace.locator("button")).toHaveAttribute("aria-expanded", "false");
+  await trace.locator("button").press("Space");
+  const items = trace.locator(".step-list > *");
+  await expect(items.first()).toContainText("预查");
+  await expect(items.last()).toContainText("旧步骤");
+  await page.getByRole("button", { name: "复制回答" }).first().click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(run.answer);
+});
+
+test("thinking preserves confirmation visibility and ordering through a decision", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const active = { ...run, status: "running", answer: "" };
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({
+    json: { ...snapshot, active_run_id: "R1", runs: [active] },
+  }));
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+  const block = { run_id: "R1", reply_id: "reply", block_index: 0 };
+  await emit("thinking.started", block, 4);
+  await emit("thinking.delta", { ...block, text: "" }, 5);
+  await emit("thinking.finished", block, 6);
+  const confirmation = {
+    confirmation_id: "c", action: "提交复查", target: "A08", parameters: {}, impact: "将创建申请",
+    requested_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString(),
+  };
+  await emit("confirmation.requested", { run_id: "R1", confirmation }, 7);
+  const trigger = page.locator(".step-trigger");
+  await expect(trigger).toContainText("等待你的确认");
+  await trigger.click();
+  await expect(page.getByText("提交复查", { exact: true })).toBeVisible();
+  const tool = { run_id: "R1", tool_call_id: "a", name: "查询" };
+  await emit("tool.started", tool, 8);
+  await emit("confirmation.resolved", { run_id: "R1", confirmation: {
+    ...confirmation, resolution: "approved", resolved_at: new Date().toISOString(), execution: "pending",
+  } }, 9);
+  await expect(trigger).toContainText("正在调用 查询");
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await trigger.click();
+  await expect(page.locator(".step-list > *").nth(1)).toContainText("提交复查");
+  await emit("tool.started", { ...tool, tool_call_id: "b" }, 10);
+  await expect(trigger).toContainText("正在调用 2 个工具");
+  await emit("run.stopping", { run_id: "R1" }, 11);
+  await expect(trigger).toContainText("正在停止");
+});

@@ -3,7 +3,12 @@
 from collections import defaultdict
 from itertools import chain
 
-from .contracts import TERMINAL
+from .contracts import TERMINAL, thinking_identity
+
+
+def public_description(data):
+    # Legacy trial records were raw SDK deltas. Keep their cursor but never their value.
+    return data["text"] if data.get("_public_source") == "approved-v1" and isinstance(data.get("text"), str) else ""
 
 
 def tool_identity(start):
@@ -26,6 +31,8 @@ def _acceptance_mode(events):
 
 def project(run, events, final_blocks):
     texts = {}
+    thinkings = {}
+    confirmation_order = {}
     tools = {}
     started = {}
     started_payload = {}
@@ -41,6 +48,23 @@ def project(run, events, final_blocks):
         key = (data.get("reply_id"), data.get("block_index", 0))
         if kind == "answer.delta":
             texts[key] = texts.get(key, "") + data["text"]
+        elif kind.startswith("thinking."):
+            if not thinking_identity(data):
+                continue
+            reply, index = key
+            if kind == "thinking.started":
+                thinkings.setdefault(key, dict(reply_id=reply, block_index=index, start_seq=event.seq,
+                                               status="active", text=""))
+            elif (item := thinkings.get(key)) and item["status"] == "active":
+                if kind == "thinking.delta":
+                    item["text"] += public_description(data)
+                elif kind == "thinking.finished":
+                    item["status"] = "finished"
+                    duration = data.get("duration_ms")
+                    if type(duration) is int and duration > 0:
+                        item["duration_ms"] = duration
+        elif kind in ("confirmation.requested", "confirmation.resolved"):
+            confirmation_order.setdefault(data["confirmation"]["confirmation_id"], event.seq)
         elif kind.startswith("tool."):
             call = data["tool_call_id"]
             reply = data.get("reply_id")
@@ -53,6 +77,8 @@ def project(run, events, final_blocks):
             if data.get("initiator") == "model":
                 models[reply, call].add(key)
             tool = tools.setdefault(key, {"reply_id": reply, "tool_call_id": call, "status": "running"})
+            if hasattr(event, "seq"):
+                tool.setdefault("start_seq", event.seq)
             if kind == "tool.started":
                 started[key] = tool_identity(data)
                 started_payload[key] = data
@@ -111,6 +137,13 @@ def project(run, events, final_blocks):
             if tool.get("status") == "running":
                 tool["status"] = "unknown"
     order = {reply: index for index, reply in enumerate(run["reply_ids"])}
+    run["thinking"] = sorted(thinkings.values(), key=lambda item: item["start_seq"])
+    for item in run["thinking"]:
+        if item["status"] == "active" and run["status"] in TERMINAL:
+            item["status"] = "interrupted"
+    for item in [run.get("pending_confirmation"), *run.get("confirmations", [])]:
+        if item and item["confirmation_id"] in confirmation_order:
+            item["start_seq"] = confirmation_order[item["confirmation_id"]]
     delivery = run.pop("knowledge_delivery", None)
     if delivery is not None:
         run["answer"] = delivery["answer"]

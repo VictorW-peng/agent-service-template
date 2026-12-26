@@ -24,6 +24,7 @@ function isSafeOriginalUrl(value: unknown): value is string {
 
 export interface AppInfo {
   viewer_key: string;
+  thinking_control?: { supported: boolean; default_enabled: boolean | null };
   name: string;
   welcome: string;
   suggestions: string[];
@@ -47,6 +48,36 @@ const sessionUrl = (id: string) => "sessions/" + encodeURIComponent(id);
 const runUrl = (id: string) => "runs/" + encodeURIComponent(id);
 
 export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string) => void) {
+  const control = app.thinking_control;
+  const preferenceKey = "agent-chat-thinking:" + app.viewer_key;
+  let thinking = control?.supported ? control.default_enabled : null;
+  if (control?.supported) {
+    try {
+      const saved = localStorage.getItem(preferenceKey);
+      if (saved === "true" || saved === "false") thinking = saved === "true";
+    } catch {
+      // Restricted storage falls back to this viewer's in-memory choice.
+    }
+  }
+  const listeners = new Set<() => void>();
+  const thinkingChoice = {
+    read: () => thinking,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    toggle() {
+      if (!control?.supported || signal.aborted) return;
+      thinking = !thinking;
+      try {
+        localStorage.setItem(preferenceKey, String(thinking));
+      } catch {
+        // The in-memory choice still applies to subsequent conversations.
+      }
+      listeners.forEach(listener => listener());
+    },
+  };
+
   // All requests and painters for this viewer share one pause across overlapping checks.
   let pending: Promise<void> | undefined;
   let release: () => void;
@@ -140,7 +171,7 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   }
 
   return {
-    app, signal, verify, close, pause, resume,
+    app, signal, verify, close, pause, resume, thinkingChoice,
     get pending() { return pending; },
     subscribe(sid: string, cursor: string, handlers: Pick<Subscription, "signal" | "onEvent" | "onError">) {
       transport.subscribe(sessionUrl(sid) + "/events?after=" + encodeURIComponent(cursor) + "&live=1", {
@@ -153,6 +184,7 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     },
     startRun(input: string, session_id?: string, context?: object, output_type?: string) {
       const payload: Record<string, unknown> = { input };
+      if (typeof thinking === "boolean") payload.thinking_enabled = thinking;
       if (session_id !== undefined) payload.session_id = session_id;
       if (context !== undefined) payload.context = context;
       if (output_type) payload.output_type = output_type;
@@ -167,7 +199,13 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     getSession: (sid: string, signal: AbortSignal) => send<Session>(sessionUrl(sid), { signal }),
     getRun: (rid: string, signal: AbortSignal) => send<Run>(runUrl(rid), { signal }),
     controlRun: (rid: string, action: "retry" | "stop") =>
-      send<{ run_id: string }>(runUrl(rid) + "/" + action, { method: "POST" }),
+      send<{ run_id: string }>(runUrl(rid) + "/" + action, {
+        method: "POST",
+        ...(action === "retry" && typeof thinking === "boolean" ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ thinking_enabled: thinking }),
+        } : {}),
+      }),
     openCitationOriginal,
     decideConfirmation: (rid: string, cid: string, decision: "approve" | "reject") =>
       send<{ run_id: string; confirmation_id: string; decision: "approve" | "reject"; resolved_at: string }>(

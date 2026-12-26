@@ -41,6 +41,7 @@ export interface TurnItemProps {
 
 function getWaitingMessage(run: Run): string | null {
   if (run.status !== "accepted" && run.status !== "running") return null;
+  if (run.thinking?.length) return null;
   if (run.answer || run.structured_output || run.pending_confirmation) return null;
   if (run.tools.some((t) => t.status === "running")) return null;
   if (run.tools.some((t) => t.source === "knowledge" || t.name === "search_knowledge")) {

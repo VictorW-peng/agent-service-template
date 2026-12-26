@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Sparkles } from "lucide-react";
+import { Brain, Sparkles } from "lucide-react";
 import {
   type AppInfo,
   type Run,
@@ -84,6 +84,8 @@ export function Conversation(props: ConversationProps) {
 
   const {
     draft,
+    thinkingEnabled,
+    toggleThinking,
     setDraft,
     pending,
     awaitingInput,
@@ -134,7 +136,21 @@ export function Conversation(props: ConversationProps) {
       active={active}
       isStopping={isStopping}
       stop={(id) => void control(id, "stop")}
-      toolbarSlot={toolbarSlot}
+      toolbarSlot={<>
+        <button
+          type="button"
+          className={thinkingEnabled ? "tool-pill active" : "tool-pill"}
+          disabled={!app?.thinking_control?.supported}
+          aria-label="深度思考"
+          aria-pressed={thinkingEnabled ?? (app?.thinking_control?.supported ? "mixed" : false)}
+          title={app?.thinking_control?.supported ? "用于下一次提问或重新生成" : "当前模型不支持切换深度思考"}
+          onClick={toggleThinking}
+        >
+          <Brain size={14} aria-hidden="true" />
+          <span>深度思考{app?.thinking_control?.supported && thinkingEnabled === null ? " · 跟随服务端" : ""}</span>
+        </button>
+        {toolbarSlot}
+      </>}
       outputTypes={availableOutputTypes}
       outputType={effectiveOutputType}
       onOutputTypeChange={handleOutputTypeChange}

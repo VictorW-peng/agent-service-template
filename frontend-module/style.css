@@ -1882,6 +1882,34 @@
 }
 
 .agent-chat-root {
+  .mixed-steps .step-trigger { height: 34px; }
+  .mixed-steps .step-trigger-icon svg { width: 16px; height: 16px; }
+  .mixed-steps .step-list { padding-left: 34px; }
+  .mixed-steps .step-list > * { position: relative; }
+  .mixed-steps .step-list > *::before {
+    content: "";
+    position: absolute;
+    left: -17px;
+    top: 9px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ag-brand);
+  }
+  .mixed-steps .step-list > :not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: -15px;
+    top: 16px;
+    bottom: -15px;
+    width: 1px;
+    background: var(--ag-border);
+  }
+  .thinking-step { font-size: 13px; line-height: 22px; color: var(--ag-text-secondary); }
+  .thinking-description { overflow-wrap: anywhere; color: var(--ag-text-primary); }
+  .thinking-description :is(p, ul, pre) { margin: 4px 0; }
+  .thinking-description pre { white-space: pre-wrap; }
+
   .step-trace {
     border-radius: 12px;
     background: var(--ag-bg-subtle);

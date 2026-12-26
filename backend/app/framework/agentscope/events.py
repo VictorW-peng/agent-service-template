@@ -1,6 +1,7 @@
 import asyncio
 from collections import defaultdict
 from contextvars import ContextVar
+from datetime import datetime
 from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
@@ -59,6 +60,8 @@ class Attempt:
         self.processing = {}
         self.clients = []
         self.text_indices = {}
+        self.thinking_indices = {}
+        self.thinking_started = {}
         self.tools = None
         self.tool_rules = None
         self.tool_outcomes = {}
@@ -224,9 +227,34 @@ class Attempt:
                 if not self.started.done():
                     self.started.set_exception(self.failure)
         elif kind == "REPLY_START":
+            if reply in self.text_indices:
+                return
             self.reply_ids.append(reply)
             self.text_indices[reply] = {}
+            self.thinking_indices[reply] = {}
+            self.thinking_started[reply] = {}
             await emit("reply.bound", payload)
+        elif kind.startswith("THINKING_BLOCK_") and reply in self.thinking_started:
+            key = event.get("block_id")
+            starts = self.thinking_started[reply]
+            indices = self.thinking_indices[reply]
+            if key is None or key == "":
+                return
+            if kind == "THINKING_BLOCK_START":
+                if key not in indices:
+                    starts.setdefault(key, event.get("created_at"))
+            elif key in starts and kind == "THINKING_BLOCK_DELTA":
+                # The SDK delta is private. Only its presence is public.
+                if key not in indices and isinstance(event.get("delta"), str) and event["delta"]:
+                    indices[key] = len(indices)
+                    await emit("thinking.started", {**payload, "block_index": indices[key]})
+            elif key in starts and kind == "THINKING_BLOCK_END":
+                started = starts.pop(key)
+                if key in indices:
+                    duration = thinking_duration_ms(started, event.get("created_at"))
+                    if duration:
+                        payload["duration_ms"] = duration
+                    await emit("thinking.finished", {**payload, "block_index": indices[key]})
         elif kind == "TEXT_BLOCK_START":
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
@@ -302,3 +330,15 @@ class Attempt:
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})
+
+
+def thinking_duration_ms(started, finished):
+    """Measure one thinking block from the SDK's event timestamps."""
+    if not isinstance(started, str) or not isinstance(finished, str):
+        return None
+    try:
+        elapsed = datetime.fromisoformat(finished) - datetime.fromisoformat(started)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    ms = int(elapsed.total_seconds() * 1000)
+    return ms if ms > 0 else None

@@ -480,3 +480,100 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(emit("queue.bound", {"queue_item_id": "q"}), 0.5)
                 finally:
                     release.set()
+
+    async def test_approved_descriptions_share_limits_and_retry_without_duplicate_text(self):
+        from app.framework.runtime.errors import DatabaseUnavailable
+        from app.framework.runtime.output import RunOutput
+        from app.framework.runtime.sessions import Sessions
+
+        append = self.store.append
+        attempts = []
+
+        async def lose_once(target, kind, data, **source):
+            row = await append(target, kind, data, **source)
+            if kind == "thinking.delta":
+                attempts.append(source["source_entry_id"])
+                if len(attempts) == 1:
+                    raise DatabaseUnavailable()
+            return row
+
+        block = dict(reply_id="a", block_index=0)
+        payload = dict(block, text="private", _public_source="approved-v1")
+        with self.assertRaises(ValueError):
+            await self.store.append(self.rid, "thinking.delta", payload)
+        sources = iter([None, "", "bad\x00", "\ud800", "x" * 262145, *["好"] * 64, "界" * 1500])
+        published = []
+        output = RunOutput(self.store, self.sid, self.rid, "boot", published.append, self.events.preview,
+                           description_source=lambda *args: next(sources))
+        with patch.object(self.store, "append", lose_once):
+            try:
+                await output.emit("run.started", {"_entry_id": "start"})
+                await output.emit("thinking.started", block)
+                for _ in range(70):
+                    await output.emit("thinking.delta", payload)
+                await output.emit("thinking.finished", block)
+                await output.emit("thinking.delta", payload)
+            finally:
+                await output.close()
+        descriptions = [row for row in published if row["type"] == "thinking.delta"]
+        self.assertEqual([len(row["text"]) for row in descriptions], [64, 1365, 135])
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertTrue(all(self.rid in key and len(key) <= 128 for key in attempts))
+        self.assertNotIn("_public_source", encode_event(descriptions[0]))
+        self.assertNotIn("private", str(await self.store.events(self.sid, 0)))
+        view = await Sessions(self.store).run(self.rid)
+        self.assertEqual(view["thinking"][0]["text"], "好" * 64 + "界" * 1500)
+
+    async def test_thinking_only_boundaries_apply_backpressure_and_stop_releases_waiter(self):
+        from app.framework.runtime.errors import AgentStopped
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        append = self.store.append
+
+        async def stall(target, kind, data, **source):
+            if kind == "thinking.started":
+                entered.set()
+                await release.wait()
+            return await append(target, kind, data, **source)
+
+        with patch.object(self.store, "append", stall), patch("app.framework.runtime.output.MAX_PENDING_PARTS", 1):
+            async with self.events.record(self.sid, self.rid) as emit:
+                await emit("run.started", {"_entry_id": "start"})
+                block = dict(reply_id="a", block_index=0)
+                try:
+                    await emit("thinking.started", block)
+                    await asyncio.wait_for(entered.wait(), 2)
+                    waiter = asyncio.create_task(emit("thinking.finished", block))
+                    await asyncio.sleep(0)
+                    self.assertFalse(waiter.done())
+                    self.events.stop(self.sid, self.rid)
+                    with self.assertRaises(AgentStopped):
+                        await asyncio.wait_for(waiter, 1)
+                finally:
+                    release.set()
+        self.assertEqual([r["type"] for r in await self.store.events(self.sid, 2)], ["thinking.started"])
+
+    async def test_sdk_empty_duplicate_and_interrupted_thinking(self):
+        from app.framework.agentscope.events import Attempt
+        from app.framework.runtime.sessions import Sessions
+
+        async with self.events.record(self.sid, self.rid) as emit:
+            attempt = Attempt(self.rid, "msg", emit)
+            await emit("queue.bound", {"queue_item_id": "queue"})
+            await attempt.event(dict(_entry_id=1, type="CUSTOM", name="chat_input_started",
+                                     value=dict(message_ids=["msg"], queue_item_id="queue")))
+            await attempt.event(dict(_entry_id=2, type="REPLY_START", reply_id="a"))
+            for i, (number, phase) in enumerate([(1, "START"), (1, "END"), (1, "DELTA"),
+                                                  (0, "START"), (0, "DELTA"), (0, "DELTA"),
+                                                  (0, "END"), (0, "END"), (0, "DELTA"),
+                                                  (2, "START"), (2, "DELTA")], 3):
+                event = dict(_entry_id=i, type="THINKING_BLOCK_" + phase, reply_id="a", block_id=number,
+                             delta="private", created_at="2026-12-26T01:00:00" + ("Z" if phase == "END" else ""))
+                await attempt.event(event)
+                await attempt.event(event)
+        await self.store.finish(self.rid, "interrupted")
+        view = await Sessions(self.store).run(self.rid)
+        self.assertEqual([(b["block_index"], b["status"]) for b in view["thinking"]],
+                         [(0, "finished"), (1, "interrupted")])
+        self.assertNotIn("duration_ms", str(view))
+        self.assertNotIn("private", str(await self.store.events(self.sid, 0)))

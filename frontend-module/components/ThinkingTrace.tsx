@@ -1,0 +1,59 @@
+import { memo, type ReactNode } from "react";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import type { MdNode } from "./markdown/parseAst";
+import type { Run, ThinkingBlock } from "../core";
+
+function seconds(blocks: readonly ThinkingBlock[]): string {
+  let total = 0;
+  for (const { duration_ms } of blocks) {
+    if (!duration_ms || duration_ms < 1 || !Number.isSafeInteger(duration_ms)) return "";
+    total += duration_ms;
+  }
+  return "（用时 " + Math.max(1, Math.round(total / 1000)) + " 秒）";
+}
+
+export function thinkingTitle(run: Run): string {
+  const blocks = run.thinking ?? [];
+  switch (run.status) {
+    case "failed": return "运行失败";
+    case "stopped": return "已停止";
+    case "interrupted": return "已中断";
+    case "completed": return blocks.every(b => b.status === "finished")
+      ? "已思考" + seconds(blocks) : "思考记录不完整";
+    case "stopping": return "正在停止";
+  }
+  if (run.pending_confirmation) return "等待你的确认";
+  const tools = run.tools.filter(t => t.status === "running");
+  if (tools.length > 1) return "正在调用 " + tools.length + " 个工具…";
+  if (tools.length) return "正在调用 " + (tools[0].name || "工具") + "…";
+  return blocks.some(b => b.status === "active") ? "正在思考" : "正在生成回答";
+}
+
+// The answer renderer supports resources, citations and diagrams. Descriptions
+// deliberately use only an allowlist of inert elements.
+function description(node: MdNode, key: number): ReactNode {
+  const children = node.children?.map(description);
+  switch (node.type) {
+    case "text": return node.value;
+    case "strong": return <strong key={key}>{children}</strong>;
+    case "emphasis": return <em key={key}>{children}</em>;
+    case "paragraph": return <p key={key}>{children}</p>;
+    case "inlineCode": return <code key={key}>{node.value}</code>;
+    case "code": return <pre key={key}>{node.value}</pre>;
+    case "break": return <br key={key} />;
+    case "list": return <ul key={key}>{children}</ul>;
+    case "listItem": return <li key={key}>{children}</li>;
+    default: return children;
+  }
+}
+
+export const ThinkingStep = memo(function ThinkingStep({ block }: { block: ThinkingBlock }) {
+  const label = block.status === "active" ? "正在思考"
+    : block.status === "finished" ? "思考结束" + seconds([block]) : "思考中断";
+  return (
+    <div className="thinking-step">
+      <span>{label}</span>
+      {block.text && <div className="thinking-description">{description(fromMarkdown(block.text), 0)}</div>}
+    </div>
+  );
+});

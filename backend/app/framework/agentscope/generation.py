@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 
 from agentscope.model import OpenAIChatModel
-from pydantic import ConfigDict, JsonValue, PydanticUserError, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, PydanticUserError, TypeAdapter, ValidationError
 
 
 STANDARD = {"temperature", "top_p", "max_tokens"}
@@ -88,12 +88,42 @@ def validate_values(source, values, adapters):
             raise ValueError(f"{field}: {error['type']}") from None
 
 
+class EnableThinking(BaseModel, strict=True, extra="forbid"):
+    enable_thinking: bool
+
+
+class Thinking(BaseModel, strict=True, extra="forbid"):
+    thinking: bool
+
+
+def thinking_field(environ):
+    name = environ.get("MODEL_THINKING_PARAM") or "none"
+    if name == "none":
+        return None
+    if name not in ("chat_template_kwargs.thinking", "chat_template_kwargs.enable_thinking"):
+        raise ValueError("MODEL_THINKING_PARAM: unsupported template parameter")
+    return name.split(".")[1]
+
+
+def for_run(generation, field, enabled):
+    params = deepcopy(generation)
+    if enabled is not None:
+        if field is None:
+            raise ValueError("Thinking control unavailable")
+        params.setdefault("extra_body", {})["chat_template_kwargs"] = {field: enabled}
+    return params
+
+
 def resolve_generation(business, environ):
     length = environ.get("MODEL_MAX_TOKENS_FIELD") or "max_completion_tokens"
     if length not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("MODEL_MAX_TOKENS_FIELD must be max_tokens or max_completion_tokens")
     adapters = extension_types(business.generation_extensions)
     validate_values("generation_defaults", business.generation_defaults, adapters)
+    if field := thinking_field(environ):
+        if "chat_template_kwargs" in adapters:
+            raise ValueError("MODEL_THINKING_PARAM conflicts with generation_extensions.chat_template_kwargs")
+        adapters["chat_template_kwargs"] = TypeAdapter(Thinking if field == "thinking" else EnableThinking)
     try:
         overrides = json.loads(environ.get("MODEL_GENERATION_PARAMS") or "{}")
     except ValueError:

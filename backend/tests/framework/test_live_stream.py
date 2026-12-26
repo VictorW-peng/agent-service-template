@@ -385,3 +385,41 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(frame(row), dict(type="answer.delta", session_id=sid, run_id=rid,
                                                          text="甲🧩", first=1, through=2))
                         self.assertNotIn("through", encode_event(row))
+
+    def test_legacy_private_frame_only_advances_cursor(self):
+        old = dict(type="thinking.delta", seq=5, run_id="r", session_id="s", reply_id="a",
+                   block_index=0, text="private")
+        self.assertEqual(frame(old)["text"], "")
+        self.assertNotIn("private", encode_event(old))
+
+    async def test_thinking_receipt_blocks_live_and_reconnected_preview(self):
+        sid, rid = self.sid, self.rid
+        blocked, release = asyncio.Event(), asyncio.Event()
+        append = self.store.append
+
+        async def hold(target, kind, data, **source):
+            if kind == "thinking.finished":
+                blocked.set()
+                await release.wait()
+            return await append(target, kind, data, **source)
+
+        block = dict(reply_id="a", block_index=0)
+        async with asyncio.timeout(4), self.events.record(sid, rid) as emit:
+            await emit("run.started", {"_entry_id": "start"})
+            with patch.object(self.store, "append", hold):
+                await emit("thinking.started", block)
+                await emit("thinking.finished", block)
+                await blocked.wait()
+                async with aclosing(self.events.subscribe(sid, 3, live=True)) as first:
+                    self.assertEqual(frame(await anext(first))["through"], 0)
+                    await emit("answer.delta", dict(block, text="甲"))
+                    await emit("answer.delta", dict(block, text="乙"))
+                    async with aclosing(self.events.subscribe(sid, 3, live=True)) as late:
+                        self.assertEqual(frame(await anext(late))["through"], 0)
+                        release.set()
+                        await emit("reply.saved", {})
+                        await emit("answer.delta", dict(block, text="丙"))
+                        for stream in first, late:
+                            self.assertEqual(frame(await anext(stream))["type"], "thinking.finished")
+                            self.assertEqual(frame(await anext(stream))["through"], 2)
+                            self.assertEqual(frame(await anext(stream))["n"], 3)

@@ -11,6 +11,7 @@ export const events = [
   "reset", "session.deleted", "stream.ready", "answer.preview", "answer.delta",
   "run.accepted", "run.started", "run.stopping", "run.ended",
   "tool.started", "tool.output", "tool.finished",
+  "thinking.started", "thinking.delta", "thinking.finished",
   "confirmation.requested", "confirmation.resolved",
 ];
 
@@ -33,20 +34,45 @@ interface Change extends Partial<ToolCall> {
   first?: number;
   through?: number;
   text?: string;
+  block_index?: number;
+  duration_ms?: number;
   confirmation?: PendingConfirmation | ConfirmationRecord;
 }
 
-function applyChange(run: Run, type: string, change: Change): Run {
+function applyChange(run: Run, type: string, change: Change, seq: number): Run | null {
   if (type === "run.started") return { ...run, status: "running" };
   if (type === "run.stopping") return { ...run, status: "stopping" };
+  if (type.startsWith("thinking.")) {
+    const blocks = run.thinking ?? [];
+    const { reply_id, block_index, duration_ms, text } = change;
+    if (!identifier(reply_id) || !(block_index === 0 || positive(block_index))) return null;
+    if (type === "thinking.delta" && text === "") return run;
+    const sameReply = blocks.filter(b => b.reply_id === reply_id);
+    const block = sameReply.find(b => b.block_index === block_index);
+    if (type === "thinking.started") {
+      if (block || block_index !== sameReply.length) return null;
+      return { ...run, thinking: [...blocks, { reply_id, block_index, start_seq: seq, status: "active", text: "" }] };
+    }
+    if (block?.status !== "active") return null;
+    if (type === "thinking.delta") {
+      if (typeof text !== "string") return null;
+      return { ...run, thinking: blocks.map(b => b === block ? { ...b, text: b.text + text } : b) };
+    }
+    return { ...run, thinking: blocks.map(b => b === block
+      ? { ...b, status: "finished", duration_ms: positive(duration_ms) ? duration_ms : undefined } : b) };
+  }
   if (type === "confirmation.requested") {
     const confirmation = change.confirmation as PendingConfirmation | undefined;
     if (!confirmation || !identifier(confirmation.confirmation_id)) return run;
-    return { ...run, pending_confirmation: confirmation };
+    return { ...run, pending_confirmation: { ...confirmation, start_seq: seq } };
   }
   if (type === "confirmation.resolved") {
-    const record = change.confirmation as ConfirmationRecord | undefined;
-    if (!record || !identifier(record.confirmation_id)) return run;
+    const resolved = change.confirmation as ConfirmationRecord | undefined;
+    if (!resolved || !identifier(resolved.confirmation_id)) return null;
+    const previous = run.confirmations?.find(c => c.confirmation_id === resolved.confirmation_id);
+    const requested = run.pending_confirmation?.confirmation_id === resolved.confirmation_id
+      ? run.pending_confirmation : null;
+    const record = { ...resolved, start_seq: previous?.start_seq ?? requested?.start_seq ?? seq };
     const pending =
       run.pending_confirmation?.confirmation_id === record.confirmation_id
         ? null
@@ -65,6 +91,7 @@ function applyChange(run: Run, type: string, change: Change): Run {
   const output = change.output !== undefined ? change.output : change.text;
   const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
+    start_seq: previous?.start_seq ?? seq,
     invocation_id: change.invocation_id ?? previous?.invocation_id,
     initiator: identity?.initiator ?? fallback?.initiator,
     reply_id: change.reply_id ?? previous?.reply_id,
@@ -173,7 +200,7 @@ export function createStream(snapshot: Session) {
         session_id: sid, run_id, input, base_run_id, retry_of_run_id, original_run_id,
         status: "accepted", answer: "", error: null,
         output_type: resolvedOutputType, structured_output: null, citations: [],
-        pending_confirmation: null, confirmations: [], tools: [],
+        pending_confirmation: null, confirmations: [], thinking: [], tools: [],
       };
       through = 0;
       return { type: "accepted" };
@@ -199,7 +226,9 @@ export function createStream(snapshot: Session) {
         (!data.confirmation || !identifier(data.confirmation.confirmation_id))) {
       return { type: "reset" };
     }
-    run = applyChange(run, type, data);
+    const updated = applyChange(run, type, data, seq);
+    if (!updated) return { type: "reset" };
+    run = updated;
     const needsConfirmationSync =
       type === "tool.finished" &&
       !!run.confirmations?.some((item) => item.resolution === "approved" && item.execution === "pending");
@@ -222,7 +251,7 @@ export function createStream(snapshot: Session) {
           latest.reason !== item.reason)
       ) {
         updated = true;
-        return latest;
+        return { ...latest, start_seq: item.start_seq ?? latest.start_seq };
       }
       return item;
     });

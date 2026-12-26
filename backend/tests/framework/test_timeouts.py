@@ -331,7 +331,7 @@ class TimeoutTests(unittest.TestCase):
                 self.assertIn("baseline", request)
                 self.assertNotIn("pending-", request)
 
-    def test_recognized_reasoning_resets_idle_without_public_text_or_log(self):
+    def test_recognized_reasoning_resets_idle_and_streams_thinking(self):
         def respond(request):
             return stream(
                 (0.01, model_stream({"reasoning_content": "private-marker"}, None).content),
@@ -344,7 +344,14 @@ class TimeoutTests(unittest.TestCase):
             ids = client.post("/api/runs", json={"input": "hi"}).json()
             run = wait_run(client, ids["run_id"])
             self.assertEqual((run["status"], run["answer"]), ("completed", "visible"))
-            self.assertNotIn("private-marker", str((run, replay(client, ids["session_id"]), log.output)))
+            events = replay(client, ids["session_id"])
+            self.assertNotIn("private-marker", str((run, events, log.output)))
+            self.assertEqual([block["text"] for block in run["thinking"]], [""])
+            self.assertEqual(run["thinking"][0]["status"], "finished")
+            finished = next(event for event in events if event["type"] == "thinking.finished")
+            self.assertGreaterEqual(finished["duration_ms"], 250)
+            self.assertNotIn("private-marker", run["answer"])
+            self.assertNotIn("private-marker", str(log.output))
             _, (model,) = run_metrics(client, ids["run_id"])
             self.assertGreaterEqual(model.first_response_ms, 5)
             self.assertGreaterEqual(model.duration_ms - model.first_response_ms, 250)

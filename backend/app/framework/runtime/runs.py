@@ -135,16 +135,16 @@ class UserRuns:
     def subscribe(self, sid, seq, *, live=False, interrupt=None):
         return self.events.subscribe(sid, seq, live=live, interrupt=interrupt)
 
-    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None):
-        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type, recheck)
+    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None, thinking_enabled=None):
+        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type, recheck, thinking_enabled)
 
     async def retry_input(self, rid):
         return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None):
-        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck)
+    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None, thinking_enabled=None):
+        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck, thinking_enabled)
 
-    async def _admit(self, command, args, sid, saved, context, output_type, recheck):
+    async def _admit(self, command, args, sid, saved, context, output_type, recheck, thinking_enabled):
         object_type = type(context).__name__ if context is not None else None
         try:
             async with access_timeout(self.access.timeout, deadline=self.admission_deadline):
@@ -154,9 +154,10 @@ class UserRuns:
         except AccessDenied:
             raise ObjectDenied from None
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
-        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck)
+        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck,
+                             thinking_enabled=thinking_enabled)
 
-    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None):
+    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None, thinking_enabled=None):
         sid, rid = ids["session_id"], ids["run_id"]
         access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
         agent_id = self.access.owner.app_id
@@ -165,7 +166,8 @@ class UserRuns:
                                      template_version=self.manager.template_version, token_limit=self.manager.token_limit,
                                      cleanup_tasks=self.manager.observation_cleanup)
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck))
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck,
+                                                thinking_enabled=thinking_enabled))
         active = self.active[rid] = Active(sid, stopping, task, self.store, access, observation)
 
         def invalidated(reason, admission):
@@ -240,10 +242,16 @@ class UserRuns:
         check_outcome()
 
     async def _starting_point(self, info, access):
-        if info["base_state"] is None or self.access.decide is None:
-            return info["base_state"]
+        base = info["base_state"]
+        if base is None:
+            return None
+        # Legacy summaries and offloaded material cannot prove a private-free origin.
+        uncertain = (isinstance(base, dict) and not base.get("reasoning_filtered") and
+                     (base.get("sdk", base).get("summary") or base.get("hidden_summaries") or base.get("refs")))
+        if not uncertain and self.access.decide is None:
+            return base
         branch = info["base_branch"]
-        sources = decode(info["base_manifest"], branch)
+        sources = None if uncertain else decode(info["base_manifest"], branch)
         if sources is not None and await access.adopt(sources, available=self.service.can_reuse):
             access.check_active()
             return info["base_state"]
@@ -256,7 +264,7 @@ class UserRuns:
                                        structured_output=run["structured_output"], citations=run["citations"]))
         return self.service.rebuild(info["session_id"], turns)
 
-    async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None):
+    async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None, thinking_enabled=None):
         if access is None:
             access = for_run(self.access, session_id=sid, run_id=rid, context=None, permit=None)
         active = self.active.get(rid)
@@ -284,7 +292,7 @@ class UserRuns:
             if canonical_json(info["context"]) != canonical_json(saved):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
-                                   info["output_type"], access=access, recheck=recheck,
+                                   info["output_type"], access=access, recheck=recheck, thinking_enabled=thinking_enabled,
                                    observation=active.observation if active else None,
                                    base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
                                    read_fragments=partial(self.store.read_fragments, rid),

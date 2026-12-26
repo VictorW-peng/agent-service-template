@@ -24,6 +24,7 @@ from ..runtime.errors import (
 from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import KnowledgeMemory, RunToolBinding, template_agent
+from .generation import for_run
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
 from .context.prompt import compile_business_prompts
@@ -116,7 +117,7 @@ def delivered_state(state, reply_ids, answer):
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
                  debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None,
-                 knowledge=None, prompts=None, resources=None, execution_policy=None):
+                 knowledge=None, prompts=None, resources=None, execution_policy=None, thinking_field=None):
         self.knowledge = knowledge
         self.prompts = prompts
         self.resources = resources
@@ -124,6 +125,7 @@ class AgentService(SessionStorage):
         # Removed bindings can still have tool results in conversation history.
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
+        self.thinking_field = thinking_field
         self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
@@ -218,7 +220,8 @@ class AgentService(SessionStorage):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=self.generation, debug_secrets=self.debug_secrets,
+                          generation=for_run(self.generation, self.thinking_field, accepted.thinking_enabled),
+                          debug_secrets=self.debug_secrets,
                           observation=accepted.observation, operations=accepted.operations,
                           resources=self.resources, execution_policy=self.execution_policy)
         attempt.custom_compression = self.prompts.custom_compression if self.prompts is not None else False
@@ -478,7 +481,7 @@ class AgentService(SessionStorage):
 
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
-                             generation=None, debug_model_requests=False, output_types=None,
+                             generation=None, debug_model_requests=False, output_types=None, thinking_field=None,
                              tool_results=None, window=None, skills_dir=None, knowledge=None,
                              policies=None, prompts=None, resources=None, execution_policy=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
@@ -489,7 +492,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     if prompts is None:
         prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
-                           generation, debug_model_requests, output_types=output_types,
+                           generation, debug_model_requests, output_types=output_types, thinking_field=thinking_field,
                            tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts,
                            resources=resources, execution_policy=execution_policy)
     service.policies = policies if policies is not None else compile_policies(business)

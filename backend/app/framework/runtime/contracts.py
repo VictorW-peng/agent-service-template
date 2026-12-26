@@ -317,8 +317,21 @@ class Observation(Protocol):
     async def end(self, committed_status: str, *, stage: str | None = None) -> None: ...
 
 
+class ApprovedBatch(dict):
+    """Internal marker for batches produced by an approved description source."""
+
+
+def thinking_identity(data):
+    reply, index = data.get("reply_id"), data.get("block_index")
+    if (isinstance(reply, str) and 0 < len(reply) <= 128 and reply.isprintable()
+            and type(index) is int and 0 <= index < 2**31):
+        return reply, index
+    return None
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
+    thinking_enabled: bool | None = field(default=None, kw_only=True)
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None

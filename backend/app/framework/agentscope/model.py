@@ -21,6 +21,7 @@ from ..runtime.errors import (
 from .context.prompt import assemble_system_message, with_business_data
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
+from .reasoning import protocol_messages
 
 active_request = ContextVar("model_request")
 summary_calls = ContextVar("summary_calls", default=None)
@@ -68,7 +69,8 @@ def show_request(request, attempt):
               "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
     fields.update(attempt.generation.get("extra_body", {}))
     selected = {key: value for key, value in body.items() if key in fields}
-    if attempt.knowledge:
+    if (attempt.knowledge or attempt.tool_rules and (attempt.tool_rules.local or attempt.tool_rules.remote or attempt.tool_rules.scripts)
+            or any("reasoning" in msg or "reasoning_content" in msg for msg in body.get("messages", []))):
         # Messages can contain temporary fragments and private lookup arguments.
         selected.pop("messages", None)
     attempt.request_sequence += 1
@@ -265,6 +267,12 @@ async def completed_chunks(stream, attempt, budget):
         attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]
+            primary = getattr(choice.delta, "reasoning_content", None)
+            alternate = getattr(choice.delta, "reasoning", None)
+            if isinstance(alternate, str) and alternate:
+                if isinstance(primary, str) and primary and primary != alternate:
+                    raise IncompleteModelReply("Conflicting reasoning fields")
+                choice.delta.reasoning_content = alternate
             if has_text_delta(choice.delta):
                 budget.progress()
             if choice.finish_reason is not None:
@@ -344,10 +352,11 @@ class EnvironmentModel(OpenAIChatModel):
             tools = [t for t in tools or () if t["function"]["name"] in names]
             system = assemble_system_message(self.attempt, messages, tools, estimate_only=True).message
             messages = with_business_data(system, messages[1:], self.attempt.data_json)
-        return await super().count_tokens(messages, tools)
+        return await super().count_tokens(protocol_messages(messages), tools)
 
     async def request_tokens(self, messages, tools, tool_choice):
         """Measure an assembled request without re-injecting the business prompt."""
+        messages = protocol_messages(messages)
         sdk = await super().count_tokens(messages, tools)
         payload = {"messages": await self.formatter.format(messages)}
         functions, choice = self._format_tools(tools, tool_choice)
@@ -363,6 +372,7 @@ class EnvironmentModel(OpenAIChatModel):
         return await super().__call__(messages, tools, tool_choice, **(self.attempt.generation | kwargs))
 
     async def _call_api(self, model_name, messages, tools=None, tool_choice=None, *, measure_only=False, **kwargs):
+        messages = protocol_messages(messages)
         tokens = await self.request_tokens(messages, tools, tool_choice)
         if measure_only:
             raise RequestSize(tokens)

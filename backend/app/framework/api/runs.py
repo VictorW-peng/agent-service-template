@@ -2,12 +2,18 @@ from inspect import iscoroutinefunction, signature
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from ..runtime.access import access_timeout
 from ..runtime.errors import AccessUnavailable, ConfirmationConflict, ContextChanged, ObjectDenied, OutputTypeUnavailable
-from .schemas import Decision, RunRequest, public_run
+from .schemas import Decision, RunRequest, ThinkingChoice, public_run
 
 api = APIRouter()
+
+
+def check_thinking(request, choice):
+    if choice.thinking_enabled is not None and not request.app.state.thinking_control["supported"]:
+        raise HTTPException(422, "当前模型不支持切换深度思考。")
 
 
 def require_model(request):
@@ -41,6 +47,7 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
 
     @app.post(prefix + "/runs", status_code=202)
     async def create_run(request: Request, body: body_type):
+        check_thinking(request, body)
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
         require_model(request)
@@ -57,11 +64,18 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
                 except Exception:
                     raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
             recheck = await authorize(policy, request, context)
-        return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck, output_type=body.output_type)
+        return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck,
+                                 output_type=body.output_type, thinking_enabled=body.thinking_enabled)
 
     @app.post(prefix + "/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
-        if await request.body() or request.query_params:
+        raw = await request.body()
+        try:
+            choice = ThinkingChoice.model_validate_json(raw) if raw else ThinkingChoice()
+        except ValidationError:
+            raise HTTPException(422, "重试只接受深度思考开关。") from None
+        check_thinking(request, choice)
+        if request.query_params:
             raise HTTPException(422, "重试不接受替换参数。")
         require_model(request)
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
@@ -81,7 +95,8 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
         if output_type is not None and output_type not in output_type_names:
             raise OutputTypeUnavailable(output_type)
         return await runs.retry(rid, saved, context, output_type=output_type,
-                                session_id=retry_input.session_id, recheck=recheck)
+                                session_id=retry_input.session_id, recheck=recheck,
+                                thinking_enabled=choice.thinking_enabled)
 
 
 @api.get("/runs/{rid}")

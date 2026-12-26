@@ -1,8 +1,10 @@
 """Serialize one run's input while a separate task commits its sealed batches."""
 import asyncio
+import json
 from collections import deque
 from typing import NamedTuple
 
+from .contracts import ApprovedBatch, thinking_identity
 from .errors import AgentStopped, valid_public_text
 from .recovery import commit_with_retry
 
@@ -38,7 +40,7 @@ class UnconfirmedOutput(Exception):
 
 
 class RunOutput:
-    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None):
+    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None, *, description_source=None):
         self.checks = checks
         self.revoked = False
         self.store = store
@@ -57,7 +59,15 @@ class RunOutput:
         self.progress = asyncio.Event()
         self.batch = []
         self.batch_bytes = 0
-        self.batches = asyncio.Queue()
+        self.batches = asyncio.Queue(maxsize=MAX_PENDING_PARTS + 1)
+        self.pending_parts = 0
+        self.thinking_number = 0
+        self.confirmed_thinking = 0
+        self.suppressed_until = 0
+        self.active_blocks = set()
+        # No production source is registered. Only this run's trusted provider
+        # can supply a description after checking whole-run visibility.
+        self.description_source = description_source
         self.owner = asyncio.current_task()
         self.writer = asyncio.create_task(self.write())
 
@@ -124,6 +134,11 @@ class RunOutput:
                     raise RuntimeError("Answer arrived before run.started")
                 await self.accept_text(data)
                 return
+            if kind.startswith("thinking."):
+                if not self.started:
+                    raise RuntimeError("Thinking arrived before run.started")
+                await self.accept_thinking(kind, data)
+                return
             await self.drain()
             if kind == "reply.saved":
                 if data:
@@ -139,7 +154,7 @@ class RunOutput:
 
     async def drain(self):
         self.seal()
-        while self.pending:
+        while self.pending_parts:
             await self.wait_for_progress()
 
     async def open_confirmation(self, cid, **kwargs):
@@ -148,22 +163,66 @@ class RunOutput:
             await self.drain()
             return await self.store.open_confirmation(self.rid, cid, **kwargs)
 
-    async def accept_text(self, data):
+    async def reserve(self, size):
+        if size > MAX_PENDING_BYTES:
+            raise ValueError("Oversized pending fragment")
+        await self.ready()
+        while self.pending_parts >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
+            self.seal()
+            await self.wait_for_progress()
+        self.pending_parts += 1
+        self.pending_bytes += size
+
+    async def accept_thinking(self, kind, data):
+        key = thinking_identity(data)
+        if key is None:
+            return
+        block = dict(reply_id=key[0], block_index=key[1])
+        if kind == "thinking.delta":
+            if self.description_source is None or key not in self.active_blocks:
+                return
+            # Ignore the inbound payload, including any claimed proof of origin.
+            text = self.description_source(self.rid, *key)
+            if (isinstance(text, str) and len(text) <= MAX_PENDING_BYTES and valid_public_text(text)
+                    and len(text.encode()) <= MAX_PENDING_BYTES):
+                await self.accept_text(dict(block, text=text), kind)
+            return
+        if kind == "thinking.started" and key not in self.active_blocks:
+            self.active_blocks.add(key)
+        elif kind == "thinking.finished" and key in self.active_blocks:
+            self.active_blocks.remove(key)
+            duration = data.get("duration_ms")
+            if type(duration) is int and 0 < duration < 2**53:
+                block["duration_ms"] = duration
+        else:
+            return
+        self.seal()
+        size = len(json.dumps(block, ensure_ascii=False).encode())
+        await self.reserve(size)
+        self.thinking_number += 1
+        source = f"think/{self.rid}/{kind[9]}/{self.thinking_number}"
+        self.batches.put_nowait((kind, block, source, 1, size, self.thinking_number))
+
+    async def accept_text(self, data, kind="answer.delta"):
         text = data.pop("text")
         for part, size in split_text(text):
-            while len(self.pending) >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
-                await self.wait_for_progress()
-            await self.ready()
-            if self.batch and (data != self.block or self.batch_bytes + size > BATCH_BYTES):
+            await self.reserve(size)
+            if self.batch and ((kind, data) != self.block or self.batch_bytes + size > BATCH_BYTES):
                 self.seal()
             if not self.batch:
                 self.timer = asyncio.get_running_loop().call_later(BATCH_SECONDS, self.seal)
-                self.block = data
-            self.number += 1
-            self.pending_bytes += size
-            fragment = Fragment(self.number, part, size, self.rid)
-            self.pending.append(fragment)
-            self.preview(self.sid, fragment)
+                self.block = kind, data
+            if kind == "answer.delta":
+                self.number += 1
+                if self.confirmed_thinking < self.thinking_number or self.suppressed_until:
+                    # Only previewable fragments enter the reconnect buffer.
+                    self.suppressed_until = self.number
+                else:
+                    fragment = Fragment(self.number, part, size, self.rid)
+                    self.pending.append(fragment)
+                    self.preview(self.sid, fragment)
+            else:
+                self.thinking_number += 1
             self.batch.append(part)
             self.batch_bytes += size
             if len(self.batch) == BATCH_PARTS or self.batch_bytes == BATCH_BYTES:
@@ -173,17 +232,34 @@ class RunOutput:
         if not self.batch:
             return
         self.timer.cancel()
-        first = self.number - len(self.batch) + 1
-        self.batches.put_nowait(dict(self.block, text="".join(self.batch), first=first, through=self.number))
+        kind, data = self.block
+        count = len(self.batch)
+        text = "".join(self.batch)
+        if kind == "answer.delta":
+            first = self.number - count + 1
+            source = f"text/{self.rid}/{first}"
+            payload = dict(data, text=text, first=first, through=self.number)
+        else:
+            source = f"think/{self.rid}/d/{self.thinking_number - count + 1}"
+            payload = ApprovedBatch(data, text=text)
+        self.batches.put_nowait((kind, payload, source, count, self.batch_bytes, self.thinking_number))
         self.batch.clear()
         self.batch_bytes = 0
 
     async def write(self):
         try:
-            while batch := await self.batches.get():
-                await self.append("answer.delta", batch, f"text/{self.rid}/{batch['first']}")
-                while self.pending and self.pending[0].n <= batch["through"]:
-                    self.pending_bytes -= self.pending.popleft().size
+            while item := await self.batches.get():
+                kind, payload, source, count, size, through = item
+                await self.append(kind, payload, source)
+                if kind == "answer.delta":
+                    while self.pending and self.pending[0].n <= payload["through"]:
+                        self.pending.popleft()
+                    if payload["through"] >= self.suppressed_until:
+                        self.suppressed_until = 0
+                else:
+                    self.confirmed_thinking = through
+                self.pending_parts -= count
+                self.pending_bytes -= size
                 self.progress.set()
         except Exception as exc:
             # Abort even if the executor is waiting for the model, outside emit().

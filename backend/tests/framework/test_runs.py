@@ -207,6 +207,7 @@ class RunTests(unittest.TestCase):
             with with_model(None, business=business) as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
+                self.assertEqual(info.pop("thinking_control"), {"supported": False, "default_enabled": None})
                 self.assertEqual(info, {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
                     "output_types": [],
@@ -216,6 +217,7 @@ class RunTests(unittest.TestCase):
                             AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
+                self.assertEqual(info.pop("thinking_control"), {"supported": False, "default_enabled": None})
                 self.assertEqual(info, {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
                     "output_types": [],
@@ -291,9 +293,9 @@ class RunTests(unittest.TestCase):
                 await store.append(rid, "tool.finished", dict(reply_id="B", tool_call_id="call_1", status="error"))
 
             client.portal.call(record_tools)
-            first = dict(reply_id="A", tool_call_id="call_1", name="lookup", source="local",
+            first = dict(start_seq=2, reply_id="A", tool_call_id="call_1", name="lookup", source="local",
                          output="first", status="success", output_status=None, initiator="model")
-            second = dict(reply_id="B", tool_call_id="call_1", name="search", source="mcp",
+            second = dict(start_seq=3, reply_id="B", tool_call_id="call_1", name="search", source="mcp",
                           output="second", status="error", output_status=None, initiator="model")
             self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
 
