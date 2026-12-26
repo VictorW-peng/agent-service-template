@@ -154,6 +154,26 @@ def _parse_csv(raw: str, key: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _format_host_for_header(host: str) -> str:
+    cleaned = host.strip()
+    if ":" in cleaned and not (cleaned.startswith("[") and cleaned.endswith("]")):
+        return f"[{cleaned}]"
+    return cleaned
+
+
+def _allowed_hosts_cover_endpoint(
+    allowed_hosts: tuple[str, ...],
+    public_host: str,
+    endpoint_port: int,
+    endpoint_scheme: str,
+) -> bool:
+    host_lower = _format_host_for_header(public_host).lower()
+    accepted = {f"{host_lower}:{endpoint_port}", f"{host_lower}:*"}
+    if (endpoint_scheme == "http" and endpoint_port == 80) or (endpoint_scheme == "https" and endpoint_port == 443):
+        accepted.add(host_lower)
+    return any(entry.lower() in accepted for entry in allowed_hosts)
+
+
 def _default_loopback_hosts(server_host: str) -> tuple[str, ...]:
     hosts = ["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", "[::1]", "[::1]:*"]
     cleaned = server_host.strip()
@@ -366,6 +386,11 @@ def load_mcp_service_settings(
                 raise ValueError("AGENT_MCP_NACOS_PUBLIC_HOST is required when AGENT_MCP_NACOS_ENABLED=true")
             if not environ.get("NACOS_BASE_URL", "").strip():
                 raise ValueError("NACOS_BASE_URL is required when AGENT_MCP_NACOS_ENABLED=true")
+            if not _allowed_hosts_cover_endpoint(allowed_hosts, public_host, nacos_endpoint_port, scheme):
+                raise ValueError(
+                    "AGENT_MCP_ALLOWED_HOSTS must cover AGENT_MCP_NACOS_PUBLIC_HOST and "
+                    "AGENT_MCP_NACOS_ENDPOINT_PORT when AGENT_MCP_NACOS_ENABLED=true"
+                )
 
     return MCPServiceSettings(
         enabled=enabled,

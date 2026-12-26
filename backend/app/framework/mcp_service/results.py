@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from mcp.types import CallToolResult, TextContent
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ..integrations import (
     ListResult,
@@ -50,13 +51,23 @@ def _safe_error_text(
 ) -> str:
     base = message.strip() if valid_public_text(message) else DEFAULT_ERROR_MESSAGES[code]
     if execution_state is UpstreamExecutionState.UNKNOWN and UNKNOWN_RETRY_WARNING not in base:
-        sep = "" if base.endswith(("。", "！", "？", ".", "!", "?")) else "。"
+        for suffix in ("，执行结果未知。", "。执行结果未知。", "，执行结果未知", "。执行结果未知", "执行结果未知。", "执行结果未知"):
+            if base.endswith(suffix):
+                trimmed = base[: -len(suffix)].rstrip()
+                if trimmed:
+                    base = f"{trimmed}，" if suffix.startswith("，") else f"{trimmed}。"
+                else:
+                    base = ""
+                break
+        if not base:
+            return UNKNOWN_RETRY_WARNING[:MAX_ERROR_TEXT_LENGTH]
+        sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
         budget = MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)
         if budget <= 0:
             return UNKNOWN_RETRY_WARNING[:MAX_ERROR_TEXT_LENGTH]
         if len(base) > budget:
             base = base[:budget].rstrip()
-            sep = "" if base.endswith(("。", "！", "？", ".", "!", "?")) else "。"
+            sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
             if len(base) + len(sep) + len(UNKNOWN_RETRY_WARNING) > MAX_ERROR_TEXT_LENGTH:
                 base = base[: MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)]
         return f"{base}{sep}{UNKNOWN_RETRY_WARNING}"
@@ -153,7 +164,40 @@ def _to_structured_call_result(model: BaseModel) -> CallToolResult:
     )
 
 
-def _truncated_list_prefix(result: ListResult[Any], prefix_len: int) -> ListResult[Any]:
+def _validate_model_instance(
+    value: Any,
+    *,
+    expected_model: type[BaseModel],
+    validator: Draft202012Validator | None,
+    request_id: str,
+) -> tuple[BaseModel | None, str | None]:
+    """Strictly validate a return model (rejecting subclass extra fields and unvalidated mutations)."""
+    if not isinstance(value, expected_model):
+        return None, "工具返回模型不符合声明契约。"
+    try:
+        # serialize_as_any exposes fields added by unregistered subclasses so extra="forbid" catches them.
+        raw_payload = value.model_dump(mode="json", by_alias=True, serialize_as_any=True)
+        encoded = json.dumps(raw_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except Exception:
+        return None, "工具返回模型序列化失败。"
+    if validator is not None and next(validator.iter_errors(raw_payload), None) is not None:
+        return None, "工具返回模型不符合输出契约定义。"
+    try:
+        canonical = expected_model.model_validate_json(encoded)
+    except ValidationError:
+        return None, "工具返回模型不符合声明契约。"
+    result_meta = getattr(canonical, "result_meta", None)
+    if result_meta is None or getattr(result_meta, "request_id", None) != request_id:
+        return None, "工具返回结果元数据不完整或请求号不匹配。"
+    return canonical, None
+
+
+def _truncated_list_prefix(
+    result: ListResult[Any],
+    prefix_len: int,
+    *,
+    reason: TruncationReason = TruncationReason.SIZE_LIMIT,
+) -> ListResult[Any]:
     model_cls = type(result)
     next_page = PageInfo(has_next=True, next_cursor=None) if result.page_info is not None else None
     values = {field_name: getattr(result, field_name) for field_name in model_cls.model_fields}
@@ -162,7 +206,7 @@ def _truncated_list_prefix(result: ListResult[Any], prefix_len: int) -> ListResu
         count=prefix_len,
         total=result.total,
         truncated=True,
-        truncation_reason=TruncationReason.SIZE_LIMIT,
+        truncation_reason=reason,
         page_info=next_page,
         result_meta=result.result_meta,
     )
@@ -179,25 +223,25 @@ def build_success_result(
     output_policy: OutputPolicy | None = None,
     output_context: OutputContext | None = None,
     summary_builder: Callable[[BaseModel], str] | None = None,
+    output_schema: Mapping[str, Any] | None = None,
 ) -> CallToolResult:
-    """Validate, narrow, size-bound, optionally summarize, and wrap a tool's return model."""
-    if not isinstance(raw_result, expected_model):
+    """Validate, narrow, limit, size-bound, optionally summarize, and wrap a tool's return model."""
+    validator = Draft202012Validator(dict(output_schema)) if output_schema is not None else None
+    canonical, validation_error = _validate_model_instance(
+        raw_result,
+        expected_model=expected_model,
+        validator=validator,
+        request_id=request_id,
+    )
+    if canonical is None:
         return build_error_result(
             code=PublicErrorCode.INTERNAL_ERROR,
             execution_state=UpstreamExecutionState.COMPLETED,
             request_id=request_id,
-            message="工具返回模型不符合声明契约。",
-        )
-    result_meta = getattr(raw_result, "result_meta", None)
-    if result_meta is None or getattr(result_meta, "request_id", None) != request_id:
-        return build_error_result(
-            code=PublicErrorCode.INTERNAL_ERROR,
-            execution_state=UpstreamExecutionState.COMPLETED,
-            request_id=request_id,
-            message="工具返回结果元数据不完整或请求号不匹配。",
+            message=validation_error,
         )
 
-    current: BaseModel = raw_result
+    current: BaseModel = canonical
     if output_policy is not None:
         if output_context is None:
             return build_error_result(
@@ -207,7 +251,7 @@ def build_success_result(
                 message="输出策略上下文缺失。",
             )
         try:
-            narrowed = output_policy.apply(copy.deepcopy(raw_result), output_context)
+            narrowed = output_policy.apply(copy.deepcopy(canonical), output_context)
         except Exception:
             return build_error_result(
                 code=PublicErrorCode.INTERNAL_ERROR,
@@ -215,14 +259,48 @@ def build_success_result(
                 request_id=request_id,
                 message="输出收窄策略执行失败。",
             )
-        if not isinstance(narrowed, BaseModel) or not _verify_output_policy_invariants(raw_result, narrowed):
+        checked_narrowed, narrowed_error = _validate_model_instance(
+            narrowed,
+            expected_model=expected_model,
+            validator=validator,
+            request_id=request_id,
+        )
+        if checked_narrowed is None or not _verify_output_policy_invariants(canonical, checked_narrowed):
             return build_error_result(
                 code=PublicErrorCode.INTERNAL_ERROR,
                 execution_state=UpstreamExecutionState.COMPLETED,
                 request_id=request_id,
-                message="输出收窄策略违反结果不变量约束。",
+                message=narrowed_error or "输出收窄策略违反结果不变量约束。",
             )
-        current = narrowed
+        current = checked_narrowed
+
+    if isinstance(current, ListResult):
+        if current.truncated and current.count == 0:
+            return build_error_result(
+                code=PublicErrorCode.INTERNAL_ERROR,
+                execution_state=UpstreamExecutionState.COMPLETED,
+                request_id=request_id,
+                message="工具返回了空的截断列表结果。",
+            )
+        if query_limits is not None:
+            if current.count > query_limits.max_rows:
+                if query_limits.overflow_mode == "reject":
+                    return build_error_result(
+                        code=PublicErrorCode.LIMIT_EXCEEDED,
+                        execution_state=UpstreamExecutionState.COMPLETED,
+                        request_id=request_id,
+                    )
+                current = _truncated_list_prefix(
+                    current,
+                    query_limits.max_rows,
+                    reason=TruncationReason.ROW_LIMIT,
+                )
+            if current.truncated and query_limits.overflow_mode == "reject":
+                return build_error_result(
+                    code=PublicErrorCode.LIMIT_EXCEEDED,
+                    execution_state=UpstreamExecutionState.COMPLETED,
+                    request_id=request_id,
+                )
 
     final_model = current
     final_result = _to_structured_call_result(final_model)

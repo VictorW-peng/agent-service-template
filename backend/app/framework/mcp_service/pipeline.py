@@ -746,6 +746,7 @@ class MCPToolRuntime:
                 output_policy=tool.output_policy,
                 output_context=OutputContext(tool_name=tool.name, request_id=request_id, scope=result_scope),
                 summary_builder=tool.summary_builder,
+                output_schema=tool.contract.output_schema,
             )
         except Exception:
             logger.warning(

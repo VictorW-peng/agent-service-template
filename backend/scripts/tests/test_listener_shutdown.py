@@ -517,6 +517,7 @@ def test_linux_service_sh_prepare_start_parses_4_line_and_3_line_listener(tmp_pa
         'printf "%s\\n" "$FAKE_LISTENER_OUTPUT"\n',
         encoding="utf-8",
     )
+    stub_py.chmod(0o755)
     result = _run_linux_service_bash(
         tmp_path,
         f"""

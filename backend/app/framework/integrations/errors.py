@@ -200,10 +200,28 @@ def _format_public_message(message: str, execution_state: UpstreamExecutionState
     if execution_state is not UpstreamExecutionState.UNKNOWN:
         return message
     if UNKNOWN_RETRY_WARNING in message:
-        return message
-    if message.endswith(("。", "！", "？", ".", "!", "?")):
-        return f"{message}{UNKNOWN_RETRY_WARNING}"
-    return f"{message}。{UNKNOWN_RETRY_WARNING}"
+        return message[:MAX_PUBLIC_MESSAGE_LENGTH]
+    base = message
+    for suffix in ("，执行结果未知。", "。执行结果未知。", "，执行结果未知", "。执行结果未知", "执行结果未知。", "执行结果未知"):
+        if base.endswith(suffix):
+            trimmed = base[: -len(suffix)].rstrip()
+            if trimmed:
+                base = f"{trimmed}，" if suffix.startswith("，") else f"{trimmed}。"
+            else:
+                base = ""
+            break
+    if not base:
+        return UNKNOWN_RETRY_WARNING[:MAX_PUBLIC_MESSAGE_LENGTH]
+    sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
+    budget = MAX_PUBLIC_MESSAGE_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)
+    if budget <= 0:
+        return UNKNOWN_RETRY_WARNING[:MAX_PUBLIC_MESSAGE_LENGTH]
+    if len(base) > budget:
+        base = base[:budget].rstrip()
+        sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
+        if len(base) + len(sep) + len(UNKNOWN_RETRY_WARNING) > MAX_PUBLIC_MESSAGE_LENGTH:
+            base = base[: MAX_PUBLIC_MESSAGE_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)]
+    return f"{base}{sep}{UNKNOWN_RETRY_WARNING}"
 
 
 def classify_integration_error(exc: BaseException) -> IntegrationFailure | None:
