@@ -17,6 +17,9 @@ from .framework.extensions import (
     Branding, BusinessApp, BusinessFailure, BusinessPrompts, BusinessSchema, Citation, ContextPolicy,
     DirectCallError, direct_tool, Keep, OutputType, ReadTarget, Run, RunHooks, RunResult, Summarizer, TableGrant,
     ScriptReceipt, SkillScripts, ToolKey, ToolResultRule, business_transaction, run_for,
+    ExposedMCPTool, MCPAccessContext, MCPAccessDecision, MCPDelegationVerifier, MCPPrincipal, MCPReceiptProvider,
+    OperationConflictError, OperationReceipt, OperationReceiptResult, OutputContext, OutputPolicy, SubjectKind,
+    current_mcp_access_context,
 )
 
 __all__ = [
@@ -36,4 +39,7 @@ __all__ = [
     "Branding", "BusinessApp", "BusinessFailure", "BusinessPrompts", "BusinessSchema", "Citation", "ContextPolicy",
     "DirectCallError", "direct_tool", "Keep", "OutputType", "ReadTarget", "Run", "RunHooks", "RunResult", "Summarizer",
     "ScriptReceipt", "SkillScripts", "TableGrant", "ToolKey", "ToolResultRule", "business_transaction", "run_for",
+    "ExposedMCPTool", "MCPAccessContext", "MCPAccessDecision", "MCPDelegationVerifier", "MCPPrincipal",
+    "MCPReceiptProvider", "OperationConflictError", "OperationReceipt", "OperationReceiptResult", "OutputContext",
+    "OutputPolicy", "SubjectKind", "current_mcp_access_context",
 ]

@@ -143,10 +143,17 @@ class AppResources:
                 entry.status = CapabilityStatus.READY
                 entry.startup_failed = False
                 started_entries.append(entry)
-            except Exception:
-                logger.warning("Managed resource startup failed: resource=%s required=%s", entry.name, entry.required)
+            except BaseException as exc:
                 await _safe_close(client, name=entry.name)
                 entry.instance = None
+                if not isinstance(exc, Exception):
+                    entry.status = CapabilityStatus.CONFIGURED
+                    for previous in reversed(started_entries):
+                        await _safe_close(previous.instance, name=previous.name)
+                        previous.instance = None
+                        previous.status = CapabilityStatus.CONFIGURED
+                    raise
+                logger.warning("Managed resource startup failed: resource=%s required=%s", entry.name, entry.required)
                 entry.status = CapabilityStatus.ERROR
                 entry.startup_failed = True
                 if entry.required:

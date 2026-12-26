@@ -561,6 +561,12 @@ class HttpClient:
                     UpstreamExecutionState.UNKNOWN,
                     "读取上游响应超时，执行结果未知。",
                 ) from exc
+            except httpx.DecodingError as exc:
+                raise DependencyError(
+                    DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE,
+                    UpstreamExecutionState.UNKNOWN,
+                    "读取上游压缩响应解码失败，执行结果未知。",
+                ) from exc
             except httpx.HTTPError as exc:
                 raise DependencyError(
                     DependencyErrorCode.DEPENDENCY_UNAVAILABLE,
@@ -670,6 +676,12 @@ class HttpClient:
                     DependencyErrorCode.DEPENDENCY_TIMEOUT,
                     UpstreamExecutionState.UNKNOWN if wire_flag[0] else UpstreamExecutionState.NOT_SENT,
                     "上游 HTTP 请求超时，执行结果未知。" if wire_flag[0] else "请求尚未发出前已超时。",
+                ) from exc
+            except httpx.DecodingError as exc:
+                raise DependencyError(
+                    DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE,
+                    UpstreamExecutionState.UNKNOWN if wire_flag[0] else UpstreamExecutionState.NOT_SENT,
+                    "上游 HTTP 响应解压失败，执行结果未知。" if wire_flag[0] else "请求尚未发出前解码异常。",
                 ) from exc
             except httpx.HTTPError as exc:
                 raise DependencyError(

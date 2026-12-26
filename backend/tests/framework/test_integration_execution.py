@@ -1385,3 +1385,37 @@ def test_http_client_multimember_gzip_and_policy_response_byte_ceiling():
             assert trail_err.value.execution_state is UpstreamExecutionState.UNKNOWN
 
     asyncio.run(exercise())
+
+
+def test_call_runner_budget_clamps_to_policy_timeout_and_http_decoding_error_maps_to_invalid_response():
+    import asyncio
+    import httpx
+    from app.framework.integrations import (
+        CallRunner,
+        DependencyError,
+        DependencyErrorCode,
+        ExecutionPolicy,
+        HttpClient,
+        UpstreamExecutionState,
+    )
+
+    policy = ExecutionPolicy(timeout_seconds=2.5)
+    runner = CallRunner(policy, name="clamp-check")
+
+    with runner.budget(120.0):
+        remaining = runner.remaining_budget()
+        assert 0 < remaining <= 2.5
+
+    class _DecodingErrorTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            raise httpx.DecodingError("corrupt gzip stream")
+
+    async def exercise() -> None:
+        client = HttpClient("https://fdc.internal", policy=policy, transport=_DecodingErrorTransport())
+        async with client:
+            with pytest.raises(DependencyError) as err:
+                await client.get("/corrupt")
+            assert err.value.code is DependencyErrorCode.DEPENDENCY_INVALID_RESPONSE
+            assert err.value.execution_state is UpstreamExecutionState.UNKNOWN
+
+    asyncio.run(exercise())

@@ -116,6 +116,134 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             await conn.rollback()
             self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
 
+    async def test_embedded_mcp_downgrade_guard(self):
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        name = "test_mcp_guard_" + uuid4().hex
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql(f"CREATE SCHEMA {name}")
+            await conn.run_sync(self.embedded_mcp_path, name)
+            await conn.rollback()
+            self.assertIsNone(await conn.scalar(sa.text("SELECT to_regnamespace(:name)"), {"name": name}))
+
+    async def test_embedded_mcp_store_concurrent_jti_and_service_audit(self):
+        from datetime import timedelta
+        from app.framework.db.mcp_store import DBMCPStore
+        from app.framework.db.schema import audits, mcp_confirmation_jtis
+        from app.framework.mcp_service.store import InboundAuditRecord
+
+        engine = create_engine(os.environ["STORE_TEST_POSTGRESQL_URL"])
+        self.addAsyncCleanup(engine.dispose)
+        app_id = "mcp-pg-" + uuid4().hex
+        store = DBMCPStore(engine, app_id)
+
+        async def cleanup():
+            async with engine.begin() as conn:
+                await conn.execute(mcp_confirmation_jtis.delete().where(mcp_confirmation_jtis.c.created_by == app_id))
+                await conn.execute(audits.delete().where(audits.c.created_by == app_id))
+
+        self.addAsyncCleanup(cleanup)
+
+        now = datetime.now(UTC)
+        jti_shared = "jti-" + uuid4().hex
+        # 1. Concurrent replay defense across connections: exactly 1 succeeds, 5 rejected.
+        results = await asyncio.gather(*(
+            store.consume_confirmation_jti(
+                issuer="peer-agent",
+                audience="equip-mcp",
+                jti=jti_shared,
+                expires_at=now + timedelta(minutes=5),
+                now=now,
+            )
+            for _ in range(6)
+        ))
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(results.count(False), 5)
+
+        # 2. Expired JTI cleanup when a new JTI is consumed.
+        jti_expired = "jti-exp-" + uuid4().hex
+        self.assertTrue(await store.consume_confirmation_jti(
+            issuer="peer-agent",
+            audience="equip-mcp",
+            jti=jti_expired,
+            expires_at=now - timedelta(seconds=5),
+            now=now - timedelta(seconds=10),
+        ))
+        jti_fresh = "jti-fresh-" + uuid4().hex
+        self.assertTrue(await store.consume_confirmation_jti(
+            issuer="peer-agent",
+            audience="equip-mcp",
+            jti=jti_fresh,
+            expires_at=now + timedelta(minutes=5),
+            now=now,
+        ))
+        async with engine.connect() as conn:
+            remaining = set(await conn.scalars(
+                sa.select(mcp_confirmation_jtis.c.jti).where(mcp_confirmation_jtis.c.created_by == app_id)
+            ))
+        self.assertEqual(remaining, {jti_shared, jti_fresh})
+
+        # 3. Inbound audit row with owner_kind='service' persists cleanly to log_tool_audit.
+        inv_id = "inv-" + uuid4().hex
+        req_id = "req-" + uuid4().hex
+        await store.record_inbound_audit(InboundAuditRecord(
+            app_name="equip-agent",
+            app_version="1.0.0",
+            run_no="peer-run-1",
+            invocation_id=inv_id,
+            related_invocation_id="peer-inv-1",
+            owner_kind="service",
+            owner_id="svc-scheduler",
+            service_name="peer-agent",
+            service_version="1.0.0",
+            tool_name="get_equipment_status",
+            effect="read",
+            confirmation_mode="direct",
+            operation_id=None,
+            request_id=req_id,
+            authorization="allowed",
+            basis="public_only",
+            dispatch="dispatched",
+            outcome="success",
+            reason=None,
+            duration_ms=12,
+            upstream_state="completed",
+        ))
+        async with engine.connect() as conn:
+            row = (await conn.execute(
+                sa.select(audits).where(audits.c.created_by == app_id, audits.c.invocation_id == inv_id)
+            )).one()
+        self.assertEqual(row.owner_kind, "service")
+        self.assertEqual(row.source, "mcp_inbound")
+        self.assertEqual(row.request_id, req_id)
+        self.assertEqual(row.related_invocation_id, "peer-inv-1")
+
+    def embedded_mcp_path(self, conn, name):
+        config = self.isolated_config(conn, name)
+        sql = conn.exec_driver_sql
+        command.upgrade(config, "0009_tool_confirmation")
+        command.upgrade(config, "0010_embedded_mcp_service")
+        command.downgrade(config, "0009_tool_confirmation")
+        command.upgrade(config, "0010_embedded_mcp_service")
+        # 1. Populated t_mcp_confirmation_jti blocks downgrade.
+        sql(f"""INSERT INTO {name}.t_mcp_confirmation_jti
+                (created_by, issuer, audience, jti, expires_at)
+                VALUES ('app','iss','aud','jti-1', CURRENT_TIMESTAMP + INTERVAL '5 minutes')""")
+        with self.assertRaisesRegex(sa.exc.DBAPIError, "embedded MCP confirmation jti data"):
+            with conn.begin_nested():
+                command.downgrade(config, "0009_tool_confirmation")
+        sql(f"DELETE FROM {name}.t_mcp_confirmation_jti")
+        # 2. Populated owner_kind='service' audit row blocks downgrade.
+        sql(f"""INSERT INTO {name}.log_tool_audit
+                (created_by, updated_by, app_name, agent_id, run_no, invocation_id, owner_kind, owner_id,
+                 initiator, source, "authorization", dispatch, outcome)
+                VALUES ('app','app','app','app','r1','inv1','service','svc-1',
+                        'mcp_caller','mcp_inbound','allowed','dispatched','success')""")
+        with self.assertRaisesRegex(sa.exc.DBAPIError, "embedded MCP service audit data"):
+            with conn.begin_nested():
+                command.downgrade(config, "0009_tool_confirmation")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0010_embedded_mcp_service")
+
     def confirmation_path(self, conn, name):
         config = self.isolated_config(conn, name)
         command.upgrade(config, "0008_knowledge_delivery")
@@ -131,7 +259,7 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             with conn.begin_nested():
                 command.downgrade(config, "0008_knowledge_delivery")
         self.assertEqual(sql(f"SELECT operation_id FROM {name}.t_write_operation").scalar_one(), "op")
-        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0010_embedded_mcp_service")
 
     def knowledge_path(self, conn, name):
         config = self.isolated_config(conn, name)
@@ -152,7 +280,7 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
             with conn.begin_nested():
                 command.downgrade(config, start)
         self.assertEqual(sql(f"SELECT knowledge_delivery->>'answer' FROM {name}.t_run").scalar_one(), "verified")
-        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0009_tool_confirmation")
+        self.assertEqual(sql(f"SELECT version_num FROM {name}.alembic_version").scalar_one(), "0010_embedded_mcp_service")
 
     def isolated_config(self, conn, name):
         config = migration_config("agent_app", None)
@@ -173,10 +301,11 @@ class ObservationMigrationTests(unittest.IsolatedAsyncioTestCase):
                              [(start,)])
         command.upgrade(config, "head")
         self.assertEqual(conn.exec_driver_sql(f"SELECT version_num FROM {name}.alembic_version").all(),
-                         [("0009_tool_confirmation",)])
+                         [("0010_embedded_mcp_service",)])
         inspector = sa.inspect(conn)
         self.assertEqual(set(inspector.get_table_names(schema=name)), {
             "t_session", "t_run", "log_session_event", "t_context_fragment", "t_run_observation",
-            "log_run_step", "log_tool_audit", "t_write_operation", "t_tool_confirmation", "log_tool_confirmation", "alembic_version",
+            "log_run_step", "log_tool_audit", "t_write_operation", "t_tool_confirmation", "log_tool_confirmation",
+            "t_mcp_confirmation_jti", "alembic_version",
         })
         self.assertIn("internal_reason", {c["name"] for c in inspector.get_columns("t_run", schema=name)})

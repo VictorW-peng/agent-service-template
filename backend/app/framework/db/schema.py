@@ -217,7 +217,7 @@ audits = sa.Table(
     sa.Column("policy_id", sa.String(255), comment="授权规则标识"),
     sa.Column("business_no", sa.String(255), comment="业务单号"),
     sa.UniqueConstraint("created_by", "invocation_id", name="uk_log_tool_audit_identity"),
-    sa.CheckConstraint("owner_kind IN ('user','development')", name="owner"),
+    sa.CheckConstraint("owner_kind IN ('user','development','service')", name="owner"),
     sa.CheckConstraint("\"authorization\" IN ('not_checked','allowed','denied','unavailable')", name="authorization"),
     sa.CheckConstraint("dispatch IN ('not_sent','uncertain','dispatched')", name="dispatch"),
     sa.CheckConstraint("outcome IN ('pending','not_executed','success','failed','unknown')", name="outcome"),
@@ -305,3 +305,27 @@ writes = sa.Table(
 )
 sa.Index("idx_t_write_operation_session", writes.c.session_id, writes.c.original_run_id)
 sa.Index("idx_t_write_operation_invocation", writes.c.created_by, writes.c.last_invocation_id)
+
+mcp_confirmation_jtis = sa.Table(
+    "t_mcp_confirmation_jti",
+    metadata,
+    sa.Column("created_by", sa.String(64), nullable=False, comment="创建应用"),
+    sa.Column("issuer", sa.String(255), nullable=False, comment="确认凭证签发方"),
+    sa.Column("audience", sa.String(255), nullable=False, comment="目标服务受众"),
+    sa.Column("jti", sa.String(255), nullable=False, comment="确认凭证唯一标识"),
+    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False, comment="接受窗口截止时间"),
+    sa.Column(
+        "consumed_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.text("CURRENT_TIMESTAMP"),
+        comment="原子消费时间",
+    ),
+    sa.PrimaryKeyConstraint("created_by", "issuer", "audience", "jti", name="pk_t_mcp_confirmation_jti"),
+    comment="内置 MCP 写确认凭证一次性防重放记录",
+)
+sa.Index(
+    "idx_t_mcp_confirmation_jti_expires",
+    mcp_confirmation_jtis.c.created_by,
+    mcp_confirmation_jtis.c.expires_at,
+)

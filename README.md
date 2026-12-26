@@ -62,7 +62,7 @@ POSTGRESQL_DATABASE_URL=
 - **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
 - **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
 
-SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 8，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
+SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 9，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
 
 启动时若提示文件损坏或格式不兼容，先停服并备份工作区下整个 `.storage` 目录。确认要重建空库后，移开原目录再启动。
 
@@ -82,7 +82,7 @@ SQLite 只保证模板自动生成且未经人工修改的表结构。同版本�
 | `RUN_TIMEOUT_SECONDS` | 600 | 从开始执行到必要业务步骤完成，含工具发现、模型及工具调用、SDK 保存和必要的归档等处理。替代原有的 90 秒上限 |
 | `AGENT_SHUTDOWN_TIMEOUT_SECONDS` | 10 | 停机在途调用共享排空预算与优雅停机窗口（范围 1–60 秒）；双端启停脚本按此预算计算外层等待窗口 |
 
-系统集成层另提供 `AGENT_INTEGRATION_*` 应用级默认策略配置（超时、HTTP/异步并发、阻塞线程池、排队长度与超时、查询最大行数、解压后最大响应字节数），默认值、单位与硬上限见 [backend/.env.example](backend/.env.example) 与[系统集成与受控外部资源](docs/current/agent-service.md#系统集成与受控外部资源)。
+系统集成层另提供 `AGENT_INTEGRATION_*` 应用级默认策略配置（超时、HTTP/异步并发、阻塞线程池、排队长度与超时、查询最大行数、解压后最大响应字节数），默认值、单位与硬上限见 [backend/.env.example](backend/.env.example) 与[系统集成与受控外部资源](docs/current/agent-service.md#系统集成与受控外部资源)。内置 MCP Service 暴露端默认关闭（`AGENT_MCP_SERVICE_ENABLED=false`），按需向其他 Agent 共享工具时的 `AGENT_MCP_*` 配置、安全隔离与契约快照检查见 [backend/.env.example](backend/.env.example) 与[内置 MCP Service 暴露端](docs/current/agent-service.md#内置-mcp-service-暴露端)（反向代理严禁向终端用户暴露 `/mcp`）。
 
 非空正文、模型可识别的非空推理和有效工具名称或参数增量都表示模型有进展。心跳、角色占位和用量信息不延长等待。执行工具期间不计模型空闲时间，工具完成后再次请求模型会重新等待首次响应。整次运行的时限始终不变，先到的时限生效。
 
@@ -228,7 +228,7 @@ if ($run.status -eq 'completed') {
 | 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
 | 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
-| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本、模型配置状态及非敏感 `resources` 就绪状态；必要外部资源未就绪或停机排空时返回 503。 |
+| 健康探测 | `GET /api/health` 无须登录，提供应用名、版本、模型配置状态及非敏感 `resources`、`mcp_service` 就绪状态；必要外部资源未就绪、已开启的内置 `/mcp` 未就绪或停机排空时返回 503。 |
 
 网页在对话请求中用 `X-Chat-Viewer` 回传 `/api/app` 提供的 `viewer_key`。标记与当前身份不符时，后端在写入前返回 409 `viewer_changed`。该标记不能代替认证。普通 API 调用方可省略此头。单次对象拒绝返回 403 `object_denied`，不影响用户读取本人仍有权访问的历史。
 
@@ -331,7 +331,7 @@ uv run --locked pytest -q ../scripts/tests
   - 量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。
   - [运行观测与审计](backend/tests/support/restart_observation.py)覆盖模型首帧返回前（`before-frame`）、审计已提交但尚未派发（`audit-prepared`）、工具已派发但尚未返回（`tool-dispatched`），以及三种终态已提交、观测尚未收尾的情况，包括预算阻断（`budget-committed`）、达到预算后归档失败（`archive-failed`）和停止抢先提交（`stop-committed`）。
 - **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_observation_postgres framework.test_business_database framework.test_storage_startup`，验证并发、运行观测、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
-- **MCP 写入联调**　准备相邻的 `mcp-service-template` 仓库及两端 `backend/.venv`。在仓库根目录执行 `backend\.venv\Scripts\python.exe -B scripts/joint_mcp/check.py --mcp-root ../mcp-service-template --mcp-python ../mcp-service-template/backend/.venv/Scripts/python.exe --writes`。脚本在本机回环地址启动临时服务，用固定模型、临时凭据和模拟设备核对确认、授权、停止、写入计数及回执。去掉 `--writes` 运行只读联调。用 `check_grants.py` 替换 `check.py` 并去掉 `--writes` 可单独验证接收端的凭证校验。
+- **内置 MCP 双实例自环回归**　在 `backend/` 运行 `uv run --locked pytest -q tests/framework/test_mcp_service_loopback.py tests/framework/test_mcp_service_server.py`，由单仓内应用实例 A（出站 `RunTools`、`MCPTransport`、`StandardSigner`）直连应用实例 B（入站 `/mcp`），离线核对静态绑定、双用户权限、15 项错误码映射、写确认防重放、响应丢失自动查回执与双端审计对账。
 - **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
 - **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
 - **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。生产部署分别按[源码与 Compose 验收步骤](docs/first-deployment.md#启动与核对)核对。

@@ -178,7 +178,10 @@ class CallRunner:
         return self._async_pool.active + self._blocking_pool.active
 
     def budget(self, timeout_seconds: float | None = None) -> _BudgetContext:
-        duration = self._policy.timeout_seconds if timeout_seconds is None else timeout_seconds
+        if timeout_seconds is None:
+            duration = self._policy.timeout_seconds
+        else:
+            duration = min(_validate_positive_timeout(timeout_seconds), self._policy.timeout_seconds)
         return _BudgetContext(duration)
 
     def _effective_deadline(self) -> float:

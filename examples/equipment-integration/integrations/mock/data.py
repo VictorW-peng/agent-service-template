@@ -5,7 +5,7 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from integrations.gateway import AcknowledgeReceipt, AlarmRecord, DeviceStatus
+from integrations.gateway import AcknowledgeReceipt, AlarmRecord, DeviceStatus, ReceiptOwner
 
 BASE_TIME = datetime(2026, 12, 20, 8, 30, 0, tzinfo=UTC)
 
@@ -66,6 +66,7 @@ class MockEquipmentDataset:
             acknowledged=False,
         )
         self._receipts: dict[str, AcknowledgeReceipt] = {}
+        self._scoped_receipts: dict[tuple[ReceiptOwner, str], AcknowledgeReceipt] = {}
         self._timeout_fault_alarms: set[str] = set()
         self.observed_correlation_headers: list[dict[str, str]] = []
         self.ack_attempts: dict[str, int] = {}
@@ -143,10 +144,12 @@ class MockEquipmentDataset:
         operation_id: str,
         source_code: str,
         source_name: str,
+        owner: ReceiptOwner | None = None,
     ) -> tuple[AcknowledgeReceipt | None, str | None]:
         """Apply idempotent alarm acknowledgement. Returns (receipt, error_code)."""
+        scoped_key = (owner, operation_id) if owner is not None else None
         with self._lock:
-            existing = self._receipts.get(operation_id)
+            existing = self._scoped_receipts.get(scoped_key) if scoped_key is not None else self._receipts.get(operation_id)
             if existing is not None:
                 return existing, None
             alarm = self._alarms.get(alarm_id)
@@ -171,10 +174,22 @@ class MockEquipmentDataset:
                 acknowledged_at=now,
                 source_code=source_code,
                 source_name=source_name,
+                owner=owner,
             )
-            self._receipts[operation_id] = receipt
+            if scoped_key is not None:
+                self._scoped_receipts[scoped_key] = receipt
+            else:
+                self._receipts[operation_id] = receipt
             return receipt, None
 
-    def get_receipt(self, operation_id: str) -> AcknowledgeReceipt | None:
+    def get_receipt(
+        self,
+        operation_id: str,
+        *,
+        owner: ReceiptOwner | None = None,
+    ) -> AcknowledgeReceipt | None:
+        if owner is not None:
+            with self._lock:
+                return self._scoped_receipts.get((owner, operation_id))
         with self._lock:
             return self._receipts.get(operation_id)

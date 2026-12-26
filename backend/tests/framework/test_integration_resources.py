@@ -612,3 +612,39 @@ def test_cross_layer_resource_sharing_and_multi_app_isolation():
         with pytest.raises(RuntimeError):
             runs_a[0].resource("mes.client")
 
+
+def test_app_resources_start_cancellation_rolls_back_started_and_partial_clients():
+    events: list[str] = []
+
+    class _StartedClient:
+        def __init__(self, tag: str) -> None:
+            self._tag = tag
+
+        async def start(self) -> None:
+            events.append(f"{self._tag}:start")
+
+        async def close(self) -> None:
+            events.append(f"{self._tag}:close")
+
+    class _CancellingClient:
+        async def start(self) -> None:
+            events.append("r2:start")
+            raise asyncio.CancelledError()
+
+        async def close(self) -> None:
+            events.append("r2:close")
+
+    async def exercise() -> None:
+        resources = AppResources()
+        registry = ResourceRegistry(resources, execution=ExecutionPolicy(), environment="local")
+        registry.register("mes.r1", factory=lambda: _StartedClient("r1"), required=True)
+        registry.register("mes.r2", factory=_CancellingClient, required=False)
+
+        with pytest.raises(asyncio.CancelledError):
+            await resources.start()
+
+        assert events == ["r1:start", "r2:start", "r2:close", "r1:close"]
+        assert resources.statuses() == {"mes.r1": "configured", "mes.r2": "configured"}
+
+    asyncio.run(exercise())
+

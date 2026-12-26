@@ -18,9 +18,9 @@ status: accepted
 
 在 `BusinessApp` 增加 `exposed_mcp_tools`（接受已声明策略的本地/直连函数或 `ExposedMCPTool(fn, required_scopes=..., authorize=..., output_policy=..., max_output_bytes=...)`），实现“写一次工具，同时供本 Agent 进程内调用与跨 Agent MCP 共享”：
 
-- **强制契约与 15 项错误信封**：所有暴露工具启用严格输入校验（拒绝未知顶层字段与非预期类型）、[ADR 0029](0029-system-integration-runtime.md) 的具名严格返回模型与 `ResultMeta`，按最终成功响应紧凑 UTF-8 字节上限执行安全前缀裁剪或拒绝，错误统一以 `isError=true` 与 `_meta["app/tool_error"]`（15 项稳定公共码、`execution_state`、`request_id`、`business_code`）返回。
+- **同源工具、受控资源注入与 15 项错误信封**：所有暴露工具启用严格输入校验（拒绝未知顶层字段与非预期类型）、[ADR 0029](0029-system-integration-runtime.md) 的具名严格返回模型与 `ResultMeta`，对 `@direct_tool(resource=...)` 自动剥离仅位置客户端首参并在调用期注入受控 `HttpClient` 与守卫上下文（拒绝直接暴露未托管的旧式 `@direct_tool(http=factory)`），按最终成功响应紧凑 UTF-8 字节上限执行安全前缀裁剪或拒绝，错误统一以 `isError=true` 与 `_meta["app/tool_error"]`（复用 `PublicErrorCode` 15 项稳定公共码、`UpstreamExecutionState`、`request_id`、`business_code`）返回。
 - **桥接应用授权与服务账号限制**：验证 `app/delegation` 与 `required_scopes` 后，用户委托默认桥接 `BusinessApp.access.decide`（工具级 `authorize` 钩子优先），必要时由 `output_policy` 在授权范围内收窄字段；服务账号（`sub_type="service"`）一律禁止写入，且仅在钩子显式批准并标记 `public_only=True` 时允许公共只读。
-- **写工具启动期强校验与自动回执**：凡加入 `exposed_mcp_tools` 的 `WriteOperation` 工具，必须在启动校验阶段具备源端回执查询能力（工具自身的 `WriteOperation.receipt.lookup` 或 `BusinessApp.mcp_receipt_provider`），缺失则阻止装配。存在暴露写工具时，框架自动在 `/mcp` 注册只读 `get_operation_receipt(operation_id)`，严格按 `(caller_app, subject_kind, subject_id, operation_id)` 隔离，无记录与归属不符统一返回 `found=false, receipt=null`。低风险免确认写工具仍必填 `app/operation_id`，需确认写工具强制核对基于 SDK 参数转换前原始 JSON 计算的 `args_digest` 并原子消费 `app/confirmation`。
+- **写工具启动期强校验与自动回执**：凡加入 `exposed_mcp_tools` 的 `WriteOperation` 工具，必须在启动校验阶段配置面向跨应用归属隔离的 `BusinessApp.mcp_receipt_provider`（底层可复用同一系统集成适配器，并提供 `ResultSource` 与带时区 `recorded_at`），缺失则阻止装配。存在暴露写工具时，框架自动在 `/mcp` 注册只读 `get_operation_receipt(operation_id)`，严格按 `(caller_app, subject_kind, subject_id, operation_id)` 隔离，无记录与归属不符统一返回 `found=false, receipt=null`。低风险免确认写工具仍必填 `app/operation_id`，需确认写工具强制核对基于 SDK 参数转换前原始 JSON 计算的 `args_digest` 并原子消费 `app/confirmation`。
 
 ## 持久化防重放、复用审计与同仓 Nacos 协议统一
 

@@ -4,7 +4,19 @@ from sqlalchemy import text
 
 from .declarations import CRUD
 from .errors import DatabaseStartupError, database_stage
-from .schema import confirmation_audits, confirmations, writes, audits, events, fragments, observations, runs, sessions, steps
+from .schema import (
+    audits,
+    confirmation_audits,
+    confirmations,
+    events,
+    fragments,
+    mcp_confirmation_jtis,
+    observations,
+    runs,
+    sessions,
+    steps,
+    writes,
+)
 
 # SDK credential and agent initialization uses upserts. Chat also deletes sessions and their messages.
 UPSERT = ("SELECT", "INSERT", "UPDATE")
@@ -24,6 +36,7 @@ REQUIRED_TABLE_PRIVILEGES = {
     confirmation_audits.fullname: UPSERT,
     fragments.fullname: ("SELECT", "INSERT", "DELETE"),
     events.fullname: ("SELECT", "INSERT", "DELETE"),
+    mcp_confirmation_jtis.fullname: ("SELECT", "INSERT", "DELETE"),
 }
 
 

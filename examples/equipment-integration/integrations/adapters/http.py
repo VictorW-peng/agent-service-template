@@ -22,6 +22,7 @@ from integrations.gateway import (
     AlarmRecord,
     DeviceStatus,
     OverflowMode,
+    ReceiptOwner,
     ensure_site_allowed,
 )
 
@@ -67,6 +68,25 @@ def _parse_alarm(item: dict[str, Any]) -> AlarmRecord:
         acknowledged_by=item.get("acknowledged_by"),
         operation_id=item.get("operation_id"),
     )
+
+
+def _owner_wire_fields(owner: ReceiptOwner | None) -> dict[str, str]:
+    if owner is None:
+        return {}
+    return {
+        "owner_application_id": owner.application_id,
+        "owner_subject_kind": owner.subject_kind,
+        "owner_subject_id": owner.subject_id,
+    }
+
+
+def _parse_receipt_owner(payload: dict[str, Any]) -> ReceiptOwner | None:
+    app_id = payload.get("owner_application_id")
+    kind = payload.get("owner_subject_kind")
+    subject_id = payload.get("owner_subject_id")
+    if isinstance(app_id, str) and isinstance(kind, str) and isinstance(subject_id, str) and app_id and kind and subject_id:
+        return ReceiptOwner(application_id=app_id, subject_kind=kind, subject_id=subject_id)
+    return None
 
 
 class HttpEquipmentAdapter:
@@ -182,6 +202,7 @@ class HttpEquipmentAdapter:
         reason: str,
         operation_id: str,
         allowed_sites: frozenset[str],
+        owner: ReceiptOwner | None = None,
     ) -> AcknowledgeReceipt:
         # 1. Pre-flight read to check existence and site ownership BEFORE issuing write
         encoded_alarm_id = quote(alarm_id, safe="")
@@ -209,13 +230,15 @@ class HttpEquipmentAdapter:
             write_ext: dict[str, object] | None = write_request_extensions()
         except RuntimeError:
             write_ext = None
+        request_body: dict[str, object] = {
+            "operator": operator,
+            "reason": reason,
+            "operation_id": operation_id,
+            **_owner_wire_fields(owner),
+        }
         response = await self._client.post(
             f"/alarms/{encoded_alarm_id}/ack",
-            json={
-                "operator": operator,
-                "reason": reason,
-                "operation_id": operation_id,
-            },
+            json=request_body,
             headers={"Idempotency-Key": operation_id},
             extensions=write_ext,
         )
@@ -253,11 +276,22 @@ class HttpEquipmentAdapter:
             acknowledged_at=acked_at,
             source_code=SOURCE_CODE,
             source_name=SOURCE_NAME,
+            owner=_parse_receipt_owner(payload),
         )
 
-    async def lookup_ack_receipt(self, *, operation_id: str) -> AcknowledgeReceipt | None:
+    async def lookup_ack_receipt(
+        self,
+        *,
+        operation_id: str,
+        owner: ReceiptOwner | None = None,
+    ) -> AcknowledgeReceipt | None:
         encoded_operation_id = quote(operation_id, safe="")
-        response = await self._client.get(f"/receipts/{encoded_operation_id}")
+        params = _owner_wire_fields(owner)
+        response = await self._client.get(
+            f"/receipts/{encoded_operation_id}",
+            params=params or None,
+            extensions=_optional_read_extensions(),
+        )
         if response.status_code == 404:
             return None
         if response.status_code >= 400:
@@ -270,7 +304,7 @@ class HttpEquipmentAdapter:
         acked_at = _parse_dt(payload.get("acknowledged_at"))
         if acked_at is None:
             return None
-        return AcknowledgeReceipt(
+        receipt = AcknowledgeReceipt(
             alarm_id=str(payload["alarm_id"]),
             device_id=str(payload["device_id"]),
             operation_id=str(payload["operation_id"]),
@@ -278,4 +312,8 @@ class HttpEquipmentAdapter:
             acknowledged_at=acked_at,
             source_code=SOURCE_CODE,
             source_name=SOURCE_NAME,
+            owner=_parse_receipt_owner(payload),
         )
+        if owner is not None and (receipt.owner != owner or receipt.operation_id != operation_id):
+            return None
+        return receipt

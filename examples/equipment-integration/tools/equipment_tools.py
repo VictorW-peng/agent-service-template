@@ -1,30 +1,71 @@
-"""In-process read-only and confirmed-write Agent tools over EquipmentGateway."""
+"""In-process and embedded-/mcp read-only and confirmed-write Agent tools over EquipmentGateway."""
 from __future__ import annotations
 
 from app.extensions import (
+    ExposedMCPTool,
     HttpClient,
+    MCPAccessContext,
+    MCPAccessDecision,
+    MCPPrincipal,
     OperationContext,
     OperationKey,
+    OperationReceipt,
     Preview,
     ReadOnly,
     ResultSource,
+    SubjectKind,
     ToolResultRule,
     TruncationReason,
+    UpstreamExecutionState,
     WriteEvidence,
     WriteOperation,
     build_result_meta,
+    current_mcp_access_context,
     current_resource,
     current_tool_call,
     current_tool_principal,
     direct_tool,
 )
+from integrations.adapters.http import SOURCE_CODE as HTTP_SOURCE_CODE
+from integrations.adapters.http import SOURCE_NAME as HTTP_SOURCE_NAME
 from integrations.adapters.http import HttpEquipmentAdapter
-from integrations.gateway import EquipmentMode, OverflowMode
+from integrations.gateway import EquipmentMode, OverflowMode, ReceiptOwner
 from integrations.resources import resolve_gateway
 from tools.schemas import AckResult, AlarmItem, AlarmListResult, DeviceStatusResult
 
-# Default demo site scope granted to the local development operator.
+# Default demo site scope granted to the local in-process development operator.
 DEFAULT_ALLOWED_SITES: frozenset[str] = frozenset({"FAB-A"})
+
+# Demo employee -> authorized plant scopes for delegated inbound /mcp calls.
+MCP_USER_SITES: dict[str, frozenset[str]] = {
+    "alice": frozenset({"FAB-A"}),
+    "bob": frozenset({"FAB-B"}),
+}
+
+
+def _resolve_allowed_sites() -> frozenset[str]:
+    """Use authorized plant scope from active /mcp call, or default local scope in-process."""
+    mcp_ctx = current_mcp_access_context()
+    if mcp_ctx is None:
+        return DEFAULT_ALLOWED_SITES
+    if mcp_ctx.result_scope is not None and "allowed_sites" in mcp_ctx.result_scope:
+        raw_sites = mcp_ctx.result_scope["allowed_sites"]
+        if isinstance(raw_sites, (tuple, list, set, frozenset)):
+            return frozenset(str(site) for site in raw_sites)
+    return MCP_USER_SITES.get(mcp_ctx.principal.subject_id, frozenset())
+
+
+def authorize_equipment_mcp(ctx: MCPAccessContext) -> MCPAccessDecision:
+    """Enforce employee identity and plant-level scope for inbound /mcp equipment tools."""
+    if ctx.principal.subject_kind is SubjectKind.SERVICE:
+        return MCPAccessDecision(allowed=False, business_code="SERVICE_ACCOUNT_FORBIDDEN")
+    sites = MCP_USER_SITES.get(ctx.principal.subject_id)
+    if not sites:
+        return MCPAccessDecision(allowed=False, business_code="USER_SITE_SCOPE_MISSING")
+    requested_site = ctx.arguments.get("site_id")
+    if isinstance(requested_site, str) and requested_site not in sites:
+        return MCPAccessDecision(allowed=False, business_code="SITE_SCOPE_DENIED")
+    return MCPAccessDecision(allowed=True, result_scope={"allowed_sites": tuple(sorted(sites))})
 
 
 def _serialize_model(_run: object, raw: object) -> dict[str, object]:
@@ -43,7 +84,7 @@ async def get_equipment_status(
 ) -> DeviceStatusResult:
     """查询指定设备的实时运行状态，支持在四种数据源适配器间切换。"""
     gateway = resolve_gateway(mode)
-    status = await gateway.get_device_status(device_id, allowed_sites=DEFAULT_ALLOWED_SITES)
+    status = await gateway.get_device_status(device_id, allowed_sites=_resolve_allowed_sites())
     meta = build_result_meta(
         sources=[ResultSource(code=status.source_code, name=status.source_name)],
         data_time=status.updated_at,
@@ -71,7 +112,7 @@ async def list_equipment_alarms(
     gateway = resolve_gateway(mode)
     result = await gateway.list_alarms(
         site_id=site_id,
-        allowed_sites=DEFAULT_ALLOWED_SITES,
+        allowed_sites=_resolve_allowed_sites(),
         limit=limit,
         overflow_mode=overflow_mode,
     )
@@ -181,16 +222,29 @@ async def acknowledge_equipment_alarm(
     reason: str,
 ) -> AckResult:
     """确认一条设备告警（需人工确认并带上游幂等回执核对）。"""
+    mcp_ctx = current_mcp_access_context()
+    allowed_sites = _resolve_allowed_sites()
     call = current_tool_call()
-    operator = current_tool_principal().user_id
-    operation_id = call.operation_id or call.invocation_id
+    if mcp_ctx is not None:
+        operator = mcp_ctx.principal.subject_id
+        operation_id = mcp_ctx.operation_id or call.operation_id or call.invocation_id
+        owner: ReceiptOwner | None = ReceiptOwner(
+            application_id=mcp_ctx.principal.application_id,
+            subject_kind=mcp_ctx.principal.subject_kind.value,
+            subject_id=mcp_ctx.principal.subject_id,
+        )
+    else:
+        operator = current_tool_principal().user_id
+        operation_id = call.operation_id or call.invocation_id
+        owner = None
     adapter = HttpEquipmentAdapter(client)
     receipt = await adapter.acknowledge_alarm(
         alarm_id=alarm_id,
         operator=operator,
         reason=reason,
         operation_id=operation_id,
-        allowed_sites=DEFAULT_ALLOWED_SITES,
+        allowed_sites=allowed_sites,
+        owner=owner,
     )
     meta = build_result_meta(
         sources=[ResultSource(code=receipt.source_code, name=receipt.source_name)],
@@ -206,3 +260,57 @@ async def acknowledge_equipment_alarm(
         reconciled=False,
         result_meta=meta,
     )
+
+
+class EquipmentMCPReceiptProvider:
+    """MCP write-receipt provider reusing HttpEquipmentAdapter with strict 4-tuple owner isolation."""
+
+    def __init__(self) -> None:
+        self.source = ResultSource(code=HTTP_SOURCE_CODE, name=HTTP_SOURCE_NAME)
+
+    def authorize(self, context: MCPAccessContext) -> MCPAccessDecision:
+        if context.principal.subject_kind is SubjectKind.SERVICE:
+            return MCPAccessDecision(allowed=False, business_code="SERVICE_ACCOUNT_FORBIDDEN")
+        if context.principal.subject_id not in MCP_USER_SITES:
+            return MCPAccessDecision(allowed=False, business_code="USER_SITE_SCOPE_MISSING")
+        return MCPAccessDecision(allowed=True)
+
+    async def lookup(self, operation_id: str, *, principal: MCPPrincipal) -> OperationReceipt | None:
+        http_client: HttpClient = current_resource("equipment.http")
+        adapter = HttpEquipmentAdapter(http_client)
+        receipt = await adapter.lookup_ack_receipt(
+            operation_id=operation_id,
+            owner=ReceiptOwner(
+                application_id=principal.application_id,
+                subject_kind=principal.subject_kind.value,
+                subject_id=principal.subject_id,
+            ),
+        )
+        if receipt is None:
+            return None
+        return OperationReceipt(
+            operation_id=receipt.operation_id,
+            execution_state=UpstreamExecutionState.COMPLETED,
+            recorded_at=receipt.acknowledged_at,
+            public_message=f"已确认告警 {receipt.alarm_id}",
+            business_reference=f"{receipt.alarm_id}:{receipt.operation_id}",
+        )
+
+
+EXPOSED_EQUIPMENT_MCP_TOOLS: tuple[ExposedMCPTool, ...] = (
+    ExposedMCPTool(
+        get_equipment_status,
+        required_scopes=("equipment.read",),
+        authorize=authorize_equipment_mcp,
+    ),
+    ExposedMCPTool(
+        list_equipment_alarms,
+        required_scopes=("equipment.read",),
+        authorize=authorize_equipment_mcp,
+    ),
+    ExposedMCPTool(
+        acknowledge_equipment_alarm,
+        required_scopes=("equipment.write",),
+        authorize=authorize_equipment_mcp,
+    ),
+)

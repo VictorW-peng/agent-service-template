@@ -1026,6 +1026,35 @@ def test_query_limits_collect_supports_one_arg_two_arg_and_optional_limit_callba
     asyncio.run(run())
 
 
+def test_unknown_error_message_deduplicates_trailing_unknown_phrase_and_respects_length_cap():
+    from app.framework.integrations.errors import (
+        DependencyError,
+        DependencyErrorCode,
+        UpstreamExecutionState,
+        classify_integration_error,
+    )
+
+    err = DependencyError(
+        DependencyErrorCode.DEPENDENCY_TIMEOUT,
+        UpstreamExecutionState.UNKNOWN,
+        "上游 HTTP 请求超时，执行结果未知。",
+    )
+    failure = classify_integration_error(err)
+    assert failure is not None
+    assert failure.public_message == "上游 HTTP 请求超时，执行结果未知，请勿自动重试。"
+    assert failure.public_message.count("执行结果未知") == 1
+
+    long_err = DependencyError(
+        DependencyErrorCode.DEPENDENCY_TIMEOUT,
+        UpstreamExecutionState.UNKNOWN,
+        "长消息" * 100,
+    )
+    long_failure = classify_integration_error(long_err)
+    assert long_failure is not None
+    assert len(long_failure.public_message) <= 300
+    assert long_failure.public_message.endswith("执行结果未知，请勿自动重试。")
+
+
 
 
 

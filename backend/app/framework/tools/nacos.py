@@ -1,64 +1,27 @@
-import asyncio
 import json
 import logging
 import os
 import re
 from collections.abc import Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
-from aiohttp import ClientConnectionError
-import grpc
 import httpx
-from v2.nacos import ClientConfig, ConfigParam, NacosConfigService, NacosException
+from v2.nacos import ConfigParam, NacosConfigService
 from v2.nacos.ai.model.ai_param import GetMcpServerParam, SubscribeMcpServerParam
 from v2.nacos.ai.nacos_ai_service import NacosAIService
-from v2.nacos.common.nacos_exception import CLIENT_DISCONNECT, SERVER_ERROR
-from v2.nacos.transport.auth_client import AuthClient
 
 from ..config.settings import NacosSettings
 from .declarations import DEFAULT_ISSUER, DEFAULT_TTL, POLICY_FIELDS, PolicyRef, service_policies
 from .diagnostics import catalog_log
+from .nacos_sdk import RegistryError, http_url, open_sdk_client, sdk_errors as _sdk_errors
 
 logger = logging.getLogger(__name__)
 
 
-class RegistryError(RuntimeError):
-    def __init__(self, reason: str, *, retryable: bool = False, transient: bool = False):
-        super().__init__(reason)
-        self.retryable = retryable or transient
-        self.transient = transient
-
-
 class InvalidBindingConfig(RegistryError):
     """The registry responded, but its deployment declarations cannot be parsed."""
-
-
-@contextmanager
-def _sdk_errors():
-    try:
-        yield
-    except RegistryError:
-        raise
-    except (ConnectionError, TimeoutError):
-        raise RegistryError("Nacos connection interrupted", transient=True) from None
-    except Exception as exc:
-        code = exc.error_code if isinstance(exc, NacosException) else None
-        # Both SDK proxies wrap gRPC failures in a generic server error.
-        cause = exc.__context__ if isinstance(exc, NacosException) else exc
-        if isinstance(cause, grpc.RpcError):
-            code = cause.code()
-        if code in (CLIENT_DISCONNECT, grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-            raise RegistryError("Nacos connection interrupted", transient=True) from None
-        if code in (401, 403, grpc.StatusCode.PERMISSION_DENIED, grpc.StatusCode.UNAUTHENTICATED):
-            raise RegistryError("Nacos access denied") from None
-        if isinstance(exc, NacosException) and exc.message == "get access token failed":
-            raise RegistryError("Nacos login failed", retryable=True) from None
-        reason = f"Nacos SDK error {code}" if type(code) is int else "Nacos SDK failure"
-        raise RegistryError(reason, retryable=code not in (400, -400)) from None
 
 
 @dataclass(frozen=True)
@@ -152,18 +115,6 @@ def credentials(value):
     return origin, refs
 
 
-def http_url(value):
-    try:
-        url = httpx.URL(value)
-    except (TypeError, ValueError, httpx.InvalidURL):
-        raise RegistryError("invalid HTTP address") from None
-    if (url.scheme not in ("http", "https") or not url.host or url.userinfo
-            or (url.port is not None and not 1 <= url.port <= 65535)
-            or url.query or url.fragment or "\\" in value):
-        raise RegistryError("invalid HTTP address")
-    return url
-
-
 def endpoint_headers(binding, endpoint_url):
     if not binding.headers_from_env:
         return {}
@@ -178,64 +129,6 @@ def endpoint_headers(binding, endpoint_url):
             raise RegistryError("endpoint credential missing or invalid")
         headers[header] = value
     return headers
-
-
-def _new_client(factory, config, resources):
-    # SDK 3.2.0 mutates global loggers in the synchronous constructor and
-    # writes whole requests, credentials and configuration in its diagnostics.
-    def omit_sdk(record):
-        return "/v2/nacos/" not in record.pathname.replace("\\", "/")
-
-    for name in ("config", "naming", "ai"):
-        log = logging.getLogger(name)
-        log.addFilter(omit_sdk)
-        resources.callback(log.removeFilter, omit_sdk)
-    log = logging.getLogger("config" if factory is NacosConfigService else "naming")
-    level, propagate = log.level, log.propagate
-    directory = Path(config.log_dir)
-    try:
-        return factory(config)
-    finally:
-        for handler in list(log.handlers):
-            if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).parent == directory:
-                log.removeHandler(handler)
-                handler.close()
-        log.setLevel(level)
-        log.propagate = propagate
-
-
-async def _finish_login(task):
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-
-
-class _LoginTransport:
-    """Preserve network failures before SDK 3.2.0 flattens them into login errors."""
-
-    def __init__(self, http_agent):
-        self.http_agent = http_agent
-
-    async def request(self, *args, **kwargs):
-        response, error = await self.http_agent.request(*args, **kwargs)
-        if isinstance(error, (ClientConnectionError, ConnectionError, TimeoutError)):
-            raise NacosException(CLIENT_DISCONNECT, "Nacos login connection interrupted")
-        # HTTP failures (including 401/403) must never enable offline access.
-        return response, error
-
-
-class _PasswordAuth:
-    """Keep SDK login and renewal, but never let the connector omit a token."""
-
-    def __init__(self, auth: AuthClient):
-        self.auth = auth
-        auth.http_agent = _LoginTransport(auth.http_agent)
-
-    async def get_access_token(self, force_refresh=False):
-        token = await self.auth.get_access_token(force_refresh)
-        if not isinstance(token, str) or not token.strip():
-            self.auth.access_token = None
-            raise NacosException(SERVER_ERROR, "get access token failed")
-        return token
 
 
 class Watch:
@@ -336,79 +229,19 @@ class NacosRegistry:
         watch.resources.callback(forget)
         try:
             with _sdk_errors():
-                # SDK 3.2.0 factories await start before returning. Keep the
-                # instance first so a cancelled startup can still shut it down.
-                config = self._client_config(watch)
-                # 3.2.0 starts the login in its synchronous constructor and
-                # discards its handle. No other coroutine runs in this interval.
-                before = asyncio.all_tasks()
-                watch.client = _new_client(factory, config, watch.resources)
-                login = next((task for task in asyncio.all_tasks() - before
-                              if task.get_coro().cr_code is AuthClient.get_access_token.__code__), None)
-                proxy = watch.client.grpc_client_proxy
-                # Keep the guards installed until the SDK and its login task have stopped.
-                if config.username:
-                    connector = proxy.nacos_server_connector
-                    auth = connector.auth_client
-                    watch.resources.callback(setattr, auth, "http_agent", auth.http_agent)
-                    watch.resources.callback(setattr, connector, "auth_client", auth)
-                    connector.auth_client = _PasswordAuth(auth)
-                if login is not None:
-                    watch.resources.push_async_callback(_finish_login, login)
-                watch.resources.push_async_callback(watch.client.shutdown)
-                if key is None:
-                    # Wake the SDK queue rather than waiting for its 5s timeout.
-                    watch.resources.callback(proxy.execute_config_listen_channel.put_nowait, None)
-                    await proxy.start()
-                    rpc = await proxy.fetch_rpc_client(0)
-                else:
-                    # AIService.shutdown omits its 30s redo worker.
-                    watch.resources.push_async_callback(proxy.redo_service.close_client)
-                    watch.resources.push_async_callback(proxy.redo_service.start_redo_task)
-                    await watch.client.start()
-                    rpc = proxy.rpc_client
-                if login is not None:
-                    token = await login
-                    if not isinstance(token, str) or not token.strip():
-                        raise RegistryError("Nacos login returned no token")
-                watch.rpc = rpc
-                await rpc.register_connection_listener(watch)
+                mode = "config" if key is None else "ai"
+                watch.client, watch.rpc = await open_sdk_client(
+                    factory,
+                    self.settings,
+                    watch.resources,
+                    mode=mode,
+                    check_config_location=True,
+                )
+                await watch.rpc.register_connection_listener(watch)
                 yield watch
         except BaseException:
             await watch.aclose()
             raise
-
-    def _client_config(self, watch):
-        s = self.settings
-        url = http_url(s.base_url)
-        if url.scheme == "https":
-            raise RegistryError("Nacos SDK 3.2.0 cannot use this HTTPS configuration")
-        if not re.fullmatch(r"[a-zA-Z0-9._-]+", url.host):
-            raise RegistryError("unsupported Nacos address")
-        if url.port is not None and not 0 < url.port <= 65535 - 1000:
-            raise RegistryError("invalid Nacos or gRPC port")
-        if not s.namespace:
-            raise RegistryError("missing namespace")
-        # The SDK uses this triple as a local cache filename.
-        if any(re.search(r"[/\\:\x00]", value) for value in (s.namespace, s.config_group, s.data_id)):
-            raise RegistryError("invalid Nacos configuration location")
-        if s.auth_mode == "access_token":
-            raise RegistryError("Nacos SDK 3.2.0 requires migration from access_token to password")
-        if s.auth_mode not in ("password", "none"):
-            raise RegistryError("invalid Nacos authentication mode")
-        if s.auth_mode == "password" and (not s.username.strip() or not s.password.strip()):
-            raise RegistryError("missing Nacos username or password")
-        directory = watch.resources.enter_context(TemporaryDirectory(prefix="nacos-"))
-        config = ClientConfig(
-            server_addresses=f"{url.host}:{url.port or 80}",
-            namespace_id=s.namespace, context_path=url.path,
-            username=s.username if s.auth_mode == "password" else None,
-            password=s.password if s.auth_mode == "password" else None,
-            log_dir=directory, log_level=logging.CRITICAL,
-        )
-        config.cache_dir = directory
-        config.disable_use_config_cache = True
-        return config
 
     async def watch_bindings(self, on_change):
         async with self._opening(None, on_change, NacosConfigService) as watch:
