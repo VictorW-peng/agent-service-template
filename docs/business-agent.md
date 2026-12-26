@@ -135,6 +135,7 @@ backend/
 │       │   └── runtime/              框架运行期辅助文案 .md 模板
 │       ├── config/
 │       │   ├── environment.py        校验示例配置，按 APP_ENV 加载单份私有配置
+│       │   ├── health.py             核对运行服务的身份、版本和就绪状态
 │       │   ├── paths.py              服务根、清单、应用和资源路径
 │       │   └── settings.py           配置、稳定身份与连接参数
 │       ├── api/
@@ -889,8 +890,7 @@ async def authorize(request, context):
 ### 保存结果与重试
 
 - **预算与重试**　每次重试重新调用 `bind`，按当前配置从零计量，原运行的用量和记录保持不变。已经发出的业务操作不会撤销，重试写入前仍需核对幂等性。
-- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。结构化运行要改用下一节的 `after_result`。
- - **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。`after_saved` 沿用既有兼容契约：接收正文字符串并返回 awaitable，可以是 `async def`，也可以是返回 Future 等 awaitable 的同步函数。结构化运行要改用下一节的 `after_result`；它必须是接收一个 `RunResult` 的 `async def`。
+- **保存后处理**　在已有 `bind` 内定义 `async def archive(answer: str)`，将 `after_saved=archive` 加到同一个 `RunHooks`。SDK 回复和状态、模板正文均确认保存后才执行，最终正文为空时跳过归档并判为失败。网页此时可能已显示完整回答，业务成功仍以 `completed` 为准。`after_saved` 沿用既有兼容契约：接收正文字符串并返回 awaitable，可以是 `async def`，也可以是返回 Future 等 awaitable 的同步函数。结构化运行要改用下一节的 `after_result`；它必须是接收一个 `RunResult` 的 `async def`。
 - **执行期限**　保存后处理计入[整轮执行时限](../README.md#运行与模型超时)。到期后，`run.transaction()` 和 `run.call_mcp(...)` 会拒绝新操作。让取消继续传播，避免同步阻塞事件循环。已经发出的业务操作仍需核对实际结果。
 - **失败处理**　必需步骤失败时抛出 `BusinessFailure` 子类，用类属性 `code`（1–64 字符，不能全为空白）和 `public_message` 提供固定公开信息。无效值分别回退到 `business_error` 和 `业务处理失败。`。可选步骤的异常由业务代码处理。
 - **防止重复写入**　`POST /api/runs/{run_id}/retry` 不带请求体和查询参数，沿用原问题和原执行起点。用 `original_run_id`、对象标识和操作类型查重，用 `run_id` 区分尝试，`retry_of_run_id` 指向直接来源。停止和失败不会撤销已提交的写入。写入响应丢失时先按查重键核对结果。
@@ -1086,4 +1086,3 @@ export const renderRiskCard: OutputRenderer = ({ output_type, output }) => {
 
 - **交付**前验证后端直连 API、宿主网页与同源代理。按[发布指南](releases/README.md#发布应用)交付后，在各目标环境完成[部署核对](first-deployment.md#启动与核对)。
 - [升级已挂载的子树](releases/README.md#升级已挂载的子树)时，在干净的升级分支（避开 `main`、`stable`）上从业务仓根目录执行 `python agent/scripts/template.py upgrade <目标标签>`，核对受保护目录的差异报告、共享文件和逐版发布说明。保留应用名、服务主体和 Agent 标识，解决冲突并暂存，再验证旧会话、业务迁移与自定义行为。提交前执行 `python agent/scripts/template.py finish` 更新基线。
-│       │   ├── health.py             核对运行服务的身份、版本和就绪状态

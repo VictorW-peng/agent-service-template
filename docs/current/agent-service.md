@@ -166,7 +166,7 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、内置 `/mcp` 入站调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。入站 `/mcp` 调用固定写入 `source='mcp_inbound'` 与 `initiator='mcp_caller'`（支持 `owner_kind='service'`），由本端分配唯一 `invocation_id` 并将调用方 `app/run_id`、`app/invocation_id`、本端 `request_id` 与 `operation_id` 关联落盘，绝不写入 `t_write_operation` 或保存令牌原文。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
 
-必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按操作标识与调用记录向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
+必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按操作标识与调用记录向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。入站 `/mcp` 的工具审计在阶段 7 落盘（需确认写操作已在阶段 4 强依赖数据库原子消费 `t_mcp_confirmation_jti`），若阶段 7 数据库写入异常会记录 `stage=mcp_inbound_audit result=failed` 告警日志而不吞没已完成的调用结果，生产部署应对该告警配置监控。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
 
 MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocation_id`，受保护的调用另带 `app/delegation`。只从本次回执的约定字段取得 MCP 工具请求号 `request_id`，不能用 HTTP 请求号代替。本地和直连函数可在执行期间用 `current_tool_call()` 读取运行号和调用号。关联标识不能用于授权或业务去重。MCP 写入另传递 `app/operation_id`，要求确认的写入还携带绑定本次参数和主体的 `app/confirmation`；回执查询有独立授权。
 

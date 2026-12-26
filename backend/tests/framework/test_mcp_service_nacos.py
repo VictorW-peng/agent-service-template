@@ -249,6 +249,7 @@ def _base_env(**overrides: str) -> dict[str, str]:
         "AGENT_MCP_NACOS_PUBLIC_HOST": "10.20.30.40",
         "AGENT_MCP_NACOS_ENDPOINT_PORT": "9100",
         "AGENT_MCP_NACOS_ENDPOINT_SCHEME": "https",
+        "AGENT_MCP_ALLOWED_HOSTS": "10.20.30.40:*,127.0.0.1:*,localhost:*",
     }
     env.update(overrides)
     return env
@@ -339,7 +340,11 @@ class MCPNacosPublisherTests(unittest.IsolatedAsyncioTestCase):
             server_host="127.0.0.1",
             server_port=8000,
         )
-        env_b = _base_env(AGENT_MCP_NACOS_PUBLIC_HOST="10.20.30.41", AGENT_MCP_NACOS_ENDPOINT_PORT="9101")
+        env_b = _base_env(
+            AGENT_MCP_NACOS_PUBLIC_HOST="10.20.30.41",
+            AGENT_MCP_NACOS_ENDPOINT_PORT="9101",
+            AGENT_MCP_ALLOWED_HOSTS="10.20.30.41:9101,127.0.0.1:*,localhost:*",
+        )
         settings_b = load_mcp_service_settings(
             env_b,
             app_env="local",
@@ -862,6 +867,7 @@ class MCPServiceNacosAppIntegrationTests(unittest.IsolatedAsyncioTestCase):
             AGENT_MCP_CONTRACT_VERSION="1.0.0",
             AGENT_MCP_NACOS_REQUIRED="true",
             AGENT_MCP_NACOS_PUBLIC_HOST="10.10.0.8",
+            AGENT_MCP_ALLOWED_HOSTS="10.10.0.8:8000,127.0.0.1:*,localhost:*",
         )
         env.pop("AGENT_MCP_NACOS_ENDPOINT_PORT", None)
         env.pop("SERVER_PORT", None)

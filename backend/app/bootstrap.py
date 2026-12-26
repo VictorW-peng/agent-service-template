@@ -358,8 +358,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
         app.state.shutting_down = False
         app.state.mcp_service_enabled = runtime.mcp_service.enabled
         app.state.mcp_service = None
-        await resources.start()
         try:
+            await resources.start()
             tools = catalog_factory() if catalog_factory else open_catalog(
                 local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
                 static_bindings=runtime.static_bindings, allow_tool=policies.allow_tool,

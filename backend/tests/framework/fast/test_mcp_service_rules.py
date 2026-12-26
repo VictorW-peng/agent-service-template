@@ -2564,6 +2564,254 @@ def test_mcp_log_sanitizer_strips_httpx_httpcore_exc_info_and_child_loggers():
     assert "Bearer [REDACTED]" in formatted[1]
 
 
+def test_build_success_result_rejects_output_policy_nulling_required_field_and_subclass_extra_fields():
+    from datetime import UTC, datetime
+
+    from app.framework.integrations import PublicErrorCode, ResultMeta, ResultSource, UpstreamExecutionState
+    from app.framework.mcp_service.declarations import OutputContext
+    from app.framework.mcp_service.results import build_success_result
+
+    class StrictPayload(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        alarm_id: str
+        note: str | None = None
+        result_meta: ResultMeta
+
+    class LeakySubclass(StrictPayload):
+        secret_field: str = "classified"
+
+    meta = ResultMeta(
+        sources=[ResultSource(code="mes", name="MES")],
+        data_time=None,
+        generated_at=datetime.now(UTC),
+        request_id="req-strict-1",
+    )
+    schema = StrictPayload.model_json_schema()
+
+    # 1. OutputPolicy nulling a required non-optional field via model_copy(update=...) must fail as INTERNAL_ERROR.
+    class NullRequiredPolicy:
+        def apply(self, result: BaseModel, context: OutputContext) -> BaseModel:
+            return result.model_copy(update={"alarm_id": None})
+
+    base_model = StrictPayload(alarm_id="A-1", note="ok", result_meta=meta)
+    for opt_schema in (None, schema):
+        bad = build_success_result(
+            base_model,
+            expected_model=StrictPayload,
+            request_id="req-strict-1",
+            max_output_bytes=65536,
+            output_policy=NullRequiredPolicy(),
+            output_context=OutputContext(tool_name="t", request_id="req-strict-1", scope={}),
+            output_schema=opt_schema,
+        )
+        assert bad.is_error is True
+        assert bad.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+        assert bad.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.COMPLETED.value
+
+    # Optional field redaction still succeeds.
+    class NullOptionalPolicy:
+        def apply(self, result: BaseModel, context: OutputContext) -> BaseModel:
+            return result.model_copy(update={"note": None})
+
+    good = build_success_result(
+        base_model,
+        expected_model=StrictPayload,
+        request_id="req-strict-1",
+        max_output_bytes=65536,
+        output_policy=NullOptionalPolicy(),
+        output_context=OutputContext(tool_name="t", request_id="req-strict-1", scope={}),
+        output_schema=schema,
+    )
+    assert good.is_error is False
+    assert good.structured_content["note"] is None
+    assert good.structured_content["alarm_id"] == "A-1"
+
+    # 2. Unregistered subclass with extra fields must be rejected as INTERNAL_ERROR and never leak extra fields.
+    leaky = LeakySubclass(alarm_id="A-2", note="ok", result_meta=meta, secret_field="top-secret")
+    for opt_schema in (None, schema):
+        rejected = build_success_result(
+            leaky,
+            expected_model=StrictPayload,
+            request_id="req-strict-1",
+            max_output_bytes=65536,
+            output_schema=opt_schema,
+        )
+        assert rejected.is_error is True
+        assert rejected.structured_content is None
+        assert rejected.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+
+
+def test_build_success_result_enforces_query_limits_row_overflow_and_reject_mode():
+    from datetime import UTC, datetime
+
+    from app.framework.integrations import (
+        ListResult,
+        PageInfo,
+        PublicErrorCode,
+        QueryLimits,
+        ResultMeta,
+        ResultSource,
+        TruncationReason,
+        UpstreamExecutionState,
+    )
+    from app.framework.mcp_service.results import build_success_result
+
+    meta = ResultMeta(
+        sources=[ResultSource(code="mes", name="MES")],
+        data_time=None,
+        generated_at=datetime.now(UTC),
+        request_id="req-ql-1",
+    )
+    items = [_RuleAlarmItem(alarm_id=f"A-{i}", level=1, detail="ok") for i in range(4)]
+    full_list = ListResult[_RuleAlarmItem](
+        items=items,
+        count=4,
+        total=4,
+        truncated=False,
+        truncation_reason=None,
+        page_info=None,
+        result_meta=meta,
+    )
+    paginated_list = ListResult[_RuleAlarmItem](
+        items=items,
+        count=4,
+        total=10,
+        truncated=True,
+        truncation_reason=TruncationReason.PAGINATION,
+        page_info=PageInfo(has_next=True, next_cursor="c-4"),
+        result_meta=meta,
+    )
+
+    # 1. overflow_mode="reject" rejects row count > max_rows with LIMIT_EXCEEDED.
+    rejected_rows = build_success_result(
+        full_list,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-ql-1",
+        max_output_bytes=65536,
+        query_limits=QueryLimits(max_rows=2, overflow_mode="reject"),
+    )
+    assert rejected_rows.is_error is True
+    assert rejected_rows.meta["app/tool_error"]["code"] == PublicErrorCode.LIMIT_EXCEEDED.value
+    assert rejected_rows.meta["app/tool_error"]["execution_state"] == UpstreamExecutionState.COMPLETED.value
+
+    # 2. overflow_mode="reject" also rejects an already-truncated list even when count <= max_rows.
+    rejected_trunc = build_success_result(
+        paginated_list,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-ql-1",
+        max_output_bytes=65536,
+        query_limits=QueryLimits(max_rows=10, overflow_mode="reject"),
+    )
+    assert rejected_trunc.is_error is True
+    assert rejected_trunc.meta["app/tool_error"]["code"] == PublicErrorCode.LIMIT_EXCEEDED.value
+
+    # 3. overflow_mode="truncate" trims to max_rows with ROW_LIMIT, preserves total, keeps page_info=None.
+    trimmed = build_success_result(
+        full_list,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-ql-1",
+        max_output_bytes=65536,
+        query_limits=QueryLimits(max_rows=2, overflow_mode="truncate"),
+    )
+    assert trimmed.is_error is False
+    assert trimmed.structured_content["count"] == 2
+    assert trimmed.structured_content["total"] == 4
+    assert trimmed.structured_content["truncated"] is True
+    assert trimmed.structured_content["truncation_reason"] == "row_limit"
+    assert trimmed.structured_content["page_info"] is None
+
+    # 4. Paginated list trimmed by max_rows clears unsafe next_cursor.
+    trimmed_pag = build_success_result(
+        paginated_list,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-ql-1",
+        max_output_bytes=65536,
+        query_limits=QueryLimits(max_rows=2, overflow_mode="truncate"),
+    )
+    assert trimmed_pag.is_error is False
+    assert trimmed_pag.structured_content["count"] == 2
+    assert trimmed_pag.structured_content["total"] == 10
+    assert trimmed_pag.structured_content["truncation_reason"] == "row_limit"
+    assert trimmed_pag.structured_content["page_info"] == {"has_next": True, "next_cursor": None}
+
+    # 5. Empty truncated list is rejected as INTERNAL_ERROR.
+    empty_trunc = ListResult[_RuleAlarmItem](
+        items=[],
+        count=0,
+        total=5,
+        truncated=True,
+        truncation_reason=TruncationReason.ROW_LIMIT,
+        page_info=None,
+        result_meta=meta,
+    )
+    bad_empty = build_success_result(
+        empty_trunc,
+        expected_model=ListResult[_RuleAlarmItem],
+        request_id="req-ql-1",
+        max_output_bytes=65536,
+        query_limits=QueryLimits(max_rows=5, overflow_mode="truncate"),
+    )
+    assert bad_empty.is_error is True
+    assert bad_empty.meta["app/tool_error"]["code"] == PublicErrorCode.INTERNAL_ERROR.value
+
+
+def test_nacos_enabled_requires_allowed_hosts_to_cover_advertised_endpoint():
+    from app.framework.mcp_service.config import load_mcp_service_settings
+
+    base = {
+        "AGENT_MCP_SERVICE_ENABLED": "true",
+        "AGENT_MCP_DELEGATION_SECRET": "x" * 32,
+        "AGENT_MCP_NACOS_ENABLED": "true",
+        "AGENT_MCP_CONTRACT_VERSION": "1.0.0",
+        "NACOS_BASE_URL": "http://127.0.0.1:8848",
+        "AGENT_MCP_NACOS_PUBLIC_HOST": "10.20.30.40",
+        "AGENT_MCP_NACOS_ENDPOINT_PORT": "9100",
+        "AGENT_MCP_NACOS_ENDPOINT_SCHEME": "http",
+    }
+
+    # Missing advertised host in allowed_hosts (defaults to loopback only) must fail fast.
+    with pytest.raises(ValueError, match="AGENT_MCP_ALLOWED_HOSTS"):
+        load_mcp_service_settings(base, app_env="local", app_name="demo", api_prefix="/api", server_host="127.0.0.1", server_port=8000)
+
+    # Exact host:port and wildcard host:* both pass.
+    for allowed in ("10.20.30.40:9100", "10.20.30.40:*"):
+        cfg = load_mcp_service_settings(
+            {**base, "AGENT_MCP_ALLOWED_HOSTS": allowed},
+            app_env="local",
+            app_name="demo",
+            api_prefix="/api",
+            server_host="127.0.0.1",
+            server_port=8000,
+        )
+        assert cfg.nacos_public_host == "10.20.30.40"
+
+    # Bare hostname is accepted when using default port (http:80 / https:443), rejected on non-default port.
+    with pytest.raises(ValueError, match="AGENT_MCP_ALLOWED_HOSTS"):
+        load_mcp_service_settings(
+            {**base, "AGENT_MCP_NACOS_PUBLIC_HOST": "mcp.internal", "AGENT_MCP_ALLOWED_HOSTS": "mcp.internal"},
+            app_env="local",
+            app_name="demo",
+            api_prefix="/api",
+            server_host="127.0.0.1",
+            server_port=8000,
+        )
+    cfg_default = load_mcp_service_settings(
+        {
+            **base,
+            "AGENT_MCP_NACOS_PUBLIC_HOST": "mcp.internal",
+            "AGENT_MCP_NACOS_ENDPOINT_PORT": "443",
+            "AGENT_MCP_NACOS_ENDPOINT_SCHEME": "https",
+            "AGENT_MCP_ALLOWED_HOSTS": "mcp.internal",
+        },
+        app_env="local",
+        app_name="demo",
+        api_prefix="/api",
+        server_host="127.0.0.1",
+        server_port=8000,
+    )
+    assert cfg_default.nacos_endpoint_port == 443
+
+
 
 
 
