@@ -28,19 +28,9 @@ export function HistoryOverlay({
 
   useEffect(() => {
     const refreshDate = () => setNowTick(Date.now());
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
     window.addEventListener("focus", refreshDate);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("focus", refreshDate);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [onClose]);
+    return () => window.removeEventListener("focus", refreshDate);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
@@ -51,7 +41,16 @@ export function HistoryOverlay({
   const groups = useMemo(() => groupSessionsByDate(filtered, new Date(nowTick)), [filtered, nowTick]);
 
   return (
-    <div className="history-panel" role="region" aria-label="历史记录">
+    <div
+      className="history-panel"
+      role="region"
+      aria-label="历史记录"
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.repeat) return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
       <div className="history-top">
         <div className="history-bar">
           <span>历史记录（{sessions.length}）</span>

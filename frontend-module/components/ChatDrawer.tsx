@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef } from "react";
 import type { ChatBinding } from "../core";
 import { EmbeddedSurface } from "./ChatPanel";
+import { useChatOverlay } from "./useChatOverlay";
 import { useDrawerResize } from "./useDrawerResize";
 import { useEmbeddedTheme } from "./useEmbeddedTheme";
 
@@ -13,22 +13,11 @@ export function ChatDrawer({
   open: boolean;
   onClose: () => void;
 }) {
-  const asideRef = useRef<HTMLElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const { mounted, asideRef, closeButtonRef, close } = useChatOverlay(open, onClose);
   const resolvedTheme = useEmbeddedTheme(asideRef, open);
   const { customWidth, startResize, resetWidth, resizeByKey } = useDrawerResize(asideRef);
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const trigger = document.activeElement;
-    closeRef.current?.focus({ preventScroll: true });
-    return () => {
-      if (trigger instanceof HTMLElement && trigger.isConnected) {
-        trigger.focus({ preventScroll: true });
-      }
-    };
-  }, [open]);
-
+  if (!mounted) return null;
   return (
     <aside
       ref={asideRef}
@@ -53,8 +42,8 @@ export function ChatDrawer({
         binding={binding}
         resolvedTheme={resolvedTheme}
         open={open}
-        onClose={onClose}
-        closeButtonRef={closeRef}
+        onClose={close}
+        closeButtonRef={closeButtonRef}
         closeTitle="收起助手"
       />
     </aside>

@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections import defaultdict, deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from uuid import uuid4
 
 from .access import access_timeout
@@ -31,8 +31,20 @@ class Subscription:
         self.starts = {}
         self.signal = asyncio.Event()
         self.ending = None
+        self.delivering = None
         self.pending = deque()
         self.size = 0
+
+    @contextmanager
+    def delivery(self, row):
+        # The generator stays suspended at yield until the ASGI send returns.
+        # Keep that send revocable even for a different login of the owner.
+        if row and row.get("restricted_delivery"):
+            self.delivering = row["run_id"]
+        try:
+            yield row
+        finally:
+            self.delivering = None
 
     def end(self, reason):
         if self.ending in ACCESS_ENDS:
@@ -92,7 +104,10 @@ class Subscription:
                     self.end("reset")
                     return
                 self.seen = row.n
-                yield dict(type="answer.preview", session_id=self.sid, run_id=row.run_id, n=row.n, text=row.text)
+                preview = dict(type="answer.preview", session_id=self.sid, run_id=row.run_id, n=row.n, text=row.text)
+                if row.restricted:
+                    preview["restricted_delivery"] = True
+                yield preview
                 continue
             if row is None or row["seq"] > self.seq + 1:
                 return  # A control notification or gap requires a fresh read.
@@ -158,6 +173,9 @@ class Events:
         if output := self.outputs.get((sid, rid)):
             output.revoke()
         for sub in self.waiters.get(sid, ()):
+            if (sub.delivering != rid and self.access and sub.access
+                    and not sub.access.same_login(self.access)):
+                continue
             sub.end("access_revoked" if reason is AccessDenied else reason.code)
 
     def publish(self, row):
@@ -176,11 +194,12 @@ class Events:
                 sub.enqueue(fragment, fragment.size)
 
     @asynccontextmanager
-    async def record(self, sid, rid, *, checks=None):
+    async def record(self, sid, rid, *, checks=None, access=None):
         key = sid, rid
         if key in self.outputs:
             raise RuntimeError("Run already recording")
-        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview, checks)
+        output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview, checks,
+                                               access=access)
         try:
             yield output.emit
         finally:
@@ -242,9 +261,27 @@ class Events:
 
         checks = None
 
-        async def permitted():
+        async def permitted(row=None):
             if checks:
                 await checks.ready()
+            if sub.ending or not row or not row.get("restricted_delivery"):
+                return not sub.ending
+            if row["type"] not in ("answer.preview", "answer.delta", "tool.output", "tool.finished"):
+                return not sub.ending
+            output = self.outputs.get((sid, row["run_id"]))
+            if output:
+                same = self.access is not None and output.access.access.same_login(self.access)
+                try:
+                    await output.review_delivery()
+                except (AccessDenied, AccessUnavailable) as exc:
+                    if same:
+                        sub.end("access_revoked" if isinstance(exc, AccessDenied) else exc.code)
+                if same or sub.ending:
+                    return not sub.ending
+            # Committed history needs current admission, not renewed authority
+            # to query its source. Never substitute this login for the run's.
+            if self.access:
+                await admit()
             return not sub.ending
 
         self.waiters[sid].add(sub)
@@ -265,9 +302,10 @@ class Events:
             initial = True
             while True:
                 async for row in sub.replay(self.store, head.seq):
-                    if not await permitted():
+                    if not await permitted(row):
                         break
-                    yield row
+                    with sub.delivery(row):
+                        yield row
                 if sub.ending:
                     break
                 if sub.seq != head.seq:
@@ -277,9 +315,14 @@ class Events:
                     initial = False
                     yield sub.ready(head)
                 async for row in sub.online():
-                    if not await permitted():
+                    if not await permitted(row):
                         break
-                    yield row
+                    if row and row["type"] == "answer.preview" and row.get("restricted_delivery"):
+                        output = self.outputs.get((sid, row["run_id"]))
+                        if not output or output.revoked:
+                            continue
+                    with sub.delivery(row):
+                        yield row
                 if sub.ending:
                     break
                 head = await self.store.stream_head(sid)

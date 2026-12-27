@@ -1,8 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import clsx from "clsx";
 import { Sparkles } from "lucide-react";
 import type { ChatBinding, WidgetLayout } from "../core";
 import { EmbeddedSurface, type EmbeddedActivity } from "./ChatPanel";
+import { useChatOverlay } from "./useChatOverlay";
 import { useDrawerResize } from "./useDrawerResize";
 import { useEmbeddedTheme } from "./useEmbeddedTheme";
 
@@ -18,11 +19,10 @@ export function ChatWidget({
   defaultOpen = false,
 }: ChatWidgetProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
-  const asideRef = useRef<HTMLElement>(null);
   const fabRef = useRef<HTMLButtonElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(defaultOpen);
+  const minimize = useCallback(() => setOpen(false), []);
+  const { mounted, asideRef, closeButtonRef, close } = useChatOverlay(open, minimize, fabRef);
   const [layout, setLayout] = useState<WidgetLayout>(defaultLayout);
   const resolvedTheme = useEmbeddedTheme(anchorRef, open);
   const { customWidth, startResize, resetWidth, resizeByKey } = useDrawerResize(asideRef);
@@ -31,31 +31,6 @@ export function ChatWidget({
     activeRunCount: 0,
     pendingConfirmationCount: 0,
   });
-  const didMount = useRef(false);
-
-  useLayoutEffect(() => {
-    if (!didMount.current) {
-      didMount.current = true;
-      return;
-    }
-    if (open) {
-      closeRef.current?.focus({ preventScroll: true });
-    } else {
-      const target = fabRef.current ?? triggerRef.current;
-      if (target && target.isConnected) {
-        target.focus({ preventScroll: true });
-      }
-    }
-  }, [open]);
-
-  function handleOpen() {
-    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setOpen(true);
-  }
-
-  function handleMinimize() {
-    setOpen(false);
-  }
 
   function handleToggleLayout() {
     setLayout((prev) => (prev === "floating" ? "drawer" : "floating"));
@@ -87,44 +62,46 @@ export function ChatWidget({
 
   return (
     <div ref={anchorRef} className="emb-widget-anchor">
-      <aside
-        ref={asideRef}
-        className={clsx(
-          "agent-chat-root",
-          layout === "drawer" ? "chat-drawer emb-drawer-frame" : "emb-floating-frame",
-        )}
-        data-ag-theme={resolvedTheme}
-        data-widget-layout={layout}
-        aria-label="对话助手"
-        hidden={!open}
-        style={layout === "drawer" && customWidth ? { width: `${customWidth}px` } : undefined}
-      >
-        {layout === "drawer" && (
-          <div
-            className="drawer-resizer"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖拽调整侧栏宽度"
-            title="拖拽可微调侧栏宽度（双击恢复默认）"
-            tabIndex={0}
-            onMouseDown={startResize}
-            onDoubleClick={resetWidth}
-            onKeyDown={resizeByKey}
+      {mounted && (
+        <aside
+          ref={asideRef}
+          className={clsx(
+            "agent-chat-root",
+            layout === "drawer" ? "chat-drawer emb-drawer-frame" : "emb-floating-frame",
+          )}
+          data-ag-theme={resolvedTheme}
+          data-widget-layout={layout}
+          aria-label="对话助手"
+          hidden={!open}
+          style={layout === "drawer" && customWidth ? { width: `${customWidth}px` } : undefined}
+        >
+          {layout === "drawer" && (
+            <div
+              className="drawer-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整侧栏宽度"
+              title="拖拽可微调侧栏宽度（双击恢复默认）"
+              tabIndex={0}
+              onMouseDown={startResize}
+              onDoubleClick={resetWidth}
+              onKeyDown={resizeByKey}
+            />
+          )}
+          <EmbeddedSurface
+            binding={binding}
+            resolvedTheme={resolvedTheme}
+            open={open}
+            layout={layout}
+            onToggleLayout={handleToggleLayout}
+            onClose={close}
+            closeButtonRef={closeButtonRef}
+            closeTitle="收起至右下角悬浮球"
+            onActivityChange={handleActivityChange}
+            onAppNameChange={setAppName}
           />
-        )}
-        <EmbeddedSurface
-          binding={binding}
-          resolvedTheme={resolvedTheme}
-          open={open}
-          layout={layout}
-          onToggleLayout={handleToggleLayout}
-          onClose={handleMinimize}
-          closeButtonRef={closeRef}
-          closeTitle="收起至右下角悬浮球"
-          onActivityChange={handleActivityChange}
-          onAppNameChange={setAppName}
-        />
-      </aside>
+        </aside>
+      )}
 
       {!open && (
         <button
@@ -139,7 +116,7 @@ export function ChatWidget({
           data-active-runs={activeCount}
           data-pending-confirmations={pendingCount}
           aria-label={fabLabel}
-          onClick={handleOpen}
+          onClick={() => setOpen(true)}
         >
           <span className="fab-tooltip" aria-hidden="true">
             {fabTooltip}

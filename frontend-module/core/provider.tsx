@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import { useCallback, useContext, useMemo, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from "react";
-import { createTransport } from "./transport";
+import { ApiError, createTransport } from "./transport";
 import { getAppInfo, chatApi } from "./api";
 import {
   Bindings,
@@ -58,11 +58,15 @@ function Provider({
   baseUrl,
   credentials,
   getAuthHeaders,
+  onIdentityInvalidated,
 }: ProviderProps) {
-  const auth = useRef(getAuthHeaders);
-  useLayoutEffect(() => { auth.current = getAuthHeaders; }, [getAuthHeaders]);
+  const auth = useRef({ getAuthHeaders, onIdentityInvalidated });
+  const pageHandler = useRef<ChatOptions["onIdentityInvalidated"]>(undefined);
+  useLayoutEffect(() => {
+    auth.current = { getAuthHeaders, onIdentityInvalidated };
+  }, [getAuthHeaders, onIdentityInvalidated]);
   const transport = useMemo(() => createTransport({
-    baseUrl, credentials, getAuthHeaders: () => auth.current?.() ?? {},
+    baseUrl, credentials, getAuthHeaders: () => auth.current.getAuthHeaders?.() ?? {},
   }), [baseUrl, credentials]);
   const [entries, update] = useState<Entries>(() => new Map());
   const [viewer, setViewer] = useState<Viewer>();
@@ -113,14 +117,18 @@ function Provider({
     [theme, debug, urlDebug, standaloneTheme, setStandaloneTheme, systemTheme, resolveTheme],
   );
 
-  const reset = useCallback((reason: string) => {
+  const reset = useCallback((reason: string, error?: ApiError) => {
+    const changed = error?.status === 409 && error.code === "viewer_changed";
     current.current?.abort();
     current.current = undefined;
     flushSync(() => {
       setViewer(undefined);
       update(new Map());
-      setError(reason);
+      setError(changed ? "身份已变更，请重新打开助手。" : reason);
     });
+    const notify = pageHandler.current ?? auth.current.onIdentityInvalidated;
+    if (error?.status === 401) notify?.("unauthenticated");
+    else if (changed) notify?.("viewer_changed");
   }, []);
   const open = useCallback(async () => {
     if (current.current) return;
@@ -132,10 +140,7 @@ function Provider({
       if (!app.viewer_key) throw new Error("暂时无法核验权限。");
       if (!signal.aborted) setViewer(chatApi(transport, app, signal, reset));
     } catch (e) {
-      if (!signal.aborted) {
-        current.current = undefined;
-        setError((e as Error).message);
-      }
+      if (!signal.aborted) reset((e as Error).message, e instanceof ApiError ? e : undefined);
     }
   }, [reset, transport]);
   useEffect(() => {
@@ -149,19 +154,20 @@ function Provider({
   }, [reset]);
   useEffect(() => {
     if (!viewer) return;
-    let revision = 0;
+    let checking: AbortController | undefined;
     let retry: number | undefined;
     const check = async () => {
-      const attempt = ++revision;
+      checking?.abort();
+      const attempt = checking = new AbortController();
       window.clearTimeout(retry);
       viewer.pause();
       if (document.hidden) return;
       try {
-        await viewer.verify();
-        if (attempt === revision) viewer.resume();
+        await viewer.verify(attempt.signal);
+        if (!attempt.signal.aborted) viewer.resume();
       } catch (e) {
         // A transient disconnect must not release queued updates or freeze them forever.
-        if (attempt !== revision || viewer.signal.aborted) return;
+        if (attempt.signal.aborted || viewer.signal.aborted) return;
         if (e instanceof TypeError) retry = window.setTimeout(check, 2000);
         else viewer.close("暂时无法核验权限。");
       }
@@ -170,7 +176,7 @@ function Provider({
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
     return () => {
-      ++revision;
+      checking?.abort();
       window.clearTimeout(retry);
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
@@ -180,7 +186,7 @@ function Provider({
     <ChatConfig value={configValue}>
       <ToolRenderers value={renderers}>
         <OutputRenderers value={outputRenderers}>
-          <Identity value={{ viewer, error, open }}>
+          <Identity value={{ viewer, error, open, pageHandler }}>
             <Bindings value={[entries, update]}>{children}</Bindings>
           </Identity>
         </OutputRenderers>
@@ -193,11 +199,17 @@ export function useChatConfig() {
   return useContext(ChatConfig);
 }
 
-export function ChatGate({ children, fallback }: {
+export function ChatGate({ children, fallback, onIdentityInvalidated }: {
   children: (viewer: Viewer) => ReactNode;
   fallback: (error: string, open: () => void) => ReactNode;
+  onIdentityInvalidated?: ChatOptions["onIdentityInvalidated"];
 }) {
-  const { viewer, error, open } = useContext(Identity)!;
+  const { viewer, error, open, pageHandler } = useContext(Identity)!;
+  useLayoutEffect(() => {
+    if (!onIdentityInvalidated) return;
+    pageHandler.current = onIdentityInvalidated;
+    return () => { pageHandler.current = undefined; };
+  }, [pageHandler, onIdentityInvalidated]);
   useEffect(() => { void open(); }, [open]);
   return viewer ? children(viewer) : fallback(error, open);
 }

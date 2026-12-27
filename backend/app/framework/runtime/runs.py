@@ -6,10 +6,11 @@ from functools import partial
 from .access import access_timeout
 from .contracts import AcceptedRun, ApplicationStore, DeliveredTurn, Executor, ReplyReader, RunStore, canonical_json
 from .errors import (
-    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, ObjectDenied, ConfirmationConflict, StorageError, failure,
+    AccessDenied, AccessUnavailable, AgentStopped, BudgetExceeded, BusinessFailure, Busy,
+    ConfirmationConflict, Missing, ObjectDenied, StorageError, failure,
 )
 from .rechecks import Rechecks
-from .run_access import BoundAccess, authorize_object, for_run
+from .run_access import BoundAccess, authorize_object, for_run, requires_reuse
 from .events import Events
 from .manifest import decode, encode
 from .observation import RunObservation
@@ -256,9 +257,24 @@ class UserRuns:
             return info["base_state"]
         access.check_active()
         turns = []
-        for rid in branch:
+        for index, rid in enumerate(branch):
             run = await self.history.run(rid)
             access.check_active()
+            # Rebuilding drops the manifest. Do not reintroduce these answers
+            # on this or a later rebuild, including answers derived by reuse.
+            if run.get("requires_reuse"):
+                continue
+            if run["structured_output"] is not None:
+                # A structured-only result may have acquired a scope after
+                # run.started without ever emitting a protected event. Its
+                # direct successor carries that exact successful manifest.
+                original = sources
+                if index + 1 < len(branch):
+                    child = await self.store.execution(branch[index + 1])
+                    access.check_active()
+                    original = decode(child["base_manifest"], child["base_branch"])
+                if original is None or requires_reuse(original):
+                    continue
             turns.append(DeliveredTurn(run_id=rid, question=run["input"], answer=run["answer"],
                                        structured_output=run["structured_output"], citations=run["citations"]))
         return self.service.rebuild(info["session_id"], turns)
@@ -296,7 +312,7 @@ class UserRuns:
                                    base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
                                    read_fragments=partial(self.store.read_fragments, rid),
                                    can_read=partial(self.store.can_read, rid))
-            async with self.events.record(sid, rid, checks=checks) as emit:
+            async with self.events.record(sid, rid, checks=checks, access=access) as emit:
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:
@@ -364,25 +380,41 @@ class UserRuns:
                     await active.observation.cancel()
                 self.events.notify(sid)
 
+    def _active_for_login(self, rid, conflict):
+        active = self.active.get(rid)
+        if active is None or active.committed_status is not None:
+            return None
+        if active.access.owner != self.access.owner:
+            raise Missing(rid)
+        if not active.access.access.same_login(self.access):
+            raise conflict
+        return active
+
     async def decide(self, rid, cid, decision):
+        active = self._active_for_login(rid, ConfirmationConflict())
+        # A retry may race finalization after a failed dispatch review. Read
+        # the existing decision, but never accept a new one in that window.
+        command = None if active and active.access.failure else decision
         try:
-            view = await self.store.resolve_confirmation(rid, cid, decision)
+            view = await self.store.resolve_confirmation(rid, cid, command)
         except StorageError:
             # A lost commit acknowledgement must not issue a second command.
             view = await self.store.resolve_confirmation(rid, cid)
             if "resolution" not in view:
                 raise
-        if active := self.active.get(rid):
+        if active and command:
             self.events.notify(active.sid)
             if active.operations:
                 active.operations.wake(cid)
-        if view["resolution"] != {"approve": "approved", "reject": "rejected"}[decision]:
+        if view.get("resolution") != {"approve": "approved", "reject": "rejected"}[decision]:
             raise ConfirmationConflict()
         return dict(run_id=rid, confirmation_id=cid, decision=decision, resolved_at=view["resolved_at"])
 
     async def stop(self, rid):
-        active = self.active.get(rid)
-        if active and active.access.owner == self.access.owner and active.operations:
+        active = self._active_for_login(rid, Busy(rid))
+        if active and active.access.failure:
+            raise Busy(rid)
+        if active and active.operations:
             active.operations.stop()
         try:
             status = await self.store.stop(rid)

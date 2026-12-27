@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { Ref } from "react";
 import { History, Minus, PanelRight, PictureInPicture2, Sparkles, SquarePen } from "lucide-react";
 import type { WidgetLayout } from "../core";
 
@@ -11,7 +11,7 @@ export interface EmbeddedHeaderProps {
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
   onClose?: () => void;
-  closeButtonRef?: RefObject<HTMLButtonElement | null>;
+  closeButtonRef?: Ref<HTMLButtonElement>;
   closeTitle?: string;
   disabled?: boolean;
 }

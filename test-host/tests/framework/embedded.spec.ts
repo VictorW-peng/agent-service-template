@@ -451,6 +451,10 @@ test("ChatWidget opens from circular AI FAB, toggles floating/drawer layouts, an
 });
 
 test("ChatWidget FAB surfaces pending-confirmation badge and resetChatIdentity clears overlays, badges and drafts", async ({ page }) => {
+  await page.route("**/api/agent/app", r => r.fulfill({ json: {
+    viewer_key: "one", name: "助手", suggestions: [], tools: [],
+  } }));
+  await page.route("**/api/agent/sessions", r => r.fulfill({ json: [] }));
   await page.route("**/api/agent/sessions/S_CFM", (route) =>
     route.fulfill({
       json: {
@@ -497,6 +501,10 @@ test("ChatWidget FAB surfaces pending-confirmation badge and resetChatIdentity c
   await page.goto(host + "?widget&sid=S_CFM");
   const fab = page.locator(".ag-launcher-fab");
   await expect(fab).toBeVisible();
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+  await fab.click();
+  await expect(page.getByRole("region", { name: "操作确认" })).toBeVisible();
+  await button(page, "收起助手").click();
   await expect(fab).toHaveAttribute("data-pending-confirmations", "1");
   await expect(fab.locator(".fab-badge-confirm")).toHaveText("1");
 

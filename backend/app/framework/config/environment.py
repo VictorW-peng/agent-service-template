@@ -6,7 +6,15 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 ENVIRONMENTS = ("local", "test", "production")
+_APPLICATION_GROUPS = {
+    "AGENT_BRIDGE_ENABLED": {"AGENT_BRIDGE_BASE_URL", "AGENT_BRIDGE_COOKIE_NAME", "AGENT_BRIDGE_TOKEN"},
+    "AGENT_LIGHT_ENABLED": {"AUTH__WEB_ORIGINS", "AUTH__COOKIE_PATH", "AUTH__COOKIE_PERSISTENT",
+                            "AUTH__EXPIRE_MINUTES"},
+    "AUTH_LOGIN_MODE": {"XJ_ENTRY_ENABLED", "XJ_PUBLIC_KEY_FILE", "XJ_KID", "XJ_AUDIENCE",
+                        "XJ_RESOURCE_CODE", "XJ_FIRST_VISIT", "XJ_BASE_ROLE_KEY", "XJ_LOCAL_MEMBER_IDS"},
+}
 CONFIG_KEYS = {
+    *_APPLICATION_GROUPS, *set().union(*_APPLICATION_GROUPS.values()),
     "SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX", "MCP_SERVICE_AUTH_VALUE", "MCP_DELEGATION_SECRET",
     "POSTGRESQL_DATABASE_URL",
     "AGENT_WORKSPACE_DIR", "AGENT_SKILLS_DIR", "AGENT_STATIC_MCP_FILE", "AGENT_KNOWLEDGE_CONFIG",
@@ -90,6 +98,13 @@ def read_example(root: Path) -> dict[str, str]:
     path = root / ".env.example"
     values = _read(path, example=True)
     missing = CONFIG_KEYS - values.keys()
+    # A custom business can omit an application group. Shipped examples must keep it opt-in.
+    for switch, fields in _APPLICATION_GROUPS.items():
+        default = "local" if switch == "AUTH_LOGIN_MODE" else "false"
+        if switch not in values:
+            missing.difference_update({switch, *fields})
+        elif values[switch] != default:
+            raise ValueError(f"{path}: local example must set {switch}={default}")
     if missing:
         raise ValueError(f"{path}: missing keys: {sorted(missing)}")
     if "APP_ENV" in values:

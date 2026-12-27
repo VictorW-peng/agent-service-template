@@ -1,5 +1,5 @@
-import { createContext, type Dispatch, type SetStateAction } from "react";
-import type { OutputRenderer, ThemeMode, ToolRenderer } from "./types";
+import { createContext, type Dispatch, type RefObject, type SetStateAction } from "react";
+import type { ChatOptions, OutputRenderer, ThemeMode, ToolRenderer } from "./types";
 
 export type Entries = Map<
   string,
@@ -43,4 +43,5 @@ export const Identity = createContext<{
   viewer?: Viewer;
   error: string;
   open: () => void;
+  pageHandler: RefObject<ChatOptions["onIdentityInvalidated"]>;
 } | null>(null);

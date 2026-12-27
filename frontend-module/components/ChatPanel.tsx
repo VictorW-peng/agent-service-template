@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import clsx from "clsx";
 import { Box } from "lucide-react";
 import {
@@ -31,7 +31,7 @@ export interface EmbeddedSurfaceProps {
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
   onClose?: () => void;
-  closeButtonRef?: RefObject<HTMLButtonElement | null>;
+  closeButtonRef?: Ref<HTMLButtonElement>;
   closeTitle?: string;
   onActivityChange?: (status: EmbeddedActivity) => void;
   onAppNameChange?: (name: string) => void;
@@ -120,7 +120,7 @@ function EmbeddedFallback({
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
   onClose?: () => void;
-  closeButtonRef?: RefObject<HTMLButtonElement | null>;
+  closeButtonRef?: Ref<HTMLButtonElement>;
   closeTitle?: string;
   onActivityChange?: (status: EmbeddedActivity) => void;
 }) {
@@ -175,7 +175,7 @@ function EmbeddedWorkspace({
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
   onClose?: () => void;
-  closeButtonRef?: RefObject<HTMLButtonElement | null>;
+  closeButtonRef?: Ref<HTMLButtonElement>;
   closeTitle?: string;
   onActivityChange?: (status: EmbeddedActivity) => void;
   onAppNameChange?: (name: string) => void;

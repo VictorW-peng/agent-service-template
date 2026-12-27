@@ -8,11 +8,23 @@ class Unauthenticated(Exception):
     pass
 
 
+class InvalidLoginRequest(Exception):
+    pass
+
+
+class OriginDenied(Exception):
+    pass
+
+
 class ViewerChanged(Exception):
     pass
 
 
 def access_failure(error):
+    if isinstance(error, InvalidLoginRequest):
+        return JSONResponse({"detail": "登录请求无效。", "code": "invalid_request"}, status_code=400)
+    if isinstance(error, OriginDenied):
+        return JSONResponse({"detail": "请求来源未获允许。", "code": "origin_denied"}, status_code=403)
     if isinstance(error, Unauthenticated):
         return JSONResponse({"detail": "请重新登录。", "code": "unauthenticated"}, status_code=401)
     if isinstance(error, ViewerChanged):

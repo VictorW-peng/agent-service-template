@@ -30,6 +30,11 @@ def _acceptance_mode(events):
 
 
 def project(run, events, final_blocks):
+    # SDK persistence is independent of the reviewed event stream. A snapshot
+    # must not replace a protected answer or tool result with unpublished data.
+    if any(event.payload.get("restricted_delivery") for event in events):
+        final_blocks = ()
+        run["requires_reuse"] = any(event.payload.get("requires_reuse") for event in events)
     texts = {}
     thinkings = {}
     confirmation_order = {}
