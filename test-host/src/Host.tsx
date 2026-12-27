@@ -7,10 +7,19 @@ import {
 const query = new URLSearchParams(location.search);
 let user = "alice";
 // Page navigation replaces the URL. Remember the selected test mode, never a credential.
-if (query.has("auth")) sessionStorage.setItem("auth-mode", query.get("auth") === "bearer" ? "bearer" : "cookie");
-const bearer = sessionStorage.getItem("auth-mode") === "bearer";
+const requested = query.get("auth");
+if (requested !== null) sessionStorage.setItem("auth-mode", requested === "bearer" || requested === "foundation" ? requested : "cookie");
+const mode = sessionStorage.getItem("auth-mode");
+const bearer = mode === "bearer";
+export const foundation = mode === "foundation";
+const resets = foundation ? new BroadcastChannel("test-host-identity") : undefined;
+if (resets) resets.onmessage = () => resetChatIdentity();
+
 export const config: ChatTransportConfig = {
-  baseUrl: import.meta.env.AGENT_PROXY_PREFIX ?? "/api/agent",
+  baseUrl: foundation
+    ? (location.pathname.startsWith("/tools/") ? "/tools/api/agent" : "/api/agent")
+    : import.meta.env.AGENT_PROXY_PREFIX ?? "/api/agent",
+  ...(foundation && { getAuthHeaders: () => ({ "X-App-Client": "browser" }) }),
   ...(bearer && {
     credentials: "omit",
     getAuthHeaders: async () => ({ Authorization: "Bearer delegated-" + user }),
@@ -27,6 +36,7 @@ export const render: ToolRenderer = ({ initiator, name, source, output }) => {
 export function Host() {
   const [key, setKey] = useState("A");
   const [open, setOpen] = useState(false);
+  const [closeCount, setCloseCount] = useState(0);
   const [health, setHealth] = useState("");
   const [presetOutputType, setPresetOutputType] = useState<string | undefined>(
     () => query.get("outputType") ?? undefined,
@@ -37,7 +47,7 @@ export function Host() {
   const hostBrand = query.get("hostBrand") ?? undefined;
   const binding = useChatBinding({
     key,
-    sessionId: key === "A" ? query.get("sid") ?? undefined : undefined,
+    sessionId: !foundation && key === "A" ? query.get("sid") ?? undefined : undefined,
     ...(withContext && { context: { device_id: key }, contextLabel: "设备 " + key }),
     ...(presetOutputType !== undefined && { outputType: presetOutputType }),
   });
@@ -45,13 +55,15 @@ export function Host() {
   if (hostBrand) hostStyle["--app-color-brand"] = hostBrand;
   return (
     <div data-theme={hostTheme} style={hostStyle}>
+      {foundation && <style>{`#root .agent-chat-root.chat-drawer { top: 64px; }`}</style>}
       <button onClick={() => setKey("A")}>A</button>
       <button onClick={() => setKey("B")}>B</button>
       <button onClick={() => setKey(crypto.randomUUID())}>Fresh</button>
       <button onClick={() => binding.select()}>Clear</button>
       <button onClick={() => {
         resetChatIdentity();
-        if (bearer) user = "bob";
+        if (resets) resets.postMessage("reset");
+        else if (bearer) user = "bob";
         else document.cookie = "session=web-bob; Path=/";
       }}>Switch</button>
       <button onClick={async () => setHealth((await getHealth(transport)).status)}>Health {health}</button>
@@ -70,8 +82,11 @@ export function Host() {
         />
       ) : query.has("drawer") ? (
         <>
-          <button onClick={() => setOpen(true)}>Open</button>
-          <ChatDrawer binding={binding} open={open} onClose={() => setOpen(false)} />
+          <button data-close-count={closeCount} onClick={() => setOpen(true)}>Open</button>
+          <ChatDrawer binding={binding} open={open} onClose={() => {
+            setCloseCount(count => count + 1);
+            setOpen(false);
+          }} />
         </>
       ) : (
         <div style={{ width: query.get("wide") === "1" ? 480 : 340, height: query.get("wide") === "1" ? 600 : 460 }}>

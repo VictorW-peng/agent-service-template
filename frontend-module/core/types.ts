@@ -134,6 +134,8 @@ export interface ChatTransportConfig {
 
 export interface ChatOptions extends ChatTransportConfig {
   home?: string;
+  /** Ask the host to recheck the login after chat has discarded the current identity. */
+  onIdentityInvalidated?: (reason: "unauthenticated" | "viewer_changed") => void;
   theme?: ThemeMode;
   debug?: boolean;
   renderers?: readonly ToolRenderer[];

@@ -260,12 +260,15 @@ def test_one_run_links_hidden_prequery_compression_and_repeated_calls(capsys):
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Answer())
 
     business = replace(application, bind=bind, local_tools=(lookup,))
-    with with_model(respond, business=business, **SMALL) as client:
+    # This checks complete step correlations. Queue SQLite writes on one
+    # connection so optional observations don't race the mandatory audit.
+    with with_model(respond, business=business, single_connection=True, **SMALL) as client:
         sid = ask(client, "previous")["session_id"]
         result = ask(client, "current", session_id=sid)
         assert result["status"] == "completed" and result["answer"] == "answer!"
         rid = result["run_id"]
         summary, steps = run_metrics(client, rid)
+        assert summary.details_complete
         audits = audit_rows(client)
     records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     current = [r for r in records if r.get("run_id") == rid]

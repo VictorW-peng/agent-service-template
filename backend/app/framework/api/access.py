@@ -3,14 +3,14 @@ import hmac
 import logging
 import secrets
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from starlette.datastructures import MutableHeaders
 from starlette.routing import get_route_path
 
 from ..runtime.access import Access, access_timeout
 from ..runtime.contracts import AccessTarget, Login, Owner, Principal, canonical_json
 from ..runtime.errors import AccessDenied, AccessUnavailable, valid_public_text
-from .errors import Unauthenticated, ViewerChanged, access_failure
+from .errors import InvalidLoginRequest, OriginDenied, Unauthenticated, ViewerChanged, access_failure
 
 log = logging.getLogger(__name__)
 _VIEWER_SECRET = secrets.token_bytes(32)
@@ -47,7 +47,8 @@ class RequestAccess:
                     await _admit(request, assistant=False)
                 else:
                     await require_agent(request)
-            except (Unauthenticated, ViewerChanged, AccessDenied, AccessUnavailable) as error:
+            except (InvalidLoginRequest, OriginDenied, Unauthenticated, ViewerChanged,
+                    AccessDenied, AccessUnavailable) as error:
                 response = access_failure(error)
                 return await response(scope, receive, send_private)
             await self.app(scope, receive, send_private)
@@ -68,6 +69,13 @@ async def resolve(request: Request) -> Access:
                                   timeout=timeouts.access, recheck_seconds=timeouts.access_recheck)
     try:
         login = await policy.resolve(request)
+    except HTTPException as exc:
+        # Accept only the two public input errors. Never forward resolver details or headers.
+        if exc.status_code == 400 and exc.detail == "invalid_request":
+            raise InvalidLoginRequest from None
+        if exc.status_code == 403 and exc.detail == "origin_denied":
+            raise OriginDenied from None
+        raise AccessUnavailable from None
     except PermissionError:
         login = None
     except Exception:

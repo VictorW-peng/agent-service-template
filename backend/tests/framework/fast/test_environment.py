@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.framework.config import paths, settings
-from app.framework.config.environment import load_environment, read_example
+from app.framework.config.environment import CONFIG_KEYS, load_environment, read_example
 
 
 def test_service_root_owns_runtime_files():
@@ -34,7 +34,30 @@ def test_example_is_safe_to_copy_for_local_development():
         assert example[key] == ""
 
 
+def test_application_example_groups_are_optional_for_custom_business(tmp_path):
+    keys = {"AGENT_BRIDGE_ENABLED", "AGENT_BRIDGE_TOKEN", "AGENT_BRIDGE_BASE_URL", "AGENT_BRIDGE_COOKIE_NAME",
+            "AGENT_LIGHT_ENABLED", "AUTH__WEB_ORIGINS", "AUTH__COOKIE_PATH", "AUTH__COOKIE_PERSISTENT",
+            "AUTH__EXPIRE_MINUTES", "AUTH_LOGIN_MODE", "XJ_ENTRY_ENABLED", "XJ_PUBLIC_KEY_FILE",
+            "XJ_KID", "XJ_AUDIENCE", "XJ_RESOURCE_CODE", "XJ_FIRST_VISIT", "XJ_BASE_ROLE_KEY",
+            "XJ_LOCAL_MEMBER_IDS"}
+    example = read_example(paths.ROOT)
+    assert keys <= CONFIG_KEYS and keys <= example.keys()
+    assert example["AUTH_LOGIN_MODE"] == "local"
+    assert not any(example[key] for key in keys if key.startswith("XJ_"))
+    source = (paths.ROOT / ".env.example").read_text("utf-8").splitlines()
+    custom = "\n".join(line for line in source if line.partition("=")[0] not in keys)
+    (tmp_path / ".env.example").write_text(custom, "utf-8")
+    assert keys.isdisjoint(read_example(tmp_path))
+
+
 @pytest.mark.parametrize(("original", "replacement"), [
+    ("AGENT_LIGHT_ENABLED=false", "AGENT_LIGHT_ENABLED=true"),
+    ("AUTH_LOGIN_MODE=local", "AUTH_LOGIN_MODE=xinjing"),
+    ("XJ_KID=", "# missing key id"),
+    ("AGENT_BRIDGE_ENABLED=false", "AGENT_BRIDGE_ENABLED=true"),
+    ("AUTH__WEB_ORIGINS=", "# missing origins"),
+    ("AGENT_BRIDGE_COOKIE_NAME=", "# missing cookie name"),
+    ("AGENT_BRIDGE_TOKEN=", "AGENT_BRIDGE_TOKEN=example"),
     ("AGENT_AUTH_MODE=development", "AGENT_AUTH_MODE=required"),
     ("OPENAI_API_KEY=", "OPENAI_API_KEY=example"),
     ("SERVER_PORT=15002", "SERVER_PORT=15002\nSERVER_PORT=15003"),

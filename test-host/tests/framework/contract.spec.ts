@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Page, type Request as BrowserRequest, type Route } from "@playwright/test";
 import path from "node:path";
 
 test("welcome uses application configuration and only creates history on submit", async ({ page }) => {
@@ -47,9 +47,480 @@ const run = {
 };
 const snapshot = { ...summary, runs: [run], cursor: "S1:3", context_head_run_id: "R1" };
 
+test.describe("foundation", () => {
+  const app = { viewer_key: "alice-1", name: "台账助手", welcome: "请提问", suggestions: [], tools: [] };
+  const expired = { status: 401, json: { code: "unauthenticated", detail: "请重新登录。" } };
+  const changed = { status: 409, json: { code: "viewer_changed" } };
+  const input = (page: Page) => page.getByRole("textbox", { name: "本轮问题" });
+  const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  const invalidations = (page: Page) => page.locator("#root").getAttribute("data-invalidations");
+
+  test.beforeEach(async ({ context, baseURL }) => {
+    await context.addCookies([{ name: "login", value: "test-login-1", url: baseURL!, httpOnly: true }]);
+    // Keep even unexpected API requests away from the development proxy.
+    await context.route("**/api/**", route => route.abort());
+  });
+
+  for (const entry of ["widget", "drawer"]) {
+    test(`R06 direct ${entry} waits for first open, restores focus and keeps the draft and stream`, async ({ page }) => {
+      const emit = await controlledStream(page);
+      const requests: string[] = [];
+      page.on("request", r => {
+        if (r.url().includes("/api/")) requests.push(new URL(r.url()).pathname);
+      });
+      let opening!: Route;
+      await page.route("**/api/agent/app", r => { opening = r; });
+      await page.route("**/sessions/S1", r => r.fulfill({ json: {
+        ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "在用" }],
+      } }));
+      // Use the unwrapped host, including a preselected session.
+      await page.goto("/embedded?" + entry + "&sid=S1");
+      const trigger = entry === "widget" ? page.locator(".ag-launcher-fab") : button(page, "Open");
+      const close = button(page, "收起助手");
+      await expect(trigger).toBeEnabled();
+      await button(page, "A").click();
+      await page.keyboard.press("Escape");
+      await expect(button(page, "A")).toBeFocused();
+      expect(requests).toEqual([]);
+      await expect(page.locator('aside[aria-label="对话助手"]')).toHaveCount(0);
+      await trigger.click();
+      await expect.poll(() => !!opening).toBe(true);
+      await expect(close).toBeFocused();
+      await opening.fulfill({ json: app });
+      await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+      await expect(close).toBeFocused();
+      await input(page).fill("未发送草稿");
+      await input(page).evaluate(el => {
+        el.addEventListener("keydown", e => e.preventDefault(), { once: true });
+      });
+      await page.keyboard.press("Escape");
+      await expect(input(page)).toBeFocused();
+      await input(page).dispatchEvent("keydown", { key: "Escape", isComposing: true });
+      await expect(input(page)).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      await expect(close).toBeHidden();
+      if (entry === "drawer") await expect(trigger).toHaveAttribute("data-close-count", "1");
+      await emit("answer.preview", { run_id: "R1", n: 1, text: "工装" });
+      await trigger.click();
+      await expect(close).toBeFocused();
+      await expect(input(page)).toHaveValue("未发送草稿");
+      await expect(page.locator(".answer")).toHaveText("在用工装");
+      expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([false]);
+      expect(requests).toEqual(["/api/agent/app", "/api/agent/sessions/S1"]);
+      await close.click();
+      await expect(trigger).toBeFocused();
+      if (entry === "drawer") await expect(trigger).toHaveAttribute("data-close-count", "2");
+    });
+
+    test(`R06 ${entry} gives nested dialogs and history the first Escape`, async ({ page }) => {
+      await controlledStream(page);
+      await page.goto("/embedded?" + entry + "&open=1&layout=drawer");
+      if (entry === "drawer") await button(page, "Open").click();
+      await expect(input(page)).toBeVisible();
+      await expect(button(page, "收起助手")).toBeFocused();
+      await button(page, "历史记录").click();
+      await button(page, "删除会话").click();
+      const history = page.getByRole("region", { name: "历史记录" });
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toBeHidden();
+      await expect(history).toBeVisible();
+      await button(page, "A").focus();
+      await page.keyboard.press("Escape");
+      await expect(history).toBeVisible();
+      await history.getByRole("searchbox").focus();
+      await page.keyboard.press("Escape");
+      await expect(history).toBeHidden();
+      await expect(input(page)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(input(page)).toBeHidden();
+      if (entry === "widget") await expect(page.locator(".ag-launcher-fab")).toBeFocused();
+      else await expect(button(page, "Open")).toHaveAttribute("data-close-count", "1");
+    });
+  }
+
+  test("R06 drawer requests close once and does not steal focus when loading finishes", async ({ page }) => {
+    let opening!: Route;
+    await page.route("**/api/agent/app", r => { opening = r; });
+    await page.goto("/embedded?drawer");
+    const trigger = button(page, "Open");
+    await trigger.click();
+    await expect.poll(() => !!opening).toBe(true);
+    await button(page, "收起助手").evaluate(el => {
+      // A second close event arrives before React commits the controlled state.
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      (el as HTMLButtonElement).click();
+    });
+    await expect(trigger).toHaveAttribute("data-close-count", "1");
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(button(page, "收起助手")).toBeFocused();
+    await button(page, "B").focus();
+    await opening.fulfill({ json: app });
+    await expect(input(page)).toBeVisible();
+    await expect(button(page, "B")).toBeFocused();
+  });
+
+  for (const base of ["", "/tools"]) {
+    for (const entry of ["drawer", "widget", "panel", "page"]) {
+      test(`${entry} uses ${base}/api/agent and resumes committed events after rechecking`, async ({ page, baseURL }) => {
+        const prefix = base + "/api/agent/";
+        const home = base ? "/tools/chat" : "/";
+        const url = (entry === "page" ? home : base + "/embedded") + "?auth=foundation&context=1&" + entry;
+        const requests: BrowserRequest[] = [];
+        let first!: Route;
+        let resumed!: Route;
+        let reads = 0;
+        await page.addInitScript(() => {
+          Object.defineProperty(document, "cookie", {
+            get() { document.documentElement.dataset.cookieRead = "yes"; return ""; },
+          });
+        });
+        await page.route("**/api/agent/**", r => {
+          const req = r.request();
+          requests.push(req);
+          switch (new URL(req.url()).pathname.slice(prefix.length)) {
+            case "app": return r.fulfill({ json: app });
+            case "sessions": return r.fulfill({ json: [] });
+            case "runs": return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } });
+            case "sessions/S1": {
+              const initial = ++reads === 1;
+              return r.fulfill({ json: {
+                ...snapshot, cursor: initial ? "S1:3" : "S1:4", active_run_id: "R1",
+                runs: [{ ...run, status: "running", answer: initial ? "在用" : "在用工装" }],
+              } });
+            }
+            case "sessions/S1/events":
+              if (!first) first = r;
+              else resumed = r;
+              return;
+            default: return r.abort();
+          }
+        });
+        await page.goto(url);
+        const trigger = button(page, entry === "drawer" ? "Open" : "展开 AI 助手");
+        const collapsible = entry === "drawer" || entry === "widget";
+        if (entry !== "page") await button(page, "B").click();
+        if (collapsible) {
+          await expect(trigger).toBeVisible();
+          expect(requests).toHaveLength(0);
+          await trigger.click();
+        }
+        if (entry === "drawer") {
+          const drawer = page.getByRole("complementary", { name: "对话助手" });
+          await expect(drawer).toHaveCSS("top", "64px");
+          await expect(drawer).toHaveAttribute("data-ag-theme", "light");
+          await button(page, "历史记录").click();
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("region", { name: "历史记录" })).toHaveCount(0);
+          await expect(drawer).toBeVisible();
+        }
+        await input(page).fill(run.input);
+        await button(page, "发送").click();
+        await expect(page.locator(".answer")).toHaveText("在用");
+        await expect.poll(() => !!first).toBeTruthy();
+        if (collapsible) {
+          if (entry === "drawer") await page.keyboard.press("Escape");
+          else await button(page, "收起助手").click();
+          await expect(page.getByRole("complementary")).toBeHidden();
+          await expect(page.getByRole("button", { name: entry === "drawer" ? "Open" : /展开 AI 助手/ })).toBeFocused();
+        }
+        // EOF after a preview. The second snapshot includes one more committed event.
+        await first.fulfill({ contentType: "text/event-stream", body:
+          'event: stream.ready\ndata: {"session_id":"S1","cursor":"S1:3","active_run_id":"R1","through":0}\n\n' +
+          'event: answer.preview\ndata: {"session_id":"S1","run_id":"R1","text":"未保存","n":1}\n\n',
+        });
+        await expect.poll(() => !!resumed).toBeTruthy();
+        const delta = 'id: S1:5\nevent: answer.delta\ndata: {"session_id":"S1","run_id":"R1","text":"清单"}\n\n';
+        await resumed.fulfill({ contentType: "text/event-stream", body: delta + delta });
+        if (collapsible) await page.getByRole("button", { name: entry === "drawer" ? "Open" : /展开 AI 助手/ }).click();
+        await expect(page.locator(".answer")).toHaveText("在用工装清单");
+        const paths = requests.map(req => new URL(req.url()).pathname.slice(prefix.length));
+        expect(paths.filter(p => p !== "sessions")).toEqual([
+          "app", "runs", "sessions/S1", "sessions/S1/events", "app", "sessions/S1", "sessions/S1/events",
+        ]);
+        for (const [index, req] of requests.entries()) {
+          const headers = await req.allHeaders();
+          expect(req.url().startsWith(baseURL + prefix)).toBe(true);
+          expect(req.url()).not.toContain("test-login");
+          expect(headers.cookie).toBe("login=test-login-1");
+          expect(headers.authorization).toBeUndefined();
+          expect(headers["x-app-client"]).toBe("browser");
+          expect(headers["x-chat-viewer"]).toBe(index ? app.viewer_key : undefined);
+          if (paths[index] === "runs") {
+            expect(req.method()).toBe("POST");
+            expect(headers.origin).toBe(baseURL);
+            expect(req.postDataJSON()).toEqual({ input: run.input, ...(entry !== "page" && { context: { device_id: "B" } }) });
+          }
+          if (paths[index].endsWith("/events")) {
+            const cursor = req === first.request() ? "S1:3" : "S1:4";
+            expect(req.resourceType()).toBe("fetch");
+            expect(headers).toMatchObject({ accept: "text/event-stream", "last-event-id": cursor });
+            expect(Object.fromEntries(new URL(req.url()).searchParams)).toEqual({ live: "1", after: cursor });
+          }
+        }
+        expect(await page.evaluate(() => document.documentElement.dataset.cookieRead)).toBeUndefined();
+        expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toMatch(/test-login|Bearer|alice-1/);
+        if (entry === "page") {
+          await expect(page).toHaveURL(base + "/chat/S1");
+          await page.reload();
+          await expect(page.locator(".answer")).toHaveText("在用工装");
+          await button(page, "开启新对话").click();
+          await expect(page).toHaveURL(home);
+          expect(requests.filter(req => req.method() === "POST")).toHaveLength(1);
+        } else {
+          await expect(page).toHaveURL(url);
+          await expect(page.getByText("携带页面：设备 B")).toBeVisible();
+        }
+      });
+    }
+  }
+
+  for (const failure of [expired, changed]) {
+    for (const stage of ["initial", "submit", "reconnect", "stream"]) {
+      test(`notifies only the current host on ${failure.status} during ${stage}`, async ({ page }) => {
+        let subscriptions = 0;
+        await page.route("**/api/agent/app", r => r.fulfill(
+          stage === "initial" || (stage === "reconnect" && subscriptions) ? failure : { json: app },
+        ));
+        await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+        await page.route("**/api/agent/sessions/S1/events?*", r => {
+          subscriptions++;
+          return stage === "stream" ? r.fulfill(failure) : r.abort();
+        });
+        await page.route("**/api/agent/runs", r => r.fulfill(stage === "submit" ? failure : {
+          status: 202, json: { session_id: "S1", run_id: "R1" },
+        }));
+        await page.goto((stage === "initial" ? "/" : "/embedded") + "?auth=foundation");
+        if (stage !== "initial") {
+          await input(page).fill(run.input);
+          await button(page, "发送").click();
+        }
+        await expect(page.getByRole("alert")).toContainText(failure === expired ? "请重新登录" : "身份已变更");
+        expect(await invalidations(page)).toBe(failure.json.code);
+        expect(subscriptions).toBe(["stream", "reconnect"].includes(stage) ? 1 : 0);
+        await expect(input(page)).toHaveCount(0);
+      });
+    }
+  }
+
+  // Retain the AbortSignal, but deliberately deliver a response even after cancellation.
+  async function holdNext(page: Page, suffix: string) {
+    return page.evaluateHandle(suffix => {
+      let signal: AbortSignal | null | undefined;
+      let release!: (response: Response) => void;
+      const original = window.fetch;
+      window.fetch = (url, init) => {
+        if (!String(url).endsWith(suffix)) return original(url, init);
+        window.fetch = original;
+        signal = init?.signal;
+        return new Promise<Response>(resolve => { release = resolve; });
+      };
+      return {
+        aborted: () => signal?.aborted,
+        finish: (result: { status: number; json: object }) => release(Response.json(result.json, { status: result.status })),
+      };
+    }, suffix);
+  }
+
+  test("switching users resets both tabs, including drafts, confirmations and late callbacks", async ({ page, context }) => {
+    const other = await context.newPage();
+    const emit = await controlledStream(page);
+    const pending = {
+      confirmation_id: "C1", action: "旧操作", target: "设备 A08", parameters: {}, impact: "待确认",
+      requested_at: new Date().toISOString(), expires_at: new Date(Date.now() + 90_000).toISOString(),
+    };
+    await page.route("**/sessions/S1", r => r.fulfill({ json: {
+      ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "旧回答", pending_confirmation: pending }],
+    } }));
+    await other.route("**/api/agent/app", r => r.fulfill({ json: { ...app, viewer_key: "one" } }));
+    await page.goto("/embedded?auth=foundation&widget");
+    await button(page, "展开 AI 助手").click();
+    await button(page, "历史记录").click();
+    await button(page, summary.title).click();
+    await emit("stream.ready", { cursor: snapshot.cursor, active_run_id: "R1", through: 0 });
+    await emit("answer.preview", { run_id: "R1", n: 1, text: "旧预览" });
+    await expect(page.locator(".answer")).toHaveText("旧回答旧预览");
+    await expect(page.getByRole("region", { name: "操作确认" })).toContainText("旧操作");
+    await input(page).fill("旧草稿");
+    await button(page, "收起助手").click();
+    await expect(button(page, "展开 AI 助手（1 项待确认）")).toBeVisible();
+    await other.goto("/embedded?auth=foundation");
+    const post = await holdNext(other, "/runs");
+    await input(other).fill("未受理提问");
+    await button(other, "发送").click();
+    await expect.poll(() => post.evaluate(p => p.aborted())).toBe(false);
+    await button(other, "Switch").click();
+    await expect(button(page, "展开 AI 助手")).toBeVisible();
+    await button(page, "展开 AI 助手").click();
+    expect(await page.evaluate(() => window.streamSignals[0].aborted)).toBe(true);
+    expect(await post.evaluate(p => p.aborted())).toBe(true);
+    await context.addCookies([{ name: "login", value: "test-login-bob", url: page.url(), httpOnly: true }]);
+    for (const tab of [page, other]) {
+      await expect(tab.getByRole("alert")).toContainText("身份已变更");
+      await tab.route("**/api/agent/app", r => r.fulfill({ json: { ...app, viewer_key: "bob-1" } }));
+      await button(tab, "重新打开助手").click();
+      await expect(input(tab)).toHaveValue("");
+    }
+    await emit("answer.preview", { run_id: "R1", n: 2, text: "迟到" });
+    await post.evaluate(p => p.finish({ status: 202, json: { session_id: "S1", run_id: "R1" } }));
+    for (const tab of [page, other]) {
+      await expect(tab.getByRole("heading", { name: app.welcome })).toBeVisible();
+      await expect(tab.getByRole("region", { name: "操作确认" })).toHaveCount(0);
+      await expect(tab.locator("body")).not.toContainText(/旧操作|旧回答|旧预览|迟到|未受理提问/);
+      expect(await invalidations(tab)).toBeNull();
+    }
+    await other.close();
+  });
+
+  test("focus preserves the same login but rejects queued output on same-member relogin", async ({ page, context, baseURL }) => {
+    const emit = await controlledStream(page);
+    let viewer = "alice-1";
+    const checks: Route[] = [];
+    await page.route("**/api/agent/app", r => {
+      if (r.request().headers()["x-chat-viewer"]) checks.push(r);
+      else return r.fulfill({ json: { ...app, viewer_key: viewer } });
+    });
+    await page.route("**/sessions/S1", r => r.fulfill({ json: {
+      ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "原文" }],
+    } }));
+    await page.goto("/embedded?auth=foundation&drawer");
+    await button(page, "Open").click();
+    await button(page, "历史记录").click();
+    await button(page, summary.title).click();
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+    await input(page).fill("保留的草稿");
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await focus();
+    await expect.poll(() => checks.length).toBe(1);
+    await emit("answer.preview", { run_id: "R1", n: 1, text: "同一登录" });
+    await expect(page.locator(".answer")).toHaveText("原文");
+    await checks[0].fulfill({ json: app });
+    await expect(page.locator(".answer")).toHaveText("原文同一登录");
+    await expect(input(page)).toHaveValue("保留的草稿");
+
+    viewer = "alice-2";
+    await context.addCookies([{ name: "login", value: "test-login-2", url: baseURL!, httpOnly: true }]);
+    await focus();
+    await expect.poll(() => checks.length).toBe(2);
+    expect(await checks[1].request().allHeaders()).toMatchObject({
+      cookie: "login=test-login-2", "x-chat-viewer": "alice-1",
+    });
+    await emit("answer.preview", { run_id: "R1", n: 2, text: "积压" });
+    await expect(page.locator(".answer")).toHaveText("原文同一登录");
+    await checks[1].fulfill(changed);
+    await expect(page.getByRole("alert")).toContainText("身份已变更");
+    expect(await invalidations(page)).toBe("viewer_changed");
+    await button(page, "重新打开助手").click();
+    await emit("answer.preview", { run_id: "R1", n: 3, text: "迟到" });
+    await expect(input(page)).toHaveValue("");
+    await expect(page.locator("article")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(/原文|积压|迟到/);
+    expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([true]);
+  });
+
+  test("cancelled checks and snapshots cannot invalidate a newer selection or login", async ({ page }) => {
+    await controlledStream(page);
+    await page.goto("/embedded?auth=foundation");
+    await expect(input(page)).toBeVisible();
+    const snapshotRead = await holdNext(page, "/sessions/S1");
+    await button(page, "历史记录").click();
+    await button(page, summary.title).click();
+    await expect.poll(() => snapshotRead.evaluate(p => p.aborted())).toBe(false);
+    await button(page, "B").click();
+    await expect.poll(() => snapshotRead.evaluate(p => p.aborted())).toBe(true);
+    await snapshotRead.evaluate((p, result) => p.finish(result), expired);
+    const check = await holdNext(page, "/app");
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await focus();
+    expect(await check.evaluate(p => p.aborted())).toBe(false);
+    await focus();
+    await check.evaluate((p, result) => p.finish(result), changed);
+    await input(page).fill("当前草稿");
+    const oldPost = await holdNext(page, "/runs");
+    await button(page, "发送").click();
+    await expect.poll(() => oldPost.evaluate(p => p.aborted())).toBe(false);
+    await button(page, "Switch").click();
+    await page.route("**/api/agent/app", r => r.fulfill({ json: app }));
+    await button(page, "重新打开助手").click();
+    await input(page).fill("新登录");
+    await oldPost.evaluate((p, result) => p.finish(result), expired);
+    await expect(input(page)).toHaveValue("新登录");
+    expect(await invalidations(page)).toBeNull();
+  });
+
+  test("late SSE handshake from an abandoned session does not invalidate the new one", async ({ page }) => {
+    await page.route("**/api/agent/app", r => r.fulfill({ json: app }));
+    await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
+    await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+    await page.goto("/embedded?auth=foundation");
+    await expect(input(page)).toBeVisible();
+    const handshake = await holdNext(page, "/events?after=S1%3A3&live=1");
+    await button(page, "历史记录").click();
+    await button(page, summary.title).click();
+    await expect.poll(() => handshake.evaluate(p => p.aborted())).toBe(false);
+    await button(page, "新建对话").click();
+    await input(page).fill("新会话");
+    expect(await handshake.evaluate(p => p.aborted())).toBe(true);
+    await handshake.evaluate((p, result) => p.finish(result), expired);
+    await expect(input(page)).toHaveValue("新会话");
+    expect(await invalidations(page)).toBeNull();
+  });
+
+  test("local denials keep authorized history, admission failures stop reconnecting", async ({ page }) => {
+    await page.clock.install();
+    const emit = await controlledStream(page);
+    await page.route("**/sessions/S1", r => r.fulfill({ json: snapshot }));
+    const failures = [
+      { status: 403, json: { code: "object_denied", detail: "无权访问该业务对象" } },
+      { status: 409, json: { detail: "会话已有活动运行" } },
+    ];
+    await page.route("**/api/agent/runs", r => r.fulfill(failures.shift()!));
+    await page.goto("/chat/S1?auth=foundation");
+    await expect(page.locator(".answer")).toHaveText("分步操作");
+    await input(page).fill("设备");
+    for (const detail of ["无权访问该业务对象", "会话已有活动运行"]) {
+      await button(page, "发送").click();
+      await expect(page.getByRole("alert")).toContainText(detail);
+      await expect(page.locator(".answer")).toHaveText("分步操作");
+      await expect(page.locator(".history-row")).toHaveText(summary.title);
+    }
+    const index = await page.evaluate(() => window.sources.length - 1);
+    await emit("access.closed", { code: "access_revoked" }, undefined, index);
+    await expect(page.getByRole("alert").filter({ hasText: "无权继续访问" })).toBeVisible();
+    await expect(page.locator(".answer")).toHaveText("分步操作");
+    await expect(input(page)).toHaveCount(0);
+    await button(page, "重新读取会话").click();
+    await emit("access.closed", { code: "access_denied" }, undefined, index + 1);
+    await expect(page.getByRole("alert")).toContainText("无权使用助手");
+    let checks = 0;
+    await page.route("**/api/agent/app", r => {
+      checks++;
+      return r.fulfill(checks === 1
+        ? { status: 403, json: { code: "access_denied", detail: "没有助手准入权限。" } }
+        : { status: 503, json: { code: "access_unavailable", detail: "暂时无法核验权限。" } });
+    });
+    await page.clock.fastForward(60_000);
+    expect(checks).toBe(0);
+    await button(page, "重新打开助手").click();
+    await expect(page.getByRole("alert")).toContainText("没有助手准入权限");
+    await page.clock.fastForward(60_000);
+    expect(checks).toBe(1);
+    await button(page, "重新打开助手").click();
+    await expect(page.getByRole("alert")).toContainText("暂时无法核验权限");
+    await page.clock.fastForward(60_000);
+    await expect(page.locator(".answer")).toHaveCount(0);
+    expect(checks).toBe(2);
+    expect(await page.evaluate(() => window.sources.length)).toBe(index + 2);
+    expect(await invalidations(page)).toBeNull();
+  });
+});
+
 declare global {
   interface Window {
     sources: ReadableStreamDefaultController<Uint8Array>[];
+    streamSignals: AbortSignal[];
   }
 }
 
@@ -57,9 +528,11 @@ declare global {
 async function controlledStream(page: Page) {
   await page.addInitScript(() => {
     window.sources = [];
+    window.streamSignals = [];
     const fetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       if (!String(input).includes("/events?")) return fetch(input, init);
+      window.streamSignals.push(init!.signal!);
       const stream = new ReadableStream<Uint8Array>({ start(controller) { window.sources.push(controller); } });
       return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
     };

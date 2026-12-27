@@ -45,7 +45,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       const { signal } = controller;
       disconnect = () => controller.abort();
       try {
-        if (reconnecting) await viewer.verify();
+        if (reconnecting) await viewer.verify(signal);
         if (signal.aborted) return;
         const snapshot = await getSession(sessionId, signal);
         if (signal.aborted) return;

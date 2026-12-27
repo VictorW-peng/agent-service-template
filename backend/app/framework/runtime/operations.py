@@ -19,6 +19,21 @@ from .contracts import (
 from .errors import AgentStopped, OperationNotExecuted, valid_public_text
 
 
+async def _settle_error(outcome):
+    # Both the owning run and the SDK can cancel the tool worker. Join the
+    # same audit write across repeated cancellation, never replay the write.
+    pending = asyncio.ensure_future(outcome)
+    cancelled = None
+    while not pending.done():
+        try:
+            await asyncio.wait({pending})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    pending.result()
+    if cancelled is not None:
+        raise cancelled
+
+
 def checked_json(value):
     if isinstance(value, dict):
         return all(valid_public_text(k) and checked_json(v) for k, v in value.items())
@@ -367,7 +382,7 @@ class RunOperations:
                 yield permit
             except BaseException as exc:
                 if call.on_error:
-                    await call.on_error(exc)
+                    await _settle_error(call.on_error(exc))
                 raise
             finally:
                 self.current.reset(token)
