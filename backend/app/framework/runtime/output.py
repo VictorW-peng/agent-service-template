@@ -3,7 +3,7 @@ import asyncio
 from collections import deque
 from typing import NamedTuple
 
-from .errors import AgentStopped, valid_public_text
+from .errors import AccessDenied, AccessUnavailable, AgentStopped, valid_public_text
 from .recovery import commit_with_retry
 
 BATCH_SECONDS = 0.1
@@ -18,6 +18,7 @@ class Fragment(NamedTuple):
     text: str
     size: int
     run_id: str
+    restricted: bool = False
 
 
 def split_text(text):
@@ -38,7 +39,8 @@ class UnconfirmedOutput(Exception):
 
 
 class RunOutput:
-    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None):
+    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None, *, access=None):
+        self.access = access
         self.checks = checks
         self.revoked = False
         self.store = store
@@ -65,11 +67,27 @@ class RunOutput:
         if self.revoked:
             raise AgentStopped()
 
+    @property
+    def restricted(self):
+        return self.access is not None and self.access.restricted
+
+    async def review_delivery(self):
+        if self.restricted:
+            await self.access.recheck()
+
+    async def _persist(self, rid, kind, payload, source):
+        # Each retry may follow a long storage outage. Review outside the
+        # transaction, then fence the commit against concurrent revocation.
+        if payload.get("restricted_delivery"):
+            await self.review_delivery()
+        guarded = kind.startswith("tool.") or payload.get("restricted_delivery")
+        return await self.store.append(rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
+                                       check_active=self.check_access if guarded else None)
+
     async def append(self, kind, payload, source):
-        row = await commit_with_retry(
-            self.store.append, self.rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
-            check_active=self.check_access if kind.startswith("tool.") else None,
-        )
+        if self.restricted:
+            payload = dict(payload, restricted_delivery=True, requires_reuse=self.access.requires_reuse)
+        row = await commit_with_retry(self._persist, self.rid, kind, payload, source)
         if row is None:
             raise AgentStopped()
         if self.checks:
@@ -96,6 +114,8 @@ class RunOutput:
             enqueue(fragment, fragment.size)
 
     async def wait_for_progress(self):
+        if self.closed:
+            raise AgentStopped()
         self.progress.clear()
         await self.progress.wait()
         await self.ready()
@@ -126,6 +146,7 @@ class RunOutput:
                 return
             await self.drain()
             if kind == "reply.saved":
+                await self.review_delivery()
                 if data:
                     await commit_with_retry(self.store.stage_output, self.rid,
                                             data["reply_id"], data["value"], check_active=self.check_access)
@@ -154,6 +175,7 @@ class RunOutput:
             while len(self.pending) >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
                 await self.wait_for_progress()
             await self.ready()
+            await self.review_delivery()
             if self.batch and (data != self.block or self.batch_bytes + size > BATCH_BYTES):
                 self.seal()
             if not self.batch:
@@ -161,7 +183,7 @@ class RunOutput:
                 self.block = data
             self.number += 1
             self.pending_bytes += size
-            fragment = Fragment(self.number, part, size, self.rid)
+            fragment = Fragment(self.number, part, size, self.rid, self.restricted)
             self.pending.append(fragment)
             self.preview(self.sid, fragment)
             self.batch.append(part)
@@ -186,6 +208,10 @@ class RunOutput:
                     self.pending_bytes -= self.pending.popleft().size
                 self.progress.set()
         except Exception as exc:
+            if self.revoked and isinstance(exc, (AccessDenied, AccessUnavailable, AgentStopped)):
+                # A denied batch has no deliverable suffix. Let execute() record
+                # the authorization failure, not an ambiguous storage failure.
+                return
             # Abort even if the executor is waiting for the model, outside emit().
             if not self.closed:
                 self.stop()

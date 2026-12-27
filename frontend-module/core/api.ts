@@ -46,7 +46,7 @@ export const getHealth = (transport = createTransport()) => transport.request<He
 const sessionUrl = (id: string) => "sessions/" + encodeURIComponent(id);
 const runUrl = (id: string) => "runs/" + encodeURIComponent(id);
 
-export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string) => void) {
+export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string, error?: ApiError) => void) {
   // All requests and painters for this viewer share one pause across overlapping checks.
   let pending: Promise<void> | undefined;
   let release: () => void;
@@ -60,25 +60,25 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   }
   signal.addEventListener("abort", resume, { once: true });
 
-  function close(reason: string) {
-    if (!signal.aborted) reset(reason);
+  function close(reason: string, error?: ApiError) {
+    if (!signal.aborted) reset(reason, error);
   }
 
   function denied(error: ApiError) {
-    close(error.code === "viewer_changed" ? "身份已变更，请重新打开助手。" : error.message);
+    close(error.message, error);
   }
 
   async function authorized<T>(url: string, init?: RequestInit) {
-    const response = transport.request<T>(url, {
-      ...init,
-      headers: { ...init?.headers, "X-Chat-Viewer": app.viewer_key },
-      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-    });
+    const requestSignal = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
     try {
-      const result = await response;
-      signal.throwIfAborted();
-      return result;
+      return await transport.request<T>(url, {
+        ...init,
+        headers: { ...init?.headers, "X-Chat-Viewer": app.viewer_key },
+        signal: requestSignal,
+      });
     } catch (e) {
+      // A superseded check or disconnected session cannot invalidate the active viewer.
+      requestSignal.throwIfAborted();
       if (e instanceof ApiError && isAccessError(e)) denied(e);
       throw e;
     }
@@ -93,8 +93,10 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     }
   }
 
-  async function verify() {
-    const next = await authorized<AppInfo>("app");
+  async function verify(checkSignal?: AbortSignal) {
+    const next = await authorized<AppInfo>("app", { signal: checkSignal });
+    signal.throwIfAborted();
+    checkSignal?.throwIfAborted();
     if (next.viewer_key !== app.viewer_key) close("身份已变更，请重新打开助手。");
     signal.throwIfAborted();
   }

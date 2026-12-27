@@ -4,6 +4,6 @@ import os
 from app.framework.config.environment import CONFIG_KEYS
 
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-# Clear only template settings. Business tests may need their own environment.
+# CONFIG_KEYS includes the optional application groups. Keep unrelated business settings.
 for key in (*CONFIG_KEYS, "APP_ENV", "STORE_TEST_POSTGRESQL_URL"):
     os.environ.pop(key, None)

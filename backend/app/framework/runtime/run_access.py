@@ -1,11 +1,19 @@
 """Authority held by a single accepted attempt. No HTTP request or bearer token."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 
 from .access import access_timeout, covers_knowledge
 from .contracts import AccessTarget, Source, canonical_json
 from .errors import AccessDenied, AccessUnavailable
+
+
+def requires_reuse(sources):
+    # Object-bound conclusions retain ADR 0019's delivered-turn semantics.
+    # A separate tool/data scope also protects answers derived from it.
+    objects = {(s.origin_run_id, s.scope_ref) for s in sources if s.kind == "object"}
+    return any(s.kind in ("tool", "data") and not s.public
+               and (s.origin_run_id, s.scope_ref) not in objects for s in sources)
 
 
 async def authorize_object(access, context, session_id=None, *, object_type=None):
@@ -32,7 +40,7 @@ class BoundAccess:
         self.session_id = session_id
         self.run_id = run_id
         self._context = deepcopy(context)
-        self._lock = asyncio.Lock()
+        self._registration_lock = asyncio.Lock()
         self._used = {}
         self._knowledge = {}
         self._bindings = {}
@@ -111,7 +119,9 @@ class BoundAccess:
         send_permit = None
         try:
             async with access_timeout(self.access.timeout):
-                async with self._lock:
+                # Only registration replaces a grant. Delivery, persistence
+                # and periodic checks each need a fresh, independent decision.
+                async with self._registration_lock if register else nullcontext():
                     self.check_active()
                     admission = True
                     await self.access.admit()
@@ -125,7 +135,7 @@ class BoundAccess:
                             raise AccessDenied()
                         if target.kind == "tool" and sending == (target.source, target.initiator, arguments):
                             send_permit = current
-                    for key in self._knowledge:
+                    for key in tuple(self._knowledge):
                         current = await self.knowledge_scope(*key)
                         if register and register[0] == key:
                             # Use the latest grant even if another search registered it first.
@@ -156,6 +166,14 @@ class BoundAccess:
     @property
     def sources(self):
         return tuple(dict.fromkeys(source for source, _ in self._used))
+
+    @property
+    def restricted(self):
+        return any(not source.public for source, _ in self._used)
+
+    @property
+    def requires_reuse(self):
+        return requires_reuse(self.sources)
 
     def allows_tool_origin(self, run_id, source):
         # Development sessions have no persisted access manifest.

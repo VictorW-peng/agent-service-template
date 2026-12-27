@@ -267,7 +267,7 @@ def check_production(
         app = create_app(business=application, server_host=server_host, server_port=server_port)
         _runtime_settings(
             app,
-            application,
+            app.state.business,
             False,
             None,
             server_host=server_host,
@@ -312,6 +312,14 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.tools.catalog import open_catalog
 
     prefix = configured_api_prefix(api_prefix)
+    application_router = verify_admin = None
+    if os.getenv("AGENT_LIGHT_ENABLED", "false") != "false":
+        from .business.agent import bind_application
+
+        # The instance's transaction factory becomes available during lifespan startup.
+        business, application_router, verify_admin = bind_application(
+            business, lambda: app.state.business_transaction(), prefix
+        )
     validate_business(business)
     prompts = compile_business_prompts(business)
     output_types = compile_output_types(business.output_types)
@@ -370,6 +378,8 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 app.state.knowledge = knowledge
                 app.state.open_original = business.open_original
                 app.state.business_transaction = engine.begin
+                if verify_admin is not None:
+                    await verify_admin(app.state.business_transaction)
                 app.state.catalog = catalog
                 app.state.public_tools = lambda: public_tools(catalog, policies=policies, structured_enabled=bool(output_types),
                                                              skills_enabled=runtime.skills_dir is not None)
@@ -435,6 +445,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),
                      output_type_names=frozenset(output_types))
+    if application_router is not None:
+        if os.getenv("AUTH_LOGIN_MODE") == "xinjing":
+            # Starlette otherwise copies the full query into a 307 for noncanonical entry paths.
+            app.router.redirect_slashes = False
+        app.include_router(application_router, prefix="/api")
+    app.state.business = business
     app.state.api_prefix = prefix
     app.state.tool_policies = policies
     app.state.supervisor = None

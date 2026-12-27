@@ -31,9 +31,9 @@ function sessionAtLocation(prefix: string) {
   }
 }
 
-export function ChatPage({ home = "/" }: Pick<ChatOptions, "home">) {
+export function ChatPage({ home = "/", onIdentityInvalidated }: Pick<ChatOptions, "home" | "onIdentityInvalidated">) {
   return (
-    <ChatGate fallback={renderAccess}>
+    <ChatGate fallback={renderAccess} onIdentityInvalidated={onIdentityInvalidated}>
       {(viewer) => <Page key={home} home={home} viewer={viewer} />}
     </ChatGate>
   );

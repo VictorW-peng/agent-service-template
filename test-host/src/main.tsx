@@ -4,15 +4,16 @@ import {
   ChatProvider,
   businessOutputRenderers,
   businessToolRenderers,
+  type ChatOptions,
   type OutputRenderer,
   type ThemeMode,
   type ToolRenderer,
 } from "../../frontend-module";
-import { Host, render, config } from "./Host";
+import { Host, render, config, foundation } from "./Host";
 import "./base.css";
 
 const home = location.pathname.startsWith("/tools/chat") ? "/tools/chat/" : "/";
-const embedded = location.pathname === "/embedded";
+const embedded = location.pathname === "/embedded" || location.pathname === "/tools/embedded";
 const query = new URLSearchParams(location.search);
 const themeQuery = query.get("theme");
 const providerTheme: ThemeMode | undefined =
@@ -71,14 +72,19 @@ const renderers = embedded
 const outputRenderers = [...businessOutputRenderers, testOutputRenderer];
 
 if (embedded) document.title = "Test host";
-createRoot(document.getElementById("root")!).render(
+const root = document.getElementById("root")!;
+const invalidate: ChatOptions["onIdentityInvalidated"] = reason => {
+  root.dataset.invalidations = (root.dataset.invalidations ?? "") + reason;
+};
+createRoot(root).render(
   <ChatProvider
     {...config}
-    theme={providerTheme}
+    theme={foundation ? "light" : providerTheme}
+    onIdentityInvalidated={embedded ? invalidate : undefined}
     debug={debugProp}
     renderers={renderers}
     outputRenderers={outputRenderers}
   >
-    {embedded ? <Host /> : <ChatPage home={home} />}
+    {embedded ? <Host /> : <ChatPage home={home} onIdentityInvalidated={invalidate} />}
   </ChatProvider>,
 );
