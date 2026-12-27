@@ -410,6 +410,19 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 ### 接入已有登录和权限
 
+使用随附的[业务声明](../backend/app/business/agent.py)时，可以直接选择下列两种方式。两项开关默认关闭，不能同时启用。使用自有认证策略的项目可沿用下方的自定义接法。
+
+| 登录由谁管理 | 后端配置与验证 |
+| --- | --- |
+| 已有 Java 或 Python 应用 | 两端启用 `AGENT_BRIDGE_ENABLED=true`。Agent 设置 `AGENT_AUTH_MODE=required`，`AGENT_ID` 与应用的 `AGENT_BRIDGE_APP_ID` 一致。将 `AGENT_BRIDGE_COOKIE_NAME` 设为应用实际使用的 Cookie 名。两端在运行时注入同一个独立的 `AGENT_BRIDGE_TOKEN`。 |
+| Agent 进程内的轻量应用 | 设置 `AGENT_LIGHT_ENABLED=true`、`AGENT_AUTH_MODE=required`、`AGENT_API_PREFIX=/api/agent` 和明确的 `AGENT_ID`。按[部署说明](../backend/app/business/light/README.md)配置 PostgreSQL、来源和 Cookie，先迁移并初始化首管，再启动服务。默认本地登录，芯境接入需另行配置。 |
+
+桥接时，`AGENT_BRIDGE_BASE_URL` 指向应用的受信 HTTPS 源地址，不带路径。只有非生产环境的回环地址可使用 HTTP。独立容器内的回环指向容器自身，部署时需确保 Agent 可访问应用并验证证书。浏览器只访问公开接口，站点代理应清除外部传入的 `X-Agent-Service-Token`，隔离内部路径及 MCP。
+
+两种接法均可用同一成员分别验证助手使用权 `business:agent:use` 和台账查看权 `business:example:query`。只撤回台账权后，本人可回看已交付答案，不能重新取数。退出当前登录后，另一次有效登录仍可使用。轻量服务的应用接口在 `/api`，对话接口在 `/api/agent`，探活用 `/api/agent/health`。在服务根目录运行 `python scripts/export_application.py --output openapi/application.json` 导出应用接口。启用芯境时用 `--scope xinjing` 另行导出到独立文件。
+
+#### 自定义认证策略
+
 测试和生产环境仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须装配正式认证策略。本机开发示例预设 `development`，只允许在 `local` 使用。该模式跳过登录解析，固定使用开发身份 `local`。如果声明了授权函数，框架仍以该身份调用它。两种模式都不改变数据库选择、`AGENT_PRINCIPAL_ID` 或 `AGENT_ID`。
 
 1. 在业务目录实现两个异步函数。通过 `app.extensions` 导入 `AccessPolicy`、`Login`、`Principal`、`AccessTarget` 和 `Permit`。在现有 `BusinessApp(...)` 中加入 `access=AccessPolicy(resolve=resolve, decide=decide)`，重启后端。缺少正式策略、签名错误、模式为空或未知都会导致启动失败。
@@ -937,43 +950,31 @@ async def authorize(request, context):
 
 ### 宿主前端的四处接入点
 
-以 `app-service-platform` 的 React 宿主为例，模块已挂载到 `frontend/src/modules/agent/`。下面的路径相对于宿主前端。其他宿主可替换路由、认证和路径工具，保留同样的接口约定。
+以下以生成到 `src/modules/agent/` 的 React 模块为例。使用初始化器时保留生成的 `AgentProvider.tsx` 和 `identity.ts`。手动接入时，由宿主提供登录守卫、路由和身份复核。
 
 1. **依赖**　在宿主的 `package.json` 和锁文件中管理依赖。复用宿主已有 React 与 React DOM，对话模块采用自包含样式与轻量原语（无需安装 Ant Design 或配置 Tailwind 等 CSS 编译插件），按[测试宿主依赖](../test-host/package.json)补齐 `clsx`、`lucide-react`、`mdast-util-find-and-replace`、`mdast-util-from-markdown`、`mdast-util-gfm`、`mdast-util-math`、`micromark-extension-gfm`、`micromark-extension-llm-math`、`prismjs`，以及按需异步分块加载的 `katex` 与 `mermaid`（TypeScript 项目同步补充 `@types/katex` 与 `@types/prismjs`）。
-2. **路由和页面**　在 `src/app/routes/app-routes.tsx` 的路由表加入 `{ path: "/chat/*", lazy: () => import("../../modules/AgentRoute") }`，在 `src/modules/AgentRoute.tsx` 装配下方的提供器。保持原有登录守卫，并让站点支持直接刷新会话地址。
+2. **路由和页面**　独立页同时注册 `/chat` 和 `/chat/*`，两条路由均要求 `business:agent:use`。保留登录守卫，并让站点支持直接刷新会话地址。仅 API 项目无需安装对话模块。
 3. **代理**　在 `vite.config.ts` 和部署网关中优先匹配 `/api/agent/`，再匹配业务后端的 `/api/`。按[代理与鉴权](#代理与鉴权)选择重写或透传。
-4. **身份变化**　在 `src/platform/auth/token-store.ts` 等实际变更登录态的位置同步[重置对话身份](#登录退出与切换账号)，覆盖退出、账号切换及认证失效。
+4. **身份变化**　宿主在退出、账号切换和认证失效时[重置对话身份](#登录退出与切换账号)。以下示例只展示同源 Cookie 与对话提供器的连接。`onInvalidated` 由宿主负责清理当前选择、暂停独立页并触发一次登录复核。
 
 ```tsx
-import { AuthGuard } from "../shared/components/auth-guard/AuthGuard";
-import { useAppRuntime } from "../shared/hooks/use-app-runtime";
-import { deploymentPaths } from "../shared/config/deployment-paths";
-import {
-  ChatPage,
-  ChatProvider,
-  businessOutputRenderers,
-  businessToolRenderers,
-} from "./agent";
+import { ChatPage, ChatProvider, businessOutputRenderers, businessToolRenderers } from "./agent";
 
-export function Component() {
-  const { auth } = useAppRuntime();
-  const paths = deploymentPaths(import.meta.env.BASE_URL);
-  const getAuthHeaders = (): Record<string, string> => {
-    const token = auth.getToken();
-    return token ? { Authorization: "Bearer " + token } : {};
-  };
+export function AgentRoute({ base, onInvalidated }: {
+  base: string; // 站点前缀，以 / 结尾，例如 /tools/
+  onInvalidated: () => void;
+}) {
   return (
-    <AuthGuard>
-      <ChatProvider
-        baseUrl={paths.apiBaseUrl + "/agent"}
-        getAuthHeaders={getAuthHeaders}
-        credentials="same-origin"
-        renderers={businessToolRenderers}
-        outputRenderers={businessOutputRenderers}
-      >
-        <ChatPage home={paths.base + "chat"} />
-      </ChatProvider>
-    </AuthGuard>
+    <ChatProvider
+      baseUrl={base + "api/agent"}
+      credentials="same-origin"
+      getAuthHeaders={() => ({ "X-App-Client": "browser" })}
+      onIdentityInvalidated={onInvalidated}
+      renderers={businessToolRenderers}
+      outputRenderers={businessOutputRenderers}
+    >
+      <ChatPage home={base + "chat"} />
+    </ChatProvider>
   );
 }
 ```
@@ -993,15 +994,15 @@ export function Component() {
 
 - **重写**时保留后端默认 `AGENT_API_PREFIX=/api`。根站点的 `/api/agent/health` 转为 `/api/health`。部署在子路径下时，上例同时去掉站点前缀。
 - **透传**时设后端 `AGENT_API_PREFIX=/api/agent`。根站点移除 `rewrite`，子路径站点仅剥离站点前缀。两种模式都需保留查询参数、认证头或 Cookie、`X-Chat-Viewer` 和 `Last-Event-ID`，并按[流式输出部署与回退](../README.md#流式输出部署与回退)关闭 SSE 缓冲与缓存。
-- **Bearer** 使用上例的 `getAuthHeaders`，可同步或异步返回请求头映射。普通请求和 `fetch` SSE 每次建连都读取当前令牌。若宿主只允许令牌认证且不希望携带 Cookie，可设 `credentials="omit"`。
-- **同源 Cookie** 保留 `baseUrl`，省略 `getAuthHeaders`，`credentials` 默认 `"same-origin"`。由宿主校验变更请求来源并防止跨站请求。两种方式都需要后端[接入认证策略](#接入已有登录和权限)。不要把凭据放入链接、页面对象或对话状态。
+- **同源 Cookie** 使用上方示例。网页变更请求携带 `X-App-Client: browser`，由服务端核对来源。禁止把凭据放入链接、页面对象或对话状态。
+- **Bearer** 客户端单独使用 `Authorization`，不传网页标记。纯令牌宿主应设置 `credentials="omit"`，用 `getAuthHeaders` 在每次请求和 SSE 重连时提供当前令牌。
 - **隔离内部 `/mcp` 路径**　若后端开启了内置 MCP Service（`AGENT_MCP_SERVICE_ENABLED=true`），宿主代理和面向终端用户的反向代理**只允许转发 `AGENT_API_PREFIX`**，严禁将根路径 `/mcp` 暴露给浏览器或终端用户。
 
 ### 登录、退出与切换账号
 
 在上例的 `token-store.ts` 中写入 `import { resetChatIdentity } from "../../modules/agent/core";`，从核心层导入可以保持页面组件按需加载。宿主退出或切换账号时，**先同步调用 `resetChatIdentity()`，再变更登录态**，同时清理宿主自行保存的会话选择。多标签页由宿主同步通知其他页面执行相同清理。外部账号变化无法由助手即时感知。整页导航后助手重新初始化。
 
-重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。新身份重新打开助手时，旧链接会重新校验。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `{baseUrl}/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
+重置会取消在途请求、关闭订阅并清空助手状态，业务页面保留。收到 401 或 409 `viewer_changed` 时，`onIdentityInvalidated` 通知宿主复核。已装配的独立页清除旧会话地址，等用户手动重开。聚焦复核暂时隐藏页面时保持订阅，真正卸载时再解绑。页面恢复可见或重新获得焦点时先复核身份，确认无变化后再显示积压的结果。网页将 `{baseUrl}/app` 返回的 `viewer_key` 作为 `X-Chat-Viewer` 随后续对话请求发送，供后端识别旧请求。该标记不能授权。若数据权限变化导致本轮停止，可主动重新读取会话。确认权限恢复后需自行重新提问。各类提示与恢复操作见[网页对话](current/web-chat.md#身份变化与权限提示)。
 
 ### 嵌入悬浮窗、侧栏与内嵌面板
 
