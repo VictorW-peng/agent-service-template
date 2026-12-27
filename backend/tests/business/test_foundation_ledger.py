@@ -177,15 +177,30 @@ def test_only_verified_empty_means_empty(case, calls, expected, capsys):
             assert run["tools"][0]["status"] == "error"
 
 
-def test_revoke_after_audit_before_dispatch():
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_revoke_after_audit_before_dispatch(interrupt):
     bridge = Bridge()
+    worker = None
+    cancellations = []
+
+    def cancel_worker():
+        cancellations.append(worker.cancel())
 
     def prepared(view):
+        nonlocal worker
         if view.phase == "prepare":
+            worker = asyncio.current_task()
             bridge.allowed = False
+        elif interrupt and view.phase == "finish":
+            # Revocation interrupts both the SDK worker and the owning run.
+            # Make the second cancellation land while the audit is settling.
+            cancel_worker()
+            loop = asyncio.get_running_loop()
+            loop.call_soon(loop.call_soon, cancel_worker)
 
     with bridge.serve(audit_fields=prepared) as client:
         run = wait_run(client, start(client)["run_id"])
+        assert cancellations == ([True, True] if interrupt else [])
         assert run["status"] == "failed" and not run["answer"]
         assert not bridge.calls
         row, = audit_rows(client)
