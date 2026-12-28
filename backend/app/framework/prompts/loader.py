@@ -25,6 +25,7 @@ FRAMEWORK_TEMPLATE_SCHEMA: Mapping[str, frozenset[str]] = MappingProxyType({
     "system/capabilities_skill_item.md": frozenset({"name", "description"}),
     "system/capabilities_tools_only.md": frozenset(),
     "system/capabilities_no_tools.md": frozenset(),
+    "runtime/public_outline.md": frozenset(),
     "runtime/compression_addon.md": frozenset(),
     "runtime/business_data.md": frozenset({"data"}),
     "runtime/knowledge_fragments.md": frozenset({"payload"}),

@@ -1,5 +1,6 @@
 """Validate independent application and deployment settings before starting a service."""
 import json
+from typing import Literal
 from copy import deepcopy
 
 from agentscope.model import OpenAIChatModel
@@ -96,13 +97,35 @@ class Thinking(BaseModel, strict=True, extra="forbid"):
     thinking: bool
 
 
+class DirectThinking(BaseModel, strict=True, extra="forbid"):
+    type: Literal["enabled", "disabled"]
+
+
+DIRECT = "thinking.type"
+CONTROLS = {
+    DIRECT: DirectThinking,
+    "chat_template_kwargs.thinking": Thinking,
+    "chat_template_kwargs.enable_thinking": EnableThinking,
+}
+
+
 def thinking_field(environ):
     name = environ.get("MODEL_THINKING_PARAM") or "none"
     if name == "none":
         return None
-    if name not in ("chat_template_kwargs.thinking", "chat_template_kwargs.enable_thinking"):
+    if name not in CONTROLS:
         raise ValueError("MODEL_THINKING_PARAM: unsupported template parameter")
-    return name.split(".")[1]
+    return name
+
+
+def thinking_default(generation, field):
+    if not field:
+        return None
+    key, option = field.split(".")
+    value = generation.get("extra_body", {}).get(key, {}).get(option)
+    if field == DIRECT and value is not None:
+        return value == "enabled"
+    return value
 
 
 def for_run(generation, field, enabled):
@@ -110,7 +133,9 @@ def for_run(generation, field, enabled):
     if enabled is not None:
         if field is None:
             raise ValueError("Thinking control unavailable")
-        params.setdefault("extra_body", {})["chat_template_kwargs"] = {field: enabled}
+        key, option = field.split(".")
+        value = ("enabled" if enabled else "disabled") if field == DIRECT else enabled
+        params.setdefault("extra_body", {})[key] = {option: value}
     return params
 
 
@@ -121,9 +146,10 @@ def resolve_generation(business, environ):
     adapters = extension_types(business.generation_extensions)
     validate_values("generation_defaults", business.generation_defaults, adapters)
     if field := thinking_field(environ):
-        if "chat_template_kwargs" in adapters:
-            raise ValueError("MODEL_THINKING_PARAM conflicts with generation_extensions.chat_template_kwargs")
-        adapters["chat_template_kwargs"] = TypeAdapter(Thinking if field == "thinking" else EnableThinking)
+        for key in ("thinking", "chat_template_kwargs"):
+            if key in adapters:
+                raise ValueError(f"MODEL_THINKING_PARAM conflicts with generation_extensions.{key}")
+        adapters[field.split(".")[0]] = TypeAdapter(CONTROLS[field])
     try:
         overrides = json.loads(environ.get("MODEL_GENERATION_PARAMS") or "{}")
     except ValueError:

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError } from "../transport";
 import { Identity } from "../context";
 import { createStream, events } from "../stream";
@@ -7,16 +7,22 @@ import { createPainter } from "./paint";
 
 export function useSession(sid: string | undefined, revision: number, changed: () => void) {
   const viewer = useContext(Identity)!.viewer!;
-  const { getRun, getSession } = viewer;
+  const { getRun, getSession, preview, thinkingChoice } = viewer;
+  const local = useSyncExternalStore(thinkingChoice.subscribe, thinkingChoice.localPreview, thinkingChoice.localPreview);
   const [paused, setPaused] = useState(false);
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
+  // This page owns the preview across reconnects, but not across conversation changes.
+  useEffect(() => {
+    if (sid) return () => preview.leave(sid);
+  }, [sid, preview]);
   const accepted = useRef<(id: string, outputType?: string | null) => void>(undefined);
   useEffect(() => {
     setError("");
     setDeleted(false);
     setPaused(false);
+    preview.enter(sid, local);
     if (!sid) return;
     const sessionId = sid;
     let timer: number | undefined;
@@ -28,6 +34,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     }
 
     function missing() {
+      preview.clear();
       disconnect();
       setSession(undefined);
       setDeleted(true);
@@ -55,10 +62,11 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         if (reconnecting && !snapshot.active_run_id &&
             (failure === "access_revoked" || failure === "access_unavailable")) {
           // A lost control frame must not start a new stream. A user action can.
+          preview.clear();
           accepted.current = () => reload();
           return;
         }
-        const stream = createStream(snapshot);
+        const stream = createStream(snapshot, local ? preview : undefined);
         const feed = new AbortController();
         const painter = createPainter(viewer, signal, stream.view, setSession);
         accepted.current = (id, outputType) => {
@@ -70,6 +78,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         let closed = false;
         function closeFeed() {
           closed = true;
+          preview.offline();
           accepted.current = undefined;
           feed.abort();
         }
@@ -77,11 +86,13 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           controller.abort();
           // A closed feed may already have been replaced by the final run.
           if (!closed) {
+            preview.disconnected();
             closeFeed();
             setSession(viewer.pending ? stream.publishedPrefix() : stream.view(false));
           }
         };
         function revoked(data: string) {
+          preview.clear();
           const { code } = JSON.parse(data);
           closeFeed();
           controller.abort();
@@ -100,6 +111,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           try {
             const final = await getRun(runId, signal);
             if (signal.aborted) return;
+            if (final.error_code === "access_revoked" || final.error_code === "access_unavailable") preview.clear();
             const terminal = !["accepted", "running", "stopping"].includes(final.status);
             setSession(s => s && {
               ...s,
@@ -131,6 +143,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           signal: feed.signal,
           onError: retry,
           onEvent(event) {
+            if (closed || signal.aborted) return;
             if (event.type === "access.closed") return revoked(event.data);
             if (!events.includes(event.type)) return;
             const action = stream.accept(event);
@@ -159,7 +172,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       disconnect();
       window.clearTimeout(timer);
     };
-  }, [sid, revision, changed, viewer]);
+  }, [sid, revision, changed, viewer, local, preview]);
   return {
     session: session?.session_id === sid ? session : undefined,
     error,

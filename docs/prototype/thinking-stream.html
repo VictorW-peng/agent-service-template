@@ -24,13 +24,13 @@ footer{margin-top:22px;color:var(--sub)}small{color:var(--sub)}button:disabled{c
 </style>
 <main>
 <header><strong>设备助手</strong><nav><label>预览状态 <select id="state">
-<option>正在思考</option><option>正在调用 2 个工具…</option><option>等待你的确认</option><option>再次思考</option><option>正在生成回答</option><option selected>已思考（用时 3 秒）</option><option>运行失败 · 含失败步骤</option><option>已停止</option><option>已中断</option><option>思考记录不完整</option><option>已思考</option><option>普通问答</option></select></label></nav></header>
+<option>正在思考</option><option>正在调用 2 个工具…</option><option>等待你的确认</option><option>再次思考</option><option>正在生成回答</option><option selected>已思考（用时 3 秒）</option><option>运行失败 · 含失败步骤</option><option>已停止</option><option>已中断</option><option>思考记录不完整</option><option>已思考</option><option>普通问答</option><option>解题思路</option><option>处理思路</option><option>正在调用 查询订单…</option></select></label></nav></header>
 <p class="question">查一下 A08 今天的报警，必要时提交复查。</p>
 <div id="trace"><button id="trigger" aria-controls="steps"></button><ol id="steps"></ol></div>
 <aside id="confirm">提交 A08 的复查申请？<nav><button id="approve">同意</button><button id="deny">拒绝</button></nav></aside>
 <p id="answer"></p>
 <section><small>继续提问…</small><footer><button id="choice" aria-pressed="true">深度思考</button><small id="reason"></small>
-<select id="mode" aria-label="部署能力"><option>支持切换</option><option>跟随服务端</option><option>不支持</option></select></footer></section>
+<select id="mode" aria-label="部署能力"><option>支持切换</option><option>跟随服务端</option><option>不支持</option><option>本机直连</option></select></footer></section>
 </main>
 <script>
 const get=id=>document.getElementById(id)
@@ -39,19 +39,29 @@ function expand(open){trigger.setAttribute("aria-expanded",String(open));get("st
 trigger.onclick=()=>expand(get("steps").hidden)
 function show(){
  const i=state.selectedIndex
+ document.querySelector(".question").textContent=i===12?"如何用三次称量找出 12 个球中的异常球？":"查一下 A08 今天的报警，必要时提交复查。"
+ if(i>=13) document.querySelector(".question").textContent="再查一下本月，和刚才的结果对比。"
  get("trace").hidden=i===11
  trigger.textContent=i===3?"正在思考":state.value
  const rows=[i===0?"正在思考":"思考 2 秒","查询报警记录","查询设备状态","已同意提交复查",i===3?"正在思考":i===9?"思考中断":i===10?"思考结束":"思考 1 秒"]
+ if(i===12) rows.splice(0,rows.length,"先将 12 个球分成三组。","第一次称量后，按天平是否平衡分情况讨论。")
+ if(i>=13) rows.splice(0,rows.length,"先核对两次查询的统计口径。","查询订单 · "+(i===14?"执行中":"已完成"),"已读取第 1 页",...(i===14?[]:["共 12 条订单","按相同口径计算差额。"]))
  get("steps").replaceChildren(...rows.slice(0,i===0?1:i<3?3:5).map(text=>{const li=document.createElement("li");li.textContent=text;return li}))
  get("confirm").hidden=i!==2
- get("answer").textContent=i===5||i>=9?"A08 今天触发了两次温度报警，已提交复查。":i===3?"已查到两次报警。":""
- expand(i<4)
+ get("answer").textContent=i===5||i>=9&&i<12?"A08 今天触发了两次温度报警，已提交复查。":i===3?"已查到两次报警。":""
+ expand(i<4||i>=12)
 }
 state.onchange=show
 get("approve").onclick=()=>{state.selectedIndex=3;show()}
 get("deny").onclick=()=>{state.selectedIndex=7;show();get("steps").children[3].textContent="已拒绝提交复查";get("steps").lastChild.remove()}
-choice.onclick=()=>{choice.setAttribute("aria-pressed",String(choice.getAttribute("aria-pressed")!=="true"));get("reason").textContent=""}
-get("mode").onchange=e=>{const i=e.target.selectedIndex;choice.disabled=i===2;choice.setAttribute("aria-pressed",["true","mixed","false"][i]);get("reason").textContent=["","跟随服务端","当前模型不支持切换"][i]}
+function renderChoice(value){
+ const local=get("mode").selectedIndex===3 && value==="true"
+ choice.setAttribute("aria-pressed",value)
+ choice.title=local?"本机实时预览，仅本页可见":""
+ get("reason").textContent=choice.disabled?"当前模型不支持切换":value==="mixed"?"跟随服务端":""
+}
+choice.onclick=()=>renderChoice(String(choice.getAttribute("aria-pressed")!=="true"))
+get("mode").onchange=e=>{const i=e.target.selectedIndex;choice.disabled=i===2;renderChoice(["true","mixed","false","true"][i])}
 show()
 </script>
 </html>

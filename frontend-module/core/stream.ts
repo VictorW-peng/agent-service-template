@@ -4,6 +4,7 @@ import {
   type PendingConfirmation,
   type Run,
   type Session,
+  type ThinkingBlock,
   type ToolCall,
 } from "./types";
 
@@ -11,7 +12,7 @@ export const events = [
   "reset", "session.deleted", "stream.ready", "answer.preview", "answer.delta",
   "run.accepted", "run.started", "run.stopping", "run.ended",
   "tool.started", "tool.output", "tool.finished",
-  "thinking.started", "thinking.delta", "thinking.finished",
+  "thinking.preview", "thinking.started", "thinking.delta", "thinking.finished",
   "confirmation.requested", "confirmation.resolved",
 ];
 
@@ -34,6 +35,9 @@ interface Change extends Partial<ToolCall> {
   first?: number;
   through?: number;
   text?: string;
+  kind?: "reasoning" | "outline";
+  truncated?: boolean;
+  progress_text?: string;
   block_index?: number;
   duration_ms?: number;
   confirmation?: PendingConfirmation | ConfirmationRecord;
@@ -51,7 +55,10 @@ function applyChange(run: Run, type: string, change: Change, seq: number): Run |
     const block = sameReply.find(b => b.block_index === block_index);
     if (type === "thinking.started") {
       if (block || block_index !== sameReply.length) return null;
-      return { ...run, thinking: [...blocks, { reply_id, block_index, start_seq: seq, status: "active", text: "" }] };
+      if (change.kind !== undefined && change.kind !== "outline" && change.kind !== "reasoning") return null;
+      return { ...run, thinking: [...blocks, {
+        reply_id, block_index, kind: change.kind, start_seq: seq, status: "active", text: "",
+      }] };
     }
     if (block?.status !== "active") return null;
     if (type === "thinking.delta") {
@@ -59,7 +66,7 @@ function applyChange(run: Run, type: string, change: Change, seq: number): Run |
       return { ...run, thinking: blocks.map(b => b === block ? { ...b, text: b.text + text } : b) };
     }
     return { ...run, thinking: blocks.map(b => b === block
-      ? { ...b, status: "finished", duration_ms: positive(duration_ms) ? duration_ms : undefined } : b) };
+      ? { ...b, status: "finished", duration_ms: block.kind !== "outline" && positive(duration_ms) ? duration_ms : undefined } : b) };
   }
   if (type === "confirmation.requested") {
     const confirmation = change.confirmation as PendingConfirmation | undefined;
@@ -84,14 +91,24 @@ function applyChange(run: Run, type: string, change: Change, seq: number): Run |
       : [...existing, record];
     return { ...run, pending_confirmation: pending, confirmations };
   }
-  if (!change.tool_call_id) return run;
+  if (!change.tool_call_id) return change.progress_text === undefined ? run : null;
   const key = toolKey(change);
   const previous = run.tools.find((tool) => toolKey(tool) === key);
+  if (change.progress_text !== undefined) {
+    const text = change.progress_text;
+    if (type !== "tool.output" || previous?.status !== "running" || !identifier(change.invocation_id)
+        || previous.tool_call_id !== change.tool_call_id || change.output !== undefined || change.text !== undefined
+        || typeof text !== "string" || !text.trim() || new TextEncoder().encode(text).length > 1024
+        || (previous.progress?.length ?? 0) >= 64) return null;
+    const progress = [...(previous.progress ?? []), { seq, text }];
+    return { ...run, tools: run.tools.map(item => item === previous ? { ...item, progress } : item) };
+  }
   const hasOutput = change.output !== undefined || change.text !== undefined;
   const output = change.output !== undefined ? change.output : change.text;
   const [identity, fallback] = type === "tool.started" ? [change, previous] : [previous, change];
   const tool: ToolCall = {
     start_seq: previous?.start_seq ?? seq,
+    progress: previous?.progress,
     invocation_id: change.invocation_id ?? previous?.invocation_id,
     initiator: identity?.initiator ?? fallback?.initiator,
     reply_id: change.reply_id ?? previous?.reply_id,
@@ -119,7 +136,13 @@ function identifier(id: unknown): id is string {
   return typeof id === "string" && id.length > 0;
 }
 
-export function createStream(snapshot: Session) {
+interface PreviewSink {
+  connected(sid: string): void;
+  append(run: Run, block: ThinkingBlock, n: number, text: string, truncated: boolean): void;
+  ended(rid: string): void;
+}
+
+export function createStream(snapshot: Session, preview?: PreviewSink) {
   const sid = snapshot.session_id;
   let seq = Number(snapshot.cursor.split(":").at(-1));
   let index = snapshot.runs.findIndex(r => r.run_id === snapshot.active_run_id);
@@ -151,6 +174,20 @@ export function createStream(snapshot: Session) {
 
   function accept(frame: { type: string; lastEventId: string; data: string }): Action {
     const { type, lastEventId: id } = frame;
+    if (type === "thinking.preview") {
+      if (ready && run && preview) {
+        let frameData: Change;
+        try { frameData = JSON.parse(frame.data); } catch { return { type: "ignore" }; }
+        if (frameData?.session_id === sid && frameData.run_id === run.run_id) {
+          const { reply_id, block_index, n, text, truncated } = frameData;
+          const block = run.thinking?.find(b => b.reply_id === reply_id && b.block_index === block_index);
+          if (block && positive(n) && typeof text === "string" && (text || truncated === true)) {
+            preview.append(run, block, n, text, truncated === true);
+          }
+        }
+      }
+      return { type: "ignore" };
+    }
     let data: Change;
     try {
       data = JSON.parse(frame.data);
@@ -166,6 +203,7 @@ export function createStream(snapshot: Session) {
           !(data.through === 0 || positive(data.through))) return { type: "reset" };
       through = data.through;
       ready = true;
+      preview?.connected(sid);
       return { type: "ignore" };
     }
     if (type === "answer.preview") {
@@ -206,7 +244,10 @@ export function createStream(snapshot: Session) {
       return { type: "accepted" };
     }
     if (!run || run.run_id !== data.run_id) return { type: "reset" };
-    if (type === "run.ended") return { type: "ended", runId: run.run_id };
+    if (type === "run.ended") {
+      preview?.ended(run.run_id);
+      return { type: "ended", runId: run.run_id };
+    }
     if (type === "answer.delta") {
       const { first, through: last, text } = data;
       if (typeof text !== "string") return { type: "reset" };

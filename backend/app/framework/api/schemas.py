@@ -76,7 +76,8 @@ def public_run(run):
     if run.get("error_code") in ("access_revoked", "access_unavailable"):
         result["error_code"] = run["error_code"]
     result["tools"] = [
-        {**tool_identity(tool), **({"start_seq": tool["start_seq"]} if "start_seq" in tool else {}), **{field: tool.get(field) for field in (
+        {**tool_identity(tool), **({"progress": tool["progress"]} if tool.get("progress") else {}),
+         **({"start_seq": tool["start_seq"]} if "start_seq" in tool else {}), **{field: tool.get(field) for field in (
             "reply_id", "tool_call_id", "status", "output", "output_status")}}
         for tool in run["tools"]
     ]

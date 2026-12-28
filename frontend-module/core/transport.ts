@@ -85,7 +85,12 @@ export function createTransport({ baseUrl = "/api", credentials = "same-origin",
     const headers = new Headers(await getAuthHeaders?.());
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     init.signal?.throwIfAborted();
-    const result = await fetch(base + "/" + path.replace(/^\/+/, ""), { ...init, headers, credentials });
+    const url = base + "/" + path.replace(/^\/+/, "");
+    if (headers.has("X-Local-Preview")) {
+      if (new URL(url, location.href).origin !== location.origin) headers.delete("X-Local-Preview");
+      else init = { ...init, redirect: "error", cache: "no-store" };
+    }
+    const result = await fetch(url, { ...init, headers, credentials });
     if (!result.ok) {
       const body = await result.json().catch(() => null);
       throw new ApiError(
@@ -120,4 +125,8 @@ export function createTransport({ baseUrl = "/api", credentials = "same-origin",
     });
   }
   return { request, subscribe };
+}
+
+export function previewKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
 }

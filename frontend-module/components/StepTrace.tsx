@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  Identity,
   ToolRenderers,
   toolKey,
   type Run,
@@ -146,6 +147,9 @@ function originLabel(tool: ToolCall): string | null {
 }
 
 export function StepTrace({ run }: StepTraceProps) {
+  const preview = useContext(Identity)!.viewer!.preview;
+  useSyncExternalStore(preview.subscribe, preview.revision, preview.revision);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const confirmations = run.confirmations ?? [];
   const blocks = run.thinking ?? [];
   const mixed = blocks.length > 0;
@@ -240,7 +244,13 @@ export function StepTrace({ run }: StepTraceProps) {
       {open && (
         <div className="step-list">
           {entries.map(({ item }) => {
-            if ("block_index" in item) return <ThinkingStep key={JSON.stringify([item.reply_id, item.block_index])} block={item} />;
+            if ("block_index" in item) {
+              const key = JSON.stringify([run.session_id, run.run_id, item.reply_id, item.block_index]);
+              const visible = expanded[key] ?? (isActiveRun && item.status === "active");
+              return <ThinkingStep key={key} block={item} hasTools={run.tools.length > 0}
+                preview={preview.read(run, item)} expanded={visible}
+                toggle={() => setExpanded(old => ({ ...old, [key]: !visible }))} />;
+            }
             if ("confirmation_id" in item) return (
               <div className="step-extra-item" key={"confirm:" + item.confirmation_id}>
                 <ResolvedConfirmationRow record={item} />
@@ -259,6 +269,11 @@ export function StepTrace({ run }: StepTraceProps) {
                   <span className={clsx("badge", `badge-${meta.tone}`)}>{meta.label}</span>
                   {origin && <span className="badge badge-neutral">{origin}</span>}
                 </div>
+                {Boolean(tool.progress?.length) && (
+                  <ul className="tool-progress" aria-label="执行进度">
+                    {tool.progress?.map(step => <li key={step.seq}>{step.text}</li>)}
+                  </ul>
+                )}
                 <ToolPublicBody tool={tool} />
               </div>
             );

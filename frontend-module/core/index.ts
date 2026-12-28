@@ -4,6 +4,7 @@ export { useSession } from "./hooks/useSession";
 export { useConversation, type ConfirmingState, type ConversationActions } from "./hooks/useConversation";
 export { groupTurnBranches, useTurnBranches } from "./turns";
 export {
+  Identity,
   ChatConfig,
   OutputRenderers,
   ToolRenderers,

@@ -29,6 +29,9 @@ class _MCPDispatchASGI:
 def build_app(*, name, version, template_version, lifespan, business, output_types=(), output_type_names=(),
               api_prefix: str = "/api", mcp_enabled: bool = False):
     app = FastAPI(title=name, version=version, lifespan=lifespan)
+    # The application route also serves hosts that manage their own lifespan.
+    app.state.local_preview = False
+    app.state.thinking_control = {"supported": False, "default_enabled": None}
     app.add_middleware(RequestAccess, api_prefix=api_prefix)
     if mcp_enabled:
         app.add_middleware(MCPSecurityMiddleware)
@@ -69,6 +72,8 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
         info = {**state.branding, "thinking_control": state.thinking_control,
                 "viewer_key": request.state.viewer_key, "tools": await state.public_tools(),
                 "output_types": [dict(item) for item in public_output_types]}
+        if state.local_preview:
+            info["local_thinking_preview"] = True
         if state.thinking_control["supported"]:
             # A stable local preference namespace only. Never accept it for access checks.
             owner = request.state.access.owner

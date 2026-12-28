@@ -2,6 +2,7 @@ import asyncio
 from collections import defaultdict
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
@@ -60,6 +61,16 @@ class Attempt:
         self.processing = {}
         self.clients = []
         self.text_indices = {}
+        self.preview_delta = None
+        self.publish_outline = None
+        self.public_instructions = False
+        self.approved_tools = ()
+        self.public_results = {}
+        self.visible_outputs = {}
+        self.business_prompt_id = None
+        self.completed_public_tool = False
+        self.outline_call = 0
+        self.outline = None
         self.thinking_indices = {}
         self.thinking_started = {}
         self.tools = None
@@ -193,6 +204,14 @@ class Attempt:
             del self.processing[entry]
             result.set_result(None)
 
+    async def finish_thinking(self, reply, key, finished, *, emit=None):
+        started = self.thinking_started[reply].pop(key)
+        if key in self.thinking_indices[reply]:
+            payload = dict(reply_id=reply, block_index=self.thinking_indices[reply][key])
+            if duration := thinking_duration_ms(started, finished):
+                payload["duration_ms"] = duration
+            await (emit or self.sink)("thinking.finished", payload)
+
     async def _receive(self, event, entry):
         async def emit(kind, payload):
             # A start also binds the queue item. Identify both durable operations.
@@ -244,17 +263,36 @@ class Attempt:
                 if key not in indices:
                     starts.setdefault(key, event.get("created_at"))
             elif key in starts and kind == "THINKING_BLOCK_DELTA":
-                # The SDK delta is private. Only its presence is public.
+                # The public event contains identity only. A separate bound stream can
+                # consume a matching wire delta once, never the accumulated SDK block.
                 if key not in indices and isinstance(event.get("delta"), str) and event["delta"]:
+                    outline = self.outline
+                    if outline and not outline.closed and reply == outline.reply:
+                        if outline.block is None:
+                            outline.block = key
+                            outline.index = len(indices)
+                        else:
+                            await outline.close()
                     indices[key] = len(indices)
                     await emit("thinking.started", {**payload, "block_index": indices[key]})
+                    if self.completed_public_tool and self.publish_outline and not outline:
+                        await self.access.recheck()
+                        await self.publish_outline(reply, indices[key], "工具已执行完成，正在整理结果。\n")
+                    self.completed_public_tool = False
+                current = self.outline
+                if (self.preview_delta and current and not current.closed and current.wire_delta
+                        and self.access is not None and not self.access.restricted
+                        and (reply, key) == (current.reply, current.block)
+                        and event.get("delta") == current.wire_delta):
+                    self.preview_delta(reply, indices[key], current.wire_delta)
+                    current.wire_delta = None
             elif key in starts and kind == "THINKING_BLOCK_END":
-                started = starts.pop(key)
-                if key in indices:
-                    duration = thinking_duration_ms(started, event.get("created_at"))
-                    if duration:
-                        payload["duration_ms"] = duration
-                    await emit("thinking.finished", {**payload, "block_index": indices[key]})
+                outline = self.outline
+                if outline and not outline.closed and (reply, key) == (outline.reply, outline.block):
+                    if outline.cutoff is None:
+                        outline.cutoff = event.get("created_at")
+                else:
+                    await self.finish_thinking(reply, key, event.get("created_at"), emit=emit)
         elif kind == "TEXT_BLOCK_START":
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
@@ -306,11 +344,18 @@ class Attempt:
                 if rule is not None:
                     self.filtered_invocations.add(invocation.invocation_id)
                 payload["result_source"] = "public_event" if invocation.invocation_id in self.filtered_invocations else "sdk"
+                if self.publish_outline and payload["result_source"] == "sdk" and invocation.source == "local":
+                    self.visible_outputs[invocation.invocation_id] = sha256()
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 if invocation.invocation_id not in self.filtered_invocations:
                     await emit("tool.output", {**payload, "output": event["delta"]})
+                    if invocation.invocation_id in self.visible_outputs:
+                        self.visible_outputs[invocation.invocation_id].update(event["delta"].encode())
             elif kind == "TOOL_RESULT_END":
+                digest = self.visible_outputs.pop(invocation.invocation_id, None)
+                self.completed_public_tool = (state == "success" and invocation.source in ("local", "mcp")
+                                              and invocation.invocation_id not in self.filtered_invocations)
                 if invocation.invocation_id in self.filtered_invocations:
                     # Operation feedback can become model-only after the SDK start.
                     payload["result_source"] = "public_event"
@@ -330,6 +375,8 @@ class Attempt:
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})
+                    if self.completed_public_tool and digest and "output" not in payload:
+                        self.public_results[reply, call] = (invocation.name, digest.digest())
 
 
 def thinking_duration_ms(started, finished):

@@ -503,14 +503,14 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
             await self.store.append(self.rid, "thinking.delta", payload)
         sources = iter([None, "", "bad\x00", "\ud800", "x" * 262145, *["好"] * 64, "界" * 1500])
         published = []
-        output = RunOutput(self.store, self.sid, self.rid, "boot", published.append, self.events.preview,
-                           description_source=lambda *args: next(sources))
+        output = RunOutput(self.store, self.sid, self.rid, "boot", published.append, self.events.preview)
         with patch.object(self.store, "append", lose_once):
             try:
                 await output.emit("run.started", {"_entry_id": "start"})
                 await output.emit("thinking.started", block)
-                for _ in range(70):
+                for text in sources:
                     await output.emit("thinking.delta", payload)
+                    await output.publish_outline("a", 0, text)
                 await output.emit("thinking.finished", block)
                 await output.emit("thinking.delta", payload)
             finally:
@@ -596,14 +596,13 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
 
         async def produce(rid):
             published = []
-            output = RunOutput(self.store, self.sid, rid, "boot", published.append, self.events.preview,
-                               description_source=lambda *args: "公开")
+            output = RunOutput(self.store, self.sid, rid, "boot", published.append, self.events.preview)
             try:
                 await output.emit("run.started", {"_entry_id": rid})
                 await output.emit("thinking.started", block)
                 await output.drain()
                 with patch.object(asyncio.get_running_loop(), "call_later") as timer:
-                    await output.emit("thinking.delta", block)
+                    await output.publish_outline(**block, text="公开")
                     delay, seal = timer.call_args.args
                     self.assertEqual(delay, 0.1)
                     seal()

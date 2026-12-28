@@ -98,7 +98,11 @@ class RunToolBinding(MiddlewareBase):
         if self.attempt.knowledge:
             messages = await window.include_knowledge(agent, self.attempt, messages, tools, choice)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
-        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+        self.attempt.business_prompt_id = messages[0].id
+        try:
+            return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+        finally:
+            self.attempt.business_prompt_id = None
 
     async def on_reply(self, agent, input_kwargs, next_handler):
         # Bind the live token counter before any tool result reaches the SDK.

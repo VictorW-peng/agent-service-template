@@ -155,6 +155,7 @@ class UserRuns:
         except AccessDenied:
             raise ObjectDenied from None
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
+        self.events.bind_page(ids["session_id"], ids["run_id"], sid is None)
         return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck,
                              thinking_enabled=thinking_enabled)
 
@@ -186,6 +187,7 @@ class UserRuns:
             task.cancel()
 
         def finished(task):
+            self.events.release_page(sid, rid, active.committed_status)
             # Keep cancelled runs until close() persists their terminal status.
             if not self.closing and self.active.get(rid) is active:
                 self.active.pop(rid, None)
@@ -204,6 +206,8 @@ class UserRuns:
             log_event(event, run_id=rid, **fields)
 
     async def finish(self, rid, status, *, stage="commit", **details):
+        if status != "completed" and (running := self.active.get(rid)):
+            self.events.release_page(running.sid, rid, status)
         committed = await commit_with_retry(self.store.finish, rid, status, **details)
         if active := self.active.get(rid):
             # A follow-up can already subscribe while this run's observation is draining.
@@ -313,6 +317,12 @@ class UserRuns:
                                    read_fragments=partial(self.store.read_fragments, rid),
                                    can_read=partial(self.store.can_read, rid))
             async with self.events.record(sid, rid, checks=checks, access=access) as emit:
+                if getattr(self.service, "public_outline", False):
+                    channel = self.events.outputs[sid, rid].local_preview
+                    accepted = replace(accepted, preview_delta=channel.push if channel else None,
+                                       publish_outline=self.events.outputs[sid, rid].publish_outline,
+                                       publish_progress=self.events.outputs[sid, rid].publish_progress,
+                                       read_delivered=self.history.run)
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:

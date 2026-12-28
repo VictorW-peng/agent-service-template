@@ -11,6 +11,11 @@ def public_description(data):
     return data["text"] if data.get("_public_source") == "approved-v1" and isinstance(data.get("text"), str) else ""
 
 
+def public_progress(data):
+    if data.get("_progress_source") == "milestone-v1":
+        return data.get("progress_text")
+
+
 def tool_identity(start):
     return {field: start[field] for field in ("name", "source", "invocation_id", "initiator") if start.get(field) is not None}
 
@@ -59,14 +64,15 @@ def project(run, events, final_blocks):
             reply, index = key
             if kind == "thinking.started":
                 thinkings.setdefault(key, dict(reply_id=reply, block_index=index, start_seq=event.seq,
-                                               status="active", text=""))
+                                               status="active", text="",
+                                               **({"kind": "outline"} if data.get("kind") == "outline" else {})))
             elif (item := thinkings.get(key)) and item["status"] == "active":
                 if kind == "thinking.delta":
                     item["text"] += public_description(data)
                 elif kind == "thinking.finished":
                     item["status"] = "finished"
                     duration = data.get("duration_ms")
-                    if type(duration) is int and duration > 0:
+                    if item.get("kind") != "outline" and type(duration) is int and duration > 0:
                         item["duration_ms"] = duration
         elif kind in ("confirmation.requested", "confirmation.resolved"):
             confirmation_order.setdefault(data["confirmation"]["confirmation_id"], event.seq)
@@ -91,6 +97,10 @@ def project(run, events, final_blocks):
             for field in ("name", "source", "block_index"):
                 if data.get(field) is not None:
                     tool[field] = data[field]
+            if kind == "tool.output" and "progress_text" in data:
+                if key in started and tool["status"] == "running" and (progress := public_progress(data)):
+                    tool.setdefault("progress", []).append(dict(seq=event.seq, text=progress))
+                continue
             if kind == "tool.output":
                 output = data.get("output")
                 if isinstance(output, str) and isinstance(tool.get("output", ""), str):

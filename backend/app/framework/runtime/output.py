@@ -4,7 +4,7 @@ import json
 from collections import deque
 from typing import NamedTuple
 
-from .contracts import ApprovedBatch, thinking_identity
+from .contracts import ApprovedBatch, ApprovedProgress, thinking_identity
 from .errors import AccessDenied, AccessUnavailable, AgentStopped, valid_public_text
 from .recovery import commit_with_retry
 
@@ -50,8 +50,7 @@ class UnconfirmedOutput(Exception):
 
 
 class RunOutput:
-    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None, *, access=None,
-                 description_source=None):
+    def __init__(self, store, sid, rid, boot_id, publish, preview, checks=None, *, access=None):
         self.access = access
         self.checks = checks
         self.revoked = False
@@ -61,6 +60,7 @@ class RunOutput:
         self.boot_id = boot_id
         self.publish = publish
         self.preview = preview
+        self.local_preview = None
         self.lock = asyncio.Lock()
         self.started = False
         self.queue_item_id = None
@@ -77,9 +77,8 @@ class RunOutput:
         self.confirmed_thinking = 0
         self.suppressed_until = 0
         self.active_blocks = set()
-        # No production source is registered. Only this run's trusted provider
-        # can supply a description after checking whole-run visibility.
-        self.description_source = description_source
+        self.progress_sources = {}
+        self.early_progress = {}
         self.owner = asyncio.current_task()
         self.writer = asyncio.create_task(self.write())
 
@@ -100,13 +99,15 @@ class RunOutput:
         # transaction, then fence the commit against concurrent revocation.
         if payload.get("restricted_delivery"):
             await self.review_delivery()
-        guarded = kind.startswith("tool.") or payload.get("restricted_delivery")
+        guarded = kind.startswith(("tool.", "thinking.")) or payload.get("restricted_delivery")
         return await self.store.append(rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
                                        check_active=self.check_access if guarded else None)
 
     async def append(self, kind, payload, source):
         if self.restricted:
-            payload = dict(payload, restricted_delivery=True, requires_reuse=self.access.requires_reuse)
+            # Preserve the writer's approval marker while adding access metadata.
+            payload_type = type(payload) if isinstance(payload, (ApprovedBatch, ApprovedProgress)) else dict
+            payload = payload_type(payload, restricted_delivery=True, requires_reuse=self.access.requires_reuse)
         row = await commit_with_retry(self._persist, self.rid, kind, payload, source)
         if row is None:
             raise AgentStopped()
@@ -117,6 +118,10 @@ class RunOutput:
 
     def revoke(self):
         self.revoked = True
+        if self.batch and self.block[0] == "thinking.delta":
+            self.timer.cancel()
+            self.batch.clear()
+            self.batch_bytes = 0
         self.stop()
 
     def stop(self):
@@ -179,7 +184,19 @@ class RunOutput:
             if kind == "reply.bound":
                 await self.store.bind(self.rid, **data)
             else:
+                if "progress_text" in data and kind.startswith("tool."):
+                    return
                 await self.append(kind, data, entry)
+                invocation = data.get("invocation_id")
+                if invocation and kind == "tool.started" and data.get("result_source") == "sdk":
+                    self.progress_sources[invocation] = (
+                        {k: data[k] for k in ("invocation_id", "tool_call_id", "reply_id", "name", "source", "initiator")
+                         if k in data}, set())
+                    for text in self.early_progress.pop(invocation, {}):
+                        await self._append_progress(invocation, text)
+                elif invocation and kind == "tool.finished":
+                    self.progress_sources.pop(invocation, None)
+                    self.early_progress.pop(invocation, None)
                 if kind == "run.started":
                     self.started = True
 
@@ -205,24 +222,52 @@ class RunOutput:
         self.pending_parts += 1
         self.pending_bytes += size
 
+    async def publish_progress(self, invocation, text):
+        async with self.lock:
+            await self.ready()
+            if not valid_public_text(text) or len(text.encode()) > 1024:
+                return
+            if invocation not in self.progress_sources:
+                # Parallel SDK workers can run before the bus delivers their own start.
+                # Only dispatch-bound reporters reach here. Never publish before that start.
+                early = self.early_progress.setdefault(invocation, {})
+                if len(early) < 64:
+                    early[text] = None
+                return
+            await self.drain()
+            await self._append_progress(invocation, text)
+
+    async def _append_progress(self, invocation, text):
+        identity, seen = self.progress_sources[invocation]
+        if len(seen) >= 64 or text in seen:
+            return
+        await self.ready()
+        await self.append("tool.output", ApprovedProgress(identity, progress_text=text),
+                          f"progress/{invocation}/{len(seen)}")
+        seen.add(text)
+
+    async def publish_outline(self, reply_id, block_index, text):
+        """Private run-bound channel. Generic events cannot supply or claim a description."""
+        async with self.lock:
+            await self.ready()
+            if ((reply_id, block_index) in self.active_blocks and isinstance(text, str)
+                    and len(text) <= MAX_PENDING_BYTES and valid_public_text(text)
+                    and len(text.encode()) <= MAX_PENDING_BYTES):
+                await self.accept_text(dict(reply_id=reply_id, block_index=block_index, text=text), "thinking.delta")
+
     async def accept_thinking(self, kind, data):
         key = thinking_identity(data)
         if key is None:
             return
         block = dict(reply_id=key[0], block_index=key[1])
-        if kind == "thinking.delta":
-            if self.description_source is None or key not in self.active_blocks:
-                return
-            # Ignore the inbound payload, including any claimed proof of origin.
-            text = self.description_source(self.rid, *key)
-            if (isinstance(text, str) and len(text) <= MAX_PENDING_BYTES and valid_public_text(text)
-                    and len(text.encode()) <= MAX_PENDING_BYTES):
-                await self.accept_text(dict(block, text=text), kind)
-            return
         if kind == "thinking.started" and key not in self.active_blocks:
             self.active_blocks.add(key)
+            if data.get("kind") == "outline":
+                block["kind"] = "outline"
         elif kind == "thinking.finished" and key in self.active_blocks:
             self.active_blocks.remove(key)
+            if self.local_preview:
+                self.local_preview.finish_block(key)
             duration = data.get("duration_ms")
             if type(duration) is int and 0 < duration < 2**53:
                 block["duration_ms"] = duration
@@ -282,7 +327,14 @@ class RunOutput:
     async def write(self):
         try:
             while item := await self.batches.get():
-                await self.append(item.kind, item.payload, item.source)
+                if self.revoked and item.kind.startswith("thinking."):
+                    continue
+                try:
+                    await self.append(item.kind, item.payload, item.source)
+                except AgentStopped:
+                    if self.revoked and item.kind.startswith("thinking."):
+                        continue
+                    raise
                 if item.kind == "answer.delta":
                     through = item.payload["through"]
                     while self.pending and self.pending[0].n <= through:

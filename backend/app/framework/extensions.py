@@ -21,7 +21,7 @@ from .runtime.errors import BusinessFailure, OperationNotExecuted, valid_public_
 from .runtime.contracts import (
     Changed, Denied, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence,
     AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, ToolCallRef,
-    canonical_json, classify_http_request_kind, current_delegation, current_tool_call, current_tool_principal,
+    canonical_json, classify_http_request_kind, current_delegation, current_tool_call, current_tool_principal, report_tool_progress,
     read_request_extensions, tool_identity, write_request_extensions,
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
@@ -684,6 +684,7 @@ class BusinessApp[C]:
     branding: Branding
     prompts: BusinessPrompts | None = None
     local_tools: tuple[Callable, ...] = ()
+    public_outline_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
     context: ContextPolicy[C] | None = None
     bind: Callable[[Run[C]], RunHooks] | None = None

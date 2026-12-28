@@ -1,3 +1,4 @@
+import { createLocalPreview } from "./localPreview";
 import { ApiError, createTransport, isAccessError, type Subscription } from "./transport";
 import type { OutputTypeInfo, Run, Session, SessionSummary } from "./types";
 
@@ -24,6 +25,7 @@ function isSafeOriginalUrl(value: unknown): value is string {
 
 export interface AppInfo {
   viewer_key: string;
+  local_thinking_preview?: boolean;
   thinking_preference_key?: string;
   thinking_control?: { supported: boolean; default_enabled: boolean | null };
   name: string;
@@ -49,6 +51,7 @@ const sessionUrl = (id: string) => "sessions/" + encodeURIComponent(id);
 const runUrl = (id: string) => "runs/" + encodeURIComponent(id);
 
 export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string, error?: ApiError) => void) {
+  const preview = createLocalPreview(signal, app.local_thinking_preview === true);
   const control = app.thinking_control;
   const preferenceKey = "agent-chat-thinking:" + (app.thinking_preference_key ?? app.viewer_key);
   let thinking = control?.supported ? control.default_enabled : null;
@@ -63,6 +66,7 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   const listeners = new Set<() => void>();
   const thinkingChoice = {
     read: () => thinking,
+    localPreview: () => app.local_thinking_preview === true && thinking === true,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -83,11 +87,13 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   let pending: Promise<void> | undefined;
   let release: () => void;
   function pause() {
+    preview.verify(true);
     pending ??= new Promise<void>(resolve => { release = resolve; });
   }
   function resume() {
     if (!pending) return;
     pending = undefined;
+    preview.verify(false);
     release();
   }
   signal.addEventListener("abort", resume, { once: true });
@@ -174,41 +180,44 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   }
 
   return {
-    app, signal, verify, close, pause, resume, thinkingChoice,
+    app, signal, verify, close, pause, resume, thinkingChoice, preview,
     get pending() { return pending; },
     subscribe(sid: string, cursor: string, handlers: Pick<Subscription, "signal" | "onEvent" | "onError">) {
       transport.subscribe(sessionUrl(sid) + "/events?after=" + encodeURIComponent(cursor) + "&live=1", {
         ...handlers,
-        headers: { "X-Chat-Viewer": app.viewer_key },
+        headers: { "X-Chat-Viewer": app.viewer_key, ...preview.headers() },
         lastEventId: cursor,
         signal: AbortSignal.any([signal, handlers.signal]),
         onAuthError: denied,
       });
     },
-    startRun(input: string, session_id?: string, context?: object, output_type?: string) {
+    async startRun(input: string, session_id?: string, context?: object, output_type?: string) {
       const payload: Record<string, unknown> = { input };
       if (typeof thinking === "boolean") payload.thinking_enabled = thinking;
       if (session_id !== undefined) payload.session_id = session_id;
       if (context !== undefined) payload.context = context;
       if (output_type) payload.output_type = output_type;
-      return send<{ session_id: string; run_id: string }>("runs", {
+      const page = thinking && preview.enabled() ? await preview.forSubmission(!!session_id) : "";
+      return preview.submit(page, () => send<{ session_id: string; run_id: string }>("runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(page && { "X-Local-Preview": page }) },
         body: JSON.stringify(payload),
-      });
+      }));
     },
     listSessions: () => send<SessionSummary[]>("sessions"),
     deleteSession: (sid: string) => send<void>(sessionUrl(sid), { method: "DELETE" }),
     getSession: (sid: string, signal: AbortSignal) => send<Session>(sessionUrl(sid), { signal }),
     getRun: (rid: string, signal: AbortSignal) => send<Run>(runUrl(rid), { signal }),
-    controlRun: (rid: string, action: "retry" | "stop") =>
-      send<{ run_id: string }>(runUrl(rid) + "/" + action, {
+    async controlRun(rid: string, action: "retry" | "stop") {
+      const page = action === "retry" && thinking && preview.enabled() ? await preview.forSubmission(true) : "";
+      return preview.submit(page, () => send<{ run_id: string }>(runUrl(rid) + "/" + action, {
         method: "POST",
         ...(action === "retry" && typeof thinking === "boolean" ? {
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(page && { "X-Local-Preview": page }) },
           body: JSON.stringify({ thinking_enabled: thinking }),
         } : {}),
-      }),
+      }), action === "retry" ? rid : undefined);
+    },
     openCitationOriginal,
     decideConfirmation: (rid: string, cid: string, decision: "approve" | "reject") =>
       send<{ run_id: string; confirmation_id: string; decision: "approve" | "reject"; resolved_at: string }>(

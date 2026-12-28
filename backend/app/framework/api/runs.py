@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from ..runtime.access import access_timeout
 from ..runtime.errors import AccessUnavailable, ConfirmationConflict, ContextChanged, ObjectDenied, OutputTypeUnavailable
+from .local_preview import preview_page
 from .schemas import Decision, RunRequest, ThinkingChoice, public_run
 
 api = APIRouter()
@@ -64,6 +65,7 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
                 except Exception:
                     raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
             recheck = await authorize(policy, request, context)
+        runs.events.page = preview_page(request)
         return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck,
                                  output_type=body.output_type, thinking_enabled=body.thinking_enabled)
 
@@ -94,6 +96,7 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
             recheck = await authorize(policy, request, context)
         if output_type is not None and output_type not in output_type_names:
             raise OutputTypeUnavailable(output_type)
+        runs.events.page = preview_page(request)
         return await runs.retry(rid, saved, context, output_type=output_type,
                                 session_id=retry_input.session_id, recheck=recheck,
                                 thinking_enabled=choice.thinking_enabled)

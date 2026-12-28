@@ -163,7 +163,7 @@ def poll_run(client, rid, *, deadline=None, prefix="/api"):
 
 
 def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, live=False, headers=None,
-           prefix="/api"):
+           prefix="/api", peer="testclient", on_frame=None):
     """Run a streaming HTTP request until a terminal or reset frame, then disconnect."""
     async def consume():
         path = f"{prefix}/sessions/{sid}/events"
@@ -172,7 +172,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
                  "http_version": "1.1", "scheme": "http", "method": "GET", "path": path,
                  "raw_path": path.encode(), "query_string": query.encode(),
                  "headers": [(b"last-event-id", last_id.encode())] if last_id else [],
-                 "client": ("testclient", 1), "server": ("testserver", 80)}
+                 "client": (peer, 1), "server": ("testserver", 80)}
         scope["headers"].extend((key.lower().encode(), value.encode()) for key, value in (headers or {}).items())
         done = asyncio.Event()
         events = []
@@ -189,7 +189,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
             name, data = lines[-3:-1]
             item = json.loads(data.removeprefix("data: "))
             assert name == "event: " + item["type"]
-            if live and item["type"] in {"stream.ready", "answer.preview"}:
+            if live and item["type"] in {"stream.ready", "answer.preview", "thinking.preview"}:
                 assert lines[0] == name
                 if opened and item["type"] == "stream.ready":
                     opened.set()
@@ -198,6 +198,8 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
                 if cursors is not None:
                     cursors.append(lines[0].removeprefix("id: "))
             events.append(item)
+            if on_frame:
+                on_frame(item)
             if item["type"] in ("run.ended", "reset", "session.deleted"):
                 done.set()
 

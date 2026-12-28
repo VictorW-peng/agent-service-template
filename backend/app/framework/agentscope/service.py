@@ -5,6 +5,7 @@ from dataclasses import replace
 from functools import partial
 from inspect import isawaitable, iscoroutinefunction, signature
 
+from agentscope.agent import Agent
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
@@ -24,7 +25,9 @@ from ..runtime.errors import (
 from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import MemoryView, RunToolBinding, template_agent
-from .generation import for_run
+from .generation import for_run, thinking_default
+from .outline import outline_fingerprint, public_exchange, public_role
+from .reasoning import without_thinking
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
 from .context.prompt import compile_business_prompts
@@ -117,7 +120,8 @@ def delivered_state(state, reply_ids, answer):
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
                  debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None,
-                 knowledge=None, prompts=None, resources=None, execution_policy=None, thinking_field=None):
+                 knowledge=None, prompts=None, resources=None, execution_policy=None, thinking_field=None,
+                 public_outline=False):
         self.knowledge = knowledge
         self.prompts = prompts
         self.resources = resources
@@ -126,6 +130,7 @@ class AgentService(SessionStorage):
         self.debug_secrets = set() if debug_model_requests else None
         self.generation = generation or {}
         self.thinking_field = thinking_field
+        self.public_outline = public_outline
         self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
@@ -235,6 +240,17 @@ class AgentService(SessionStorage):
                           debug_secrets=self.debug_secrets,
                           observation=accepted.observation, operations=accepted.operations,
                           resources=self.resources, execution_policy=self.execution_policy)
+        business = self.business
+        attempt.publish_progress = accepted.publish_progress
+        if self.public_outline and thinking_default(attempt.generation, self.thinking_field) is True:
+            attempt.publish_outline = accepted.publish_outline
+            attempt.preview_delta = accepted.preview_delta
+            attempt.public_instructions = bool(
+                public_role(business.prompts, self.prompts) and business.agent_cls is Agent
+                and business.memory is None and business.bind is None and accepted.context is None
+                and accepted.output_type is None and not business.generation_extensions)
+            attempt.approved_tools = business.public_outline_tools
+            attempt.read_delivered = accepted.read_delivered
         attempt.custom_compression = self.prompts.custom_compression if self.prompts is not None else False
         attempt.policies = self.policies
         attempt.access = accepted.access
@@ -396,6 +412,15 @@ class AgentService(SessionStorage):
                 saved_state = delivered_state(saved_state, attempt.reply_ids, history)
                 saved_state.reply_context.structured_output = structured_value
             state = attempt.retention.save(saved_state, declaration, structured_value)
+            if attempt.public_instructions and not attempt.knowledge:
+                history = {item["id"]: item for item in state["history"]}
+                for message in saved_state.context:
+                    if message.id not in (attempt.input_id, saved_state.reply_id) or message.id not in history:
+                        continue
+                    public = input if message.id == attempt.input_id else answer
+                    if ("".join(b.text for b in message.content if b.type == "text") == public
+                            and public_exchange(attempt, message)):
+                        history[message.id]["public_outline"] = outline_fingerprint(without_thinking(message))
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
@@ -492,7 +517,7 @@ class AgentService(SessionStorage):
 
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
-                             generation=None, debug_model_requests=False, output_types=None, thinking_field=None,
+                             generation=None, debug_model_requests=False, output_types=None, thinking_field=None, public_outline=False,
                              tool_results=None, window=None, skills_dir=None, knowledge=None,
                              policies=None, prompts=None, resources=None, execution_policy=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
@@ -504,6 +529,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
         prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
                            generation, debug_model_requests, output_types=output_types, thinking_field=thinking_field,
+                           public_outline=public_outline,
                            tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts,
                            resources=resources, execution_policy=execution_policy)
     service.policies = policies if policies is not None else compile_policies(business)

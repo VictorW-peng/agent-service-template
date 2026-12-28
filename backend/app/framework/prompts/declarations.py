@@ -12,8 +12,11 @@ class BusinessPrompts:
     instructions: tuple[str, ...]
     requirements: Mapping[str, str] = field(default_factory=dict)
     compression: str | None = None
+    public_instructions: bool | None = None
 
     def __post_init__(self):
+        if self.public_instructions is not None and type(self.public_instructions) is not bool:
+            raise ValueError("BusinessPrompts.public_instructions must be boolean")
         if (not isinstance(self.instructions, tuple) or not self.instructions
                 or not all(isinstance(path, str) for path in self.instructions)):
             raise ValueError("BusinessPrompts.instructions must be a non-empty tuple of relative paths")

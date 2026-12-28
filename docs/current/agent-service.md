@@ -231,11 +231,13 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 两种订阅都在登记后先复核准入，再交付历史。权限失效时停止补读并清空待发内容。若连接可写，最后一帧为 `access.closed`，只含 `code`，没有 SSE ID，不写入历史。客户端应关闭连接、停止自动重连，根据[网页处理规则](web-chat.md#身份变化与权限提示)恢复。运行详情和会话快照可用 `error_code` 区分 `access_revoked` 和 `access_unavailable`。结构化终稿只从运行详情或会话快照读取。
 
-收到真实的非空推理信号才发布 `thinking.started`，正常结束发布 `thinking.finished`，耗时 `duration_ms` 可省略。事件按运行、`reply_id` 和 `block_index` 关联。快照中的 `thinking` 只源于已提交事件，保留空文本，状态为 `active`、`finished` 或 `interrupted`。工具、确认和思考按首次公开事件的 `start_seq` 排序。思考没有预览帧，不推进正文序号。先前思考事件还在等待写入时，后续正文直接随提交交付，重连也遵守这个顺序。
+收到真实的非空推理信号才发布 `thinking.started`，正常结束发布 `thinking.finished`，耗时 `duration_ms` 可省略。事件按运行、`reply_id` 和 `block_index` 关联。快照中的 `thinking` 只源于已提交事件，保留空文本，状态为 `active`、`finished` 或 `interrupted`。工具、确认和思考按首次公开事件的 `start_seq` 排序。思考不推进正文序号。先前思考事件还在等待写入时，后续正文直接随提交交付，重连也遵守这个顺序。
 
-`thinking.delta` 只用于独立审核的公开说明，目前没有生产来源。历史试作的未审核文本在快照中忽略，补读以原序号的空文本帧占位。部署过试作的环境需要单独盘点与治理历史副本。SDK 私有存储仍遵守原有保留和删除规则，不能用它补录公开文本。历史上下文、输入估算和自动压缩均排除原始推理，已发生的输出用量仍计入预算。
+启用公开说明后，每次业务模型请求均独立核验来源。`thinking.started.kind` 缺省为 `reasoning`，仅有说明时为 `outline`，不计时。`thinking.delta` 只用于审核通过的公开说明。历史试作的未审核文本在快照中忽略，补读以原序号的空文本帧占位。部署过试作的环境需要单独盘点与治理历史副本。SDK 私有存储仍遵守原有保留和删除规则，不能用它补录公开文本。历史上下文、输入估算和自动压缩均排除原始推理，已发生的输出用量仍计入预算。
 
 普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。`confirmation.requested`、`confirmation.resolved` 通知确认变化；断线后以当前快照中的待确认项为准，不从旧事件重新激活请求。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
+
+隔离本机测试可按[本机实时预览](../business-agent.md#本机实时预览)单独开启 `local_live`。发起页面在发送、重试和实时订阅时使用同一内存请求头 `X-Local-Preview`。服务端复核身份、来源与模型请求后，向绑定连接投递不带 SSE ID 的 `thinking.preview`。每个实际思考块单独编号，`n` 从 1 开始，`text` 保持原有空白，`truncated=true` 表示已截断。断线不补发，公开游标不受影响。
 
 ### 思考与模型配置
 
@@ -248,6 +250,10 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 默认 `MODEL_THINKING_PARAM=none`，旧部署请求不变。接入前核实 LiteLLM 别名所有可达路由和回退目标的参数透传、模板、解析器、工具续接和最小窗口。若推理混入正文、字段冲突或需要回传私有历史，先停用该路由并复核。不能依赖页面过滤。声明开关只影响请求，关闭开关也不能阻止端点按自身默认值返回思考信号。
 
 已验证使用 `chat_template_kwargs.enable_thinking` 的目标部署可将 `MODEL_THINKING_PARAM` 设为该路径，并配置 `MODEL_GENERATION_PARAMS={"chat_template_kwargs":{"enable_thinking":true}}` 初始开启。另一种声明是 `chat_template_kwargs.thinking`，相应更换对象内的字段。省略整个对象或设为 `null` 时遵从服务端默认值。两种声明互斥，不能与业务同名扩展并用。
+
+本机开发可显式选择 `thinking.type`，通过 `MODEL_GENERATION_PARAMS={"thinking":{"type":"enabled"}}` 开启，关闭值为 `disabled`。服务不会因配置思考开关更换端点。公开说明由 `MODEL_THINKING_DESCRIPTION=public_outline` 单独启用，默认关闭。[业务接入规则](../business-agent.md#公开思路和工具进度)说明历史、工具和权限边界。
+
+工具通过 `tool.output` 的 `progress_text` 报告实际进度，与 `output` 互斥。按 `invocation_id` 归属，快照保留 `progress: [{seq, text}]`。完成后不追加，重连按原游标补读。进度及说明都不计入回答、模型历史和复制内容。
 
 ### 超时与排查
 

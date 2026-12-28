@@ -84,6 +84,9 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.local_tools must be a tuple of functions")
     if len({tool.__name__ for tool in tools}) != len(tools):
         raise ValueError("app.business.application.local_tools contains duplicate names")
+    if (not isinstance(business.public_outline_tools, tuple)
+            or any(not isfunction(fn) or fn not in tools for fn in business.public_outline_tools)):
+        raise ValueError("public_outline_tools must be a tuple of registered local tools")
     output_types = business.output_types
     if not isinstance(output_types, tuple) or not all(isinstance(item, OutputType) for item in output_types):
         raise ValueError("app.business.application.output_types must be a tuple of OutputType")
@@ -183,7 +186,7 @@ def _runtime_settings(
     server_host: str | None = None,
     server_port: int | None = None,
 ) -> _RuntimeSettings:
-    from .framework.agentscope.generation import resolve_generation, thinking_field
+    from .framework.agentscope.generation import DIRECT, resolve_generation, thinking_default, thinking_field
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
@@ -194,9 +197,23 @@ def _runtime_settings(
         raise CheckError("app.business.application.access is required for formal authentication")
     generation = resolve_generation(business, os.environ)
     app.state.thinking_field = field = thinking_field(os.environ)
-    defaults = generation.get("extra_body", {}).get("chat_template_kwargs", {})
+    if field == DIRECT and (settings.APP_ENV != "local" or mode != "development"):
+        raise ValueError("MODEL_THINKING_PARAM thinking.type requires local development")
+    description = os.getenv("MODEL_THINKING_DESCRIPTION") or "none"
+    if description not in ("none", "public_outline", "local_live"):
+        raise ValueError("MODEL_THINKING_DESCRIPTION must be none, public_outline or local_live")
+    app.state.local_preview = description == "local_live"
+    if app.state.local_preview:
+        host = server_host or server_listener()[0]
+        if (field != DIRECT or debug_model_requests or host not in ("127.0.0.1", "::1")
+                or os.getenv("OPENAI_BASE_URL") not in {
+                    "https://api.deepseek.com", "https://api.deepseek.com/",
+                    "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/",
+                }):
+            raise ValueError("local_live requires isolated loopback development and direct DeepSeek thinking.type")
+    app.state.public_outline = description != "none"
     app.state.thinking_control = {"supported": field is not None,
-                                  "default_enabled": defaults.get(field) if field else None}
+                                  "default_enabled": thinking_default(generation, field)}
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
     shutdown_timeout = resolve_shutdown_timeout(os.environ)
@@ -390,6 +407,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                               timeouts=runtime.timeouts, generation=runtime.generation,
                                               thinking_field=app.state.thinking_field,
+                                              public_outline=app.state.public_outline,
                                               window=runtime.window, knowledge=knowledge,
                                               debug_model_requests=debug_model_requests,
                                               output_types=output_types, tool_results=tool_results, policies=policies,

@@ -21,6 +21,7 @@ from ..runtime.errors import (
 from .context.prompt import assemble_system_message, with_business_data
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
+from .outline import PublicOutline, public_messages, verified_request
 from .reasoning import protocol_messages
 
 active_request = ContextVar("model_request")
@@ -96,6 +97,17 @@ async def start_request(request):
             # OpenAI wraps request hook exceptions as a connection error.
             attempt.failure = exc
             raise
+    if budget.expected is not None:
+        if not verified_request(json.loads(request.content), budget.expected):
+            budget.rebuild = True
+            raise ValueError("Unexpected outline request")
+        if attempt.preview_delta and str(request.url) not in {
+            "https://api.deepseek.com/chat/completions",
+            "https://api.deepseek.com/v1/chat/completions",
+        }:
+            # Never bind a redirected or substituted upstream to the local page.
+            attempt.preview_delta = None
+        budget.outline = attempt.outline = PublicOutline(attempt, attempt.publish_outline)
     if attempt.debug_secrets is not None:
         show_request(request, attempt)
     request.extensions["trace"] = budget.trace
@@ -149,6 +161,9 @@ class ModelBudget:
     def __init__(self, attempt, call):
         self.observation = attempt.observation
         self.call = call
+        self.outline = None
+        self.expected = None
+        self.rebuild = False
         self.batch = summary_calls.get()
         self.timeouts = attempt.timeouts
         self.run_expires = attempt.expires_at
@@ -268,6 +283,9 @@ async def completed_chunks(stream, attempt, budget):
         attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]
+            if (budget.outline and not attempt.sent_tools
+                    and (choice.delta.tool_calls or choice.finish_reason == "tool_calls")):
+                raise IncompleteModelReply("Unexpected tool in plain question")
             primary = getattr(choice.delta, "reasoning_content", None)
             alternate = getattr(choice.delta, "reasoning", None)
             if isinstance(alternate, str) and alternate:
@@ -311,9 +329,19 @@ async def completed_chunks(stream, attempt, budget):
                     arguments.setdefault(key, []).append(fragment or "")
                 if name or fragment:
                     budget.progress()
+            if budget.outline:
+                if attempt.preview_delta:
+                    budget.outline.wire_delta = primary if isinstance(primary, str) else None
+                async for signal in budget.outline.filter_chunk(chunk):
+                    yield signal
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
+    if budget.outline:
+        await budget.outline.close()
+        if not budget.outline.has_answer and not (calls and finish_reason == "tool_calls"):
+            # The SDK otherwise retries an empty text response as another agent step.
+            raise IncompleteModelReply("Model returned no answer")
     if budget.batch is None and attempt.knowledge:
         attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
 
@@ -394,10 +422,38 @@ class EnvironmentModel(OpenAIChatModel):
             message_id, numbers = self.attempt.knowledge_message
             if any(msg.id == message_id for msg in messages):
                 budget.knowledge_numbers = numbers
+        original = messages
+        if self.attempt.publish_outline and budget.batch is None:
+            candidate = await public_messages(self.attempt, messages, tools)
+            if candidate and await self._protocol_tokens(candidate, tools, tool_choice) <= self.attempt.window.available:
+                messages = candidate
+                functions, choice = self._format_tools(tools, tool_choice)
+                expected = dict(model=model_name, stream=True, stream_options={"include_usage": True},
+                                messages=await self.formatter.format(messages))
+                if functions:
+                    expected["tools"] = functions
+                    if not self.parameters.parallel_tool_calls:
+                        expected["parallel_tool_calls"] = False
+                if choice is not None:
+                    expected["tool_choice"] = choice
+                expected.update(self.attempt.generation)
+                expected.update(expected.pop("extra_body", {}))
+                budget.expected = expected
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):
-                return await super()._call_api(model_name, messages, tools, tool_choice, **kwargs)
+                try:
+                    return await super()._call_api(model_name, messages, tools, tool_choice, **kwargs)
+                except Exception:
+                    if not budget.rebuild:
+                        raise
+                # The request hook rejected the candidate before any network send.
+                budget.expected = None
+                await self.attempt.retention.before_send(original, summary=False)
+                await self.attempt.access.recheck()
+                if await self._protocol_tokens(original, tools, tool_choice) > self.attempt.window.available:
+                    raise ContextCapacityExceeded()
+                return await super()._call_api(model_name, original, tools, tool_choice, **kwargs)
         except asyncio.CancelledError:
             await budget.settle("interrupted")
             raise
@@ -433,6 +489,8 @@ class EnvironmentModel(OpenAIChatModel):
             else:
                 await budget.settle("success")
             finally:
+                if budget.outline is not None and self.attempt.outline is budget.outline:
+                    self.attempt.outline = None
                 self.open_responses.pop(budget, None)
 
         return super()._parse_stream_response(start_datetime, checked_response())

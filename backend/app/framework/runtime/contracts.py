@@ -317,6 +317,10 @@ class Observation(Protocol):
     async def end(self, committed_status: str, *, stage: str | None = None) -> None: ...
 
 
+class ApprovedProgress(dict):
+    """Only the per-invocation reporter can enqueue a public milestone."""
+
+
 class ApprovedBatch(dict):
     """Internal marker for batches produced by an approved description source."""
 
@@ -332,6 +336,14 @@ def thinking_identity(data):
 @dataclass(frozen=True)
 class AcceptedRun:
     thinking_enabled: bool | None = field(default=None, kw_only=True)
+    publish_progress: Callable[[str, str], Awaitable[None]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    read_delivered: Callable[[str], Awaitable[dict]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    preview_delta: Callable[[str, int, str], None] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    publish_outline: Callable[[str, int, str], Awaitable[None]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
@@ -556,15 +568,17 @@ class _ToolBinding:
     delegation: str | None
     check_active: Callable[[], None]
     call: ToolCallRef
+    progress: Callable[[str], Awaitable[None]] | None = None
     active: bool = True
     http_read: object = field(default_factory=object)
     http_write: object = field(default_factory=object)
 
 
 @contextmanager
-def tool_identity(principal: Principal, delegation: str | None, check_active: Callable[[], None], call: ToolCallRef):
+def tool_identity(principal: Principal, delegation: str | None, check_active: Callable[[], None], call: ToolCallRef,
+                  *, progress=None):
     # Copied contexts in background tasks and threads share this revocable binding.
-    binding = _ToolBinding(principal, delegation, check_active, call)
+    binding = _ToolBinding(principal, delegation, check_active, call, progress)
     token = _tool_identity.set(binding)
     try:
         yield
@@ -588,6 +602,16 @@ def current_tool_principal() -> Principal:
 
 def current_tool_call() -> ToolCallRef:
     return _active_tool_binding().call
+
+
+async def report_tool_progress(stage: Literal["page", "items", "batch"], count: int) -> None:
+    """Report a completed public milestone from within the active tool body."""
+    formats = {"page": "已读取第 {} 页", "items": "已处理 {} 条", "batch": "已完成第 {} 批"}
+    if type(stage) is not str or stage not in formats or type(count) is not int or not 0 <= count < 2**53:
+        raise ValueError("Invalid tool milestone")
+    binding = _active_tool_binding()
+    if binding.progress:
+        await binding.progress(formats[stage].format(count))
 
 
 def current_delegation() -> str | None:

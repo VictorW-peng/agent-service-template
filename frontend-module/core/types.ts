@@ -26,6 +26,7 @@ export interface OutputTypeInfo {
 }
 
 export interface ToolCall {
+  progress?: { seq: number; text: string }[];
   start_seq?: number;
   invocation_id?: string | null;
   initiator?: "business" | "model" | null;
@@ -39,6 +40,7 @@ export interface ToolCall {
 }
 
 export interface ThinkingBlock {
+  kind?: "reasoning" | "outline";
   start_seq: number;
   status: "active" | "finished" | "interrupted";
   reply_id: string;

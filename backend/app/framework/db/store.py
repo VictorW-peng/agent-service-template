@@ -12,7 +12,7 @@ from asyncpg import PostgresError
 from . import observation, operation_recovery, operations
 from .schema import observations, steps
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
-from ..runtime.contracts import ApprovedBatch, thinking_identity
+from ..runtime.contracts import ApprovedBatch, ApprovedProgress, thinking_identity
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
 from ..runtime.errors import (
     valid_public_text, AdmissionUnconfirmed, AgentStopped, Busy, ContextChanged, DatabaseUnavailable, Missing, OutputConflict,
@@ -737,10 +737,25 @@ class _OwnerStore(_Database):
         if event_type not in {"run.started", "answer.delta", "thinking.started", "thinking.delta",
                              "thinking.finished", "tool.started", "tool.output", "tool.finished"}:
             raise ValueError("Unsupported run event")
+        delivery = set()
+        if payload.get("restricted_delivery") is True and type(payload.get("requires_reuse")) is bool:
+            delivery.update(("restricted_delivery", "requires_reuse"))
+        if event_type == "tool.output" and "progress_text" in payload:
+            text = payload["progress_text"]
+            if (not isinstance(payload, ApprovedProgress) or not payload.get("invocation_id")
+                    or payload.keys() - delivery - {"invocation_id", "tool_call_id", "reply_id", "name",
+                                         "source", "initiator", "progress_text"}
+                    or not valid_public_text(text) or len(text.encode()) > 1024):
+                raise ValueError("Unapproved tool progress")
+            payload = dict(payload, _progress_source="milestone-v1")
         if event_type.startswith("thinking."):
-            allowed = {"reply_id", "block_index"}
+            allowed = {"reply_id", "block_index"} | delivery
             if not thinking_identity(payload):
                 raise ValueError("Invalid thinking block")
+            if event_type == "thinking.started" and "kind" in payload:
+                if payload["kind"] not in ("reasoning", "outline"):
+                    raise ValueError("Invalid thinking kind")
+                allowed.add("kind")
             if event_type == "thinking.delta":
                 text = payload.get("text")
                 if (not isinstance(payload, ApprovedBatch) or not text
