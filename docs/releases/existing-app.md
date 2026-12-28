@@ -25,7 +25,8 @@
 
 | 旧项目的引用 | 升级选择 |
 | --- | --- |
-| `app.extensions`、AgentScope 原生 API | 保持原导入。历史修订中的 `app.db.errors.DatabaseStartupError` 也可保留。 |
+| `app.extensions`、AgentScope 原生 API | 保持原导入。 |
+| `app.db.errors.DatabaseStartupError` | 旧导入路径已移除。模板修订 `0003_run_context` 已改从 `app.framework.db.errors` 导入，修订号和迁移逻辑不变，已执行的修订无需重跑。若自定义修订仍引用旧路径，升级前须处理该依赖，否则 Alembic 无法加载修订。 |
 | `app.agent`、`app.runs`、`app.store`、`app.tools` 和其他内部模块 | 通过 `BusinessApp`、`RunHooks`、`run_for` 和 `run.call_mcp` 扩展执行。读写业务表用 `run.transaction()` 或 `business_transaction(request)`。通过 `BusinessSchema` 声明独立修订，用 `python -m app.migrate` 升级。 |
 | `../chat`、`../framework/chat`、`../framework/api` | 改从挂载模块的 [index.ts](../../frontend-module/index.ts) 导入组件、绑定、`createTransport` 和类型。业务接口使用宿主自己的请求封装。[退出或换人](../business-agent.md#登录退出与切换账号)时调用 `resetChatIdentity`。 |
 | 模板测试、共享夹具、示例函数 | 在业务目录维护自己的函数和测试辅助代码。使用 `app.main.create_app` 的注入参数或通过 HTTP 验证。后端业务测试包须含 `__init__.py`，前端业务测试由宿主维护。 |
