@@ -3,6 +3,7 @@ import unittest
 import sqlalchemy as sa
 
 from app.framework.agentscope.schema import sdk_schema
+from app.framework.db.errors import DatabaseStartupError
 from app.framework.db.migrations import upgrade_schema
 
 
@@ -108,7 +109,7 @@ class RunContextMigrationTests(unittest.TestCase):
                     self.conn.exec_driver_sql(
                         "UPDATE agent_app.t_run SET retry_of_run_id=? WHERE id=3", (source,)
                     )
-                with self.assertRaisesRegex(RuntimeError, "agent_app migration.*retry"):
+                with self.assertRaisesRegex(DatabaseStartupError, "agent_app migration.*retry"):
                     self.migrate()
                 with self.conn.begin():
                     self.assertEqual(self.conn.exec_driver_sql(
