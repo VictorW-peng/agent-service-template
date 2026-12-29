@@ -240,3 +240,29 @@ def test_incompatible_template_reports_protocol_error(tmp_path):
                             cwd=tmp_path, capture_output=True, timeout=20)
     assert result.returncode == 2 and not result.stderr
     assert json.loads(result.stdout)["code"] == "protocol" and PRIVATE.encode() not in result.stdout
+
+
+def test_production_process_or_external_file_offline(tmp_path):
+    from app.framework.config.startup_contract import assignment
+
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
+    values = dict(AGENT_WORKSPACE_DIR=str(tmp_path), PROJECT_ID="sample", AGENT_LIGHT_ENABLED="true",
+                  AGENT_AUTH_MODE="required", AGENT_API_PREFIX="/api/agent", AGENT_ID="sample-agent",
+                  AUTH_LOGIN_MODE="local", AUTH_WEB_ORIGINS="https://fixture.invalid", AUTH_COOKIE_PATH="/tools/api",
+                  DATABASE_TYPE="postgresql", DATABASE_HOST="db.invalid", DATABASE_PORT="5432",
+                  DATABASE_USERNAME="example", DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="fixture",
+                  DATABASE_SSL_MODE="require", DATABASE_TARGET_FILE=str(tmp_path / "production.json"),
+                  OPENAI_BASE_URL="https://model.invalid", OPENAI_MODEL="fixture", OPENAI_API_KEY=PRIVATE)
+    private = tmp_path / "provided.env"
+    private.write_text("\n".join(assignment(k, v) for k, v in values.items()), "utf-8")
+    for extra, expected in [(values, 0), (dict(APP_ENV_FILE=str(private)), 0),
+                            (dict(APP_ENV_FILE=str(tmp_path / "missing")), 1)]:
+        run = subprocess.run([sys.executable, "-E", "-B", "-m", "app.startup", "check", "production", "--json"],
+                             env=env | extra, cwd=ROOT, capture_output=True, timeout=90)
+        assert PRIVATE.encode() not in run.stdout + run.stderr
+        result = json.loads(run.stdout)
+        assert run.returncode == expected, result
+        assert result["databaseState"] == "unverified"
+        if expected:
+            assert result["missing"][0]["key"] == "APP_ENV_FILE"
+    assert list(tmp_path.iterdir()) == [private]

@@ -134,15 +134,22 @@ def test_migration_and_readonly_revalidation(fixture_db, monkeypatch, capsys):
     asyncio.run(validate())
 
 
-def test_route_proof_with_peer_and_loopback_alias(fixture_db):
+@pytest.mark.parametrize("with_peer", [False, True], ids=["alias", "same-name-peer"])
+def test_route_proof_with_peer_and_loopback_alias(fixture_db, with_peer):
     from app.framework.db.errors import DatabaseStartupError
     from app.framework.db.locks import same_database
     from app.framework.db.target import endpoint
 
-    source = Path(os.environ["AGENT_STARTUP_TEST_DB"])
-    peer = json.loads((source.parent / "peer" / source.name).read_text())
-    assert peer["host"] == "127.0.0.1" and peer["database"] == fixture_db["database"]
-    assert peer["port"] != fixture_db["port"]
+    records = [fixture_db]
+    if with_peer:
+        source = Path(os.environ["AGENT_STARTUP_TEST_DB"])
+        peer_path = source.parent / "peer" / source.name
+        if not peer_path.is_file():
+            pytest.skip("Requires a separately approved same-name peer")
+        peer = json.loads(peer_path.read_text())
+        assert peer["host"] == "127.0.0.1" and peer["database"] == fixture_db["database"]
+        assert peer["port"] != fixture_db["port"]
+        records.append(peer)
 
     async def exercise():
         async def relay(reader, writer):
@@ -160,17 +167,21 @@ def test_route_proof_with_peer_and_loopback_alias(fixture_db):
 
         async with await asyncio.start_server(forward, "127.0.0.1", 0) as proxy:
             alias = dict(fixture_db, port=proxy.sockets[0].getsockname()[1])
-            engines = [create_engine(url_for(record)) for record in (fixture_db, peer, alias)]
+            engines = [create_engine(url_for(record)) for record in [*records, alias]]
             try:
-                async with engines[0].connect() as writer, engines[1].connect() as other, engines[2].connect() as reader:
+                async with engines[0].connect() as writer, engines[-1].connect() as reader:
                     primary, route = await endpoint(writer, None)
-                    secondary, _ = await endpoint(other, None)
                     same, alias_route = await endpoint(reader, None)
                     assert alias_route != route
-                    with pytest.raises(DatabaseStartupError):
-                        await same_database(writer, other, primary, secondary)
+                    if with_peer:
+                        async with engines[1].connect() as other:
+                            secondary, _ = await endpoint(other, None)
+                            with pytest.raises(DatabaseStartupError):
+                                await same_database(writer, other, primary, secondary)
+                            assert not await other.scalar(text(
+                                "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())"))
                     await same_database(writer, reader, primary, same)
-                    for connection in (writer, reader, other):
+                    for connection in (writer, reader):
                         assert not await connection.scalar(text("""
                             SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())
                         """))
