@@ -81,5 +81,9 @@ def main(argv=None):
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     # Importing the business package in this CLI must never activate a deployment's clients.
-    os.environ.update(PYTHON_DOTENV_DISABLED="1", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
+    from app.framework.config.environment import CONFIG_KEYS
+    selected = os.getenv("AGENT_ID", "").strip() or "agent"
+    for key in CONFIG_KEYS | {"APP_ENV_FILE", "FIRST_ADMIN_FILE"}:
+        os.environ.pop(key, None)
+    os.environ.update(AGENT_ID=selected, PYTHON_DOTENV_DISABLED="1", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
     main()

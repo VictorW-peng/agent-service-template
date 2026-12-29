@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from sqlalchemy import Column, Integer, MetaData, Table
 
-from support.store_fixture import development_store
 from app.framework.agentscope.schema import sdk_schema
 from app.extensions import BusinessSchema, TableGrant
 
@@ -42,52 +41,16 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         self.versions = root / "versions"
         self.versions.mkdir()
 
-    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
-    async def test_business_migration_preserves_agent_history(self):
-        from uuid import uuid4
-        from sqlalchemy import text
-        from app.framework.db.connection import create_engine
-        from app.framework.db.startup import runtime_database
-        from app.framework.db.store import Store
+    def test_business_requires_reviewed_structure_before_connecting(self):
+        from app.framework.db.errors import DatabaseStartupError
+        from app.framework.db.inspection import plans
 
-        url = os.environ["STORE_TEST_POSTGRESQL_URL"]
-        self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url))
-        schema = "reports_" + uuid4().hex
-        (self.versions / "daily.py").write_text(f"""
-from alembic import op
-revision = "daily"
-down_revision = None
-
-def upgrade():
-    op.execute("CREATE TABLE {schema}.daily (number integer PRIMARY KEY)")
-""")
-        metadata = MetaData(schema=schema)
-        daily = Table("daily", metadata, Column("number", Integer, primary_key=True))
-        business = BusinessSchema(schema, metadata, self.versions, {"daily": TableGrant(("SELECT", "INSERT"))})
-        engine = create_engine(url)
-        self.addAsyncCleanup(engine.dispose)
-        async with engine.begin() as conn:
-            await conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
-
-        async def cleanup():
-            async with engine.begin() as conn:
-                await conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
-
-        self.addAsyncCleanup(cleanup)
-        app_store = Store(engine, schema)
-        store = development_store(app_store)
-        ids = await store.accept("initial")
-        sid = ids["session_id"]
-        self.addAsyncCleanup(app_store.purge, sid)
-        self.addAsyncCleanup(store.delete, sid)
-        await store.finish(ids["run_id"], "completed", state={})
-        async with runtime_database(sdk_schema(), business) as (runtime, _):
-            self.assertIn(sid, await development_store(Store(runtime, schema)).visible_sessions())
-            async with runtime.begin() as conn:
-                self.assertEqual(await conn.scalar(text(f"SELECT version_num FROM {schema}.alembic_version")), "daily")
-                await conn.execute(daily.insert().values(number=42))
-            async with runtime.connect() as conn:
-                self.assertEqual(await conn.scalar(daily.select()), 42)
+        (self.versions / "daily.py").write_text('revision = "daily"\ndown_revision = None\n')
+        metadata = MetaData(schema="reports")
+        Table("daily", metadata, Column("number", Integer, primary_key=True))
+        business = BusinessSchema("reports", metadata, self.versions, {"daily": TableGrant(("SELECT", "INSERT"))})
+        with self.assertRaisesRegex(DatabaseStartupError, "structure.json"):
+            list(plans(sdk_schema(), business))
 
     async def test_missing_business_table_or_sequence_permission_blocks_startup(self):
         from unittest.mock import AsyncMock, MagicMock

@@ -284,7 +284,7 @@ def restart_observation(directory, window, phase, access, headers, log_call, wai
     ):
         client.headers.update(headers)
         backend = app.state.runs.store.engine.dialect.name
-        assert backend == ("postgresql" if os.getenv("POSTGRESQL_DATABASE_URL") else "sqlite")
+        assert backend == ("postgresql" if os.getenv("DATABASE_TYPE") == "postgresql" else "sqlite")
         print(f"{window} {phase}: {backend}", flush=True)
 
         if phase == "create":

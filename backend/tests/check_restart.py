@@ -1,6 +1,6 @@
 """Exercise the documented hard-stop windows. Run from backend with
 uv run --locked python tests/check_restart.py.
-Set STORE_TEST_POSTGRESQL_URL only for a dedicated PostgreSQL test database.
+Set STORE_TEST_POSTGRESQL_URL and STORE_TEST_DATABASE_TARGET_FILE only for a dedicated PostgreSQL test database.
 """
 import argparse
 import asyncio
@@ -34,7 +34,7 @@ REPORT_RECORDS = tuple(
 
 def wait_until(check, timeout=None):
     if timeout is None:
-        timeout = 120 if os.getenv("POSTGRESQL_DATABASE_URL") else 45
+        timeout = 120 if os.getenv("DATABASE_TYPE") == "postgresql" else 45
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
@@ -52,10 +52,12 @@ def exercise(directory, window):
     env["PYTHON_DOTENV_DISABLED"] = "1"
     env["AGENT_API_PREFIX"] = "/api"
     env["AGENT_PRINCIPAL_ID"] = "restart-check"
-    env.pop("POSTGRESQL_DATABASE_URL", None)
+    env.pop("APP_ENV_FILE", None)
+    env.update(APP_ENV="local", DATABASE_TYPE="sqlite")
     postgres = env.pop("STORE_TEST_POSTGRESQL_URL", None)
     if postgres:
-        env["POSTGRESQL_DATABASE_URL"] = postgres
+        from support.approved_database import approved_database
+        env.update(approved_database(postgres))
     if window in OBSERVATION_WINDOWS:
         env["AGENT_RUN_TOKEN_LIMIT"] = "10"
     create_timeout = 600 if postgres else 90
@@ -334,7 +336,7 @@ def worker(directory, window, phase):
          TestClient(application) as client:
         client.headers.update(alice)
         backend = client.app.state.runs.store.engine.dialect.name
-        assert backend == ("postgresql" if os.getenv("POSTGRESQL_DATABASE_URL") else "sqlite")
+        assert backend == ("postgresql" if os.getenv("DATABASE_TYPE") == "postgresql" else "sqlite")
         print(f"{window} {phase}: {backend}", flush=True)
         if phase == "create":
             other = client.post("/api/runs", json={"input": "bob-only"}, headers=bob)

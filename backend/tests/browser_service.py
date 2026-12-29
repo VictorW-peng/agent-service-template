@@ -71,7 +71,8 @@ async def browser_database():
         os.environ["AGENT_WORKSPACE_DIR"] = "\\\\?\\" + directory if os.name == "nt" else directory
         database = sqlite_database(Path(directory) / "browser.db")
         if url := os.environ.get("BROWSER_TEST_POSTGRESQL_URL"):
-            os.environ["POSTGRESQL_DATABASE_URL"] = url
+            from support.approved_database import approved_database
+            os.environ.update(approved_database(url, "BROWSER"))
             database = postgres_database
         async with database() as db:
             probe.listen(db[0])

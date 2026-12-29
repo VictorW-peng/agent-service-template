@@ -634,7 +634,10 @@ def test_check_production_preflight_for_embedded_mcp_settings(monkeypatch, tmp_p
     monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
     monkeypatch.setenv("OPENAI_MODEL", "fixture")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_USERNAME", "fixture")
+    monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
 
     # Disabled by default -> passes cleanly.
     monkeypatch.setenv("AGENT_MCP_SERVICE_ENABLED", "false")
@@ -1996,7 +1999,10 @@ def test_max_output_bytes_above_default_65536_allowed_by_create_app_and_enforced
     monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
     monkeypatch.setenv("OPENAI_MODEL", "fixture")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_USERNAME", "fixture")
+    monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
     monkeypatch.setenv("AGENT_MCP_SERVICE_ENABLED", "true")
     monkeypatch.setenv("AGENT_MCP_BEARER_TOKEN", "prod-bearer-token-012345")
     monkeypatch.setenv("AGENT_MCP_DELEGATION_SECRET", "s" * 32)

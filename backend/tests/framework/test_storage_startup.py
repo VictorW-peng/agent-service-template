@@ -18,6 +18,7 @@ from app.bootstrap import application
 from app.extensions import BusinessSchema
 from app.framework.db.errors import DatabaseStartupError
 from app.main import app, create_app
+from support.approved_database import approved_database
 from support.runs import model_client, model_stream, replay, wait_run, with_model
 
 
@@ -212,12 +213,12 @@ with TestClient(app) as client:
         with self.subTest(storage="PostgreSQL"):
             if not (url := os.getenv("STORE_TEST_POSTGRESQL_URL")):
                 self.skipTest("requires PostgreSQL")
-            with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), TestClient(create_app(business=business)) as client:
+            with patch.dict(os.environ, approved_database(url)), TestClient(create_app(business=business)) as client:
                 self.assertEqual(client.get(local).status_code, 404)
                 remote = save(client, "B")
             with TestClient(create_app(business=business)) as client:
                 self.assertEqual(client.get(local).status_code, 200)
                 self.assertEqual(client.get(remote).status_code, 404)
-            with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), TestClient(create_app(business=business)) as client:
+            with patch.dict(os.environ, approved_database(url)), TestClient(create_app(business=business)) as client:
                 self.assertEqual(client.get(remote).status_code, 200)
                 self.assertEqual(client.delete(remote).status_code, 204)

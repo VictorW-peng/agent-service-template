@@ -41,7 +41,7 @@ def test_application_contract(tmp_path):
     from scripts.export_application import main
 
     target = tmp_path / "openapi.json"
-    assert os.getenv("AGENT_LIGHT_ENABLED", "false") == "false" and "POSTGRESQL_DATABASE_URL" not in os.environ
+    assert os.getenv("AGENT_LIGHT_ENABLED", "false") == "false" and os.environ["DATABASE_TYPE"] == "sqlite"
     subprocess.run([sys.executable, "-B", "scripts/export_application.py", "--output", str(target)], check=True)
     offline = json.loads(target.read_bytes())
     assert sum(len(methods) for methods in offline["paths"].values()) == 14
@@ -146,7 +146,7 @@ for key, value in cases.items():
 def test_export_with_incomplete_environment(tmp_path, settings, cookie):
     target = tmp_path / "application.json"
     subprocess.run([sys.executable, "-B", "scripts/export_application.py", "--output", str(target)],
-                   env={**os.environ, "AGENT_ID": "", **settings}, check=True)
+                   env={**os.environ, "APP_ENV_FILE": str(tmp_path / "missing"), "AGENT_ID": "", **settings}, check=True)
     schema = json.loads(target.read_bytes())
     assert schema["components"]["securitySchemes"]["Cookie"]["name"] == cookie
     assert len(schema["paths"]) == 12 and sum(map(len, schema["paths"].values())) == 14

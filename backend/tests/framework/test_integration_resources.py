@@ -326,7 +326,10 @@ def test_startup_and_check_production_reject_invalid_integration_env(monkeypatch
     monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
     monkeypatch.setenv("OPENAI_MODEL", "fixture")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_USERNAME", "fixture")
+    monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
     monkeypatch.setenv(key, bad_value)
 
     with pytest.raises(CheckError) as check_err:

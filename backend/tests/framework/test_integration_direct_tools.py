@@ -112,10 +112,12 @@ def test_direct_tool_resource_startup_and_check_production_validation(monkeypatc
 
     monkeypatch.setattr(bootstrap_module, "application", business_missing)
     monkeypatch.setattr(settings_module, "APP_ENV", "production")
-    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI_MODEL", "test-model")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://u:p@localhost:5432/db")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_USERNAME", "fixture")
+    monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
     monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
     monkeypatch.setattr(
         bootstrap_module,
