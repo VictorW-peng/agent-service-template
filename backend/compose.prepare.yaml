@@ -1,0 +1,10 @@
+# Merge with compose.yaml only for the foreground prepare or migration job.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${AGENT_TARGET_DIR:-./.startup}
+        target: /service/backend/.startup
+        read_only: false
+        bind:
+          create_host_path: false

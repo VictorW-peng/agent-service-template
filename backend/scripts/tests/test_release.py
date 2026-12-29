@@ -27,6 +27,13 @@ def save(path, data):
     Path(path).write_text(json.dumps(data), encoding="utf-8")
 
 
+STARTUP_FILES = (
+    "app/startup.py", "app/migrate.py", "app/bootstrap_admin.py", "app/framework/db/handoff.py",
+    "app/framework/db/protocol_v1/project-meta.sql", "app/framework/db/protocol_v1/structure.json",
+    "app/framework/db/protocol_v1/review.sql", "app/framework/db/protocol_v1/README.md",
+)
+
+
 class ImageRelease(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -59,6 +66,10 @@ class ImageRelease(unittest.TestCase):
     def application(self, mount, app_name, tag):
         self.root = self.template / mount
         shutil.copytree(ROOT / "deploy/compose", self.root / "deploy/compose")
+        (self.root / "deploy/source").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "deploy/source/launch.py", self.root / "deploy/source/launch.py")
+        shutil.copyfile(ROOT / "startup.json", self.root / "startup.json")
+        shutil.copyfile(ROOT / "compose.prepare.yaml", self.root / "compose.prepare.yaml")
         (self.root / "scripts").mkdir(parents=True, exist_ok=True)
         for script in ("release.py", "package_sources.py", "template.py"):
             shutil.copy2(ROOT / "scripts" / script, self.root / "scripts")
@@ -85,9 +96,10 @@ class ImageRelease(unittest.TestCase):
 
     def source_project(self, mount=".", tag="v1.0.0"):
         root = Path(mount)
-        for path in ("service.sh", "scripts/linux/service.sh", "scripts/linux/project.sh",
+        for path in (*STARTUP_FILES, "service.sh", "scripts/linux/service.sh", "scripts/linux/project.sh",
                      "scripts/listener.py", "scripts/service_identity.py", "deploy/source/agent.service.in",
-                     ".env.example", "uv.toml", ".python-version",
+                     "deploy/source/agent-auto.service.in", "deploy/source/launch.py",
+                     ".env.example", "uv.toml", ".python-version", "startup.json",
                      "pyproject.toml", "uv.lock", "app/serve.py", "app/framework/config/environment.py"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             data = (ROOT / path).read_bytes()
@@ -129,9 +141,11 @@ class ImageRelease(unittest.TestCase):
                     self.assertTrue(member.mode & 0o111)
             bundle.extractall(output, filter="data")
         self.assertEqual(set(files), {
+            *STARTUP_FILES,
             "application.json", "template.json", ".python-version", "pyproject.toml", "uv.lock",
-            "uv.toml", ".env.example", "service.sh", "deploy/source/agent.service.in", "release.json",
+            "startup.json", "uv.toml", ".env.example", "service.sh", "deploy/source/agent.service.in", "release.json",
             "scripts/linux/service.sh", "scripts/linux/project.sh", "scripts/listener.py",
+            "deploy/source/agent-auto.service.in", "deploy/source/launch.py",
             "scripts/service_identity.py", "app/serve.py",
             "app/framework/config/environment.py", "app/business/prompt.jinja", "app/business/data.csv",
             "app/migrations/01.sql",
@@ -153,6 +167,30 @@ class ImageRelease(unittest.TestCase):
             "name": "equipment-agent", "version": "1.0.0", "commit": commit,
             "baseline": json.loads(files["application.json"])["baseline"],
         })
+
+    def test_standalone_source_checks_offline_from_tag(self):
+        paths = subprocess.check_output(["git", "ls-files", "-z", "app"], cwd=ROOT).decode().split("\0")
+        for name in filter(None, paths):
+            target = Path(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        self.source_project()
+        result = self.source_release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.directory / "out"
+        archive = output / "equipment-agent-1.0.0-source.tar.gz"
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(output, filter="data")
+        root = output / "equipment-agent-1.0.0"
+        declared = json.loads((root / "startup.json").read_text("utf-8"))
+        self.assertTrue(all((root / name).is_file() for name in declared["upgrade"]["light_managed"]))
+        env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
+        env["AGENT_AUTH_MODE"] = "development"
+        check = subprocess.run([sys.executable, "-E", "-B", "-X", "utf8", "-m", "app.startup", "check",
+                                "local", "--json"], env=env, cwd=root, capture_output=True, timeout=120)
+        self.assertEqual(check.returncode, 0, check.stdout)
+        self.assertEqual(json.loads(check.stdout)["status"], "ok")
+        print("Source archive bytes", archive.stat().st_size)
 
     def test_source_reuses_identical_archive_and_preserves_conflicts(self):
         self.source_project()
@@ -454,8 +492,9 @@ class ImageRelease(unittest.TestCase):
                     members = {m.name for m in archive if m.isfile()}
                     expected = {"Dockerfile", ".dockerignore", "scripts/package_sources.py",
                                 "build.env.example", "pyproject.toml", "uv.toml", "uv.lock",
-                                "application.json", "template.json", "app/serve.py"}
+                                "application.json", "template.json", "startup.json", "app/serve.py"}
                     if with_source:
+                        expected.update(STARTUP_FILES)
                         expected.update({"app/business/prompt.jinja", "app/migrations/01.sql",
                                          "app/business/data.csv", "app/framework/config/environment.py"})
                     self.assertEqual(members, expected)
@@ -514,7 +553,7 @@ class ImageRelease(unittest.TestCase):
         self.assertEqual(labels["org.opencontainers.image.version"], "1.0.0")
         for output in ([self.directory, root / "dist"] if with_source else [self.directory]):
             deploy = output / "equipment-agent-1.0.0-compose"
-            self.assertEqual({p.name for p in deploy.iterdir()}, {"deploy.sh", "compose.yaml", "release.env"})
+            self.assertEqual({p.name for p in deploy.iterdir()}, {"deploy.sh", "compose.yaml", "release.env", "auto.py", "launch.py", "compose.prepare.yaml"})
             for resource in ("deploy.sh", "compose.yaml"):
                 tagged = (ROOT / "deploy/compose" / resource).read_bytes().replace(b"\r\n", b"\n")
                 self.assertEqual((deploy / resource).read_bytes(), tagged)
@@ -552,9 +591,9 @@ class ImageRelease(unittest.TestCase):
         image = f"{registry}/{app_name}:1.0.0"
         mode = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST")
         full = mode in ("1", "sqlite")
-        database = "${IMAGE_TEST_POSTGRESQL_URL}" if mode == "1" else ""
-        if database and not os.environ.get("IMAGE_TEST_POSTGRESQL_URL"):
-            self.skipTest("requires an explicitly selected migrated PostgreSQL test database reachable by the image")
+        database = mode == "1"
+        if database and not all(os.environ.get(k) for k in ("IMAGE_TEST_POSTGRESQL_URL", "IMAGE_TEST_DATABASE_TARGET_FILE")):
+            self.skipTest("requires a migrated disposable PostgreSQL test database and approved target binding")
         Path("agent").mkdir()
         Path("agent/.gitignore").write_text("/build.env\n__pycache__/\n")
         if full:
@@ -607,11 +646,22 @@ class ImageRelease(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(ROOT / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"BACKEND_IMAGE={image}\nBACKEND_PORT=0\nAPP_ENV=local\n")
-        (deploy / ".env.local").write_text(
+        (deploy / ".startup").mkdir(exist_ok=True)
+        (deploy / ".env.local.compose.local").write_text(
             "AGENT_AUTH_MODE=development\n"
             "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
-            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
-            f"POSTGRESQL_DATABASE_URL={database}\n")
+            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n")
+        if database:
+            target = deploy / ".startup/test.json"
+            shutil.copyfile(os.environ["IMAGE_TEST_DATABASE_TARGET_FILE"], target)
+            values = json.loads(target.read_text("utf-8"))
+            assert values["database_id"] and values["environment"] == "local"
+            (deploy / "compose.override.yaml").write_text(
+                "services:\n  app:\n    environment:\n"
+                "      POSTGRESQL_DATABASE_URL: ${IMAGE_TEST_POSTGRESQL_URL:?}\n"
+                "      DATABASE_MIGRATION_MODE: validate\n"
+                "      DATABASE_TARGET_FILE: .startup/test.json\n"
+                "      PROJECT_ID: " + json.dumps(values["project_id"]) + "\n")
         env = isolated_compose_env()
         if env.get("AGENT_DOCKER_WSL") == "1":
             env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))

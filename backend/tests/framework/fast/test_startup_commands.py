@@ -1,0 +1,211 @@
+"""Public short-action protocol. No live database or user configuration."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from app.framework.config.environment import CONFIG_KEYS, load_environment, read_example
+
+ROOT = Path(__file__).resolve().parents[3]
+PRIVATE = "sensitive-fixture-only"
+
+
+def invoke(*args, **settings):
+    env = {k: v for k, v in os.environ.items()
+           if k not in CONFIG_KEYS | {"APP_ENV", "FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"}}
+    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development")
+    env.update(settings)
+    if os.name == "nt":
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./service.ps1"]
+    else:
+        command = ["bash", "service.sh"]
+    result = subprocess.run([*command, *args, "-Json" if os.name == "nt" else "--json"],
+                            cwd=ROOT, env=env, capture_output=True, timeout=120)
+    assert PRIVATE.encode() not in result.stdout + result.stderr
+    assert b"Traceback" not in result.stderr
+    return result.returncode, json.loads(result.stdout) if result.returncode != 2 else None
+
+
+def test_check_service():
+    status, report = invoke("check", "local", OPENAI_API_KEY=PRIVATE)
+    assert status == 0 and report["status"] == "ok"
+    assert report["protocol"] == 1 and report["service"] == "agent"
+    assert report["phase"] == "check" and report["databaseState"] == "not_applicable"
+    assert report["missing"] == []
+    assert invoke("check", "staging")[0] == 2
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("DATABASE_MIGRATION_MODE", "unexpected"),
+    ("FIRST_ADMIN_FILE", PRIVATE),
+    ("DATABASE_MIGRATION_CREDENTIAL_FILE", PRIVATE),
+    ("POSTGRESQL_DATABASE_URL", PRIVATE),
+    ("AGENT_BRIDGE_ENABLED", "true"),
+])
+def test_invalid_inputs(key, value):
+    status, report = invoke("check", "local", **{key: value})
+    assert status == 1 and report["status"] == "blocked"
+    assert report["code"] == "config" and report["missing"]
+
+
+@pytest.mark.parametrize("line", ["FIRST_ADMIN_FILE=foo", "DATABASE_MIGRATION_CREDENTIAL_FILE=file",
+                                  "APP_ENV=local", "BAD=\x00foo", "BAD=1\nBAD=2"])
+def test_private_environment_rejects_unsafe_values(tmp_path, line):
+    (tmp_path / ".env.local").write_text(line)
+    with pytest.raises(ValueError):
+        load_environment(tmp_path, {})
+
+
+def test_startup_manifest():
+    manifest = json.loads((ROOT / "startup.json").read_text("utf-8"))
+    assert manifest["template"] == manifest["profile"] == "agent"
+    assert manifest["schema_version"] == 1 and "check" in manifest["actions"]
+    inputs = {item["key"]: item for item in manifest["inputs"]}
+    assert len(inputs) == len(manifest["inputs"])
+    example = read_example(ROOT)
+    for key in ("DATABASE_TARGET_FILE", "DATABASE_MIGRATION_MODE", "PROJECT_ID", "POSTGRESQL_DATABASE_URL"):
+        assert key in inputs and key in example and key in CONFIG_KEYS
+    for key, scope in (("FIRST_ADMIN_FILE", "first_admin"), ("DATABASE_MIGRATION_CREDENTIAL_FILE", "migration")):
+        assert inputs[key]["scope"] == scope and inputs[key]["sensitive"]
+        assert key not in CONFIG_KEYS and key not in example
+    assert len(manifest["upgrade"]["light_managed"]) == 19
+    structures = json.loads((ROOT / "app/framework/db/protocol_v1/structure.json").read_text("utf-8"))
+    assert {(item["domain"], item["from"], item["to"]) for item in manifest["database"]["revisions"]} == {
+        (name, start, list(structures[name])[-1]) for name in ("agentscope", "agent_app", "light_app")
+        for start in ["empty", *list(structures[name])[:-1]]
+    }
+
+
+def test_offline_check_opens_no_sockets_or_output_files():
+    script = """
+from app.startup import main, offline_guard
+import os
+import sys
+
+def deny_io(event, args):
+    if event == 'open' and args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC):
+        raise SystemExit('unexpected file write')
+    if event in ('socket.connect', 'socket.bind', 'socket.getaddrinfo', 'os.mkdir', 'os.remove', 'subprocess.Popen'):
+        raise SystemExit('unexpected effect: ' + event)
+
+sys.addaudithook(offline_guard)
+sys.addaudithook(deny_io)
+sys.exit(main(['check', 'local', '--json']))
+"""
+    env = {key: value for key, value in os.environ.items() if key not in CONFIG_KEYS | {"APP_ENV"}}
+    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development")
+    result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script], cwd=ROOT,
+                            env=env, capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] == "ok"
+
+
+def test_url_round_trip():
+    from sqlalchemy.engine import URL
+    from app.framework.db.connection import parse_database_url
+
+    text = "用户 :/%@#"
+    raw = URL.create("postgresql+asyncpg", text, text, "::1", 5432, text).render_as_string(hide_password=False)
+    url, _ = parse_database_url(raw)
+    assert (url.username, url.password, url.host, url.database) == (text, text, "::1", text)
+
+
+def test_light_check_needs_no_live_target():
+    light = dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="fixture-agent", PROJECT_ID="fixture",
+                 AGENT_API_PREFIX="/api/agent", AGENT_AUTH_MODE="required", AUTH_LOGIN_MODE="local",
+                 AUTH__WEB_ORIGINS="http://localhost:5173", DATABASE_TARGET_FILE=".startup/test.json",
+                 POSTGRESQL_DATABASE_URL="postgresql+asyncpg://runner:unused@db.invalid/fixture")
+    status, report = invoke("check", "test", **light)
+    assert status == 0 and report["databaseState"] == "unverified"
+    assert report["adminState"] == "unknown" and report["next"] == "prepare"
+    status, report = invoke("check", "test", **{**light, "AUTH_LOGIN_MODE": "xinjing"})
+    assert status == 1 and report["missing"][0]["key"] == "XJ_ENTRY_ENABLED"
+
+
+def test_first_admin_input_requires_light():
+    status, report = invoke("prepare", "local", FIRST_ADMIN_FILE=PRIVATE)
+    assert status == 1 and report["missing"][0]["key"] == "FIRST_ADMIN_FILE"
+
+
+@pytest.mark.parametrize("action", ["db-inspect", "db-validate", "db-prepare", "db-migrate", "admin-init"])
+def test_invalid_short_action_is_offline(action, tmp_path, monkeypatch, capsys):
+    from app import startup
+
+    monkeypatch.setattr(startup, "installation", lambda: None)
+    monkeypatch.setattr(startup, "database_action", lambda *_: pytest.fail("reached database"))
+    base = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_API_PREFIX="/api/agent",
+                AGENT_ID="assistant", AUTH__WEB_ORIGINS="https://example.invalid", PROJECT_ID="sample",
+                DATABASE_TARGET_FILE=str(tmp_path / "target.json"),
+                POSTGRESQL_DATABASE_URL="postgresql+asyncpg://app:unused@db.invalid/db")
+    for environment, invalid, key in [
+        ("local", dict(AGENT_LIGHT_ENABLED="1"), "AGENT_LIGHT_ENABLED"),
+        ("local", dict(AGENT_BRIDGE_ENABLED="no"), "AGENT_BRIDGE_ENABLED"),
+        ("local", dict(AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
+        ("test", dict(AGENT_LIGHT_ENABLED="false", AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
+        ("production", dict(AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
+        ("local", dict(AUTH__WEB_ORIGINS="invalid"), "AUTH__WEB_ORIGINS"),
+        ("local", dict(AUTH_LOGIN_MODE="xinjing", XJ_ENTRY_ENABLED="true", XJ_FIRST_VISIT="pending"), "XJ_KID"),
+    ]:
+        with monkeypatch.context() as m:
+            for name, value in {**base, **invalid, "APP_ENV": environment}.items():
+                m.setenv(name, value)
+            assert startup.main([action, environment, "--json"]) == 1
+            report = json.loads(capsys.readouterr().out)
+            assert report["code"] == "config" and report["missing"][0]["key"] == key
+            assert not list(tmp_path.iterdir())
+
+
+def test_offline_check_rejects_wrong_project(tmp_path):
+    target = tmp_path / "target.json"
+    route = dict(host="db.invalid", port=5432, server_addr="127.0.0.1", server_port=5432, database_oid=123)
+    target.write_text(json.dumps(dict(format=1, project_id="other", environment="local", instance_id="sample",
+                                      database_name="db", dedicated=True, approved_routes=[route],
+                                      domains=["agentscope", "agent_app"])))
+    code, result = invoke("check", "local", PROJECT_ID="sample", DATABASE_TARGET_FILE=str(target),
+                          POSTGRESQL_DATABASE_URL="postgresql+asyncpg://app:unused@db.invalid/db")
+    assert code == 1 and result["code"] == "target"
+
+
+def test_redacted_stage_and_pending(monkeypatch, capsys):
+    from app import startup
+    from app.framework.db.errors import DatabaseStartupError, database_stage
+
+    def fail(*_):
+        with database_stage("reports from reports_01 to reports_02"):
+            problem = RuntimeError(PRIVATE)
+            problem.sqlstate = "42501"
+            raise problem
+
+    with pytest.raises(DatabaseStartupError) as caught:
+        fail()
+    assert PRIVATE not in str(caught.value)
+    assert caught.value.code == "permission"
+    assert "reports_01" in caught.value.diagnostic and "reports_02" in caught.value.diagnostic
+
+    with pytest.raises(DatabaseStartupError) as wrapped:
+        with database_stage("migration and runtime validation"), database_stage("reports from one to two"):
+            raise DatabaseStartupError(PRIVATE)
+    assert wrapped.value.diagnostic == "reports from one to two"
+
+    def pending(action, env, report, interactive):
+        report.update(status="pending", next="admin-init")
+
+    monkeypatch.setattr(startup, "execute", pending)
+    assert startup.main(["db-validate", "local"]) == 0
+    capture = capsys.readouterr()
+    assert not capture.err and "admin-init" in capture.out
+
+
+def test_installation_preserves_dependency_key(monkeypatch, capsys):
+    from app import startup
+
+    def missing_revision():
+        raise startup.Blocked("agentscope", code="dependency")
+
+    monkeypatch.setattr(startup, "installation", missing_revision)
+    assert startup.main(["db-migrate", "local", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["code"] == "dependency" and result["missing"][0]["key"] == "agentscope"

@@ -272,9 +272,13 @@ def allowed(file, target):
 
     if file.startswith(("app/business/", "tests/business/")):
         return under(target, "app.extensions", "app.business")
+    if file == "app/startup.py":
+        return under(target, "app.bootstrap", "app.framework.config", "app.framework.db")
     if file == "app/bootstrap.py":
         return under(target, "app.framework", "app.business")
-    if file in ("app/main.py", "app/migrate.py", "app/serve.py"):
+    if file in ("app/migrate.py", "app/bootstrap_admin.py"):
+        return under(target, "app.startup")
+    if file in ("app/main.py", "app/serve.py"):
         return under(target, "app.bootstrap")
     if file == "app/extensions.py":
         return under(target, "app.framework.extensions")

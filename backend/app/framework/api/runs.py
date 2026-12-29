@@ -10,9 +10,8 @@ from .schemas import Decision, RunRequest, public_run
 api = APIRouter()
 
 
-def require_model(request):
-    if missing := request.app.state.missing:
-        raise HTTPException(503, "后端缺少模型配置：" + "、".join(missing))
+def model_unavailable():
+    return JSONResponse({"code": "model_not_configured", "detail": "模型尚未配置，暂时无法发送"}, status_code=503)
 
 
 async def authorize(policy, request, context):
@@ -43,7 +42,6 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
     async def create_run(request: Request, body: body_type):
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
-        require_model(request)
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         if body.session_id is not None:
             await runs.revision(body.session_id)
@@ -57,13 +55,15 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
                 except Exception:
                     raise HTTPException(422, "业务对象无法原样保存和恢复。") from None
             recheck = await authorize(policy, request, context)
+        if request.app.state.missing:
+            await runs.check_object(body.session_id, saved, context)
+            return model_unavailable()
         return await runs.accept(body.input, body.session_id, saved, context, recheck=recheck, output_type=body.output_type)
 
     @app.post(prefix + "/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
         if await request.body() or request.query_params:
             raise HTTPException(422, "重试不接受替换参数。")
-        require_model(request)
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         retry_input = await runs.retry_input(rid)
         saved, output_type = retry_input.context, retry_input.output_type
@@ -80,6 +80,9 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
             recheck = await authorize(policy, request, context)
         if output_type is not None and output_type not in output_type_names:
             raise OutputTypeUnavailable(output_type)
+        if request.app.state.missing:
+            await runs.check_object(retry_input.session_id, saved, context)
+            return model_unavailable()
         return await runs.retry(rid, saved, context, output_type=output_type,
                                 session_id=retry_input.session_id, recheck=recheck)
 

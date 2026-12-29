@@ -110,7 +110,12 @@ class StorageStartupTests(unittest.TestCase):
             for path in (removed, removed + "/events", "/api/runs/" + deleted["run_id"]):
                 self.assertEqual(client.get(path).status_code, 404)
             self.assertEqual(client.get("/api/runs/" + kept["run_id"]).json(), kept)
-            self.assertEqual(client.post("/api/runs", json={"session_id": sid, "input": "continue"}).status_code, 503)
+            for response in (client.post("/api/runs", json={"session_id": sid, "input": "continue"}),
+                             client.post("/api/runs/" + kept["run_id"] + "/retry")):
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json(), {"code": "model_not_configured", "detail": "模型尚未配置，暂时无法发送"})
+            self.assertEqual(client.post("/api/runs/" + deleted["run_id"] + "/retry").status_code, 404)
+            self.assertEqual(client.post("/api/runs", json={"session_id": deleted["session_id"], "input": "x"}).status_code, 404)
             self.assertEqual(client.get("/api/sessions").json(), history)
             self.assertEqual(client.get(f"/api/sessions/{sid}").json(), snapshot)
 
@@ -118,14 +123,16 @@ class StorageStartupTests(unittest.TestCase):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"
         for runtime, tables in (("", True), (url, False), (url, True)):
             declaration = Mock(spec=BusinessSchema) if tables else None
+            if tables:
+                declaration.name = "reports"
             business = replace(application, database=declaration)
-            reason = "migration" if runtime else "BusinessApp.database"
+            reason = "PROJECT_ID" if runtime else "BusinessApp.database"
             with self.subTest(postgres=bool(runtime), tables=tables), patch.dict(
                 os.environ, POSTGRESQL_DATABASE_URL=runtime
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))) as connect:
                 with self.assertRaisesRegex(DatabaseStartupError, reason), TestClient(create_app(business=business)):
                     self.fail("Unexpected startup")
-                self.assertEqual(connect.called, bool(runtime))
+                connect.assert_not_awaited()  # No project approval, regardless of declared tables.
                 self.assertFalse(self.path.parent.exists())
 
     def test_process_settings_override_local_file(self):
@@ -155,7 +162,7 @@ with TestClient(app) as client:
     def test_startup_failures_preserve_the_original_file(self):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"
         logs = self.enterContext(self.assertLogs("uvicorn.error", "INFO"))
-        for runtime, reason in (("", "SQLite.*.storage"), (" ", "URL configuration"), (url, "migration")):
+        for runtime, reason in (("", "SQLite.*.storage"), (" ", "POSTGRESQL_DATABASE_URL"), (url, "PROJECT_ID")):
             with self.subTest(reason=reason), patch.dict(
                 os.environ, POSTGRESQL_DATABASE_URL=runtime
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))):
@@ -164,15 +171,16 @@ with TestClient(app) as client:
 
     def test_postgres_initialization_failure_does_not_switch_to_sqlite(self):
         url = "postgresql+asyncpg://app:secret@db.invalid/test"
-        for stage, reason in (("upgrade", "migration"), ("verify", "runtime verification")):
-            with self.subTest(stage=stage), patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), \
-                 patch("app.framework.db.startup.upgrade") as upgrade, \
-                 patch("app.framework.db.startup.verify") as verify:
-                failing = upgrade if stage == "upgrade" else verify
-                failing.side_effect = PermissionError(url)
+        for mode, reason in (("auto", "migration and runtime validation"), ("validate", "read-only database inspection")):
+            with (self.subTest(mode=mode),
+                  patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="sample", APP_ENV="local",
+                             DATABASE_TARGET_FILE=str(self.workspace / "target.json"), DATABASE_MIGRATION_MODE=mode),
+                  patch("app.framework.db.startup.read_target", return_value={"database_id": "approved"}),
+                  patch("asyncpg.connect", AsyncMock(side_effect=PermissionError(url))) as connect,
+                  patch("alembic.command.upgrade") as upgrade):
                 self.assert_startup_fails_safely(reason)
-                if stage == "upgrade":
-                    verify.assert_not_awaited()
+                connect.assert_awaited_once()
+                upgrade.assert_not_called()
 
     def test_external_lookup_and_storage_switch(self):
         from uuid import uuid4

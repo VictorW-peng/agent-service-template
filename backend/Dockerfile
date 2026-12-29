@@ -17,8 +17,8 @@ RUN --mount=from=sources,source=/sources/PIP_INDEX_URL,target=/tmp/pip-index \
 FROM python:3.13-slim AS backend
 WORKDIR /service/backend
 COPY --from=dependencies /service/backend /service/backend
-ENV APP_ENV=production
+ENV APP_ENV=production AGENT_CONTAINER=1
 COPY app app
-COPY *.json ./
+COPY template.json startup.json application.json* ./
 EXPOSE 8000
 CMD [".venv/bin/python", "-m", "app.serve", "--host", "0.0.0.0", "--port", "8000"]

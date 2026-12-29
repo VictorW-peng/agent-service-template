@@ -1,0 +1,1113 @@
+{
+  "schema_version": 1,
+  "template": "agent",
+  "profile": "agent",
+  "tools": [
+    {
+      "name": "python",
+      "version": "3.13.x"
+    },
+    {
+      "name": "uv",
+      "version": "required"
+    },
+    {
+      "name": "bash",
+      "version": "required",
+      "platforms": [
+        "linux"
+      ]
+    },
+    {
+      "name": "flock",
+      "version": "required",
+      "platforms": [
+        "linux"
+      ]
+    },
+    {
+      "name": "setsid",
+      "version": "required",
+      "platforms": [
+        "linux"
+      ]
+    },
+    {
+      "name": "curl",
+      "version": "required",
+      "platforms": [
+        "linux"
+      ]
+    }
+  ],
+  "actions": [
+    "check",
+    "install",
+    "prepare",
+    "db-inspect",
+    "db-validate",
+    "db-migrate",
+    "db-prepare",
+    "admin-init",
+    "start",
+    "stop",
+    "status"
+  ],
+  "inputs": [
+    {
+      "key": "PROJECT_ID",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "项目标识",
+      "remedy": "运行 setup 配置当前服务的项目标识"
+    },
+    {
+      "key": "AGENT_ID",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "助手标识",
+      "remedy": "运行 setup 配置当前服务的助手标识"
+    },
+    {
+      "key": "AGENT_API_PREFIX",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "助手接口前缀",
+      "remedy": "运行 setup 配置当前服务的助手接口前缀"
+    },
+    {
+      "key": "AGENT_LIGHT_ENABLED",
+      "kind": "boolean",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "轻量应用开关",
+      "remedy": "运行 setup 配置当前服务的轻量应用开关"
+    },
+    {
+      "key": "AGENT_BRIDGE_ENABLED",
+      "kind": "boolean",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "桥接开关",
+      "remedy": "运行 setup 配置当前服务的桥接开关"
+    },
+    {
+      "key": "AGENT_AUTH_MODE",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "身份策略",
+      "remedy": "运行 setup 配置当前服务的身份策略",
+      "choices": [
+        "development",
+        "required"
+      ]
+    },
+    {
+      "key": "SERVER_HOST",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "监听地址",
+      "remedy": "运行 setup 配置当前服务的监听地址"
+    },
+    {
+      "key": "SERVER_PORT",
+      "kind": "port",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "监听端口",
+      "remedy": "运行 setup 配置当前服务的监听端口"
+    },
+    {
+      "key": "AGENT_WORKSPACE_DIR",
+      "kind": "file",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "environment": [
+          "production"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "持久工作区",
+      "remedy": "运行 setup 配置当前服务的持久工作区"
+    },
+    {
+      "key": "POSTGRESQL_DATABASE_URL",
+      "kind": "url",
+      "sensitive": true,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "运行数据库连接",
+      "remedy": "运行 setup 配置当前服务的运行数据库连接",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "DATABASE_TARGET_FILE",
+      "kind": "file",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "数据库目标文件",
+      "remedy": "运行 setup 配置当前服务的数据库目标文件"
+    },
+    {
+      "key": "DATABASE_MIGRATION_MODE",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "迁移策略",
+      "remedy": "运行 setup 配置当前服务的迁移策略",
+      "choices": [
+        "auto",
+        "validate",
+        "disabled"
+      ]
+    },
+    {
+      "key": "DATABASE_MIGRATION_CREDENTIAL_FILE",
+      "kind": "file",
+      "sensitive": true,
+      "scope": "migration",
+      "when": {
+        "storage": [
+          "postgresql"
+        ],
+        "environment": [
+          "production"
+        ],
+        "action": [
+          "db-migrate"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "migration_file"
+        ],
+        "compose": [
+          "migration_file"
+        ],
+        "deployment": [
+          "migration_file"
+        ]
+      },
+      "purpose": "独立迁移凭据",
+      "remedy": "只向独立迁移任务挂载受限文件",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "FIRST_ADMIN_FILE",
+      "kind": "file",
+      "sensitive": true,
+      "scope": "first_admin",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "action": [
+          "admin-init"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "admin_tty",
+          "admin_file"
+        ],
+        "compose": [
+          "admin_tty",
+          "admin_file"
+        ],
+        "deployment": [
+          "admin_tty",
+          "admin_file"
+        ]
+      },
+      "purpose": "首次开通输入",
+      "remedy": "运行 admin-init 并在终端输入或挂载受限文件",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "AGENT_BRIDGE_BASE_URL",
+      "kind": "url",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "bridge": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "业务后端可信地址",
+      "remedy": "容器需提供受信 HTTPS 地址，或改用原生回环"
+    },
+    {
+      "key": "AGENT_BRIDGE_COOKIE_NAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "bridge": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "会话 Cookie 名",
+      "remedy": "运行 setup 配置当前服务的会话 Cookie 名"
+    },
+    {
+      "key": "AGENT_BRIDGE_TOKEN",
+      "kind": "secret",
+      "sensitive": true,
+      "scope": "runtime",
+      "when": {
+        "bridge": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "独立桥接令牌",
+      "remedy": "运行 setup 配置当前服务的独立桥接令牌",
+      "generate": "bridge",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "AUTH__WEB_ORIGINS",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "允许的页面来源",
+      "remedy": "运行 setup 配置当前服务的允许的页面来源"
+    },
+    {
+      "key": "AUTH__COOKIE_PATH",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "会话 Cookie 路径",
+      "remedy": "运行 setup 配置当前服务的会话 Cookie 路径"
+    },
+    {
+      "key": "AUTH__COOKIE_PERSISTENT",
+      "kind": "boolean",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ]
+      },
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "持久化 Cookie",
+      "remedy": "运行 setup 配置当前服务的持久化 Cookie"
+    },
+    {
+      "key": "AUTH__EXPIRE_MINUTES",
+      "kind": "integer",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ]
+      },
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "会话有效分钟数",
+      "remedy": "运行 setup 配置当前服务的会话有效分钟数"
+    },
+    {
+      "key": "AUTH_LOGIN_MODE",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "登录方式",
+      "remedy": "运行 setup 配置当前服务的登录方式",
+      "choices": [
+        "local",
+        "xinjing"
+      ]
+    },
+    {
+      "key": "XJ_ENTRY_ENABLED",
+      "kind": "boolean",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "芯境入口开关",
+      "remedy": "运行 setup 配置当前服务的芯境入口开关"
+    },
+    {
+      "key": "XJ_KID",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "验签密钥标识",
+      "remedy": "运行 setup 配置当前服务的验签密钥标识"
+    },
+    {
+      "key": "XJ_AUDIENCE",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "芯境受众",
+      "remedy": "运行 setup 配置当前服务的芯境受众"
+    },
+    {
+      "key": "XJ_RESOURCE_CODE",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "芯境资源编码",
+      "remedy": "运行 setup 配置当前服务的芯境资源编码"
+    },
+    {
+      "key": "XJ_PUBLIC_KEY_FILE",
+      "kind": "file",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "芯境验签公钥",
+      "remedy": "运行 setup 配置当前服务的芯境验签公钥"
+    },
+    {
+      "key": "XJ_FIRST_VISIT",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "首访策略",
+      "remedy": "运行 setup 配置当前服务的首访策略",
+      "choices": [
+        "pending",
+        "prelinked",
+        "base_role"
+      ]
+    },
+    {
+      "key": "XJ_BASE_ROLE_KEY",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ],
+        "first_visit": [
+          "base_role"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "首访基础角色",
+      "remedy": "运行 setup 配置当前服务的首访基础角色"
+    },
+    {
+      "key": "XJ_LOCAL_MEMBER_IDS",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "light": [
+          "true"
+        ],
+        "login_mode": [
+          "xinjing"
+        ]
+      },
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "指定本地成员",
+      "remedy": "运行 setup 配置当前服务的指定本地成员"
+    },
+    {
+      "key": "OPENAI_BASE_URL",
+      "kind": "url",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "deferred",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "模型地址",
+      "remedy": "运行 setup 配置当前服务的模型地址",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "OPENAI_API_KEY",
+      "kind": "secret",
+      "sensitive": true,
+      "scope": "runtime",
+      "when": {},
+      "required": "deferred",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "模型访问凭据",
+      "remedy": "运行 setup 配置当前服务的模型访问凭据",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    },
+    {
+      "key": "OPENAI_MODEL",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "deferred",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "container_process",
+          "container_private",
+          "environment_private"
+        ],
+        "deployment": [
+          "runtime_injection"
+        ]
+      },
+      "purpose": "模型名称",
+      "remedy": "运行 setup 配置当前服务的模型名称",
+      "placeholders": [
+        "REPLACE_WITH_",
+        "placeholder",
+        "changeme",
+        "change_me"
+      ]
+    }
+  ],
+  "identity": [],
+  "database": {
+    "engine": "postgresql",
+    "domains": [
+      "agentscope",
+      "agent_app",
+      "light_app"
+    ],
+    "revisions": [
+      {
+        "domain": "agentscope",
+        "from": "empty",
+        "to": "0005_voice_profiles",
+        "requires": []
+      },
+      {
+        "domain": "agent_app",
+        "from": "empty",
+        "to": "0010_embedded_mcp_service",
+        "requires": []
+      },
+      {
+        "domain": "light_app",
+        "from": "empty",
+        "to": "light_0003",
+        "requires": []
+      },
+      {
+        "domain": "agentscope",
+        "from": "0004_sops",
+        "to": "0005_voice_profiles",
+        "requires": []
+      },
+      {
+        "domain": "agent_app",
+        "from": "0009_tool_confirmation",
+        "to": "0010_embedded_mcp_service",
+        "requires": []
+      },
+      {
+        "domain": "light_app",
+        "from": "light_0001",
+        "to": "light_0003",
+        "requires": []
+      },
+      {
+        "domain": "light_app",
+        "from": "light_0002",
+        "to": "light_0003",
+        "requires": []
+      }
+    ],
+    "privileges": [
+      "CONNECT",
+      "USAGE",
+      "逐对象授权，见 DBA 说明"
+    ],
+    "timing": "服务启动前，按专库与环境策略执行",
+    "rollback": "停止流量，核验备份并恢复到另行核准的目标",
+    "dba": "app/framework/db/protocol_v1/README.md"
+  },
+  "upgrade": {
+    "light_managed": [
+      "app/business/light/__init__.py",
+      "app/business/light/api.py",
+      "app/business/light/client.py",
+      "app/business/light/management.py",
+      "app/business/light/schemas.py",
+      "app/business/light/security.py",
+      "app/business/light/service.py",
+      "app/business/light/settings.py",
+      "app/business/light/xinjing.py",
+      "app/business/light/xinjing_schemas.py",
+      "app/business/light/xinjing_ticket.py",
+      "app/business/light/db/__init__.py",
+      "app/business/light/db/v1.py",
+      "app/business/light/db/v2.py",
+      "app/business/light/db/versions/0001_light.py",
+      "app/business/light/db/versions/0002_xinjing.py",
+      "app/business/light/bootstrap_admin.py",
+      "app/business/light/db/versions/0003_reserve_member_id.py",
+      "app/business/light/README.md"
+    ],
+    "business_roots": [
+      "app/business",
+      "tests/business"
+    ]
+  }
+}

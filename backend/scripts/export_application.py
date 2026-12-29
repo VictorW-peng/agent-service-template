@@ -22,7 +22,9 @@ def application_schema(scope="application"):
 
         env.update(AUTH_LOGIN_MODE="xinjing", XJ_ENTRY_ENABLED="false", XJ_FIRST_VISIT="pending")
         build_router = build_xinjing_router
-    settings = load_settings(env)
+    from app.business.light_extensions import query
+
+    settings = load_settings(env, query=query)
     app = FastAPI(title="Light Application", servers=[{"url": "/api"}])
     app.include_router(build_router(settings))
     schema = app.openapi()

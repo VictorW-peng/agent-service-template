@@ -1,3 +1,4 @@
+# Default validate only. For isolated auto use agent-auto.service.in.
 # Copy to /etc/systemd/system/agent-quality-agent.service and adjust the account and paths.
 [Unit]
 Description=Quality agent backend

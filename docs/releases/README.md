@@ -139,7 +139,7 @@ bash service.sh install production
 
 ### 直接启动
 
-在服务根目录按[生产配置示例](../first-deployment.md#一个数据库一个应用账号)准备 `.env.production`，或通过进程环境注入同名配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
+在服务根目录按[生产配置示例](../first-deployment.md#数据库与运行身份)准备 `.env.production`，或通过进程环境注入同名配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
 
 ```sh
 bash service.sh start production

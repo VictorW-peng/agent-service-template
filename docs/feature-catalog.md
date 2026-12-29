@@ -38,4 +38,5 @@
 | 后端开发 | Windows 用 `service.ps1`、Linux 用 `service.sh` [安装和启停服务](../README.md#启动开发服务)。`run` 前台调试，`start` 后台运行，`status` 核对后台 PID 和健康状态，`logs` 持续跟随后台日志。重启前检查依赖锁、鉴权、用量上限和监听配置。支持选跑测试、全量验证和清理缓存。 |
 | 后端发布 | 在 Linux 上从[同一业务标签](releases/README.md#发布应用)分别构建源码部署包或单服务镜像，记录业务提交和模板基线。支持仓级和服务前缀标签、镜像推送与离线导出。页面随宿主前端部署。 |
 | 生产上线 | Linux 业务源码目录和[正式源码包](releases/README.md#部署正式源码包)统一通过 `service.sh` 安装运行依赖、预检和启动。可直接后台运行，也可由 systemd 或已有平台托管前台进程。[生产 Compose](releases/README.md#部署正式镜像) 通过配套的 `deploy.sh` 准备、预检并上线镜像。 |
-| 存储与部署 | `POSTGRESQL_DATABASE_URL` 留空或未设置时默认助手使用 SQLite，仅限单机单进程开发。正式部署或声明业务表时需[配置 PostgreSQL](first-deployment.md)，同一账号负责启动迁移和运行时读写。 |
+| 存储与部署 | `POSTGRESQL_DATABASE_URL` 留空或未设置时默认助手使用 SQLite，仅限单机单进程开发。正式部署或声明业务表时需[配置 PostgreSQL](first-deployment.md)，本机开发专库可用一个账号。生产默认校验，独立迁移与显式启动迁移都隔离迁移身份。 |
+| 轻量应用与对话 | [首次开通](../backend/app/business/light/README.md)通过受控入口设置首管。开发和测试环境未配置模型时，获准用户可登录、办理业务和查看会话，四种对话入口均提示并禁发。 |

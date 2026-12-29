@@ -452,7 +452,7 @@ test("ChatWidget opens from circular AI FAB, toggles floating/drawer layouts, an
 
 test("ChatWidget FAB surfaces pending-confirmation badge and resetChatIdentity clears overlays, badges and drafts", async ({ page }) => {
   await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "one", name: "助手", suggestions: [], tools: [],
+    model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [],
   } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [] }));
   await page.route("**/api/agent/sessions/S_CFM", (route) =>

@@ -58,9 +58,37 @@ def postgres_database(business=None):
     return open_database(sdk_schema(), business)
 
 
+def database_domains(business):
+    result = []
+    if os.getenv("AGENT_LIGHT_ENABLED", "false") == "true":
+        from .business import light
+        result.append(light.schema)
+    if business.database is not None and all(business.database is not d for d in result):
+        if business.database.name == "light_app":
+            raise ValueError("Reserved identity domain light_app")
+        result.append(business.database)
+    return tuple(result)
+
+
 async def migrate():
-    async with postgres_database(application.database):
+    async with postgres_database(database_domains(application) or None):
         pass
+
+
+async def prepare_administrator(engine, business, *, write, collect):
+    from functools import partial
+
+    from .business.light import bootstrap_admin, load_settings
+    from .framework.db.startup import administrator_transaction
+
+    selected = load_settings(os.environ)
+    execute = partial(administrator_transaction, engine, sdk_schema(), business, locked=write)
+    current = await execute(partial(bootstrap_admin.state, settings=selected))
+    if current == "ready" or not write:
+        return current
+    data = collect(bootstrap_admin.needs_subject(selected))
+    profile = bootstrap_admin.validate(data, selected)
+    return await execute(partial(bootstrap_admin.create, settings=selected, profile=profile))
 
 
 def validate_business(business: BusinessApp) -> None:
@@ -182,12 +210,15 @@ def _runtime_settings(
     *,
     server_host: str | None = None,
     server_port: int | None = None,
+    require_model: bool = True,
 ) -> _RuntimeSettings:
     from .framework.agentscope.generation import resolve_generation
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
 
+    if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ or "FIRST_ADMIN_FILE" in os.environ:
+        raise CheckError("Controlled inputs are forbidden in a web process")
     token_limit = settings.run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
     mode = auth_mode(debug_model_requests=debug_model_requests)
     if mode == "required" and business.access is None:
@@ -209,6 +240,8 @@ def _runtime_settings(
         registry.freeze()
     validate_tool_resources(business.local_tools, resources)
     app.state.missing = missing_settings()
+    if require_model and settings.APP_ENV == "production" and app.state.missing:
+        raise CheckError("missing " + ", ".join(app.state.missing))
     branding = business.branding
     suggestions = os.getenv("AGENT_SUGGESTIONS")
     app.state.branding = {
@@ -253,6 +286,13 @@ def _runtime_settings(
                             compiled_mcp_tools=compiled_mcp_tools)
 
 
+def check_application(*, require_model=True):
+    """Resolve startup declarations without entering lifespan or opening resources."""
+    app = create_app(business=application)
+    _runtime_settings(app, app.state.business, False, None, require_model=require_model)
+    return app.state.business
+
+
 def check_production(
     expected_name,
     expected_version,
@@ -280,8 +320,6 @@ def check_production(
         key = str(error).split(" ", 1)[0].split(".", 1)[0].rstrip(":")
         field = key if key in CONFIG_KEYS else "app.business.application or runtime settings"
         raise CheckError(f"invalid {field}") from None
-    if app.state.missing:
-        raise CheckError("missing " + ", ".join(app.state.missing))
     try:
         parse_database_url(os.getenv("POSTGRESQL_DATABASE_URL", ""))
     except (ValueError, SQLAlchemyError):
@@ -296,6 +334,14 @@ def check_production(
             probe.write(b"check")
     except OSError:
         raise CheckError("AGENT_WORKSPACE_DIR must be a writable directory") from None
+    if "AGENT_STARTUP_SOCKET" in os.environ:
+        from .framework.config.startup import installation
+        from .framework.db.handoff import exchange
+        from .framework.db.inspection import plans
+        from .framework.db.target import database_inputs
+        installation()
+        database_inputs(required=True)
+        exchange("check", {p.schema: p for p in plans(sdk_schema(), database_domains(application))})
 
 
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
@@ -372,7 +418,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                 local_tools=business.local_tools, call_timeout=runtime.timeouts.mcp_call,
                 static_bindings=runtime.static_bindings, allow_tool=policies.allow_tool,
                 validate_policy=policies.validate_remote)
-            db = database() if database else runtime_database(sdk_schema(), business.database)
+            db = database() if database else runtime_database(sdk_schema(), app.state.domains or None)
             async with (open_knowledge(runtime.knowledge) as knowledge, console_logging(),
                         db as (engine, url), tools as catalog):
                 app.state.knowledge = knowledge
@@ -451,6 +497,7 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             app.router.redirect_slashes = False
         app.include_router(application_router, prefix="/api")
     app.state.business = business
+    app.state.domains = database_domains(business)
     app.state.api_prefix = prefix
     app.state.tool_policies = policies
     app.state.supervisor = None

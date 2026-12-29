@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CitationOriginalError } from "../api";
 import { Identity, type Viewer } from "../context";
 import { ApiError, isAccessError } from "../transport";
@@ -28,6 +28,7 @@ export function useConversation({
 }: ConversationActions) {
   const viewer = useContext(Identity)!.viewer!;
   const { startRun, controlRun, decideConfirmation } = viewer;
+  const modelNotice = useSyncExternalStore(viewer.subscribeModel, viewer.modelNotice, viewer.modelNotice);
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -90,6 +91,7 @@ export function useConversation({
   }
 
   async function control(id: string, action: "retry" | "stop") {
+    if (action === "retry" && viewer.modelNotice()) return;
     if (sending || posting.current || awaitingRun) return;
     posting.current = true;
     setPending(true);
@@ -116,6 +118,7 @@ export function useConversation({
           refresh();
           return;
         }
+        if (e instanceof ApiError && e.status === 503 && e.code === "model_not_configured") return;
         setError((e as Error).message);
         refresh();
       }
@@ -127,7 +130,7 @@ export function useConversation({
   }
   async function send(value: string) {
     const input = value.trim();
-    if (!input || sending || posting.current || awaitingRun || session?.active_run_id) return;
+    if (viewer.modelNotice() || !input || sending || posting.current || awaitingRun || session?.active_run_id) return;
     posting.current = true;
     setPending(true);
     setError("");
@@ -148,6 +151,7 @@ export function useConversation({
       }
     } catch (e) {
       if (alive.current) {
+        if (e instanceof ApiError && e.status === 503 && e.code === "model_not_configured") return;
         setError((e as Error).message);
         refresh();
       }
@@ -177,7 +181,7 @@ export function useConversation({
   const isStopping = !!active && (stopping === active || !!turns?.some((run) => run.status === "stopping"));
   const awaitingInput = awaitingRun ? accepted.input : undefined;
   return {
-    draft, setDraft, pending: !!pending || awaitingRun, awaitingInput, error, sticky,
+    draft, setDraft, modelNotice, pending: !!pending || awaitingRun, awaitingInput, error, sticky,
     send, control, openCitationOriginal, active, isStopping,
     confirming: effectiveConfirming,
     decide,

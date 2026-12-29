@@ -9,7 +9,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from app.framework.agentscope.schema import sdk_schema
 from app.framework.db.connection import create_engine
-from app.framework.db.migrations import upgrade, verify
+from app.framework.db.migrations import verify
 from app.framework.db.schema import metadata
 from app.bootstrap import migrate, postgres_database
 from support.migrations import capture_ddl, history_for
@@ -68,41 +68,53 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                 await verify(engine, sdk_schema())
 
     async def test_lock_denied_aborts_before_either_schema_can_change(self):
-        engine = MagicMock()
-        connection = engine.begin.return_value.__aenter__.return_value
+        from app.framework.db.locks import database_lock
+
+        connection = MagicMock()
+        connection.invalidated = False
 
         async def reject_lock(statement, *args):
-            if "pg_advisory_xact_lock(" in str(statement):
+            if "pg_advisory_lock(" in str(statement):
                 raise PermissionError("lock denied")
-            self.fail(f"SQL executed before the migration lock: {statement}")
+            if "SET LOCAL lock_timeout" not in str(statement):
+                self.fail("Only the timeout may be set before acquiring the database lock")
 
-        connection.execute.side_effect = reject_lock
-        with self.assertRaisesRegex(RuntimeError, "migration lock"):
-            await upgrade(engine, sdk_schema())
+        connection.execute = AsyncMock(side_effect=reject_lock)
+        with self.assertRaisesRegex(PermissionError, "lock denied"):
+            async with database_lock(connection, SimpleNamespace(pid=1)):
+                self.fail("A failed database lock must not admit any migration")
 
     async def test_startup_reports_failed_connection_stage_without_driver_secrets(self):
         url = "postgresql+asyncpg://runner:runtime-secret@db.example/production"
-        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), \
+        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="demo", DATABASE_TARGET_FILE=".startup/test.json", DATABASE_MIGRATION_MODE="validate"), \
              patch("asyncpg.connect", AsyncMock(side_effect=RuntimeError(url))) as connect:
-            with self.assertRaisesRegex(RuntimeError, "migration") as error:
+            with self.assertRaisesRegex(RuntimeError, "read-only database inspection") as error:
                 async with postgres_database():
                     self.fail("started after failed database connection")
             self.assertEqual(connect.await_args.kwargs["user"], "runner")
             self.assertNotIn("secret", "".join(traceback.format_exception(error.exception)))
 
-    async def test_upgrade_and_verification_use_the_application_engine(self):
+    async def test_validate_only_uses_read_only_inspection_before_yield(self):
         url = "postgresql+asyncpg://app@db.example/test"
-        engine = AsyncMock()
-        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url), \
-             patch("app.framework.db.startup.create_engine", return_value=engine) as create, \
-             patch("app.framework.db.startup.upgrade") as upgrade_db, \
-             patch("app.framework.db.startup.verify") as verify_db:
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        conn = engine.connect.return_value.__aenter__.return_value
+        conn.begin = MagicMock()
+        bound = dict(database_id="test-id")
+        result = SimpleNamespace(database_id="test-id", state="validated")
+        with (patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="demo",
+                         DATABASE_TARGET_FILE=".startup/test.json", DATABASE_MIGRATION_MODE="validate"),
+              patch("app.framework.db.startup.create_engine", return_value=engine) as create,
+              patch("app.framework.db.startup.read_target", return_value=bound),
+              patch("app.framework.db.startup.inspect_database", return_value=result) as inspect,
+              patch("alembic.command.upgrade") as upgrade_db):
             async with postgres_database() as (runtime, connection_url):
                 create.assert_called_once_with(url)
-                upgrade_db.assert_awaited_once()
-                verify_db.assert_awaited_once()
-                self.assertIs(upgrade_db.await_args.args[0], runtime)
-                self.assertIs(verify_db.await_args.args[0], runtime)
+                inspect.assert_awaited_once()
+                self.assertIs(inspect.await_args.args[0], conn)
+                self.assertIn("READ ONLY", str(conn.execute.await_args.args[0]))
+                upgrade_db.assert_not_called()
+                self.assertIs(engine, runtime)
                 self.assertEqual(connection_url, url)
                 engine.dispose.assert_not_awaited()
             engine.dispose.assert_awaited_once()

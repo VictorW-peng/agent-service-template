@@ -80,6 +80,7 @@ export function useChatBinding({ key, context, contextLabel, sessionId, outputTy
 
   async function submit<T extends { run_id: string; session_id?: string }>(request: () => Promise<T>) {
     if (!viewer || viewer.signal.aborted) throw new Error("请重新打开助手。");
+    if (viewer.modelNotice()) throw new Error(viewer.modelNotice());
     // Selecting a session replaces the entry and invalidates any earlier acceptance.
     const token = Symbol();
     update((previous) => {

@@ -54,6 +54,8 @@ def main():
     parser.add_argument("--expected-version")
     action.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
     args = parser.parse_args()
+    if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE", "AGENT_MIGRATION_INPUT"} & os.environ.keys():
+        parser.error("remove task inputs before starting the service")
     try:
         from .bootstrap import CheckError, check_production, create_app, create_debug_app, health, server_listener
     except Exception:

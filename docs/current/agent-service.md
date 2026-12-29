@@ -198,20 +198,20 @@ MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocati
 
 SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支持跨版本自动迁移。[文件校验](../../backend/app/framework/db/sqlite.py)失败会保留原文件。文件损坏或格式不兼容时，先停服并备份整个 `.storage` 目录，确认需要空库后移开原目录再启动。
 
-**正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。同一账号负责迁移、[权限校验](../../backend/app/framework/db/permissions.py)及应用读写。原先分设账号的部署升级前须核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
+**正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。生产默认 `validate`，运行账号只做版本和[权限校验](../../backend/app/framework/db/permissions.py)及获准的业务读写。独立迁移和显式 `auto` 都由短任务使用专用迁移身份。升级前核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
 
 从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
 
 [`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。[`0010_embedded_mcp_service`](../../backend/app/framework/db/alembic/versions/0010_embedded_mcp_service.py) 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键 `(created_by, issuer, audience, jti)`，无序列）并放宽 `log_tool_audit` 允许 `owner_kind='service'`，存在数据时拒绝降级。SQLite 当前使用格式 9，不自动迁移旧格式文件。即使未启用检索、写入工具或内置 `/mcp`，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
-**切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。缺少模型配置时仍可查询历史，发起新运行返回 503。业务团队自行管理的数据源不参与选库。
+**切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。本地和测试环境缺少模型配置时仍可查询获准的历史。发送和重试通过身份、对象及操作授权后返回 `503 model_not_configured`。生产保留模型预检。业务团队自行管理的数据源不参与选库。
 
 ## 页面与接口行为
 
 | 操作 | 调用方可观察到的结果 |
 | --- | --- |
 | 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
-| 应用信息 | `GET /api/app` 返回 `viewer_key`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
+| 应用信息 | `GET /api/app` 返回 `viewer_key`、`model_configured`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
 | 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
 | 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |

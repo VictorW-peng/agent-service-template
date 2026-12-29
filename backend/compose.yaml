@@ -7,13 +7,15 @@ services:
       args:
         - PIP_INDEX_URL
     env_file:
-      - path: .env.${APP_ENV:-local}
-        required: false
+      - path: .env.${APP_ENV:-local}.compose.local
+        required: true
+        format: raw
     environment:
       APP_ENV: ${APP_ENV:-local}
       AGENT_WORKSPACE_DIR: /service/workspace
     volumes:
       - agent-workspace:/service/workspace
+      - ./.startup:/service/backend/.startup:ro
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"
     healthcheck:

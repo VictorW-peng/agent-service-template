@@ -902,6 +902,13 @@
     box-shadow: 0 6px 24px rgba(57, 100, 254, 0.10);
   }
 
+  .model-notice {
+    margin-bottom: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
   .composer-textarea {
     width: 100%;
     min-height: 44px;

@@ -3,19 +3,23 @@ from collections import defaultdict
 
 import sqlalchemy as sa
 
-from . import ledger, schemas as s
+from . import schemas as s
 from .db import member, member_role, role, role_permission
-from .service import AGENT, QUERY, WILDCARD, Denied, profile, require
+from .service import AGENT, WILDCARD, Denied, profile, require
 
 BUILT_INS = {"admin", "member-manager", "role-manager"}
-CATALOG = {QUERY: "查看示例业务", AGENT: "使用助手"}
 PERMISSION = {
     "xinjingIdentities": "system:user:list",
     "members": "system:user:list", "roleOptions": "system:user:list",
     "createMember": "system:user:add", "setRoles": "system:user:edit", "setStatus": "system:user:status",
     "roles": "system:role:list", "permissions": "system:role:list", "createRole": "system:role:add",
-    "setPermissions": "system:role:edit", "example": QUERY,
+    "setPermissions": "system:role:edit",
 }
+
+
+def catalog(access):
+    query = access.settings.query
+    return {query.permission: query.label, AGENT: "使用助手"} if query else {AGENT: "使用助手"}
 
 
 def _option(row):
@@ -106,6 +110,8 @@ def _members(conn, actor, access, body, encoded):
         access.target = _insert(conn, member.insert().values(
             username=body.username, display_name=body.display_name, password_hash=encoded,
         ))
+        if access.target <= 1:
+            raise Denied(409)
         current = s.Member(id=access.target, username=body.username, display_name=body.display_name,
                            enabled=True, roles=[], read_only=False)
     else:
@@ -141,7 +147,7 @@ def _roles(conn, access, body):
     for code in body.permissions:
         if code.startswith("system:") or "*" in code:
             raise Denied(403)
-        if code not in CATALOG:
+        if code not in catalog(access):
             raise Denied(400)
     if access.action == "createRole":
         access.target = _insert(conn, role.insert().values(key=body.key, name=body.name))
@@ -157,10 +163,12 @@ def authorize(conn, access, *, lock=False):
         if not {WILDCARD, "system:user:add", "system:user:edit"}.intersection(actor.permissions):
             raise Denied(403)
         return actor
-    if access.action not in PERMISSION:
+    query = access.settings.query
+    permission = query.permission if query and access.action == query.name else PERMISSION.get(access.action)
+    if not permission:
         raise Denied(403)
     actor = profile(conn, access.lookup(conn, lock=lock))
-    require(actor, PERMISSION[access.action])
+    require(actor, permission)
     return actor
 
 
@@ -172,11 +180,9 @@ def perform(conn, access, body=None, encoded=None, number=1, size=10):
     if action in ("members", "roles", "roleOptions"):
         result.update(_page(conn, actor, action, number, size))
     elif action == "permissions":
-        result["data"] = [{"code": code, "label": label} for code, label in CATALOG.items()]
-    elif action == "example":
-        result["data"] = s.ExampleList(items=[
-            s.Item(id=r.id, title=r.name, description=f"{r.area} · {r.status} · {r.owner}") for r in ledger.ledger()
-        ])
+        result["data"] = [{"code": code, "label": label} for code, label in catalog(access).items()]
+    elif access.settings.query and action == access.settings.query.name:
+        result["data"] = access.settings.query.read()
     elif action in ("createRole", "setPermissions"):
         result["data"] = _roles(conn, access, body)
     elif action in ("createMember", "setRoles", "setStatus"):

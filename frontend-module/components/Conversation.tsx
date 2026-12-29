@@ -84,6 +84,7 @@ export function Conversation(props: ConversationProps) {
 
   const {
     draft,
+    modelNotice,
     setDraft,
     pending,
     awaitingInput,
@@ -128,6 +129,7 @@ export function Conversation(props: ConversationProps) {
   const composer = (
     <Composer
       draft={draft}
+      modelNotice={modelNotice}
       setDraft={setDraft}
       send={send}
       pending={pending}
@@ -158,7 +160,7 @@ export function Conversation(props: ConversationProps) {
               type="button"
               className="suggestion-chip"
               key={q}
-              disabled={pending}
+              disabled={pending || !!modelNotice}
               onClick={() => void send(q)}
             >
               {q}
@@ -190,7 +192,7 @@ export function Conversation(props: ConversationProps) {
           activeSourcesRunId={activeSideRunId}
           toggleSideSources={sourcesMode === "side" ? toggleSideSources : undefined}
           decideConfirmation={(rid, cid, decision) => void decide(rid, cid, decision)}
-          disabled={paused || pending || !!active}
+          disabled={paused || pending || !!active || !!modelNotice}
         >
           {sid && (!session || submitted) && !deleted && !readError && !paused && (
             <div className="pending-turn">

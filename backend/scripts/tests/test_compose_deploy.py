@@ -33,6 +33,7 @@ class ComposeDeployment(unittest.TestCase):
         self.env.pop("AGENT_ENV_FILE", None)
         self.env.update(RELEASE_IMAGE="wrong", RELEASE_NAME="wrong", COMPOSE_PROJECT_NAME="wrong")
         (deploy / ".env").write_text("RELEASE_IMAGE=wrong\nAPP_ENV=test\n")
+        (self.root / ".startup").mkdir()
         self.private = self.root / ".env.production"
         self.private.write_text("OPENAI_API_KEY=secret\nBACKEND_PORT=6666\n")
         docker = self.root / "docker"

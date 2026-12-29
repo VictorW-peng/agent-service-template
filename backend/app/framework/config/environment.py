@@ -16,7 +16,7 @@ _APPLICATION_GROUPS = {
 CONFIG_KEYS = {
     *_APPLICATION_GROUPS, *set().union(*_APPLICATION_GROUPS.values()),
     "SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX", "MCP_SERVICE_AUTH_VALUE", "MCP_DELEGATION_SECRET",
-    "POSTGRESQL_DATABASE_URL",
+    "POSTGRESQL_DATABASE_URL", "PROJECT_ID", "DATABASE_TARGET_FILE", "DATABASE_MIGRATION_MODE",
     "AGENT_WORKSPACE_DIR", "AGENT_SKILLS_DIR", "AGENT_STATIC_MCP_FILE", "AGENT_KNOWLEDGE_CONFIG",
     "AGENT_AUTH_MODE", "AGENT_ACCESS_RECHECK_SECONDS", "AGENT_ACCESS_TIMEOUT_SECONDS",
     "AGENT_RUN_TOKEN_LIMIT", "AGENT_PRINCIPAL_ID", "AGENT_ID",
@@ -73,8 +73,10 @@ def _read(path: Path, *, example: bool = False) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         key, sep, value = line.partition("=")
-        if not sep or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or key in values:
+        if "\0" in line or not sep or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or key in values:
             raise ValueError(f"{path}:{index + 1}: invalid or duplicate variable")
+        if key in {"APP_ENV", "DATABASE_MIGRATION_CREDENTIAL_FILE", "FIRST_ADMIN_FILE", "AGENT_STARTUP_SOCKET", "AGENT_MIGRATION_INPUT"}:
+            raise ValueError(f"{path}:{index + 1}: {key} is process-only")
         value = value.strip()
         if value.startswith(("'", '"')):
             if len(value) < 2 or value[-1] != value[0]:
@@ -107,8 +109,6 @@ def read_example(root: Path) -> dict[str, str]:
             raise ValueError(f"{path}: local example must set {switch}={default}")
     if missing:
         raise ValueError(f"{path}: missing keys: {sorted(missing)}")
-    if "APP_ENV" in values:
-        raise ValueError(f"{path}: select APP_ENV in the process environment")
     if values.get("AGENT_AUTH_MODE") != "development":
         raise ValueError(f"{path}: local example must set AGENT_AUTH_MODE=development")
     return values
@@ -124,8 +124,6 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
     if not path.exists() and not path.is_symlink():
         return name
     values = _read(path)
-    if values.get("APP_ENV", name) != name:
-        raise ValueError(f"{path}: APP_ENV must be {name}")
     for key, value in values.items():
         environ.setdefault(key, value)
     return name
