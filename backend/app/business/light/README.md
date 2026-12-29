@@ -4,9 +4,9 @@
 
 ## 配置与数据库权限
 
-1. 在服务根目录配置 `POSTGRESQL_DATABASE_URL`，由进程指定 `APP_ENV`。启用 `AGENT_LIGHT_ENABLED=true`、`AGENT_AUTH_MODE=required`、`AGENT_BRIDGE_ENABLED=false`、`AGENT_API_PREFIX=/api/agent`，显式设置 `AGENT_ID`（英文字母、数字、下划线或短横线）。设置 `AUTH__WEB_ORIGINS` 为逗号分隔的精确来源，含协议及实际非默认端口，不含路径。
-2. 设置 `AUTH__COOKIE_PATH=/api`，子站如 `/tools/` 用 `/tools/api`。Cookie 名为 `app_session_<AGENT_ID>_<APP_ENV>`。固定有效期 `AUTH__EXPIRE_MINUTES` 默认 4320，公用设备用 `AUTH__COOKIE_PERSISTENT=false`。代理只去站点前缀，保留 `/api/agent/` 和应用白名单路径，二者同端口。探活用 `/api/agent/health`。
-3. 配置 PROJECT_ID 和服务私有 DATABASE_TARGET_FILE。先由平台分配 PostgreSQL 14+ UTF8 专库和登录角色。确认开发专库后服务负责建立 agentscope、agent_app、light_app。仅本机开发可共用所有者身份。生产常驻账号仅有运行权限，独立迁移按[数据库交付说明](../../framework/db/protocol_v1/README.md)提供受控凭据。测试和生产默认 validate。已选库连接失败时拒绝启动。
+1. 在服务根目录配置 `DATABASE_TYPE=postgresql` 和 [startup.json](../../../startup.json) 中的连接分字段，由进程指定 `APP_ENV`。启用 `AGENT_LIGHT_ENABLED=true`、`AGENT_AUTH_MODE=required`、`AGENT_BRIDGE_ENABLED=false`、`AGENT_API_PREFIX=/api/agent`，显式设置 `AGENT_ID`（英文字母、数字、下划线或短横线）。设置 `AUTH_WEB_ORIGINS` 为逗号分隔的精确来源，含协议及实际非默认端口，不含路径。
+2. 设置 `AUTH_COOKIE_PATH=/api`，子站如 `/tools/` 用 `/tools/api`。Cookie 名为 `app_session_<AGENT_ID>_<APP_ENV>`。固定有效期 `AUTH_EXPIRE_MINUTES` 默认 4320，公用设备用 `AUTH_COOKIE_PERSISTENT=false`。代理只去站点前缀，保留 `/api/agent/` 和应用白名单路径，二者同端口。探活用 `/api/agent/health`。
+3. 配置 PROJECT_ID 和服务私有 DATABASE_TARGET_FILE。先由平台分配 PostgreSQL 14+ UTF8 专库和登录角色。确认开发专库后服务负责建立 agentscope、agent_app、light_app。迁移和运行使用同一登录。按[数据库交付说明](../../framework/db/protocol_v2/README.md)验证归属、历史和权限。测试和生产默认 validate。已选库连接失败时拒绝启动。
 
 轻量应用的逐对象运行权限如下。工具历史只需 SELECT，各域需 USAGE。
 
@@ -19,7 +19,7 @@
 
 ## 首次迁移与首管初始化
 
-1. 本机在服务根运行 `./service.ps1 prepare local` 或 `bash service.sh prepare local`。终端先确认回环专库，批准后完成结构校验和所需迁移。云端、容器或无终端场景由部署方提供受控的真实目标文件。light_0001 创建业务表和固定角色，light_0002 增加芯境身份表，light_0003 预留成员编号 1。没有默认账号。
+1. 本机在服务根运行 `./service.ps1 prepare local` 或 `bash service.sh prepare local`。终端先按实测地址、库名和 OID 确认专库，批准后完成结构校验和所需迁移。云端、容器或无终端场景由部署方提供受控的真实目标文件。light_0001 创建业务表和固定角色，light_0002 增加芯境身份表，light_0003 预留成员编号 1。没有默认账号。
 2. 按提示隐藏输入首管用户名、显示名、口令及必要的芯境主体。也可在确认需要开户后仅向 `python -m app.bootstrap_admin` 或 `service.ps1 admin-init local` 的进程提供 FIRST_ADMIN_FILE。UTF-8 JSON 仅含 username、display_name、password 和按需的 xinjing_subject。文件由部署者限权、挂载并在动作后撤除，禁止进入长期环境、普通配置或命令参数。
 3. 生产独立迁移后使用运行身份执行 admin-init，随后 db-validate 和实际启动。无管理员时 prepare 非零退出，已完成的结构保留。中断后重跑，已有有效首管不再请求输入。停用、错绑、普通成员残留或登录通道失效须独立核查，开通命令不会修复、重置口令或重新授权。普通成员从编号 2 起。
 
@@ -38,4 +38,4 @@
 
 ## 重启与升级
 
-每次启动独立复核数据库目标和首管登录通道。生产默认只读校验。显式 auto 只能经隔离部署启动器执行。升级前备份，核对归属、修订和权限。原有手工 SQL 留在旧部署中仅供追溯，禁止对新版本重复执行。业务查询、权限声明与工具策略在受保护的 `../light_extensions.py`，台账示例仍在 `ledger.py`。
+每次启动独立复核数据库目标和首管登录通道。生产默认只读校验。显式 auto 在已绑定服务每次启动和重启时持锁执行，首次须先可写准备。升级前备份，核对归属、修订和权限。原有手工 SQL 留在旧部署中仅供追溯，禁止对新版本重复执行。业务查询、权限声明与工具策略在受保护的 `../light_extensions.py`，台账示例仍在 `ledger.py`。

@@ -4,9 +4,9 @@
 
 ## 环境
 
-运行配置只提交带注释的 `.env.example`。本机调试可复制为 `.env.local`，填写模型配置，保留示例中的 `AGENT_AUTH_MODE=development`。示例不参与加载。
+`startup.json` v2 声明框架和业务输入，`.env.example` 只放已核对的公开默认值和注释。改动时同步更新声明、样例和测试。`APP_ENV` 由命令或进程选择，默认 local，禁止在文件里声明。开发和测试分别只读 `.env.local`、`.env.test`。生产只用进程及声明默认值。进程显式指定 `APP_ENV_FILE` 时只读该文件，不可读即停止。进程值优先，显式空值不回退。环境文件、目标、证书与同步状态均不交付。
 
-进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，不要写入文件。只加载对应的 `.env.local`、`.env.test` 或 `.env.production`，同名进程变量优先。可完全通过进程注入。三个私有文件均不提交、不打包。`test` 和 `production` 禁用 `development`，仅允许 `AGENT_AUTH_MODE=required`（代码默认值），须接入正式鉴权。生产还须配置 PostgreSQL。
+本机独立单进程调试可选择 `DATABASE_TYPE=sqlite` 和开发认证。其余按[单账号规则](app/framework/db/protocol_v2/README.md)配置 PostgreSQL 分字段和目标。测试和生产必须正式认证，默认 validate。
 
 ## 验证与启停
 
@@ -18,6 +18,8 @@
 | --- | --- | --- |
 | 查看帮助 | `bash service.sh` | `.\service.ps1` |
 | 安装 | `bash service.sh install` | `.\service.ps1 install` |
+| 离线检查 | `bash service.sh check local --json` | `.\service.ps1 check local -json` |
+| 受控准备 | `bash service.sh prepare local` | `.\service.ps1 prepare local` |
 | 前台运行 | `bash service.sh run` | `.\service.ps1 run` |
 | 后台启动 | `bash service.sh start` | `.\service.ps1 start` |
 | 状态 | `bash service.sh status` | `.\service.ps1 status` |
@@ -42,7 +44,7 @@
 
 ## Linux 生产运行与发布
 
-在业务源码目录或解压后的正式源码包中，用非特权账号安装、启动服务。配置 `.env.production` 或注入等效环境变量，提供正式访问策略、模型配置和 PostgreSQL 连接。用 `AGENT_WORKSPACE_DIR` 指向已创建的版本目录外持久工作区，确保服务账号可读写该目录和 `.runtime/`。
+在业务源码目录或解压后的正式源码包中，用非特权账号安装、启动服务。指定 `APP_ENV_FILE` 或注入等效环境变量，提供正式访问策略、模型配置和 PostgreSQL 连接。用 `AGENT_WORKSPACE_DIR` 指向已创建的版本目录外持久工作区，确保服务账号可读写该目录和 `.runtime/`。
 
 ```sh
 bash service.sh install production

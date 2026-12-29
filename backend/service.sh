@@ -13,7 +13,7 @@ Usage: bash service.sh <action> [arguments]
   logs                            Follow the service log in .runtime/ (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
   verify | clean                  Run all tests or clean caches while stopped
-Configuration: .env.local (default), .env.test or .env.production. See .env.example.
+Configuration: .env.local or .env.test. Production uses process inputs. APP_ENV_FILE selects one file.
 HELP
   exit 0
 fi

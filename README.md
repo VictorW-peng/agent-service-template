@@ -20,18 +20,18 @@
 
 首次调试默认助手时，在 `backend/` 把 [.env.example](backend/.env.example) 复制为 `.env.local`。Linux 用 `cp .env.example .env.local`，PowerShell 用 `Copy-Item .env.example .env.local`。已有配置时请直接编辑，旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
 
-在 `.env.local` 中修改以下配置，保留示例中的 `AGENT_AUTH_MODE=development`。每个键只写一次。
+在 `.env.local` 中修改以下配置，保留示例中的 `AGENT_AUTH_MODE=development`。将已有的 `DATABASE_TYPE` 改为 `sqlite`，取消模型项注释后填写。每个键只写一次。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
-POSTGRESQL_DATABASE_URL=
+DATABASE_TYPE=sqlite
 ```
 
 地址填写端点提供的 API 基础路径。模型服务需支持 Chat Completions 流式响应及工具调用。模型配置缺失时仍可读取已保存的会话，发起运行返回 503。
 
-后端从进程变量 `APP_ENV` 选择 `local`（默认）、`test` 或 `production`，只读取对应的 `.env.local`、`.env.test` 或 `.env.production`。这三个文件都可省略，均不提交 Git，也不打入源码部署包或镜像。`.env.example` 只供复制。不要在文件中设置 `APP_ENV`。同名配置以进程变量为准，也可完全由进程环境提供。修改后重启服务。
+用命令参数或进程 `APP_ENV` 选择 local（默认）、test 或 production，两者须一致。开发和测试默认只读当前服务的 `.env.local` 或 `.env.test`。生产默认只用进程及声明默认值。指定进程变量 `APP_ENV_FILE` 时只读该文件，不可读就停止。两个选择器不得写入文件。进程同名值优先，显式空值按声明校验，避免误用默认值。三套私有文件、`.startup/`、首管输入与证书均不提交或打包。详见[三环境配置](docs/releases/README.md#三环境配置)。
 
 `development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），业务应用须[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
@@ -39,7 +39,7 @@ POSTGRESQL_DATABASE_URL=
 
 ### 模型窗口
 
-部署时按端点实际容量配置服务环境变量，修改后重启后端。以下三项留空时使用默认值。
+部署时按端点实际容量配置服务环境变量，修改后重启后端。以下三项未指定时使用默认值。
 
 | 变量 | 配置规则 |
 | --- | --- |
@@ -59,8 +59,8 @@ POSTGRESQL_DATABASE_URL=
 
 本机调试和调试容器按环境变量选择存储。生产环境必须配置 PostgreSQL。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
 
-- **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
-- **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。新生成项目按根目录向导确认目标并准备数据库。本机开发专库可共用一个账号。生产默认校验，迁移由独立身份执行。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
+- **SQLite** 仅限本机单进程独立开发，显式选择 `DATABASE_TYPE=sqlite`。首次启动创建工作区内的 `.storage/agent.sqlite3`。工作区默认 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定。
+- **PostgreSQL** 选择 `DATABASE_TYPE=postgresql`，按[首次部署准备](docs/first-deployment.md)填写分字段。测试、生产、轻量、桥接和业务表均要求 PostgreSQL。每项目每环境一个 UTF8 专库、一个应用登录。开发先运行 `prepare local`，核对实际地址及库并确认专用目标。测试和生产默认只读校验，明确运行 `db-migrate` 才变更。配置、目标、迁移或权限失败都阻断启动。
 
 SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 9，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
 
@@ -260,16 +260,17 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-[backend/compose.yaml](backend/compose.yaml) 用于单服务调试。在 `backend/` 运行以下命令。Compose 默认选择 `local`，通过可选的 `env_file` 读取同目录的 `.env.${APP_ENV:-local}`，即默认读取 `.env.local`。如省略该文件，请在编排中将认证模式、模型等配置注入容器。模型地址需从容器内可达。
+[开发编排](backend/compose.yaml)在 `backend/` 执行。准备本服务的 `.env.local` 和 `.startup/targets/`，对 PostgreSQL 预置容器路由批准。仅文件中的数据库回环地址自动改成 `host.docker.internal`，进程指定值优先。模型地址需从容器可达。桥接用受信 HTTPS。Linux 示例如下，按需加只读证书挂载。
 
 ```sh
-docker compose build
-docker compose up -d --wait
+docker compose --env-file /dev/null -f compose.yaml build
+docker compose --env-file /dev/null -f compose.yaml -f compose.prepare.yaml run --rm app .venv/bin/python -m app.startup prepare local
+docker compose --env-file /dev/null -f compose.yaml up -d --wait
 ```
 
-访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
+准备任务可写目标目录，常驻服务只读。应用自行解析挂到 `/run/config/local.env` 的文件。默认从宿主 `127.0.0.1:15002` 访问容器 `0.0.0.0:8000`，探针为 `/api/health`。可调整 `BIND_ADDRESS`、`BACKEND_PORT` 和 `BACKEND_IMAGE`。工作区卷挂到 `/service/workspace`。编辑配置后重新创建容器。
 
-正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码直接运行或可选的 systemd 托管](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。生产默认在启动前独立迁移。显式开启启动迁移时，必须通过[隔离启动器](backend/app/framework/db/protocol_v1/README.md#linux-源码部署)执行短任务，再由运行账号复验。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
+正式发布按[源码运行与 systemd](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)执行。保留项目、助手和用户标识以便读取本人历史。
 
 ### 流式输出部署与回退
 
@@ -328,21 +329,21 @@ uv run --locked pytest -q ../scripts/tests
 
 离线测试无需外部凭据、真实模型、PostgreSQL 或 Docker。pytest 收集后端测试前禁用自动加载服务环境文件，清除[模板运行配置](backend/tests/conftest.py)和 `STORE_TEST_POSTGRESQL_URL`。测试内仍可显式设置超时、模型参数等配置。收集脚本测试前清除 `RUN_IMAGE_RELEASE_TEST`。按改动和验收项选择以下专项，环境变量仅在专项进程中设置。
 
-- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略服务环境文件和应用的 `POSTGRESQL_DATABASE_URL`。脚本覆盖[十六个强制退出窗口](backend/tests/check_restart.py)，可用 `--window` 单独选择。
+- **强制重启**　在 `backend/` 运行 `uv run --locked python tests/check_restart.py`。默认验证 SQLite，忽略服务环境文件并显式选库。脚本覆盖[十六个强制退出窗口](backend/tests/check_restart.py)，可用 `--window` 单独选择。
   - 前八个覆盖受理后、部分结果已保存、首批已保存且末段仅预览、SDK 已保存、终态已提交、已成功交付、结构化候选已保存、筛选后的工具结果已开始。用 `--window preview` 可验证重启后预览末段消失、已保存前缀仍可读。
   - 量测场景 `--window measurement` 在压缩、卸载并成功提交报告后强制退出，`--window measurement-pending` 在归档失败、停止后再次重试并在回调中强制退出。两者都在重启后验证单片回读、权限、Skill 切换和原问题重试。
   - [运行观测与审计](backend/tests/support/restart_observation.py)覆盖模型首帧返回前（`before-frame`）、审计已提交但尚未派发（`audit-prepared`）、工具已派发但尚未返回（`tool-dispatched`），以及三种终态已提交、观测尚未收尾的情况，包括预算阻断（`budget-committed`）、达到预算后归档失败（`archive-failed`）和停止抢先提交（`stop-committed`）。
-- **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。业务迁移测试还需能创建和删除临时 schema。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_observation_postgres framework.test_business_database framework.test_storage_startup`，验证并发、运行观测、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
+- **PostgreSQL**　将 `STORE_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用测试库。涉及服务启动的测试还需 `STORE_TEST_DATABASE_TARGET_FILE` 指向已绑定的本地目标。业务追加单独使用空专库和 `tests/framework/test_startup_postgres.py::test_first_claim_and_extension`，由 `AGENT_STARTUP_TEST_DB` 指定隔离夹具文件。在 `backend/` 设置 `PYTHONPATH=tests`，运行 `uv run --locked python -m unittest -v framework.test_store_postgres framework.test_observation_postgres framework.test_business_database framework.test_storage_startup`，验证并发、运行观测、迁移与存储切换。保留专用库变量再运行上述重启脚本可验证 PostgreSQL 恢复。
 - **内置 MCP 双实例自环回归**　在 `backend/` 运行 `uv run --locked pytest -q tests/framework/test_mcp_service_loopback.py tests/framework/test_mcp_service_server.py`，由单仓内应用实例 A（出站 `RunTools`、`MCPTransport`、`StandardSigner`）直连应用实例 B（入站 `/mcp`），离线核对静态绑定、双用户权限、15 项错误码映射、写确认防重放、响应丢失自动查回执与双端审计对账。
-- **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_POSTGRESQL_URL` 指向容器可达、已获准且已迁移的专用库。
-- **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
+- **真实镜像**　准备 Docker，确认未设置 `TEST_IMAGE_REGISTRY`（设置后会推送镜像）。设置 `RUN_IMAGE_RELEASE_TEST=1`，从 `backend/` 运行 `python -m unittest discover -s scripts/tests -k test_real_image_delivery`。默认构建小型测试镜像。要用实际后端 Dockerfile 构建镜像并验收，可加设 `RUN_FULL_IMAGE_RELEASE_TEST=sqlite`，或设为 `1` 并将 `IMAGE_TEST_DATABASE_ENV_FILE`（仅含六个连接字段）与 `IMAGE_TEST_DATABASE_TARGET_FILE`（已绑定） 指向容器可达、已获准且已迁移的专用库。
+- **前端**　在 `test-host/` 运行 `npm ci`，按需执行 `npm run build`、`npm run test:contract` 和 `npm run test:e2e`。后两条命令会先构建前端。首次运行 Playwright 前执行 `npx playwright install chromium`。契约测试验证界面交互。浏览器联调使用本机后端、可控模型和临时 SQLite。将 `BROWSER_TEST_POSTGRESQL_URL` 与 `BROWSER_TEST_DATABASE_TARGET_FILE` 指向已获准且已迁移的专用库，可改用 PostgreSQL。
 - **真实模型和部署**　按[本机启动](#本机启动)配置模型并用[HTTP API](#http-api)发起对话与追问。用运行 ID 定位模型超时、拒绝访问、流截断和工具错误。生产部署分别按[源码与 Compose 验收步骤](docs/first-deployment.md#启动与核对)核对。
 
 重启后只恢复已保存内容，终态未确认的运行标为 `interrupted`，不会自动重发问题或重做工具调用。只有确认成功的尝试更新后续对话的上下文。
 
 ### 复测流式输出
 
-在 `test-host/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和测试宿主验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
+在 `test-host/` 完成构建，将 `BROWSER_TEST_POSTGRESQL_URL` 与 `BROWSER_TEST_DATABASE_TARGET_FILE` 指向已迁移的专用测试库。以下 PowerShell 命令用可控模型和测试宿主验证新提问与长历史追问。测试进程使用独立身份，结束时清理测试会话。
 
 ```powershell
 $env:STREAM_STAGE = 'candidate'
