@@ -53,6 +53,7 @@ def test_preflight_does_not_listen_or_connect(production, monkeypatch, tmp_path)
     ("AGENT_AUTH_MODE", "development", "AGENT_AUTH_MODE"),
     ("OPENAI_API_KEY", "", "OPENAI_API_KEY"),
     ("OPENAI_BASE_URL", " ", "OPENAI_BASE_URL"),
+    ("OPENAI_BASE_URL", "test-secret", "OPENAI_BASE_URL"),
     ("OPENAI_MODEL", "", "OPENAI_MODEL"),
     ("DATABASE_PASSWORD", "", "DATABASE_PASSWORD"),
     ("DATABASE_TYPE", "sqlite", "DATABASE_TYPE"),
@@ -210,3 +211,11 @@ def test_health_identifies_only_development_instances(monkeypatch, environment):
     assert headers == ({} if environment == "production" else {
         "x-app-project": "quality-hub", "x-app-service": "agent", "x-app-env": environment,
     })
+
+
+def test_direct_production_startup_requires_explicit_workspace(production, monkeypatch):
+    monkeypatch.delenv("AGENT_WORKSPACE_DIR")
+    with pytest.raises(bootstrap.CheckError, match="AGENT_WORKSPACE_DIR"):
+        bootstrap.check_production("fixture", "1.2.3")
+    with pytest.raises(bootstrap.CheckError, match="AGENT_WORKSPACE_DIR"):
+        bootstrap._runtime_settings(bootstrap.create_app(business=production), production, False, None)

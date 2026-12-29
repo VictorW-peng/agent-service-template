@@ -142,7 +142,9 @@
       "purpose": "助手接口前缀",
       "remedy": "核对当前服务的 AGENT_API_PREFIX",
       "defaults": {
-        "local": "/api"
+        "local": "/api",
+        "test": "/api",
+        "production": "/api"
       },
       "empty_allowed": false,
       "derive": "agent_prefix",
@@ -172,7 +174,9 @@
       "purpose": "轻量应用开关",
       "remedy": "核对当前服务的 AGENT_LIGHT_ENABLED",
       "defaults": {
-        "local": "false"
+        "local": "false",
+        "test": "false",
+        "production": "false"
       },
       "empty_allowed": false,
       "derive": "light_enabled",
@@ -721,7 +725,9 @@
       "purpose": "桥接开关",
       "remedy": "核对当前服务的 AGENT_BRIDGE_ENABLED",
       "defaults": {
-        "local": "false"
+        "local": "false",
+        "test": "false",
+        "production": "false"
       },
       "empty_allowed": false,
       "derive": "bridge_enabled",

@@ -241,8 +241,11 @@ def _runtime_settings(
         registry.freeze()
     validate_tool_resources(business.local_tools, resources)
     app.state.missing = missing_settings()
-    if require_model and settings.APP_ENV == "production" and app.state.missing:
-        raise CheckError("missing " + ", ".join(app.state.missing))
+    if require_model and settings.APP_ENV == "production":
+        if app.state.missing:
+            raise CheckError("missing " + ", ".join(app.state.missing))
+        if not os.getenv("AGENT_WORKSPACE_DIR", "").strip():
+            raise CheckError("AGENT_WORKSPACE_DIR must be explicitly configured")
     branding = business.branding
     suggestions = os.getenv("AGENT_SUGGESTIONS")
     app.state.branding = {
@@ -325,8 +328,6 @@ def check_production(
         database_inputs(required=True)
     except Blocked as error:
         raise CheckError("invalid " + error.item["key"]) from None
-    if "AGENT_WORKSPACE_DIR" in os.environ and not os.environ["AGENT_WORKSPACE_DIR"].strip():
-        raise CheckError("AGENT_WORKSPACE_DIR must not be blank")
     try:
         workspace = workspace_directory()
         if not os.access(workspace, os.R_OK | os.X_OK):

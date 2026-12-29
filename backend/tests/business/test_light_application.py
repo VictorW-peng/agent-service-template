@@ -17,7 +17,7 @@ from app.business.light.security import hash_password
 
 ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_ID="workshop",
            AGENT_API_PREFIX="/api/agent", AGENT_BRIDGE_ENABLED="false", APP_ENV="test",
-           AUTH_WEB_ORIGINS="https://site.test")
+           AUTH_LOGIN_MODE="local", AUTH_COOKIE_PATH="/api", AUTH_WEB_ORIGINS="https://site.test")
 WEB = {"X-App-Client": "browser", "Origin": "https://site.test"}
 ROOT = {"username": "workshop-root", "password": "sample-only-42"}
 AGENT = "business:agent:use"

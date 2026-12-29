@@ -139,7 +139,8 @@ def test_migration_and_administrator_guards():
 ])
 def test_bad_light_config(key, value):
     env = dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="workshop", AGENT_AUTH_MODE="required",
-               AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://site.test", APP_ENV="production")
+               AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://site.test", APP_ENV="production",
+               AUTH_LOGIN_MODE="local", AUTH_COOKIE_PATH="/api")
     with pytest.raises(ValueError) as failure:
         load_settings({**env, key: value})
     message = str(failure.value)

@@ -83,12 +83,6 @@ def _public_key(filename: str) -> RSAPublicKey:
 
 def _xinjing(environ: Mapping[str, str]) -> XinjingSettings | None:
     mode = environ.get("AUTH_LOGIN_MODE")
-    if mode is None:
-        # Older templates have no mode. Do not silently unlock a partially configured deployment.
-        keys = ("XJ_ENTRY_ENABLED", "XJ_FIRST_VISIT", "XJ_LOCAL_MEMBER_IDS", "XJ_BASE_ROLE_KEY",
-                "XJ_PUBLIC_KEY_FILE", "XJ_KID", "XJ_AUDIENCE", "XJ_RESOURCE_CODE")
-        if not any(environ.get(key) for key in keys):
-            return None
     if mode == "local":
         if environ.get("XJ_ENTRY_ENABLED") not in (None, "", "false"):
             raise ValueError("XJ_ENTRY_ENABLED conflicts with local login")
@@ -141,7 +135,7 @@ def load_settings(environ: Mapping[str, str], *, query: BusinessQuery | None = N
     origins = tuple(item.strip() for item in environ.get("AUTH_WEB_ORIGINS", "").split(","))
     if not all(_valid_origin(origin, environment) for origin in origins):
         raise ValueError("AUTH_WEB_ORIGINS requires exact origins")
-    path = environ.get("AUTH_COOKIE_PATH", "/api")
+    path = environ.get("AUTH_COOKIE_PATH", "")
     persistent = environ.get("AUTH_COOKIE_PERSISTENT", "true").lower()
     minutes = environ.get("AUTH_EXPIRE_MINUTES", "4320")
     if not re.fullmatch(r"(/[A-Za-z0-9_-]+)*/api", path):

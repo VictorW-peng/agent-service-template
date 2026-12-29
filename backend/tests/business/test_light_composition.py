@@ -25,7 +25,8 @@ from .test_foundation_composition import ORIGIN, QUESTION, TOOL, deterministic_m
 
 PREFIX = "/api/agent"
 ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="false",
-           AGENT_ID="tools", AGENT_API_PREFIX=PREFIX, AUTH_WEB_ORIGINS=ORIGIN, AUTH_COOKIE_PATH="/api")
+           AGENT_ID="tools", AGENT_API_PREFIX=PREFIX, AUTH_WEB_ORIGINS=ORIGIN, AUTH_COOKIE_PATH="/api",
+           AUTH_LOGIN_MODE="local")
 WEB = {"Cookie": "app_session_tools_local=web", "X-App-Client": "browser", "Origin": ORIGIN}
 API = {"Authorization": "Bearer api"}
 ROOT = {"username": "workshop-root", "password": "sample-only-42"}

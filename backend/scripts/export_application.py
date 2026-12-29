@@ -16,6 +16,7 @@ def application_schema(scope="application"):
         "AGENT_LIGHT_ENABLED": "true", "AGENT_AUTH_MODE": "required", "AGENT_BRIDGE_ENABLED": "false",
         "AGENT_API_PREFIX": "/api/agent", "AGENT_ID": os.getenv("AGENT_ID", "").strip() or "agent",
         "APP_ENV": os.getenv("APP_ENV") or "local", "AUTH_WEB_ORIGINS": "https://export.invalid",
+        "AUTH_LOGIN_MODE": "local", "AUTH_COOKIE_PATH": "/api",
     }
     if scope == "xinjing":
         from app.business.light import build_xinjing_router
