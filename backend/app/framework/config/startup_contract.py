@@ -167,7 +167,14 @@ def valid_value(item, value):
 
 
 def validate_inputs(data):
+    if not {"install", "start", "stop", "status"}.issubset(data["actions"]):
+        raise ValueError("actions")
+    generators = {"TOKEN_SECRET": "token", "AGENT_BRIDGE_TOKEN": "bridge"}
     framework = {i["key"] for i in data["inputs"]}
+    reserved = set(DERIVE) | set(generators) | set(DB_KEYS) | {"FIRST_ADMIN_FILE", "SERVER_HOST",
+                                                           "DATABASE_SSL_ROOT_CERT", "DATABASE_MIGRATION_MODE"}
+    if any(i["key"] in reserved for i in data["business_inputs"]):
+        raise ValueError("business_inputs cannot override framework keys")
     required = {"PROJECT_ID", "APP_NAME", "SERVER_HOST", "SERVER_PORT"}
     if data["database"]:
         required.update(DB_KEYS, ("DATABASE_MIGRATION_MODE", "DATABASE_TARGET_FILE"))
@@ -185,6 +192,8 @@ def validate_inputs(data):
             if old in names | FORBIDDEN | {"FIRST_ADMIN_FILE"}:
                 raise ValueError("renamed_from")
             names.add(old)
+        if key in DERIVE and key != "DATABASE_USERNAME" and item.get("derive") != DERIVE[key]:
+            raise ValueError("missing derive " + key)
         if "derive" in item and (key not in framework or DERIVE.get(key) != item["derive"]):
             raise ValueError("inputs.derive")
         admin = key == "FIRST_ADMIN_FILE"
@@ -194,8 +203,7 @@ def validate_inputs(data):
         order = ["admin_tty", "admin_file"] if admin else ["process", "environment_private"]
         if any(v != order for v in item["sources"].values()):
             raise ValueError("inputs.sources")
-        if item.get("generate") and (key, item["generate"]) not in {
-                ("TOKEN_SECRET", "token"), ("AGENT_BRIDGE_TOKEN", "bridge")}:
+        if item.get("generate") != generators.get(key):
             raise ValueError("inputs.generate")
         secret = item["kind"] == "secret" or key.endswith(("_TOKEN", "_PASSWORD", "_SECRET", "_API_KEY"))
         if secret and not item["sensitive"]:

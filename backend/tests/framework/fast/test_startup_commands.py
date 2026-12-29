@@ -266,3 +266,23 @@ def test_production_process_or_external_file_offline(tmp_path):
         if expected:
             assert result["missing"][0]["key"] == "APP_ENV_FILE"
     assert list(tmp_path.iterdir()) == [private]
+
+
+@pytest.mark.parametrize("invalid", ["actions", "PUBLIC_PATH", "TOKEN_SECRET", "derive", "generate"])
+def test_reject_incompatible_declared_inputs(tmp_path, invalid):
+    data = json.loads((ROOT / "startup.json").read_bytes())
+    fields = {item["key"]: item for item in data["inputs"]}
+    if invalid == "actions":
+        data["actions"].remove("stop")
+    elif invalid == "derive":
+        del fields["PROJECT_ID"]["derive"]
+    elif invalid == "generate":
+        del fields["AGENT_BRIDGE_TOKEN"]["generate"]
+    else:
+        field = dict(fields["AGENT_BRIDGE_TOKEN"], key=invalid)
+        del field["generate"]
+        data["business_inputs"].append(field)
+    (tmp_path / "startup.json").write_text(json.dumps(data))
+    (tmp_path / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
+    with pytest.raises(ValueError, match="startup.json"):
+        read_example(tmp_path)
