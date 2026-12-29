@@ -99,7 +99,8 @@ class MountSpec:
             return False
         name = relative.casefold()
         if self.source_prefix == "backend":
-            return name == ".env" or (name.startswith(".env.") and relative != ".env.example")
+            return (name in {".startup", ".runtime", "build.env"} or
+                    name.startswith(".env") and relative != ".env.example")
         return name == ".env.private" or re.fullmatch(r"\.env\..*\.local", name) is not None
 
     def path(self, relative):
@@ -264,7 +265,7 @@ def identity_paths(mount, tree):
     try:
         upgrade = data["upgrade"]
         names = upgrade["light_managed"]
-        if (type(data["schema_version"]) is not int or data["schema_version"] != 1
+        if (type(data["schema_version"]) is not int or data["schema_version"] != 2
                 or data["template"] != "agent" or data["profile"] != "agent"
                 or upgrade["business_roots"] != list(mount.protected_rel_paths)
                 or not isinstance(names, list) or len(names) != len(set(names))
@@ -309,6 +310,49 @@ def verify_identity(paths, expected):
                     break
             else:
                 raise ValueError(f"Edited identity file: {path}")
+
+
+def merge_startup(mount, previous, release, current):
+    """Merge public declarations by key. Private values never participate."""
+    path = mount.path("startup.json")
+    if path not in release:
+        return
+
+    def declaration(tree):
+        data = json.loads(git("cat-file", "blob", tree[path].split()[2].decode()), object_pairs_hook=unique_keys)
+        if data["schema_version"] != 2 or not isinstance(data["business_inputs"], list):
+            raise ValueError("Expected startup declaration v2")
+        return data
+
+    old, upstream, local = map(declaration, (previous, release, current))
+    if local == old:
+        return
+    if local["upgrade"] != old["upgrade"] or upstream["business_inputs"] != old["business_inputs"]:
+        raise ValueError("Customized upgrade or business declaration")
+    upstream["business_inputs"] = local["business_inputs"]
+    keys = [i["key"] for i in upstream["inputs"] + upstream["business_inputs"]]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Business configuration conflicts with framework")
+    for key in old.keys() - {"business_inputs", "inputs"}:
+        if local[key] != old[key]:
+            raise ValueError("Customized startup field: " + key)
+    original = {i["key"]: i for i in old["inputs"]}
+    selected = {i["key"]: i for i in local["inputs"]}
+    if selected.keys() != original.keys() or len(selected) != len(local["inputs"]):
+        raise ValueError("Use business_inputs for business configuration")
+    updated = {i["key"]: i for i in upstream["inputs"]}
+    for key, item in selected.items():
+        if item == original[key]:
+            continue
+        if (key not in updated or not item.get("derive")
+                or dict(item, defaults=original[key]["defaults"]) != original[key]
+                or updated[key].get("derive") != item["derive"]):
+            raise ValueError("Customized startup input: " + key)
+        updated[key]["defaults"] = item["defaults"]
+    previous[path] = current[path]
+    payload = (json.dumps(upstream, ensure_ascii=False, indent=2) + "\n").encode()
+    oid = run("git", "hash-object", "-w", "--stdin", input=payload, stdout=subprocess.PIPE).stdout.strip()
+    release[path] = b"100644 blob " + oid
 
 
 def identity_upgrade(mount, previous, release, current):
@@ -400,6 +444,7 @@ def upgrade(tag, pending, app, selected, fetch_from):
     print(f"Review migration notes: git show {target}:docs/releases/notes/{tag}.md")
     current = dict(entries(start))
     identity = identity_upgrade(selected[0], previous, release, current)
+    merge_startup(selected[0], previous, release, current)
     revisions = selected[0].path("app/framework/db/alembic/versions/")
     for path, info in previous.items():
         if path.startswith(revisions) and (release.get(path) != info or current.get(path) != info):
@@ -453,6 +498,8 @@ def finish(pending, manifest, app):
     release = mapped_entries(state["target"]["commit"], [backend])
     paths = identity_paths(backend, release)
     if paths:
+        previous = mapped_entries(state["from"]["commit"], [backend])
+        merge_startup(backend, previous, release, dict(entries(state["start"])))
         verify_identity(paths | {backend.path("startup.json")}, release)
     save(manifest, dict(app, baseline=state["target"]))
     git("--literal-pathspecs", "add", "--", manifest.as_posix())

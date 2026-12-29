@@ -1,4 +1,7 @@
-.env
+.env*
+!.env.example
+.startup/
+.runtime/
 /build.env
 /skills/
 .idea/

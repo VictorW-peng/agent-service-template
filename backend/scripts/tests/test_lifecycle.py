@@ -567,6 +567,9 @@ def test_light_release_update_and_finish(untagged_repos, mount):
     initialize(root, source, "--dir", mount)
     service = root / mount
     put(service / private, "business copy")
+    business = dict(settings["inputs"][0], key="FACTORY_CODE", defaults={})
+    business.pop("derive", None)
+    put(service / "startup.json", json.dumps(dict(settings, business_inputs=[business])))
     commit(root)
     put(service / ".gitignore", ".env.*\n")
     commit(root)
@@ -583,6 +586,7 @@ def test_light_release_update_and_finish(untagged_repos, mount):
     assert (service / added).read_text() == "next migration"
     assert (service / light[1]).read_text() == "new identity"
     assert (service / private).read_text() == "business copy"
+    assert read(service / "startup.json")["business_inputs"] == [business]
     assert (service / ".env.local").read_text() == "private"
     put(service / light[1], "modified during upgrade")
     cli(root, script, "finish", error="identity")
