@@ -178,3 +178,19 @@ def test_api_prefix_requires_nonempty_absolute_path_segments(monkeypatch):
         monkeypatch.setenv("AGENT_API_PREFIX", invalid)
         with pytest.raises(ValueError, match="AGENT_API_PREFIX"):
             settings.api_prefix()
+
+
+def test_projectized_sample_can_omit_inactive_inputs(tmp_path):
+    (tmp_path / "startup.json").write_bytes((paths.ROOT / "startup.json").read_bytes())
+    example = (paths.ROOT / ".env.example").read_text("utf-8")
+    target = tmp_path / ".env.example"
+    target.write_text(example.replace("# AGENT_BRIDGE_TOKEN=", ""), "utf-8")
+    assert "AGENT_BRIDGE_TOKEN" not in read_example(tmp_path)
+    target.write_text(example.replace("# DATABASE_PASSWORD=", ""), "utf-8")
+    with pytest.raises(ValueError):
+        read_example(tmp_path)
+
+
+def test_explicit_empty_is_not_a_listener_or_timeout_default(tmp_path):
+    with pytest.raises(ValueError, match="AGENT_ACCESS_TIMEOUT_SECONDS"):
+        load_environment(tmp_path, {"AGENT_ACCESS_TIMEOUT_SECONDS": ""})
