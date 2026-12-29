@@ -35,18 +35,21 @@ Status: ready-for-agent
 
 ### D1　声明与装配（故事 1–4、12、16）
 
+- 按[初始化器机器接口](../../../project-initializer/docs/startup/contract.md)校验模板与派生结果。`identity` 只保留公开非环境锚点，三端普通来源为 process、environment_private，首管仅 admin_tty、admin_file。网页来源逗号分隔，Cookie 路径为公开路径加 api，桥接 Cookie 名为 `app_session_<后端 APP_NAME>_<环境>`。
 - 后端自包含，Python 3.13.x 与 uv 锁定依赖。模板 ID 为 `agent`，模板版本取自 `template.json`。与之同级的 `startup.json` 采用 `schema_version=2`，按初始化器约束声明工具、动作、身份、数据库与升级边界。框架 `inputs` 和业务 `business_inputs` 合并后键唯一，逐项声明类型、适用条件、来源、必填程度、敏感性、用途、补救、分环境默认值、空值及显式重命名。拒绝不兼容协议和未知动作或派生规则。
 - 项目身份 `PROJECT_ID`、应用名 `APP_NAME`、监听 `SERVER_HOST` 和 `SERVER_PORT` 与助手 `AGENT_ID` 分开。例为项目 `quality-hub`、助手 `quality-hub-agent`，桥接端 `AGENT_BRIDGE_APP_ID` 与助手标识一致。轻量登录使用 `AUTH_WEB_ORIGINS`、`AUTH_COOKIE_PATH` 等统一键，保持来源、子路径、Cookie、身份通道与路由前缀一致。
 - 初始化器维护组合、项目化样例和三套私有文件生成、同库冲突检查、密钥生成与同步。Agent 提供可独立交付的声明、中文样例、升级清单及服务入口。工具仅在本地生成开发密钥，不向服务暴露其他组件的文件。业务扩展与业务修订受保护，轻量身份逐文件更新，定制冲突保留。组件指南覆盖五个 `biz-*` 入口及新增配置时同步声明、样例和测试的要求。
 
 ### D2　配置与存储（故事 1–4、8、14）
 
+- 开发默认数据库地址建议 `127.0.0.1`，验证证书用 `DATABASE_SSL_ROOT_CERT`。生产部署不指定文件时仅用进程及声明安全默认值。环境文件不含 BOM、NUL 或孤立 CR，键以大写字母开头，仅用大写字母、数字和下划线，键值去外围空格及制表符。
 - `APP_ENV` 仅从命令或进程选择，开发默认 local，test 和 production 显式选择。冲突、空值、未知环境及文件中声明选择器均失败。配置绑定前按进程、服务当前环境单个私有文件、声明安全默认值顺序取值。允许外部文件或纯运行变量注入，指定文件缺失即报错。不得隐式读取裸文件、样例、叠加文件、其他组件或环境，避免 Compose 二次解析。
 - UTF-8、LF/CRLF、空行及整行注释，按首个等号分割，单层配对外引号保留内部空格，特殊字符原样传给驱动。不插值、不执行。非法行、重复键、多行和未闭合引号拒绝。注释键未指定，显式空值不回退，按声明保留或列为缺项，Windows 转发同义。待填占位、主动清空和手改值在同步时区分。
 - `DATABASE_TYPE` 明确选 `postgresql` 或 `sqlite`。SQLite 限无模板业务表的本机独立单进程开发，保留原工作区、损坏保护与恢复。轻量、正式部署及模板业务域必须 PostgreSQL。缺项或错误禁止切换存储。保留 PostgreSQL 14+、UTF8 与 asyncpg，按 `DATABASE_HOST`、`DATABASE_PORT`、`DATABASE_NAME`、`DATABASE_USERNAME`、`DATABASE_PASSWORD`、`DATABASE_SSL_MODE` 构造连接，拒绝旧连接串替代。TLS 仅支持 disable、prefer、require、verify-ca、verify-full，证书验证模式须有可用信任材料，禁止静默降级。
 
 ### D3　目标与恢复（故事 4–11）
 
+- 目标默认位于组件私有的 `.startup/targets/<环境>.json`，字段参照[Agent 绑定样例](../../../app-project-templates/.scratch/project-environment/protocol-v2/agent-target.example.json)。首次批准省略库标识，保留 Agent 授权域。
 - `prepare` 先只读探查。仅 local/test 交互终端可核准内网专库，展示项目、环境、实测库名、服务器地址、端口和数据库 OID，只有明确输入 `yes` 且证据一致才建立批准。生产及非交互须预置受控批准。确认不切换迁移模式，不替代证书或代理证据。
 - 各服务独立的 `DATABASE_TARGET_FILE` 保持 `format=1`。核对项目、环境、实例、库名、专库标志、授权域、精确连接路由和服务器证据，已绑定时核对 `database_id`。交互实例标识优先已核验登记，否则取实测地址和端口。原生与容器分别核准，变更路由、克隆、恢复须重核。所有实际写入连接证明同库，错库或冲突不写。
 - 尚无库标识的批准须在任何 DDL 前证明目标目录可安全创建及原子替换，失败提示受控可写准备。持锁首建方分配唯一库标识，追加方复用。数据库提交后写回中断，复核原批准、登记和实测证据后恢复绑定，不重复首建。已绑定重启不要求目录可写。
@@ -60,6 +63,7 @@ Status: ready-for-agent
 
 ### D5　动作与就绪（故事 1、5–8、11、13–15）
 
+- 组件保留 `service.ps1` 和 `service.sh` 的 start、stop、status 及既有状态、PID、日志位置。根工具调用组件控制器，组件仅清理确认失效的记录，停止前复核受管进程、启动时间和实例身份，无法确认时保留进程及记录。
 - 双端保留原生入口。离线 `check` 核对声明、安装与配置，不连库、不写盘，标出未验证项。`prepare` 依次执行只读 `db-inspect`、必要核准、`db-prepare` 和按需 `admin-init`。短动作 JSON 只输出一条脱敏 v1 记录，退出码 0 完成、1 阻塞或失败、2 参数或协议错误。子步骤可继续时才用 pending，组合动作不得带阻塞成功，保留 status 停止语义。
 - `DATABASE_MIGRATION_MODE` 在 local 核准后默认 auto，测试和生产默认 validate。validate 只读，空库或落后阻止就绪。`db-validate` 始终只读，明确 `db-migrate` 可在 validate 下独立执行且不创建成员。显式 disabled 只适用外管，跳过内置版本和迁移，仍查目标、连通、业务权限和登录条件，报告版本未验并拒绝内置变更。未知模式阻断。
 - 显式 auto 在每次启动及托管重启时持锁核对并执行必要增量，成功重验后才开放请求。取消迁移账号、凭据文件、交接脚本、套接字和专属单元依赖。撤除 auto 回到默认校验，保留生产模型、认证、芯境、工作区及身份预检。
