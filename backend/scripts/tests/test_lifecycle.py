@@ -549,3 +549,89 @@ def test_init_and_upgrade_include_mcp_service_and_migration_and_exclude_example(
     assert (root / "agent/app/business/agent.py").read_bytes() == b"business agent\n"
     assert not list(root.rglob("*equipment-integration*"))
     assert not (root / "examples").exists() and not (root / "agent/examples").exists()
+
+
+@pytest.mark.parametrize("mount", [".", "services/agent"])
+def test_light_release_update_and_finish(untagged_repos, mount):
+    root, source = untagged_repos
+    parent = source / "backend"
+    settings = read(SCRIPT.parents[1] / "startup.json")
+    light = settings["upgrade"]["light_managed"]
+    assert len(light) == 19
+    for relative in light:
+        put(parent / relative, "released")
+    private = "app/business/light/ledger.py"
+    put(parent / private, "local sample")
+    put(parent / "startup.json", json.dumps(settings))
+    release(source, "0.2.0")
+    initialize(root, source, "--dir", mount)
+    service = root / mount
+    put(service / private, "business copy")
+    commit(root)
+    put(service / ".gitignore", ".env.*\n")
+    commit(root)
+    put(service / ".env.local", "private")
+    put(parent / private, "another sample")
+    added = "app/business/light/db/versions/0004_next.py"
+    light.append(added)
+    put(parent / added, "next migration")
+    put(parent / "startup.json", json.dumps(settings))
+    put(parent / light[1], "new identity")
+    release(source, "0.3.0")
+    script = service / "scripts/template.py"
+    cli(root, script, "upgrade", "v0.3.0")
+    assert (service / added).read_text() == "next migration"
+    assert (service / light[1]).read_text() == "new identity"
+    assert (service / private).read_text() == "business copy"
+    assert (service / ".env.local").read_text() == "private"
+    put(service / light[1], "modified during upgrade")
+    cli(root, script, "finish", error="identity")
+    assert read(service / "application.json")["baseline"]["version"] == "0.2.0"
+    put(service / light[1], "new identity")
+    cli(root, script, "finish")
+    assert read(service / "application.json")["baseline"]["version"] == "0.3.0"
+
+
+@pytest.mark.parametrize("case", ["custom", "removed", "occupied", "missing", "withdrawn",
+                                  "revision", "frozen", "unapproved", "outside", "added"])
+def test_light_upgrade_conflicts(untagged_repos, case):
+    root, source = untagged_repos
+    parent = source / "backend"
+    settings = read(SCRIPT.parents[1] / "startup.json")
+    light = settings["upgrade"]["light_managed"]
+    path = "app/business/light/" + {"frozen": "db/v1.py", "revision": "db/versions/0001_light.py",
+                                     "unapproved": "ledger.py"}.get(case, "api.py")
+    if case == "outside":
+        path = "app/business/agent.py"
+    light[:] = ["app/business/light/service.py"]
+    if case not in {"occupied", "added", "unapproved", "outside"}:
+        light.append(path)
+        put(parent / path, "original")
+    put(parent / light[0], "service")
+    if case != "missing":
+        put(parent / "startup.json", json.dumps(settings))
+    release(source, "0.2.0")
+    initialize(root, source)
+    local = root / "agent" / path
+    if case in {"custom", "occupied"}:
+        put(local, "custom")
+    if case == "removed":
+        local.unlink()
+    commit(root)
+    if case == "withdrawn":
+        light.remove(path)
+    elif path not in light:
+        light.append(path)
+    put(parent / "startup.json", json.dumps(settings))
+    put(parent / path, "new")
+    release(source, "0.3.0")
+    script = "agent/scripts/template.py"
+    if case == "added":
+        cli(root, script, "upgrade", "v0.3.0")
+        assert local.read_text() == "new"
+        cli(root, script, "finish")
+        return
+    cli(root, script, "upgrade", "v0.3.0", error="identity")
+    assert not git(root, "status", "--porcelain")
+    assert not (root / ".git/template-upgrade.json").exists()
+    assert read(root / "agent/application.json")["baseline"]["version"] == "0.2.0"

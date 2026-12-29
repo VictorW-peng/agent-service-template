@@ -240,8 +240,98 @@ def add_frontend(manifest, app, target, fetch_from):
     save(manifest, dict(app, frontend_dir=target))
 
 
-def managed(path, selected):
-    """Only shared files inside a mount participate in the template diff."""
+# Only explicitly listed regular files from a trusted release can enter this set.
+def identity_path(name):
+    validate_path(name)
+    return (re.fullmatch(
+        r"app/business/light/(?:[a-z_][a-z_0-9]*\.py|README\.md|db/(?:__init__|v[0-9]+)\.py"
+        r"|db/versions/[0-9]+_[a-z_0-9]+\.py)", name)
+        and Path(name).stem not in {"ledger", "light_extensions"})
+
+
+def unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate identity declaration key")
+    return data
+
+
+def identity_paths(mount, tree):
+    manifest = tree.get(mount.path("startup.json"))
+    if manifest is None:
+        return set()
+    data = json.loads(git("cat-file", "blob", manifest.split()[2].decode()), object_pairs_hook=unique_keys)
+    try:
+        upgrade = data["upgrade"]
+        names = upgrade["light_managed"]
+        if (type(data["schema_version"]) is not int or data["schema_version"] != 1
+                or data["template"] != "agent" or data["profile"] != "agent"
+                or upgrade["business_roots"] != list(mount.protected_rel_paths)
+                or not isinstance(names, list) or len(names) != len(set(names))
+                or not all(identity_path(name) for name in names)):
+            raise ValueError("Unapproved identity declaration")
+    except (KeyError, TypeError):
+        raise ValueError("Invalid identity declaration") from None
+    paths = {mount.path(name) for name in names}
+    if not paths <= tree.keys():
+        raise ValueError("Missing identity release file")
+    return paths
+
+
+def verify_identity(paths, expected):
+    if not paths:
+        return
+    index = {}
+    records = run("git", "--literal-pathspecs", "ls-files", "-sz", "--", *sorted(paths),
+                  stdout=subprocess.PIPE).stdout
+    for entry in records.split(b"\0"):
+        if entry:
+            info, name = entry.split(b"\t", 1)
+            mode, oid, stage = info.split()
+            if stage != b"0":
+                raise ValueError("Unresolved identity conflict")
+            index[os.fsdecode(name)] = mode + b" blob " + oid
+    for path in sorted(paths):
+        item = local_path(path)
+        if (expected.get(path) != index.get(path)
+                or (path not in expected and item.exists())
+                or (path in expected and not item.is_file())):
+            raise ValueError(f"Local identity conflict: {path}")
+        if path in expected:
+            # Validate the worktree even if Git marks this entry assume-unchanged.
+            oid = expected[path].split()[2]
+            content = item.read_bytes()
+            for raw in (content, content.replace(b"\r\n", b"\n")):
+                digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+                digest.update(b"blob %d\0" % len(raw))
+                digest.update(raw)
+                if digest.hexdigest().encode() == oid:
+                    break
+            else:
+                raise ValueError(f"Edited identity file: {path}")
+
+
+def identity_upgrade(mount, previous, release, current):
+    old, new = identity_paths(mount, previous), identity_paths(mount, release)
+    if not old and not new:
+        if any(path.startswith(mount.path("app/business/light/")) for path in previous.keys() | release.keys()):
+            raise ValueError("Unknown identity baseline. Manual migration required.")
+        return set()
+    if not old or not old <= new:
+        raise ValueError("Missing or withdrawn identity baseline. Manual migration required.")
+    for path in new:
+        if previous.get(path) != current.get(path) or path not in old and path in previous:
+            raise ValueError(f"Customized identity file: {path}")
+        if path in old and ("/versions/" in path or re.search(r"/db/v\d+\.py$", path)):
+            if previous[path] != release[path]:
+                raise ValueError(f"Published identity migration changed: {path}")
+    verify_identity(new, previous)
+    return new
+
+
+def managed(path, selected, identity=()):
+    if path in identity:
+        return True
     for mount in selected:
         relative = mount.relative(path)
         if relative is not None:
@@ -249,7 +339,7 @@ def managed(path, selected):
     return False
 
 
-def protected_snapshot(selected):
+def protected_snapshot(selected, identity=()):
     # Limit recursive enumeration to business directories, including ignored files.
     directories = []
     files = []
@@ -268,6 +358,8 @@ def protected_snapshot(selected):
     files.extend(Path(os.fsdecode(entry)) for entry in data.split(b"\0") if entry)
     snapshot = {}
     for item in files:
+        if item.as_posix() in identity:
+            continue
         info = item.lstat()
         if item.is_symlink():
             content = os.readlink(item)
@@ -280,14 +372,14 @@ def protected_snapshot(selected):
     return snapshot
 
 
-def check_invariants(selected, start, snapshot):
-    if snapshot != protected_snapshot(selected):
+def check_invariants(selected, start, snapshot, identity=()):
+    if snapshot != protected_snapshot(selected, identity):
         raise ValueError("Protected files changed unexpectedly")
     for flags in ([], ["--cached"]):
         data = run("git", "diff", *flags, "--raw", "-z", "--no-renames", start, "--",
                    stdout=subprocess.PIPE).stdout
         for name in data.split(b"\0")[1::2]:
-            if not managed(os.fsdecode(name), selected):
+            if not managed(os.fsdecode(name), selected, identity):
                 raise ValueError(f"Change outside permitted paths: {os.fsdecode(name)}")
 
 
@@ -307,8 +399,13 @@ def upgrade(tag, pending, app, selected, fetch_from):
     previous, release = mapped_entries(base, selected), mapped_entries(target, selected)
     print(f"Review migration notes: git show {target}:docs/releases/notes/{tag}.md")
     current = dict(entries(start))
+    identity = identity_upgrade(selected[0], previous, release, current)
+    revisions = selected[0].path("app/framework/db/alembic/versions/")
+    for path, info in previous.items():
+        if path.startswith(revisions) and (release.get(path) != info or current.get(path) != info):
+            raise ValueError(f"Published framework migration changed: {path}")
     for path in sorted(previous.keys() | release.keys()):
-        if not managed(path, selected):
+        if not managed(path, selected, identity):
             if previous.get(path) != release.get(path):
                 print(f"Excluded business sample: {path}")
             previous.pop(path, None)
@@ -317,8 +414,8 @@ def upgrade(tag, pending, app, selected, fetch_from):
             item = local_path(path)
             if path not in current and item.exists():
                 raise ValueError(f"Local path blocks template change: {path}")
-    snapshot = protected_snapshot(selected)
-    unchanged = {path: info for path, info in current.items() if not managed(path, selected)}
+    snapshot = protected_snapshot(selected, identity)
+    unchanged = {path: info for path, info in current.items() if not managed(path, selected, identity)}
     old_tree = temporary_index(previous | unchanged, "write-tree")
     new_tree = temporary_index(release | unchanged, "write-tree")
     state = {"branch": branch, "start": start, "backend_dir": app["backend_dir"],
@@ -330,7 +427,8 @@ def upgrade(tag, pending, app, selected, fetch_from):
         result = subprocess.run(["git", "merge-recursive", "--no-renames", old_tree, "--", start, new_tree])
         if result.returncode and not (result.returncode == 1 and git("ls-files", "-u")):
             raise ValueError("Merge failed; inspect working tree before retrying")
-        check_invariants(selected, start, snapshot)
+        check_invariants(selected, start, snapshot, identity)
+        verify_identity(identity, release)
     except Exception:
         pending.unlink()
         raise
@@ -351,6 +449,11 @@ def finish(pending, manifest, app):
     expected = {"repository": app["template"], "version": state["target"]["version"]}
     if read(declaration) != expected or json.loads(git("show", ":" + declaration.as_posix())) != expected:
         raise ValueError("Working and staged template declaration must match upgrade target")
+    backend = mounts(app["backend_dir"], None)[0]
+    release = mapped_entries(state["target"]["commit"], [backend])
+    paths = identity_paths(backend, release)
+    if paths:
+        verify_identity(paths | {backend.path("startup.json")}, release)
     save(manifest, dict(app, baseline=state["target"]))
     git("--literal-pathspecs", "add", "--", manifest.as_posix())
     pending.unlink()

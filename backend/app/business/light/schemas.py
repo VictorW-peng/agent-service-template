@@ -121,16 +121,6 @@ class Permission(BaseModel):
     label: str
 
 
-class Item(BaseModel):
-    id: ResourceId
-    title: str
-    description: str
-
-
-class ExampleList(BaseModel):
-    items: list[Item]
-
-
 class Success(BaseModel):
     code: int
     msg: str
@@ -162,10 +152,6 @@ class RoleResponse(Success):
 
 class PermissionResponse(Success):
     data: list[Permission]
-
-
-class ExampleResponse(Success):
-    data: ExampleList
 
 
 class ApiError(BaseModel):

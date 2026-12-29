@@ -33,9 +33,48 @@ def test_schema_and_revision():
     assert {k for k, g in schema.grants.items() if g.sequences} == {
         "member", "role", "application_audit", "xinjing_identity"
     }
-    sql = (schema.versions.parent / "initialize_admin.sql").read_text("utf-8")
-    assert "ON_ERROR_STOP on" in sql and "LOCK TABLE light_app.member" in sql
-    assert "pg_get_serial_sequence('light_app.member', 'id')" in sql and "ON CONFLICT" not in sql
+    assert head.revision == "light_0003" and head.down_revision == "light_0002"
+    assert not (schema.versions.parent / "initialize_admin.sql").exists()
+    assert not (schema.versions.parent / "link_admin.sql").exists()
+
+
+def test_bootstrap_refuses_residual_or_damaged_identity():
+    from app.business.light.bootstrap_admin import state, create, validate
+    from app.business.light.db import audit, identities
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(environment="local", app_id="test", xinjing=None)
+    engine = sa.create_engine("sqlite://", execution_options={"schema_translate_map": {"light_app": None}})
+    try:
+        with engine.begin() as conn:
+            from app.business.light.db.v1 import install
+
+            install(conn)
+            identities.create(conn)
+            assert state(conn, settings) == "pending"
+            profile = validate(dict(username="first", display_name="首管", password="test-password"), settings)
+            for statement in [
+                role_permission.delete().where(role_permission.c.role_id == 1),
+                role_permission.insert().values(role_id=2, code="*:*:*"),
+                member.insert().values(id=3, username="other", display_name="普通", password_hash="invalid"),
+            ]:
+                tx = conn.begin_nested()
+                conn.execute(statement)
+                with pytest.raises(ValueError):
+                    state(conn, settings)
+                tx.rollback()
+            assert create(conn, settings, profile) == "ready"
+            with pytest.raises(ValueError):
+                create(conn, settings, dict(profile, username="conflict"))
+            row = conn.execute(sa.select(audit)).one()
+            assert row.action == "bootstrapAdmin" and row.target_id == 1 and row.changes is None
+            assert create(conn, settings, profile) == "ready"
+            assert conn.scalar(sa.select(sa.func.count()).select_from(audit)) == 1
+            conn.execute(member.update().values(enabled=False))
+            with pytest.raises(RuntimeError):
+                create(conn, settings, profile)
+    finally:
+        engine.dispose()
 
 
 def test_migration_and_administrator_guards():
@@ -43,7 +82,11 @@ def test_migration_and_administrator_guards():
         directory = ScriptDirectory(str(schema.versions.parent))
         with Operations.context(MigrationContext.configure(conn)):
             for revision in reversed(list(directory.walk_revisions())):
-                revision.module.upgrade()
+                if revision.revision == "light_0003":
+                    with pytest.raises(RuntimeError, match="requires PostgreSQL"):
+                        revision.module.upgrade()
+                else:
+                    revision.module.upgrade()
         assert conn.scalar(sa.select(sa.func.count()).select_from(member)) == 0
         assert conn.execute(sa.select(role.c.id, role.c.key).order_by(role.c.id)).all() == [
             (1, "admin"), (2, "member-manager"), (3, "role-manager")

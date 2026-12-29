@@ -412,6 +412,7 @@ class RunTests(unittest.TestCase):
         with with_model(None, OPENAI_API_KEY="", AGENT_DISPLAY_NAME="研发助手", AGENT_SUGGESTIONS="[]") as client:
             self.assertFalse(client.get("/api/health").json()["model_configured"])
             info = client.get("/api/app").json()
+            self.assertIs(info["model_configured"], False)
             self.assertEqual((info["name"], info["tools"], info["suggestions"]), ("研发助手", [], []))
             self.assertEqual(info["output_types"], [])
             for body in ({}, {"input": " "}, {"input": 1}, {"input": "x" * 16001}, {"messages": []},
@@ -419,7 +420,9 @@ class RunTests(unittest.TestCase):
                          {"input": "x", "session_id": None}, {"input": "x", "model": "anything"}):
                 with self.subTest(body=str(body)[:80]):
                     self.assertEqual(client.post("/api/runs", json=body).status_code, 422)
-            self.assertEqual(client.post("/api/runs", json={"input": "hi"}).status_code, 503)
+            response = client.post("/api/runs", json={"input": "hi"})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json(), {"code": "model_not_configured", "detail": "模型尚未配置，暂时无法发送"})
             self.assertEqual(client.get("/api/sessions").json(), [])
 
     def test_retry_chain_and_new_identical_question_have_distinct_origins(self):

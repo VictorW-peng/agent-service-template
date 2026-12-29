@@ -16,7 +16,6 @@ from .security import hash_password, token_hash, valid_hash, verify_password
 from .settings import Settings
 
 AGENT = "business:agent:use"
-QUERY = "business:example:query"
 WILDCARD = "*:*:*"
 NO_PASSWORD = "!xinjing"
 
@@ -193,8 +192,14 @@ def _admin(conn):
 
 
 async def verify_admin(begin):
+    def check(conn):
+        if conn.dialect.name == "postgresql":
+            from .bootstrap_admin import _roles
+            _roles(conn)
+        _admin(conn)
+
     try:
-        await transaction(begin, _admin)
+        await transaction(begin, check)
     except Exception:
         raise RuntimeError("Light application administrator verification failed") from None
 

@@ -2,7 +2,7 @@
 
 from sqlalchemy import text
 
-from .declarations import CRUD
+from .declarations import CRUD, domains
 from .errors import DatabaseStartupError, database_stage
 from .schema import (
     audits,
@@ -42,10 +42,10 @@ REQUIRED_TABLE_PRIVILEGES = {
 
 def required_table_privileges(conn, business):
     yield from REQUIRED_TABLE_PRIVILEGES.items()
-    if business:
+    for domain in domains(business):
         formatter = conn.dialect.identifier_preparer
-        for table in business.metadata.tables.values():
-            grant = business.grants.get(table.name)
+        for table in domain.metadata.tables.values():
+            grant = domain.grants.get(table.name)
             if grant and grant.privileges:
                 yield formatter.format_table(table), grant.privileges
 
@@ -53,10 +53,10 @@ def required_table_privileges(conn, business):
 def sequence_columns(business):
     for table in (sessions, runs, events, fragments, observations, steps, audits, confirmations, writes, confirmation_audits):
         yield table.fullname, "id"
-    if business:
-        for table, grant in business.grants.items():
+    for domain in domains(business):
+        for table, grant in domain.grants.items():
             for column in grant.sequences:
-                yield f"{business.name}.{table}", column
+                yield f"{domain.name}.{table}", column
 
 
 async def verify_runtime_privileges(conn, business=None):

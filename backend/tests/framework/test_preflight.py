@@ -152,6 +152,23 @@ def test_health_targets_actual_listener(listener, monkeypatch):
     assert listener.paths == ["/custom/prefix/health"] * 2
 
 
+@pytest.mark.parametrize("environment", ["local", "test"])
+def test_optional_model_never_weakens_health_contract(listener, monkeypatch, environment):
+    monkeypatch.setattr(settings, "APP_ENV", environment)
+    listener.body["model_configured"] = False
+    command(monkeypatch, "--check-health")
+    listener.body.pop("model_configured")
+    with pytest.raises(SystemExit):
+        command(monkeypatch, "--check-health")
+
+
+def test_direct_production_start_rejects_placeholder_model(production, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "REPLACE_WITH_MODEL_KEY")
+    with pytest.raises(bootstrap.CheckError, match="OPENAI_API_KEY"):
+        with TestClient(bootstrap.create_app(business=production)):
+            pytest.fail("unexpected startup")
+
+
 def test_lightweight_probe_checks_the_installed_manifest_without_sdk(listener):
     listener.body.update(app=bootstrap.PROJECT["name"], version=bootstrap.PROJECT["version"])
     probe = [sys.executable, "-B", "-S", "-m", "app.framework.config.health"]

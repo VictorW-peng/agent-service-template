@@ -27,10 +27,6 @@ def _declaration(*, include_tooling: bool) -> BusinessApp:
         ),
     )
     if os.getenv("AGENT_LIGHT_ENABLED") == "true":
-        from app.business import light
-
-        # Independent migrations only need the schema. Transactions belong to an ASGI instance.
-        assistant = replace(assistant, database=light.schema)
         client = None
     else:
         client = build_client()
@@ -66,16 +62,18 @@ def _with_client(assistant, client):
 def bind_application(business: BusinessApp, begin, prefix: str):
     from app.business import light
 
-    settings = light.load_settings(os.environ)
+    from app.business.light_extensions import query
+
+    settings = light.load_settings(os.environ, query=query)
     if prefix != "/api/agent":
         raise ValueError("AGENT_API_PREFIX must be /api/agent")
     # The host may select light mode after importing the default declaration.
     if business is application and business.database is None:
         business = _declaration(include_tooling=True)
-    if business.database is not None and business.database is not light.schema:
-        raise ValueError("Light application requires its own business schema")
+    if business.database is light.schema:
+        business = replace(business, database=None)
     client = light.LocalClient(settings, begin)
-    bound = _with_client(replace(business, database=light.schema), client)
+    bound = _with_client(business, client)
 
     async def verify_admin(transaction):
         await light.verify_admin(transaction)

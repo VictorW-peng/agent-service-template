@@ -145,7 +145,7 @@ class UserRuns:
     async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None):
         return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck)
 
-    async def _admit(self, command, args, sid, saved, context, output_type, recheck):
+    async def check_object(self, sid, saved, context):
         object_type = type(context).__name__ if context is not None else None
         try:
             async with access_timeout(self.access.timeout, deadline=self.admission_deadline):
@@ -154,6 +154,10 @@ class UserRuns:
             raise AccessUnavailable from None
         except AccessDenied:
             raise ObjectDenied from None
+        return object_type, permit
+
+    async def _admit(self, command, args, sid, saved, context, output_type, recheck):
+        object_type, permit = await self.check_object(sid, saved, context)
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
         return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck)
 

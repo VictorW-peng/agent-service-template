@@ -10,7 +10,7 @@ fail() {
 }
 
 usage() {
-    fail 'usage: bash deploy.sh prepare (--pull | --load FILE) | check | activate'
+    fail 'usage: bash deploy.sh prepare (--pull | --load FILE) | check | activate | auto'
 }
 
 # Treat the release as data. Never evaluate its contents or inherit an alternate image.
@@ -51,15 +51,25 @@ compose() {
     docker compose -p "$RELEASE_NAME" --env-file /dev/null -f "$root/compose.yaml" "$@"
 }
 
-check() {
+configuration() {
     verify_image
-    export AGENT_ENV_FILE=${AGENT_ENV_FILE:-"$root/../.env.production"}
+    export AGENT_ENV_FILE=${AGENT_ENV_FILE:-"${root%/*}/.env.production"}
     [[ $AGENT_ENV_FILE == /* && -f $AGENT_ENV_FILE && -r $AGENT_ENV_FILE ]] ||
         fail 'set AGENT_ENV_FILE to an absolute readable production configuration path'
     if grep -qE $'^(\xef\xbb\xbf)?[[:space:]]*APP_ENV=' "$AGENT_ENV_FILE"; then
         fail 'remove APP_ENV from production configuration'
     fi
+    export AGENT_TARGET_DIR=${AGENT_TARGET_DIR:-"${root%/*}/.startup"}
+    [[ $AGENT_TARGET_DIR == /* && -d $AGENT_TARGET_DIR && ! -L $AGENT_TARGET_DIR ]] ||
+        fail 'set AGENT_TARGET_DIR to the approved binding directory'
     compose config --quiet || fail 'invalid Compose configuration'
+}
+
+check() {
+    configuration
+    if grep -qE '^[[:space:]]*DATABASE_MIGRATION_MODE=.*auto' "$AGENT_ENV_FILE"; then
+        fail 'use the supervised auto command or switch to validate after an independent migration'
+    fi
     # Only show the application's sanitized preflight diagnostics.
     compose run --rm --no-deps -T --pull never app .venv/bin/python -m app.serve --check \
         --host 0.0.0.0 --port 8000 --expected-name "$RELEASE_NAME" --expected-version "$RELEASE_VERSION" \
@@ -78,6 +88,14 @@ case "$stage" in
             usage
         fi
         verify_image ;;
+    auto)
+        [[ $# == 1 ]] || usage
+        [[ $EUID == 0 && -f $root/launch.py ]] || fail 'use the root-owned deployment bundle'
+        unset DOCKER_CONTEXT
+        export DOCKER_HOST=unix:///var/run/docker.sock
+        export PATH=/usr/bin:/bin
+        configuration
+        exec /usr/bin/python3 -I -B "$root/auto.py" ;;
     check|activate)
         [[ $# == 1 ]] || usage
         check

@@ -115,6 +115,8 @@ def _provision(conn, access, identity_id, name, roles):
     mid = management._insert(conn, member.insert().values(
         username="xj-" + uuid4().hex[:27], display_name=name, password_hash=NO_PASSWORD,
     ))
+    if mid <= 1:
+        raise Denied(409)
     conn.execute(member_role.insert(), [{"member_id": mid, "role_id": r.id} for r in roles])
     _bind(conn, access, identity_id, mid)
     replace(access, action="createMember", target=mid,

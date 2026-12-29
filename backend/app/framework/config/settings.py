@@ -68,7 +68,9 @@ def auth_mode(*, debug_model_requests: bool = False) -> str:
 
 
 def missing_settings() -> list[str]:
-    return [name for name in MODEL_ENV if not os.getenv(name, "").strip()]
+    return [name for name in MODEL_ENV
+            if not (value := os.getenv(name, "").strip()) or value.startswith("REPLACE_WITH_")
+            or value.lower() in {"placeholder", "change_me", "changeme"}]
 
 
 @dataclass(frozen=True)

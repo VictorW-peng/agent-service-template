@@ -170,22 +170,25 @@ assert "/api/auth/login" not in app.openapi()["paths"]
 sys.argv = ["app.serve", "--check"]
 runpy.run_module("app.serve", run_name="__main__")
 os.environ.pop("POSTGRESQL_DATABASE_URL")
-with patch("app.bootstrap.postgres_database") as database:
-    runpy.run_module("app.migrate", run_name="__main__")
-    database.assert_called_once_with(None)
-    database.return_value.__aenter__.assert_awaited_once()
+sys.argv = ["app.migrate", "--json"]
+with patch("app.startup.main", return_value=0) as migrate:
+    try:
+        runpy.run_module("app.migrate", run_name="__main__")
+    except SystemExit as exc:
+        assert exc.code == 0
+    migrate.assert_called_once_with(["db-migrate", "production", "--json"])
 """
     env = {**production_env(tmp_path), "AGENT_LIGHT_ENABLED": "false"}
     subprocess.run([sys.executable, "-B", "-c", check, module], env=env, check=True)
 
 
 @pytest.fixture
-def site():
+def site(request):
     from app.business.light.db import member, member_role
     from app.business.light.db.v1 import install
     from app.business.light.security import hash_password
 
-    with model_environment(deterministic_model, **ENV) as isolated:
+    with model_environment(deterministic_model, **ENV, **getattr(request, "param", {})) as isolated:
         @asynccontextmanager
         async def database():
             async with isolated() as (engine, url):
@@ -199,6 +202,24 @@ def site():
 
         with TestClient(create_app(database=database), base_url=ORIGIN) as client:
             yield client
+
+
+@pytest.mark.parametrize("site", [{"OPENAI_API_KEY": "REPLACE_WITH_MODEL_KEY"}], indirect=True)
+def test_no_model_keeps_login_and_management(site):
+    assert site.get(PREFIX + "/app").status_code == 401
+    for browser in (False, True):
+        headers = {"X-App-Client": "browser", "Origin": ORIGIN} if browser else {}
+        result = site.post(LOGIN, json=ROOT, headers=headers)
+        assert result.status_code == 200
+        if not browser:
+            headers["Authorization"] = "Bearer " + result.json()["access_token"]
+        assert site.get(ME, headers=headers).status_code == 200
+        assert site.get("/api/admin/members", headers=headers).status_code == 200
+        assert site.get(EXAMPLE, headers=headers).status_code == 200
+        assert site.get(PREFIX + "/app", headers=headers).json()["model_configured"] is False
+        denied = site.post(PREFIX + "/runs", headers=headers, json={"input": QUESTION})
+        assert denied.status_code == 503 and denied.json()["code"] == "model_not_configured"
+        assert site.get(PREFIX + "/sessions", headers=headers).json() == []
 
 
 def test_same_service_login_to_ledger(site, monkeypatch):
@@ -330,9 +351,11 @@ def local(monkeypatch):
 
         return routes
 
-    module = SimpleNamespace(schema=schema, load_settings=lambda env: env["AGENT_ID"], build_router=router,
+    module = SimpleNamespace(schema=schema, load_settings=lambda env, **options: env["AGENT_ID"], build_router=router,
                              LocalClient=LocalClient, verify_admin=verify_admin)
-    monkeypatch.setattr("app.business.light", module, raising=False)
+    from app.business import light
+    for name, value in vars(module).items():
+        monkeypatch.setattr(light, name, value)
     return state
 
 
@@ -351,13 +374,14 @@ def test_selection_and_startup(local):
     assert plain.state.business.database is None and "/api/auth/login" not in plain.openapi()["paths"]
     with patch.dict(os.environ, ENV):
         declaration = agent.build_application()
-        assert declaration.database.name == "light_app" and declaration.access is None
+        assert declaration.database is None and declaration.access is None
         assert not local.clients and not local.checks
         with pytest.raises(ValueError):
             create_app(business=declaration, api_prefix="/api")
         one, two = (create_app(business=declaration) for _ in range(2))
         assert one.state.business.access is not two.state.business.access
         assert one.state.business.database is declaration.database
+        assert [d.name for d in one.state.domains] == ["light_app"]
         assert not local.checks
         with pytest.raises(RuntimeError, match="POSTGRESQL_DATABASE_URL"), TestClient(one):
             pytest.fail("Light application requires a business database")
@@ -409,6 +433,23 @@ def test_light_example_keeps_custom_run_hooks(local):
         rid = client.post(PREFIX + "/runs", json={"input": QUESTION}).json()["run_id"]
         assert wait_run(client, rid, prefix=PREFIX)["answer"] == "目前正在使用的工装有工装甲。"
         assert seen == [rid]
+
+
+@pytest.mark.parametrize("headers", [WEB, API], ids=["cookie", "bearer"])
+def test_admission_precedes_missing_model(local, headers):
+    with with_model(None, **ENV, APP_ENV="test", OPENAI_API_KEY="") as client:
+        def ask(**extra):
+            return client.post(PREFIX + "/runs", headers=extra, json={"input": QUESTION})
+
+        assert ask().status_code == 401
+        assert ask(**headers).json()["code"] == "model_not_configured"
+        assert ask(**headers, **{"X-Chat-Viewer": "stale"}).status_code == 409
+        with patch.object(local.clients[0], "resolve", side_effect=RuntimeError("private")):
+            assert ask(**headers).json()["code"] == "access_unavailable"
+        local.assistant = False
+        assert ask(**headers).status_code == 403
+        assert client.get(PREFIX + "/sessions", headers=headers).status_code == 403
+        assert not local.calls
 
 
 @pytest.mark.parametrize("headers", [WEB, API], ids=["cookie", "bearer"])
@@ -466,3 +507,22 @@ def test_local_conversation(local, headers):
         client.headers.clear()
         assert client.get(PREFIX + "/app", headers=WEB).status_code == 401
         assert client.get(PREFIX + "/app", headers=API).status_code == 200
+
+
+def test_separate_identity_and_business_domains():
+    from app.business import light
+
+    with patch.dict(os.environ, ENV):
+        default = agent.build_application()
+        assert default.database is None
+        extension = BusinessSchema("reports", MetaData(), Path(agent.__file__).parent / "db" / "versions", {})
+        declared = replace(default, database=extension)
+        bound = create_app(business=declared)
+        assert bound.state.business.database is extension
+        assert bound.state.domains == (light.schema, extension)
+        assert create_app(business=replace(default, database=light.schema)).state.domains == (light.schema,)
+        with pytest.raises(ValueError):
+            create_app(business=replace(default, database=replace(extension, name="light_app")))
+        for name in ("project_meta", "_reports"):
+            with pytest.raises(ValueError):
+                replace(extension, name=name)

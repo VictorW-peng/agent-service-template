@@ -6,6 +6,7 @@
 scripts/**
 !scripts/package_sources.py
 !template.json
+!startup.json
 !application.json
 !pyproject.toml
 !uv.lock
@@ -21,3 +22,4 @@ scripts/**
 **/.runtime/
 **/dist/
 **/.git/
+**/.startup/

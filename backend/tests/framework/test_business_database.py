@@ -118,21 +118,25 @@ def upgrade():
         with self.assertRaisesRegex(DatabaseStartupError, r"reports\.daily\.number sequence"):
             await verify_runtime_privileges(conn, business)
 
+    def test_extension_requires_compatible_framework_head(self):
+        from app.framework.db.migrations import histories
+        from app.framework.db.errors import DatabaseStartupError
+
+        (self.versions / "first.py").write_text('revision = "first"\ndown_revision = None\n')
+        domain = BusinessSchema("reports", MetaData(), self.versions, {}, ("0009_tool_confirmation",))
+        with self.assertRaisesRegex(DatabaseStartupError, "Incompatible agent_app"):
+            list(histories(sdk_schema(), (domain,)))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            list(histories(sdk_schema(), (domain, domain)))
+
     async def test_multiple_heads_abort_before_schema_creation(self):
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock
-        from app.framework.db.migrations import upgrade
+        from app.framework.db.inspection import plans
 
         for name in ("first", "second"):
             (self.versions / f"{name}.py").write_text(f"revision = '{name}'\ndown_revision = None\n")
         domain = BusinessSchema("reports", MetaData(), self.versions, {})
-        engine = MagicMock()
-        conn = engine.begin.return_value.__aenter__.return_value
-        conn.execute.return_value = MagicMock()
-        conn.execute.return_value.one.return_value = SimpleNamespace(version=150000, encoding="UTF8")
         with self.assertRaisesRegex(RuntimeError, "reports.*head"):
-            await upgrade(engine, sdk_schema(), business=domain)
-        conn.run_sync.assert_not_awaited()
+            list(plans(sdk_schema(), domain))
 
 
 class ReadonlyTransactionTests(unittest.IsolatedAsyncioTestCase):
@@ -388,3 +392,101 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(client.get("/api/business/reports").json(), "saved")
             self.assertEqual(client.post("/api/business/reports").status_code, 200)
             self.assertEqual(client.get("/api/business/reports").json(), "updated")
+
+
+def test_dependency_graph_checks_existing_and_planned_revisions():
+    import json
+    from types import SimpleNamespace as Row
+    import pytest
+
+    from app.framework.db.errors import DatabaseStartupError
+    from app.framework.db.inspection import check_dependencies
+
+    def needs(version):
+        return [dict(schema_name="agent_app", stream_id="agent_app", revisions=[version])]
+
+    framework = ("agent_app", "agent_app")
+    extension = ("reports", "reports")
+    streams = {framework: Row(revision="old", requires_framework=None),
+               extension: Row(revision="one", requires_framework=json.dumps(needs("old")))}
+    target = {"agent_app": Row(head="new", requires=None), "reports": Row(head="two", requires=needs("new"))}
+    check_dependencies(streams, target)
+    for invalid in (Row(head="one", requires=needs("new")), Row(head="two", requires=None),
+                    Row(head="two", requires=needs("old")), Row(head="two", requires=[])):
+        with pytest.raises(DatabaseStartupError):
+            check_dependencies(streams, dict(target, reports=invalid))
+    with pytest.raises(DatabaseStartupError):
+        check_dependencies(streams, {"agent_app": target["agent_app"]})
+    streams[extension].requires_framework = json.dumps(needs("new"))
+    with pytest.raises(DatabaseStartupError):
+        check_dependencies(streams, target)
+
+
+def test_java_public_and_history_require_matching_owners():
+    import asyncio
+    from types import SimpleNamespace as Row
+    from unittest.mock import AsyncMock
+    import pytest
+
+    from app.framework.db.errors import DatabaseStartupError
+    from app.framework.db.inspection import check_application_domain
+
+    domain = Row(schema_name="public", domain_id="application", service_id="java-backend",
+                 engine="flyway", migration_role="migrator")
+    history = "java_framework_history"
+    stream = ("public", "framework")
+    streams = {stream: Row(history_schema=history, history_table="flyway_schema_history")}
+    item = ("table", "", "item")
+    table = ("table", "", "flyway_schema_history")
+
+    def check(public=True, schema="migrator", owner="migrator", flyway="migrator"):
+        conn = Row(scalar=AsyncMock(return_value=public))
+        objects = {"public": {item: (owner, None)}, history: {table: (flyway, None)}}
+        asyncio.run(check_application_domain(conn, domain, streams, {stream: {item}},
+                                             {history: schema}, objects, set()))
+
+    check()
+    for mismatch in (dict(public=False), dict(schema="other"), dict(owner="other"), dict(flyway="other")):
+        with pytest.raises(DatabaseStartupError) as caught:
+            check(**mismatch)
+        assert caught.value.code == "permission"
+
+
+def test_project_meta_v1_accepts_only_reviewed_function_bodies():
+    import pytest
+
+    from app.framework.db.catalog import META, compare, compare_meta_v1, definitions
+    from app.framework.db.errors import DatabaseStartupError
+
+    approved = definitions(META, "1")
+    owner = "metadata_owner"
+    inventory = {key: (owner, value) for key, value in approved.items()}
+    compare_meta_v1(inventory, owner)
+
+    def reject(objects, code="history"):
+        with pytest.raises(DatabaseStartupError) as caught:
+            compare_meta_v1(objects, owner)
+        assert caught.value.code == code
+
+    for name in ("approve_domain", "begin_stream", "finish_stream"):
+        key = ("function", "", name)
+        source, *attributes = approved[key]
+        windows = source.replace("\n", "\r\n")
+        assert "\r" not in source and source.count("\n") > 1
+        inventory[key] = (owner, [windows, *attributes])
+        compare_meta_v1(inventory, owner)
+        for invalid in (source.replace("\n", "\r\n", 1), source.replace("\n", "\r", 1),
+                        windows.replace("\r\n", "\n", 1), windows + " ", source.strip(),
+                        source + "-- added", source.replace("BEGIN", "begin", 1)):
+            reject({**inventory, key: (owner, [invalid, *attributes])})
+        for index, changed in enumerate((not attributes[0], ["search_path=public"], "arg text", "text", "sql")):
+            altered = attributes.copy()
+            altered[index] = changed
+            reject({**inventory, key: (owner, [windows, *altered])})
+        reject({**inventory, key: ("other", [windows, *attributes])}, "permission")
+        # Identically named business functions do not inherit the protocol exception.
+        with pytest.raises(DatabaseStartupError):
+            compare({key: inventory[key]}, {key: approved[key]}, owner)
+
+    reject({**inventory, ("function", "", "unknown"): (owner, ["", *attributes])})
+    reject({key: value for key, value in inventory.items() if key[0] != "table"})
