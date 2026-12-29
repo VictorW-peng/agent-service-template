@@ -402,10 +402,15 @@ def test_java_public_and_history_require_matching_owners():
     item = ("table", "", "item")
     table = ("table", "", "flyway_schema_history")
 
-    def check(public=True, schema="migrator", owner="migrator", flyway="migrator"):
+    def check(public=True, schema="migrator", owner="migrator", flyway="migrator", extra_grant=None):
         def schema_result(ok):
             return Row(one_or_none=lambda: Row(owned=ok, provisioned=False, usable=True, writable=True))
-        conn = Row(execute=AsyncMock(side_effect=[
+
+        def grants(statement, params):
+            assert "aclexplode" in str(statement) and "attacl" in str(statement)
+            return params["schema"] == extra_grant
+
+        conn = Row(scalar=AsyncMock(side_effect=grants), execute=AsyncMock(side_effect=[
             schema_result(public), schema_result(schema == "migrator"),
             Row(all=lambda: [Row(success=True, version="1")]),
         ]))
@@ -415,9 +420,14 @@ def test_java_public_and_history_require_matching_owners():
         objects = {"public": {item: (owner, None)}, history: {key: (flyway, None) for key in keys}}
         asyncio.run(check_application_domain(conn, domain, streams, {stream: {item}},
                                              {history: schema}, objects, set()))
+        assert [call.args[1] for call in conn.scalar.await_args_list] == [
+            {"schema": "public", "names": ["item"]},
+            {"schema": history, "names": ["flyway_schema_history"]},
+        ]
 
     check()
-    for mismatch in (dict(public=False), dict(schema="other"), dict(owner="other"), dict(flyway="other")):
+    for mismatch in (dict(public=False), dict(schema="other"), dict(owner="other"), dict(flyway="other"),
+                     dict(extra_grant="public"), dict(extra_grant=history)):
         with pytest.raises(DatabaseStartupError) as caught:
             check(**mismatch)
         assert caught.value.code == "permission"
