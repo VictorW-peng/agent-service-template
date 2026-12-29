@@ -260,12 +260,19 @@ if ($run.status -eq 'completed') {
 
 ## Compose 部署与检查
 
-[开发编排](backend/compose.yaml)在 `backend/` 执行。准备本服务的 `.env.local` 和 `.startup/targets/`，对 PostgreSQL 预置容器路由批准。仅文件中的数据库回环地址自动改成 `host.docker.internal`，进程指定值优先。模型地址需从容器可达。桥接用受信 HTTPS。Linux 示例如下，按需加只读证书挂载。
+[开发编排](backend/compose.yaml)在 `backend/` 执行。准备本服务的 `.env.local` 和 `.startup/targets/`，对 PostgreSQL 预置容器路由批准。仅 local 开发容器把文件中的数据库回环地址改成 `host.docker.internal`，test 和 production 保留原地址，进程指定值优先。模型地址需从容器可达。桥接用受信 HTTPS。Linux 示例如下。
 
 ```sh
 docker compose --env-file /dev/null -f compose.yaml build
 docker compose --env-file /dev/null -f compose.yaml -f compose.prepare.yaml run --rm app .venv/bin/python -m app.startup prepare local
 docker compose --env-file /dev/null -f compose.yaml up -d --wait
+```
+
+使用 TLS 根证书或芯境公钥时，在部署终端将 `AGENT_CERT_DIR` 指向受控证书目录的绝对路径。开发编排可复用[只读证书挂载](backend/deploy/compose/compose.certificates.yaml)。在 `.env.local` 中设置容器内路径，例如 `DATABASE_SSL_ROOT_CERT=/run/certificates/ca.pem` 或 `XJ_PUBLIC_KEY_FILE=/run/certificates/entry.pem`。准备和常驻命令都要叠加同一挂载。
+
+```sh
+docker compose --env-file /dev/null -f compose.yaml -f deploy/compose/compose.certificates.yaml -f compose.prepare.yaml run --rm app .venv/bin/python -m app.startup prepare local
+docker compose --env-file /dev/null -f compose.yaml -f deploy/compose/compose.certificates.yaml up -d --wait
 ```
 
 准备任务可写目标目录，常驻服务只读。应用自行解析挂到 `/run/config/local.env` 的文件。默认从宿主 `127.0.0.1:15002` 访问容器 `0.0.0.0:8000`，探针为 `/api/health`。可调整 `BIND_ADDRESS`、`BACKEND_PORT` 和 `BACKEND_IMAGE`。工作区卷挂到 `/service/workspace`。编辑配置后重新创建容器。
@@ -287,7 +294,7 @@ docker compose --env-file /dev/null -f compose.yaml up -d --wait
 参考 [Agent 服务模板架构与开发指南](docs/business-agent.md)了解目录分工和依赖关系，或[按任务查找修改位置](docs/business-agent.md#开发业务-agent)。使用本机开发示例时，只需补充模型配置即可聊天。启动、构建、测试和升级都不需要示例目录。
 
 - 需要业务表时，管理员先准备独立 schema 和授权。通过 `BusinessApp.database` 声明 [BusinessSchema](backend/app/framework/db/declarations.py)，指定该域的 SQLAlchemy 元数据、业务修订目录和运行权限。各域独立维护单一迁移头，新增修订须测试已有数据升级和回退。模板的 `app/framework/db/alembic/versions/` 只存模板修订。旧应用先按[存量应用升级](docs/releases/existing-app.md)处理私有迁移头和已有业务表。
-- 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [system.md](backend/app/business/prompts/system.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
+- 模板和初始化后的项目都从 [业务定义](backend/app/business/agent.py) 加载 `application`。在 [agent.md](backend/app/business/prompts/agent.md) 修改提示词，在 `Branding` 中设置 `name`、`welcome` 和 `suggestions`。环境变量 `AGENT_DISPLAY_NAME`、`AGENT_WELCOME` 和 JSON 数组 `AGENT_SUGGESTIONS` 分别优先，显示名缺省使用应用清单名。
 - 从[模块出口](frontend-module/index.ts)导入对话组件（`ChatPage`、`ChatWidget`、`ChatDrawer`、`ChatPanel`）。在 [renderers/](frontend-module/renderers/index.ts) 注册业务工具展示函数 `businessToolRenderers` 与结构化终稿展示函数 `businessOutputRenderers`，并传给 `ChatProvider`。每个 `ToolRenderer` 只在结果可展示时接收经深拷贝隔离的公开 `initiator`、`source`、`name`、`status`、`output` 和 `output_status`；`OutputRenderer` 按 `output_type` 渲染结构化终稿并可联动引用角标。按顺序匹配，返回 `null` 让下一项处理；未注册、没有匹配或渲染异常时自动回退默认视图。
 - 默认模型工具集为空。在业务包定义带类型注解和说明的函数，向 `BusinessApp` 传入 `local_tools=(lookup,)` 即可注册名为 `lookup` 的函数。MCP 沿用上文的环境绑定。
 - 后端业务源码和提示词资源放在 `backend/app/business/`，业务迁移预留 `db/versions/` 子目录。业务测试放在 `backend/tests/business/`（带 `__init__.py`），页面测试由宿主前端维护。
