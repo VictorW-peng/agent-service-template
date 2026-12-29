@@ -414,6 +414,7 @@ def test_upgrade_refuses_private_paths_and_ignored_obstructions_before_writing(r
     for patch, path in enumerate(("backend/application.json", "backend/.env", "backend/.env.private",
                                   "backend/.env.local", "backend/.env.test", "backend/.env.production",
                                   "backend/.env.production.local", "backend/nested/.ENV.TEST",
+                                  "backend/first-admin.json", "backend/app/site.pem", "backend/app/test.key",
                                   "frontend-module/.env.private", "frontend-module/blocked",
                                   "backend/cache/nested", "backend/APP/Business/alias"), 1):
         entry = source / path

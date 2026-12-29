@@ -13,3 +13,6 @@ dist/
 **/.storage/agent.sqlite3
 **/.storage/agent.sqlite3-*
 **/.startup/
+**/first-admin.json
+**/*.key
+**/*.pem

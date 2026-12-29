@@ -307,7 +307,9 @@ class ImageRelease(unittest.TestCase):
 
     def test_tracked_runtime_files_never_enter_build_context(self):
         Path("agent/app").mkdir(parents=True)
-        for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test"):
+        for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test",
+                     "app/first-admin.json", "app/test.key", "app/site.pem", "app/.startup/targets/local.json"):
+            (Path("agent") / name).parent.mkdir(parents=True, exist_ok=True)
             (Path("agent") / name).write_text("SYNTHETIC=value\n")
         self.check_delivery("agent", "v1.0.0")
 

@@ -99,7 +99,8 @@ class MountSpec:
             return False
         name = relative.casefold()
         if self.source_prefix == "backend":
-            return (name in {".startup", ".runtime", "build.env"} or
+            return (name in {".startup", ".runtime", "build.env", "first-admin.json"} or
+                    name.endswith((".key", ".pem")) or
                     name.startswith(".env") and relative != ".env.example")
         return name == ".env.private" or re.fullmatch(r"\.env\..*\.local", name) is not None
 
