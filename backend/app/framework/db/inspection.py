@@ -123,14 +123,8 @@ async def inspect_database(conn, target, selected, business, *, external=False):
     await verify_role(conn, runtime)
     reserved = set((target or {}).get("approved_empty_schemas", []))
     if external:
-        require(target and target.get("database_id"), "External management needs an approved target", code="target")
-        for name, plan in selected.items():
-            require(name in schemas, "Missing externally managed schema")
-            await verify_schema(conn, name)
-            expected = required(name, plan.structure, business)
-            expected.pop("alembic_version")
-            await verify_access(conn, name, runtime, expected, external=True)
-        return Inspection(server, route, target["database_id"], {}, "external")
+        require(target and target.get("database_id") and META in schemas,
+                "External management needs a verified binding", code="target")
     if META not in schemas:
         require(not objects and schemas.keys() <= selected.keys() | reserved and not (target and target.get("database_id")),
                 "Unregistered database requires independent adoption", code="target")
@@ -158,7 +152,10 @@ async def inspect_database(conn, target, selected, business, *, external=False):
         require(not any(row.domain_id == "application" for row in registered.values()), "Session owner conflict", code="target")
     if any(row.service_id == "agent" for row in registered.values()):
         require(set(SCHEMAS) <= registered.keys(), "Incomplete Agent registration")
-    check_dependencies(streams, selected)
+    if external:
+        require(selected.keys() <= registered.keys(), "Missing external registration", code="target")
+    else:
+        check_dependencies(streams, selected)
     listed = {}
     for row in await conn.execute(text("SELECT * FROM project_meta.managed_object")):
         listed.setdefault((row.schema_name, row.stream_id), set()).add((row.kind, row.parent_name, row.object_name))
@@ -178,6 +175,17 @@ async def inspect_database(conn, target, selected, business, *, external=False):
                 and (name, name) in streams, "Unapproved Agent domain or missing stream")
         plan = selected[name]
         stream = streams[name, name]
+        if external:
+            await verify_schema(conn, name)
+            require(stream.history_schema == name and stream.history_table == "alembic_version",
+                    "Unexpected external history")
+            actual = objects.get(name, {})
+            require(actual.keys() == listed.get((name, name), set()) | history_objects(),
+                    "Unregistered external object")
+            require(all(owner == runtime for owner, _ in actual.values()),
+                    "External object ownership mismatch", code="permission")
+            await verify_access(conn, name, runtime, required(name, plan.structure, business), external=True)
+            continue
         require(stream.history_schema == name and stream.history_table == "alembic_version"
                 and stream.baseline == plan.baseline and stream.target == stream.revision,
                 "Invalid domain or revision stream")
@@ -192,6 +200,8 @@ async def inspect_database(conn, target, selected, business, *, external=False):
     require(all(k[0] != "project_meta" and (registered[k[0]].service_id != "agent" or k[0] == k[1])
                 for k in streams), "Unexpected migration stream")
     require(schemas.keys() <= allowed and objects.keys() <= allowed, "Unknown database object or schema")
+    if external:
+        return Inspection(server, route, database_id, {}, "external", frozenset(registered), owner.instance_id)
     for name in selected.keys() - registered.keys():
         await check_empty_domain(conn, name, schemas, objects)
     state = "validated" if current == {n: p.head for n, p in selected.items()} else "upgrade_required"

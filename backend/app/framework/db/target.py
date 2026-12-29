@@ -170,9 +170,16 @@ def _write_target(target, binding):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stage = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as f:
+        payload = json.dumps(binding, ensure_ascii=False, indent=2).encode("utf-8")
+        if binding == target and path.exists():
+            # The pre-DDL replacement must preserve the operator's approval byte for byte.
+            original = path.read_bytes()
+            if json.loads(original.decode("utf-8"), object_pairs_hook=unique) != target:
+                raise Blocked("DATABASE_TARGET_FILE", code="target")
+            payload = original
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as f:
             stage = Path(f.name)
-            json.dump(binding, f, ensure_ascii=False, indent=2)
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
         try:

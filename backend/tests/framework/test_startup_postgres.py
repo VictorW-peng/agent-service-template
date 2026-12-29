@@ -827,3 +827,28 @@ def test_before_ddl_binding_and_read_only_restart(fixture_db, monkeypatch, capsy
         control.setattr(tempfile, "NamedTemporaryFile", deny)
         assert command(capsys, "db-prepare")[1]["databaseState"] == "validated"
         assert json.loads(path.read_bytes()) == binding
+
+
+def test_external_checks_bound_identity_without_version(fixture_db, monkeypatch, capsys):
+    # Use a previously migrated standalone fixture. All database actions are read-only.
+    path = approve(fixture_db, light=False)
+    target = json.loads(path.read_bytes())
+
+    async def evidence():
+        engine = create_engine(url_for(fixture_db))
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("SET TRANSACTION READ ONLY"))
+                row = (await conn.execute(text("SELECT database_id, instance_id FROM project_meta.database_owner"))).one()
+                return dict(target, database_id=str(row.database_id), instance_id=row.instance_id)
+        finally:
+            await engine.dispose()
+
+    binding = asyncio.run(evidence())
+    monkeypatch.setenv("DATABASE_MIGRATION_MODE", "disabled")
+    path.write_text(json.dumps(binding))
+    code, result = command(capsys, "db-prepare")
+    assert code == 0 and result["databaseState"] == "external"
+    for changed in (dict(instance_id="another"), dict(database_id="40000000-0000-4000-8000-000000000001")):
+        path.write_text(json.dumps(binding | changed))
+        assert command(capsys, "db-prepare")[0] == 1
