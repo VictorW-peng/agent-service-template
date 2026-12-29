@@ -907,3 +907,37 @@ def test_bound_auto_restart_and_existing_admin(fixture_db, monkeypatch, capsys, 
     monkeypatch.setenv("FIRST_ADMIN_FILE", str(tmp_path / "already-removed.json"))
     code, result = command(capsys, "admin-init", "production")
     assert code == 0 and result["adminState"] == "ready"
+
+
+def test_registered_peer_grants_and_routine_drift(fixture_db):
+    """Run after java_public_append. Each catalog mutation is rolled back."""
+    from app.framework.agentscope.schema import sdk_schema
+    from app.framework.db.errors import DatabaseStartupError
+    from app.framework.db.inspection import inspect_database, plans
+
+    target = json.loads(approve(fixture_db, light=False).read_bytes())
+    selected = {p.schema: p for p in plans(sdk_schema(), ())}
+
+    async def exercise():
+        engine = create_engine(url_for(fixture_db))
+        try:
+            async with engine.connect() as conn:
+                assert (await inspect_database(conn, target, selected, ())).state == "validated"
+                for statement in (
+                    "GRANT SELECT ON public.approved_business TO PUBLIC",
+                    "GRANT UPDATE(success) ON java_framework_history.flyway_schema_history TO PUBLIC",
+                    "ALTER FUNCTION project_meta.approve_domain STRICT",
+                    "ALTER FUNCTION project_meta.begin_stream STABLE",
+                    "ALTER FUNCTION project_meta.finish_stream SECURITY DEFINER",
+                    "UPDATE java_framework_history.flyway_schema_history SET success=false",
+                    "ALTER TABLE project_meta.database_owner DROP CONSTRAINT database_owner_format_version_check",
+                ):
+                    async with conn.begin_nested() as nested:
+                        await conn.execute(text(statement))
+                        with pytest.raises(DatabaseStartupError):
+                            await inspect_database(conn, target, selected, ())
+                        await nested.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

@@ -63,13 +63,28 @@ async def verify_access(conn, schema, role, expected, *, external=False):
     """), {"role": role, "s": schema})
     found = {}
     for row in rows:
+        require(not row.unsafe_acl and not row.column_acl, "Unexpected grant to another role", code="permission")
         if external and row.relname not in expected:
             continue
-        require(not row.unsafe_acl and not row.column_acl, "Unexpected grant to another role", code="permission")
         require(row.owned and row.relname in expected and expected[row.relname] <= set(row.rights),
                 "Object ownership or privileges mismatch", code="permission")
         found[row.relname] = expected[row.relname]
     require(found == expected, "Runtime privileges do not match the approved objects", code="permission")
+
+
+async def verify_peer_acl(conn, schema, objects):
+    # Peer table grants are checked against the common login. Extension relations
+    # in public do not belong to the peer's registered object inventory.
+    names = [name for kind, _, name in objects
+             if kind in {"table", "partition", "sequence", "view", "materialized_view"}]
+    require(not await conn.scalar(text("""
+        SELECT EXISTS (
+            SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=:schema AND c.relname=ANY(CAST(:names AS text[]))
+              AND (EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner)
+                   OR EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL))
+        )
+    """), {"schema": schema, "names": names}), "Unexpected peer grants", code="permission")
 
 
 async def verify_meta_acl(conn):
@@ -81,6 +96,11 @@ async def verify_meta_acl(conn):
         ) OR EXISTS (
             SELECT FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
             WHERE p.pronamespace='project_meta'::regnamespace AND a.grantee<>p.proowner
+        ) OR EXISTS (
+            SELECT FROM pg_proc p WHERE p.pronamespace='project_meta'::regnamespace AND
+                (p.prokind<>'f' OR p.proisstrict OR p.provolatile<>'v' OR p.proparallel<>'u'
+                 OR p.proleakproof OR p.proretset OR p.pronargdefaults<>0 OR p.provariadic<>0
+                 OR NOT has_function_privilege(p.oid,'EXECUTE'))
         ) OR EXISTS (
             SELECT FROM pg_class c, LATERAL aclexplode(c.relacl) a
             WHERE c.relnamespace='project_meta'::regnamespace AND a.grantee<>c.relowner

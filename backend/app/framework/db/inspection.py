@@ -8,7 +8,7 @@ from sqlalchemy import text
 from .catalog import META, PROTOCOL, compare, definitions, inventory, require
 from .declarations import domains
 from .migrations import SCHEMAS, histories
-from .privileges import required, verify_access, verify_meta_acl, verify_role, verify_schema
+from .privileges import required, verify_access, verify_meta_acl, verify_peer_acl, verify_role, verify_schema
 from .target import endpoint, unique
 
 
@@ -218,6 +218,7 @@ async def check_application_domain(conn, domain, streams, listed, schemas, objec
     await verify_schema(conn, name)
     require(all(owner == runtime for owner, _ in objects.get(name, {}).values()),
             "Application ownership mismatch", code="permission")
+    await verify_peer_acl(conn, name, objects.get(name, {}))
     expected = set()
     for key, stream in relevant.items():
         identifier = key[1]
@@ -238,6 +239,7 @@ async def check_application_domain(conn, domain, streams, listed, schemas, objec
             allowed.add(schema)
             actual = objects.get(schema, {})
             await verify_schema(conn, schema, metadata=True)
+            await verify_peer_acl(conn, schema, actual)
             require(all(owner == runtime for owner, _ in actual.values()),
                     "Flyway history ownership mismatch", code="permission")
             require(actual.keys() == {("table", "", "flyway_schema_history"), ("index", "", "flyway_schema_history_pk"),
