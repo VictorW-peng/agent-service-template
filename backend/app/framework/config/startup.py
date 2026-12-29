@@ -6,7 +6,7 @@ import sys
 from .environment import CONFIG_KEYS, load_environment, resolve_server_listener
 from .paths import ROOT
 
-CONTROL_KEYS = {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"}
+CONTROL_KEYS = {"FIRST_ADMIN_FILE"}
 
 
 class Blocked(Exception):
@@ -61,10 +61,11 @@ def database_mode():
 def configuration(environment, action, database_inputs):
     if os.environ.setdefault("APP_ENV", environment) != environment:
         raise Blocked("APP_ENV", "动作与进程环境冲突")
+    if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ:
+        raise Blocked("DATABASE_TYPE", remedy="移除旧迁移凭据")
     for key in CONTROL_KEYS:
         if key in os.environ and not (
-            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"} or
-            key == "DATABASE_MIGRATION_CREDENTIAL_FILE" and action == "db-migrate"
+            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"}
         ):
             raise Blocked(key, "不属于当前作用域", "仅传给独立受控动作")
     load_environment(ROOT)

@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from ..config import settings
 from ..config.paths import workspace_directory
-from .connection import create_engine
+from .connection import create_engine, database_url
 from .declarations import BusinessSchema, domains
 from .inspection import inspect_database, plans
 from .target import confirm_target, database_inputs, read_target, save_binding
@@ -21,14 +21,13 @@ logger = logging.getLogger("uvicorn.error.storage")
 
 
 def runtime_database(sdk, business: BusinessSchema | None = None):
-    if os.getenv("POSTGRESQL_DATABASE_URL") or os.getenv("DATABASE_TARGET_FILE"):
+    try:
+        postgres = database_inputs(required=business is not None or settings.APP_ENV != "local")
+    except Blocked as error:
+        raise DatabaseStartupError("Startup blocked: " + error.item["key"]) from None
+    if postgres:
         logger.info("Agent storage: PostgreSQL")
         return postgres_database(sdk, business)
-    if settings.APP_ENV == "production":
-        raise DatabaseStartupError("Production requires POSTGRESQL_DATABASE_URL")
-    if business is not None:
-        raise DatabaseStartupError("BusinessApp.database requires PostgreSQL. Set POSTGRESQL_DATABASE_URL")
-    database_mode()
     path = workspace_directory() / ".storage" / "agent.sqlite3"
     logger.info("Agent storage: SQLite %r", str(path))
     return sqlite_database(sdk.metadata, path)
@@ -37,12 +36,9 @@ def runtime_database(sdk, business: BusinessSchema | None = None):
 @asynccontextmanager
 async def postgres_database(sdk, business: BusinessSchema | None = None):
     domains(business)
-    url = os.getenv("POSTGRESQL_DATABASE_URL")
-    if not url:
-        raise DatabaseStartupError("PostgreSQL migration requires POSTGRESQL_DATABASE_URL")
     try:
         async with managed_database(sdk, business, "start") as (engine, _):
-            yield engine, url
+            yield engine, engine.url.render_as_string(hide_password=True)
     except Blocked as error:
         raise DatabaseStartupError("Startup blocked: " + error.item["key"]) from None
 
@@ -54,7 +50,7 @@ async def managed_database(sdk, business, action):
     target = read_target(selected)
     mode = database_mode()
     with database_stage("URL configuration"):
-        engine = create_engine(os.environ["POSTGRESQL_DATABASE_URL"])
+        engine = create_engine(database_url())
     try:
         production = os.getenv("APP_ENV") == "production"
         automatic = action in {"start", "prepare", "db-prepare"} and mode == "auto"

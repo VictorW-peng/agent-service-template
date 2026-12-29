@@ -38,7 +38,7 @@ class StorageStartupTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AGENT_WORKSPACE_DIR=str(self.workspace),
                                     AGENT_AUTH_MODE="development", AGENT_PRINCIPAL_ID="test", AGENT_ID="startup", NACOS_MCP_POLICY_DATA_ID="",
                                     OPENAI_MODEL="test", OPENAI_API_KEY="fixture", OPENAI_BASE_URL="http://test.invalid"))
-        os.environ.pop("POSTGRESQL_DATABASE_URL", None)
+        os.environ["DATABASE_TYPE"] = "sqlite"
 
     def stub_model(self):
         def transport(**kwargs):
@@ -46,12 +46,10 @@ class StorageStartupTests(unittest.TestCase):
 
         self.enterContext(patch("app.framework.agentscope.model.DefaultAsyncHttpxClient", transport))
 
-    def test_first_question_without_database_settings(self):
+    def test_first_question_with_explicit_sqlite(self):
         self.stub_model()
-        for empty in (False, True):
-            if empty:
-                os.environ["POSTGRESQL_DATABASE_URL"] = ""
-            with self.subTest(empty=empty), self.assertLogs("uvicorn.error", "INFO") as logs, TestClient(app) as client:
+        for _ in range(2):
+            with self.assertLogs("uvicorn.error", "INFO") as logs, TestClient(app) as client:
                 self.assertIn(repr(str(self.path)), "".join(logs.output))
                 response = client.post("/api/runs", json={"input": "hello"})
                 self.assertEqual(response.status_code, 202)
@@ -126,9 +124,9 @@ class StorageStartupTests(unittest.TestCase):
             if tables:
                 declaration.name = "reports"
             business = replace(application, database=declaration)
-            reason = "PROJECT_ID" if runtime else "BusinessApp.database"
+            reason = "DATABASE_USERNAME" if runtime else "DATABASE_TYPE"
             with self.subTest(postgres=bool(runtime), tables=tables), patch.dict(
-                os.environ, POSTGRESQL_DATABASE_URL=runtime
+                os.environ, DATABASE_TYPE="postgresql" if runtime else "sqlite"
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))) as connect:
                 with self.assertRaisesRegex(DatabaseStartupError, reason), TestClient(create_app(business=business)):
                     self.fail("Unexpected startup")
@@ -136,14 +134,15 @@ class StorageStartupTests(unittest.TestCase):
                 self.assertFalse(self.path.parent.exists())
 
     def test_process_settings_override_local_file(self):
-        (self.workspace / ".env.local").write_text("AGENT_SUGGESTIONS=\nPOSTGRESQL_DATABASE_URL=invalid\n")
-        environment = dict(os.environ, POSTGRESQL_DATABASE_URL="")
+        (self.workspace / ".env.local").write_text("AGENT_SUGGESTIONS=\nDATABASE_TYPE=invalid\n")
+        environment = dict(os.environ, DATABASE_TYPE="sqlite")
         environment.pop("PYTHON_DOTENV_DISABLED", None)
         subprocess.run([sys.executable, "-B", "-c", """
 from app.framework.config import paths
 import sys
 from pathlib import Path
 paths.ROOT = Path(sys.argv[1])
+(paths.ROOT / "startup.json").write_bytes(Path("startup.json").read_bytes())
 from app.main import app
 from fastapi.testclient import TestClient
 with TestClient(app) as client:
@@ -162,9 +161,9 @@ with TestClient(app) as client:
     def test_startup_failures_preserve_the_original_file(self):
         url = "postgresql+asyncpg://runner:secret@db.invalid/test"
         logs = self.enterContext(self.assertLogs("uvicorn.error", "INFO"))
-        for runtime, reason in (("", "SQLite.*.storage"), (" ", "POSTGRESQL_DATABASE_URL"), (url, "PROJECT_ID")):
+        for runtime, reason in (("sqlite", "SQLite.*.storage"), (" ", "DATABASE_TYPE"), ("postgresql", "DATABASE_USERNAME")):
             with self.subTest(reason=reason), patch.dict(
-                os.environ, POSTGRESQL_DATABASE_URL=runtime
+                os.environ, DATABASE_TYPE=runtime
             ), patch("asyncpg.connect", AsyncMock(side_effect=ConnectionError(url))):
                 self.assert_startup_fails_safely(reason)
         self.assertNotIn("secret", "".join(logs.output))
@@ -173,7 +172,7 @@ with TestClient(app) as client:
         url = "postgresql+asyncpg://app:secret@db.invalid/test"
         for mode, reason in (("auto", "migration and runtime validation"), ("validate", "read-only database inspection")):
             with (self.subTest(mode=mode),
-                  patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="sample", APP_ENV="local",
+                  patch.dict(os.environ, DATABASE_TYPE="postgresql", DATABASE_USERNAME="app", DATABASE_PASSWORD="secret", PROJECT_ID="sample", APP_ENV="local",
                              DATABASE_TARGET_FILE=str(self.workspace / "target.json"), DATABASE_MIGRATION_MODE=mode),
                   patch("app.framework.db.startup.read_target", return_value={"database_id": "approved"}),
                   patch("asyncpg.connect", AsyncMock(side_effect=PermissionError(url))) as connect,
@@ -188,7 +187,7 @@ with TestClient(app) as client:
 
         router = APIRouter()
         os.environ.update(AGENT_ID="switch-" + uuid4().hex, EQUIPMENT_DB=str(self.workspace / "equipment.db"),
-                          POSTGRESQL_DATABASE_URL="")
+                          DATABASE_TYPE="sqlite")
         with closing(sqlite3.connect(os.environ["EQUIPMENT_DB"])) as db, db:
             db.execute("CREATE TABLE devices (name TEXT)")
             db.execute("INSERT INTO devices VALUES ('pump')")

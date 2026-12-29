@@ -16,7 +16,7 @@ PRIVATE = "sensitive-fixture-only"
 def invoke(*args, **settings):
     env = {k: v for k, v in os.environ.items()
            if k not in CONFIG_KEYS | {"APP_ENV", "FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"}}
-    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development")
+    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development", DATABASE_TYPE="sqlite")
     env.update(settings)
     if os.name == "nt":
         command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./service.ps1"]
@@ -62,13 +62,13 @@ def test_private_environment_rejects_unsafe_values(tmp_path, line):
 def test_startup_manifest():
     manifest = json.loads((ROOT / "startup.json").read_text("utf-8"))
     assert manifest["template"] == manifest["profile"] == "agent"
-    assert manifest["schema_version"] == 1 and "check" in manifest["actions"]
+    assert manifest["schema_version"] == 2 and manifest["business_inputs"] == [] and "check" in manifest["actions"]
     inputs = {item["key"]: item for item in manifest["inputs"]}
     assert len(inputs) == len(manifest["inputs"])
     example = read_example(ROOT)
-    for key in ("DATABASE_TARGET_FILE", "DATABASE_MIGRATION_MODE", "PROJECT_ID", "POSTGRESQL_DATABASE_URL"):
+    for key in ("DATABASE_TARGET_FILE", "DATABASE_MIGRATION_MODE", "PROJECT_ID", "APP_NAME", "DATABASE_TYPE"):
         assert key in inputs and key in example and key in CONFIG_KEYS
-    for key, scope in (("FIRST_ADMIN_FILE", "first_admin"), ("DATABASE_MIGRATION_CREDENTIAL_FILE", "migration")):
+    for key, scope in (("FIRST_ADMIN_FILE", "first_admin"),):
         assert inputs[key]["scope"] == scope and inputs[key]["sensitive"]
         assert key not in CONFIG_KEYS and key not in example
     assert len(manifest["upgrade"]["light_managed"]) == 19
@@ -96,28 +96,37 @@ sys.addaudithook(deny_io)
 sys.exit(main(['check', 'local', '--json']))
 """
     env = {key: value for key, value in os.environ.items() if key not in CONFIG_KEYS | {"APP_ENV"}}
-    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development")
+    env.update(PYTHON_DOTENV_DISABLED="1", AGENT_AUTH_MODE="development", DATABASE_TYPE="sqlite")
     result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script], cwd=ROOT,
                             env=env, capture_output=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "ok"
 
 
+@pytest.mark.parametrize("mode", ["allow", "invalid", "verify-full", "verify-ca"])
+def test_check_requires_supported_tls_and_trust(mode):
+    status, report = invoke("check", "local", DATABASE_TYPE="postgresql", DATABASE_USERNAME="runner",
+                            DATABASE_PASSWORD=PRIVATE, DATABASE_SSL_MODE=mode)
+    assert status == 1 and report["missing"][0]["key"] in {"DATABASE_SSL_MODE", "DATABASE_SSL_ROOT_CERT"}
+
+
 def test_url_round_trip():
-    from sqlalchemy.engine import URL
-    from app.framework.db.connection import parse_database_url
+
+    from app.framework.db.connection import database_url
 
     text = "用户 :/%@#"
-    raw = URL.create("postgresql+asyncpg", text, text, "::1", 5432, text).render_as_string(hide_password=False)
-    url, _ = parse_database_url(raw)
+    url = database_url(dict(DATABASE_HOST="::1", DATABASE_PORT="5432", DATABASE_USERNAME=text,
+                            DATABASE_PASSWORD=text, DATABASE_NAME=text, DATABASE_SSL_MODE="require"))
     assert (url.username, url.password, url.host, url.database) == (text, text, "::1", text)
 
 
 def test_light_check_needs_no_live_target():
     light = dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="fixture-agent", PROJECT_ID="fixture",
                  AGENT_API_PREFIX="/api/agent", AGENT_AUTH_MODE="required", AUTH_LOGIN_MODE="local",
-                 AUTH__WEB_ORIGINS="http://localhost:5173", DATABASE_TARGET_FILE=".startup/test.json",
-                 POSTGRESQL_DATABASE_URL="postgresql+asyncpg://runner:unused@db.invalid/fixture")
+                 AUTH_WEB_ORIGINS="http://localhost:5173", DATABASE_TARGET_FILE=".startup/test.json",
+                 DATABASE_TYPE="postgresql", DATABASE_HOST="db.invalid", DATABASE_PORT="5432",
+                 DATABASE_USERNAME="runner", DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="fixture",
+                 DATABASE_SSL_MODE="require", AUTH_COOKIE_PATH="/api")
     status, report = invoke("check", "test", **light)
     assert status == 0 and report["databaseState"] == "unverified"
     assert report["adminState"] == "unknown" and report["next"] == "prepare"
@@ -137,16 +146,17 @@ def test_invalid_short_action_is_offline(action, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(startup, "installation", lambda: None)
     monkeypatch.setattr(startup, "database_action", lambda *_: pytest.fail("reached database"))
     base = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_API_PREFIX="/api/agent",
-                AGENT_ID="assistant", AUTH__WEB_ORIGINS="https://example.invalid", PROJECT_ID="sample",
+                AGENT_ID="assistant", AUTH_WEB_ORIGINS="https://example.invalid", PROJECT_ID="sample",
                 DATABASE_TARGET_FILE=str(tmp_path / "target.json"),
-                POSTGRESQL_DATABASE_URL="postgresql+asyncpg://app:unused@db.invalid/db")
+                DATABASE_TYPE="postgresql", DATABASE_HOST="db.invalid", DATABASE_PORT="5432",
+                DATABASE_USERNAME="app", DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="db", DATABASE_SSL_MODE="prefer")
     for environment, invalid, key in [
         ("local", dict(AGENT_LIGHT_ENABLED="1"), "AGENT_LIGHT_ENABLED"),
         ("local", dict(AGENT_BRIDGE_ENABLED="no"), "AGENT_BRIDGE_ENABLED"),
         ("local", dict(AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
         ("test", dict(AGENT_LIGHT_ENABLED="false", AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
         ("production", dict(AGENT_AUTH_MODE="development"), "AGENT_AUTH_MODE"),
-        ("local", dict(AUTH__WEB_ORIGINS="invalid"), "AUTH__WEB_ORIGINS"),
+        ("local", dict(AUTH_WEB_ORIGINS="invalid"), "AUTH_WEB_ORIGINS"),
         ("local", dict(AUTH_LOGIN_MODE="xinjing", XJ_ENTRY_ENABLED="true", XJ_FIRST_VISIT="pending"), "XJ_KID"),
     ]:
         with monkeypatch.context() as m:
@@ -165,7 +175,8 @@ def test_offline_check_rejects_wrong_project(tmp_path):
                                       database_name="db", dedicated=True, approved_routes=[route],
                                       domains=["agentscope", "agent_app"])))
     code, result = invoke("check", "local", PROJECT_ID="sample", DATABASE_TARGET_FILE=str(target),
-                          POSTGRESQL_DATABASE_URL="postgresql+asyncpg://app:unused@db.invalid/db")
+                          DATABASE_TYPE="postgresql", DATABASE_HOST="db.invalid", DATABASE_PORT="5432",
+                DATABASE_USERNAME="app", DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="db", DATABASE_SSL_MODE="prefer")
     assert code == 1 and result["code"] == "target"
 
 

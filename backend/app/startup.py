@@ -109,7 +109,7 @@ def execute(action, environment, report, interactive=False):
         finally:
             os.environ.update(controls)
         if business.database is not None and not postgres:
-            raise Blocked("POSTGRESQL_DATABASE_URL")
+            raise Blocked("DATABASE_TYPE")
     except Blocked:
         raise
     except Exception as error:
@@ -122,7 +122,7 @@ def execute(action, environment, report, interactive=False):
     if action == "admin-init" and not light:
         raise Blocked("AGENT_LIGHT_ENABLED", code="admin")
     if action == "db-migrate" and not postgres:
-        raise Blocked("POSTGRESQL_DATABASE_URL")
+        raise Blocked("DATABASE_TYPE")
     if action == "check":
         report["next"] = "prepare"
     elif postgres:

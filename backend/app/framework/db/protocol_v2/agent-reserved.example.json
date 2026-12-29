@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "project_id": "quality-hub",
+  "environment": "local",
+  "instance_id": "10.20.30.40:5432",
+  "database_name": "quality_hub_local",
+  "dedicated": true,
+  "domains": [
+    "agentscope",
+    "agent_app"
+  ],
+  "approved_routes": [
+    {
+      "host": "db.example.invalid",
+      "port": 5432,
+      "server_addr": "10.20.30.40",
+      "server_port": 5432,
+      "database_oid": 16384
+    }
+  ],
+  "approved_empty_schemas": [
+    "app"
+  ]
+}

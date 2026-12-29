@@ -17,19 +17,17 @@ def database_inputs(required=False):
     project = os.getenv("PROJECT_ID", "")
     if project and not re.fullmatch("[a-z][a-z0-9]*(-[a-z0-9]+)*", project):
         raise Blocked("PROJECT_ID")
-    raw = os.getenv("POSTGRESQL_DATABASE_URL", "")
-    target = os.getenv("DATABASE_TARGET_FILE", "")
-    if not required and not (raw or target):
+    if "POSTGRESQL_DATABASE_URL" in os.environ:
+        raise Blocked("DATABASE_TYPE", remedy="移除旧连接串并配置数据库分字段")
+    storage = os.getenv("DATABASE_TYPE")
+    if storage == "sqlite" and not required and os.getenv("APP_ENV", "local") == "local" and not (
+            os.getenv("AGENT_BRIDGE_ENABLED") == "true" or os.getenv("AGENT_LIGHT_ENABLED") == "true"):
         return False
-    from .connection import parse_database_url
-    try:
-        url, _ = parse_database_url(raw)
-        if os.getenv("AGENT_CONTAINER") == "1" and url.host in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError()
-        if not all((url.database, url.host, url.username)) or url.query:
-            raise ValueError()
-    except Exception:
-        raise Blocked("POSTGRESQL_DATABASE_URL", remedy="提供完整的 postgresql+asyncpg 连接") from None
+    if storage != "postgresql":
+        raise Blocked("DATABASE_TYPE")
+    from .connection import database_url
+    database_url()
+    target = os.getenv("DATABASE_TARGET_FILE", "")
     if not project:
         raise Blocked("PROJECT_ID")
     if not target.strip() or target != target.strip():
@@ -88,6 +86,16 @@ def read_target(schemas):
         data = read_private(path)
         fields = {"format", "project_id", "environment", "instance_id", "database_name",
                   "dedicated", "domains", "approved_routes"}
+        if "approved_empty_schemas" in data:
+            fields.add("approved_empty_schemas")
+            reserved = data["approved_empty_schemas"]
+            excluded = {"agentscope", "agent_app", "light_app", "project_meta", "information_schema",
+                        "java_framework_history", "java_business_history", *schemas}
+            if (not isinstance(reserved, list) or not all(
+                    isinstance(s, str) and re.fullmatch("[a-z][a-z0-9_]{0,62}", s)
+                    and not s.startswith("pg_") and s not in excluded for s in reserved)
+                    or len(set(reserved)) != len(reserved)):
+                raise ValueError()
         if "database_id" in data:
             if str(UUID(data["database_id"])) != data["database_id"]:
                 raise ValueError()

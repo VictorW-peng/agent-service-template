@@ -28,7 +28,8 @@ from .framework.integrations import (
     ResourceRegistry,
     load_execution_policy,
 )
-from .framework.db.connection import parse_database_url
+from .framework.db.target import database_inputs
+from .framework.config.startup import Blocked
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -321,9 +322,9 @@ def check_production(
         field = key if key in CONFIG_KEYS else "app.business.application or runtime settings"
         raise CheckError(f"invalid {field}") from None
     try:
-        parse_database_url(os.getenv("POSTGRESQL_DATABASE_URL", ""))
-    except (ValueError, SQLAlchemyError):
-        raise CheckError("invalid POSTGRESQL_DATABASE_URL") from None
+        database_inputs(required=True)
+    except Blocked as error:
+        raise CheckError("invalid " + error.item["key"]) from None
     if "AGENT_WORKSPACE_DIR" in os.environ and not os.environ["AGENT_WORKSPACE_DIR"].strip():
         raise CheckError("AGENT_WORKSPACE_DIR must not be blank")
     try:
@@ -334,14 +335,6 @@ def check_production(
             probe.write(b"check")
     except OSError:
         raise CheckError("AGENT_WORKSPACE_DIR must be a writable directory") from None
-    if "AGENT_STARTUP_SOCKET" in os.environ:
-        from .framework.config.startup import installation
-        from .framework.db.handoff import exchange
-        from .framework.db.inspection import plans
-        from .framework.db.target import database_inputs
-        installation()
-        database_inputs(required=True)
-        exchange("check", {p.schema: p for p in plans(sdk_schema(), database_domains(application))})
 
 
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,

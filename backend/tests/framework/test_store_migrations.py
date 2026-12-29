@@ -86,7 +86,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_reports_failed_connection_stage_without_driver_secrets(self):
         url = "postgresql+asyncpg://runner:runtime-secret@db.example/production"
-        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="demo", DATABASE_TARGET_FILE=".startup/test.json", DATABASE_MIGRATION_MODE="validate"), \
+        with patch.dict(os.environ, DATABASE_TYPE="postgresql", DATABASE_USERNAME="runner", DATABASE_PASSWORD="runtime-secret", PROJECT_ID="demo", DATABASE_TARGET_FILE=".startup/test.json", DATABASE_MIGRATION_MODE="validate"), \
              patch("asyncpg.connect", AsyncMock(side_effect=RuntimeError(url))) as connect:
             with self.assertRaisesRegex(RuntimeError, "read-only database inspection") as error:
                 async with postgres_database():
@@ -102,26 +102,26 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         conn.begin = MagicMock()
         bound = dict(database_id="test-id")
         result = SimpleNamespace(database_id="test-id", state="validated")
-        with (patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url, PROJECT_ID="demo",
+        with (patch.dict(os.environ, DATABASE_TYPE="postgresql", DATABASE_USERNAME="runner", DATABASE_PASSWORD="runtime-secret", PROJECT_ID="demo",
                          DATABASE_TARGET_FILE=".startup/test.json", DATABASE_MIGRATION_MODE="validate"),
               patch("app.framework.db.startup.create_engine", return_value=engine) as create,
               patch("app.framework.db.startup.read_target", return_value=bound),
               patch("app.framework.db.startup.inspect_database", return_value=result) as inspect,
               patch("alembic.command.upgrade") as upgrade_db):
             async with postgres_database() as (runtime, connection_url):
-                create.assert_called_once_with(url)
+                self.assertEqual(create.call_args.args[0].username, "runner")
                 inspect.assert_awaited_once()
                 self.assertIs(inspect.await_args.args[0], conn)
                 self.assertIn("READ ONLY", str(conn.execute.await_args.args[0]))
                 upgrade_db.assert_not_called()
                 self.assertIs(engine, runtime)
-                self.assertEqual(connection_url, url)
+                self.assertNotIn("runtime-secret", str(connection_url))
                 engine.dispose.assert_not_awaited()
             engine.dispose.assert_awaited_once()
 
     async def test_standalone_migration_requires_postgres(self):
-        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL=""), \
-             self.assertRaisesRegex(RuntimeError, "POSTGRESQL_DATABASE_URL"):
+        with patch.dict(os.environ, DATABASE_TYPE="sqlite"), \
+             self.assertRaisesRegex(RuntimeError, "DATABASE_TYPE"):
             await migrate()
 
 
@@ -260,7 +260,9 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(names, {"idx_t_run_session_id_id", "uk_t_run_active"})
 
     def test_ssl_mode_is_configurable(self):
-        for mode in ("disable", "prefer", "require", "verify-full"):
+        from certifi import where
+        self.enterContext(patch.dict(os.environ, DATABASE_SSL_ROOT_CERT=where()))
+        for mode in ("disable", "prefer", "require", "verify-full", "verify-ca"):
             create_engine(f"postgresql+asyncpg://example/db?ssl={mode}")
         with self.assertRaises(ValueError):
             create_engine("postgresql+asyncpg://example/db?ssl=invalid")
