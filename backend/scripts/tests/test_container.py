@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_compose_tests_do_not_inherit_local_files_or_ports(monkeypatch):
-    keys = {"COMPOSE_ENV_FILES", "COMPOSE_FILE", "APP_ENV", "BIND_ADDRESS", "BACKEND_IMAGE", "BACKEND_PORT"}
+    keys = {"COMPOSE_ENV_FILES", "COMPOSE_FILE", "APP_ENV", "BIND_ADDRESS", "BACKEND_IMAGE", "BACKEND_PORT",
+            "DATABASE_HOST", "DATABASE_PASSWORD", "AGENT_TARGET_DIR", "APP_ENV_FILE", "FIRST_ADMIN_FILE"}
     for key in keys:
         monkeypatch.setenv(key, "host-value")
     monkeypatch.setenv("AGENT_DOCKER_WSL", "1")

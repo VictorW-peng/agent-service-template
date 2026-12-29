@@ -139,3 +139,14 @@ def test_release_version_must_advance_stable(origin):
         publish("v0.1.0", changed)
     assert not git("ls-remote", "--tags", "origin")
     assert git("ls-remote", "origin", "stable").startswith(selected)
+
+
+@pytest.mark.parametrize("name", [".env.local", "app/.ENV.test", ".startup/targets/local.json", "app/test.key"])
+def test_refuse_private_tag_before_publication(origin, name):
+    path = Path("backend") / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("private-test-marker")
+    revision = commit()
+    with pytest.raises(ValueError, match="Private configuration"):
+        runpy.run_path(str(CLI))["template_release"]("v0.1.0", revision)
+    assert not git("ls-remote", "--tags", "origin")

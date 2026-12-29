@@ -590,7 +590,7 @@ class ImageRelease(unittest.TestCase):
         mode = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST")
         full = mode in ("1", "sqlite")
         database = mode == "1"
-        if database and not all(os.environ.get(k) for k in ("IMAGE_TEST_POSTGRESQL_URL", "IMAGE_TEST_DATABASE_TARGET_FILE")):
+        if database and not all(os.environ.get(k) for k in ("IMAGE_TEST_DATABASE_ENV_FILE", "IMAGE_TEST_DATABASE_TARGET_FILE")):
             self.skipTest("requires a migrated disposable PostgreSQL test database and approved target binding")
         Path("agent").mkdir()
         Path("agent/.gitignore").write_text("/build.env\n__pycache__/\n")
@@ -644,25 +644,26 @@ class ImageRelease(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(ROOT / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"BACKEND_IMAGE={image}\nBACKEND_PORT=0\nAPP_ENV=local\n")
-        (deploy / ".startup").mkdir(exist_ok=True)
-        (deploy / ".env.local.compose.local").write_text(
-            "AGENT_AUTH_MODE=development\n"
-            "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
-            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n")
+        (deploy / ".startup/targets").mkdir(parents=True, exist_ok=True)
+        inputs = "DATABASE_TYPE=sqlite\n"
         if database:
-            target = deploy / ".startup/test.json"
+            target = deploy / ".startup/targets/local.json"
             shutil.copyfile(os.environ["IMAGE_TEST_DATABASE_TARGET_FILE"], target)
             values = json.loads(target.read_text("utf-8"))
             assert values["database_id"] and values["environment"] == "local"
-            (deploy / "compose.override.yaml").write_text(
-                "services:\n  app:\n    environment:\n"
-                "      POSTGRESQL_DATABASE_URL: ${IMAGE_TEST_POSTGRESQL_URL:?}\n"
-                "      DATABASE_MIGRATION_MODE: validate\n"
-                "      DATABASE_TARGET_FILE: .startup/test.json\n"
-                "      PROJECT_ID: " + json.dumps(values["project_id"]) + "\n")
+            from app.framework.config.startup_contract import parse_env
+
+            fields = Path(os.environ["IMAGE_TEST_DATABASE_ENV_FILE"]).read_text("utf-8")
+            expected = {"DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME", "DATABASE_USERNAME",
+                        "DATABASE_PASSWORD", "DATABASE_SSL_MODE"}
+            assert set(parse_env(fields)) == expected
+            inputs = (fields + "\nDATABASE_TYPE=postgresql\nDATABASE_MIGRATION_MODE=validate\n"
+                      + "PROJECT_ID=" + values["project_id"] + "\n")
+        (deploy / ".env.local").write_text(
+            inputs + "AGENT_AUTH_MODE=development\n"
+            "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
+            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n", "utf-8")
         env = isolated_compose_env()
-        if env.get("AGENT_DOCKER_WSL") == "1":
-            env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = docker("compose", "-p", app_name)
         try:
             subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"], cwd=deploy, env=env, check=True)

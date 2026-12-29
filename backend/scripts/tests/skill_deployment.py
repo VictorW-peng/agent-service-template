@@ -27,10 +27,11 @@ class SkillDeployment(unittest.TestCase):
         shutil.copy2(self.config, self.site)
         (self.site / ".env").write_text(
             f"BACKEND_IMAGE={BACKEND}\nAPP_ENV=local\nBACKEND_PORT=0\nBIND_ADDRESS=127.0.0.1\n")
+        (self.site / ".startup/targets").mkdir(parents=True)
         (self.site / ".env.local").write_text(
             "AGENT_AUTH_MODE=development\n"
             "OPENAI_MODEL=test\nOPENAI_API_KEY=test\nOPENAI_BASE_URL=http://127.0.0.1:18743/v1\n"
-            "POSTGRESQL_DATABASE_URL=\nPIP_NO_INDEX=1\nPYTHONDONTWRITEBYTECODE=1\n")
+            "DATABASE_TYPE=sqlite\n")
         self.env = isolated_compose_env()
         self.addCleanup(self.compose, "down", "--volumes")
 
