@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "template": "agent",
   "profile": "agent",
   "tools": [
@@ -67,16 +67,24 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "项目标识",
-      "remedy": "运行 setup 配置当前服务的项目标识"
+      "remedy": "核对当前服务的 PROJECT_ID",
+      "defaults": {
+        "local": "agent-service-template",
+        "test": "agent-service-template",
+        "production": "agent-service-template"
+      },
+      "empty_allowed": false,
+      "derive": "project_id",
+      "group": "服务与运行"
     },
     {
       "key": "AGENT_ID",
@@ -91,16 +99,24 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "助手标识",
-      "remedy": "运行 setup 配置当前服务的助手标识"
+      "remedy": "核对当前服务的 AGENT_ID",
+      "defaults": {
+        "local": "agent-service-template-agent",
+        "test": "agent-service-template-agent",
+        "production": "agent-service-template-agent"
+      },
+      "empty_allowed": false,
+      "derive": "agent_id",
+      "group": "服务与运行"
     },
     {
       "key": "AGENT_API_PREFIX",
@@ -115,16 +131,22 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "助手接口前缀",
-      "remedy": "运行 setup 配置当前服务的助手接口前缀"
+      "remedy": "核对当前服务的 AGENT_API_PREFIX",
+      "defaults": {
+        "local": "/api"
+      },
+      "empty_allowed": false,
+      "derive": "agent_prefix",
+      "group": "服务与运行"
     },
     {
       "key": "AGENT_LIGHT_ENABLED",
@@ -139,40 +161,22 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
-          "environment_private"
-        ],
-        "deployment": [
-          "runtime_injection"
-        ]
-      },
-      "purpose": "轻量应用开关",
-      "remedy": "运行 setup 配置当前服务的轻量应用开关"
-    },
-    {
-      "key": "AGENT_BRIDGE_ENABLED",
-      "kind": "boolean",
-      "sensitive": false,
-      "scope": "runtime",
-      "when": {},
-      "required": "blocking",
-      "sources": {
-        "native": [
           "process",
           "environment_private"
         ],
-        "compose": [
-          "container_process",
-          "container_private",
-          "environment_private"
-        ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
-      "purpose": "桥接开关",
-      "remedy": "运行 setup 配置当前服务的桥接开关"
+      "purpose": "轻量应用开关",
+      "remedy": "核对当前服务的 AGENT_LIGHT_ENABLED",
+      "defaults": {
+        "local": "false"
+      },
+      "empty_allowed": false,
+      "derive": "light_enabled",
+      "group": "服务与运行"
     },
     {
       "key": "AGENT_AUTH_MODE",
@@ -187,20 +191,28 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "身份策略",
-      "remedy": "运行 setup 配置当前服务的身份策略",
+      "remedy": "核对当前服务的 AGENT_AUTH_MODE",
       "choices": [
         "development",
         "required"
-      ]
+      ],
+      "defaults": {
+        "local": "development",
+        "test": "required",
+        "production": "required"
+      },
+      "empty_allowed": false,
+      "derive": "agent_auth",
+      "group": "服务与运行"
     },
     {
       "key": "SERVER_HOST",
@@ -215,15 +227,21 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "监听地址",
-      "remedy": "运行 setup 配置当前服务的监听地址"
+      "remedy": "核对当前服务的 SERVER_HOST",
+      "defaults": {
+        "local": "127.0.0.1"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
     },
     {
       "key": "SERVER_PORT",
@@ -238,15 +256,22 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "监听端口",
-      "remedy": "运行 setup 配置当前服务的监听端口"
+      "remedy": "核对当前服务的 SERVER_PORT",
+      "defaults": {
+        "local": "15002"
+      },
+      "empty_allowed": false,
+      "derive": "server_port",
+      "group": "服务与运行"
     },
     {
       "key": "AGENT_WORKSPACE_DIR",
@@ -265,24 +290,451 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "持久工作区",
-      "remedy": "运行 setup 配置当前服务的持久工作区"
+      "remedy": "核对当前服务的 AGENT_WORKSPACE_DIR",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "服务与运行"
     },
     {
-      "key": "POSTGRESQL_DATABASE_URL",
+      "key": "APP_NAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "应用名",
+      "remedy": "核对当前服务的 APP_NAME",
+      "defaults": {
+        "local": "agent-service-template-agent",
+        "test": "agent-service-template-agent",
+        "production": "agent-service-template-agent"
+      },
+      "empty_allowed": false,
+      "derive": "service_name",
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_PRINCIPAL_ID",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "内部主体标识，影响会话可见范围，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_PRINCIPAL_ID",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_DISPLAY_NAME",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "助手显示名称，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_DISPLAY_NAME",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_WELCOME",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "助手欢迎语，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_WELCOME",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_SUGGESTIONS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "推荐问题的 JSON 字符串数组，填 [] 关闭，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_SUGGESTIONS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_KNOWLEDGE_CONFIG",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "知识库私有 JSON 路径，相对服务根目录，留空关闭，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_KNOWLEDGE_CONFIG",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "RUN_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单次运行总时限，单位：秒，非敏感",
+      "remedy": "核对当前服务的 RUN_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "600"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_CONFIRMATION_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单项工具确认等待上限，受运行总时限约束，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_CONFIRMATION_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "120"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_RUN_TOKEN_LIMIT",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单次运行已知输入与输出总量上限，留空不限，达到后停止新请求，单位：Token，非敏感",
+      "remedy": "核对当前服务的 AGENT_RUN_TOKEN_LIMIT",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_ACCESS_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "访问授权检查超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_ACCESS_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "5"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_ACCESS_RECHECK_SECONDS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "访问授权复查间隔，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_ACCESS_RECHECK_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "15"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "停机在途调用共享排空预算与优雅停机窗口，范围 1 到 60，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_SHUTDOWN_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "10"
+      },
+      "empty_allowed": false,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_STATIC_MCP_FILE",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "静态 MCP 清单路径，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_STATIC_MCP_FILE",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_SKILLS_DIR",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "本地技能目录，须与工作区分开，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_SKILLS_DIR",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "服务与运行"
+    },
+    {
+      "key": "AGENT_BRIDGE_ENABLED",
+      "kind": "boolean",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "桥接开关",
+      "remedy": "核对当前服务的 AGENT_BRIDGE_ENABLED",
+      "defaults": {
+        "local": "false"
+      },
+      "empty_allowed": false,
+      "derive": "bridge_enabled",
+      "group": "应用桥接"
+    },
+    {
+      "key": "AGENT_BRIDGE_BASE_URL",
       "kind": "url",
-      "sensitive": true,
+      "sensitive": false,
       "scope": "runtime",
       "when": {
-        "storage": [
-          "postgresql"
+        "bridge": [
+          "true"
         ]
       },
       "required": "blocking",
@@ -292,21 +744,90 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
-      "purpose": "运行数据库连接",
-      "remedy": "运行 setup 配置当前服务的运行数据库连接",
+      "purpose": "业务后端可信地址",
+      "remedy": "核对当前服务的 AGENT_BRIDGE_BASE_URL",
+      "defaults": {},
+      "empty_allowed": false,
+      "derive": "bridge_base_url",
+      "group": "应用桥接"
+    },
+    {
+      "key": "AGENT_BRIDGE_COOKIE_NAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "bridge": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "会话 Cookie 名",
+      "remedy": "核对当前服务的 AGENT_BRIDGE_COOKIE_NAME",
+      "defaults": {},
+      "empty_allowed": false,
+      "derive": "bridge_cookie",
+      "group": "应用桥接"
+    },
+    {
+      "key": "AGENT_BRIDGE_TOKEN",
+      "kind": "secret",
+      "sensitive": true,
+      "scope": "runtime",
+      "when": {
+        "bridge": [
+          "true"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "独立桥接令牌",
+      "remedy": "核对当前服务的 AGENT_BRIDGE_TOKEN",
+      "generate": "bridge",
       "placeholders": [
         "REPLACE_WITH_",
         "placeholder",
         "changeme",
         "change_me"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "应用桥接"
     },
     {
       "key": "DATABASE_TARGET_FILE",
@@ -325,19 +846,307 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
-      "purpose": "数据库目标文件",
-      "remedy": "运行 setup 配置当前服务的数据库目标文件"
+      "purpose": "目标批准文件",
+      "remedy": "核对当前服务的 DATABASE_TARGET_FILE",
+      "defaults": {
+        "local": ".startup/targets/local.json",
+        "test": ".startup/targets/test.json",
+        "production": ".startup/targets/production.json"
+      },
+      "empty_allowed": false,
+      "derive": "target_file",
+      "group": "数据库"
     },
     {
       "key": "DATABASE_MIGRATION_MODE",
       "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "迁移模式",
+      "remedy": "核对当前服务的 DATABASE_MIGRATION_MODE",
+      "defaults": {
+        "local": "auto",
+        "test": "validate",
+        "production": "validate"
+      },
+      "empty_allowed": false,
+      "choices": [
+        "auto",
+        "validate",
+        "disabled"
+      ],
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_TYPE",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "数据库类型",
+      "remedy": "核对当前服务的 DATABASE_TYPE",
+      "defaults": {
+        "local": "postgresql",
+        "test": "postgresql",
+        "production": "postgresql"
+      },
+      "empty_allowed": false,
+      "choices": [
+        "postgresql",
+        "sqlite"
+      ],
+      "derive": "database_type",
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_HOST",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "数据库主机",
+      "remedy": "核对当前服务的 DATABASE_HOST",
+      "defaults": {
+        "local": "127.0.0.1"
+      },
+      "empty_allowed": false,
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_PORT",
+      "kind": "port",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "数据库端口",
+      "remedy": "核对当前服务的 DATABASE_PORT",
+      "defaults": {
+        "local": "5432"
+      },
+      "empty_allowed": false,
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_NAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "数据库名",
+      "remedy": "核对当前服务的 DATABASE_NAME",
+      "defaults": {
+        "local": "agent_service_template_local"
+      },
+      "empty_allowed": false,
+      "derive": "database_name",
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_USERNAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "应用账号",
+      "remedy": "核对当前服务的 DATABASE_USERNAME",
+      "defaults": {},
+      "empty_allowed": false,
+      "derive": "database_user",
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_PASSWORD",
+      "kind": "secret",
+      "sensitive": true,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "数据库口令",
+      "remedy": "核对当前服务的 DATABASE_PASSWORD",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_SSL_MODE",
+      "kind": "enum",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {
+        "storage": [
+          "postgresql"
+        ]
+      },
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "TLS 模式",
+      "remedy": "核对当前服务的 DATABASE_SSL_MODE",
+      "defaults": {
+        "local": "prefer"
+      },
+      "empty_allowed": false,
+      "choices": [
+        "disable",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full"
+      ],
+      "group": "数据库"
+    },
+    {
+      "key": "DATABASE_SSL_ROOT_CERT",
+      "kind": "file",
       "sensitive": false,
       "scope": "runtime",
       "when": {
@@ -352,58 +1161,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
-      "purpose": "迁移策略",
-      "remedy": "运行 setup 配置当前服务的迁移策略",
-      "choices": [
-        "auto",
-        "validate",
-        "disabled"
-      ]
-    },
-    {
-      "key": "DATABASE_MIGRATION_CREDENTIAL_FILE",
-      "kind": "file",
-      "sensitive": true,
-      "scope": "migration",
-      "when": {
-        "storage": [
-          "postgresql"
-        ],
-        "environment": [
-          "production"
-        ],
-        "action": [
-          "db-migrate"
-        ]
-      },
-      "required": "blocking",
-      "sources": {
-        "native": [
-          "migration_file"
-        ],
-        "compose": [
-          "migration_file"
-        ],
-        "deployment": [
-          "migration_file"
-        ]
-      },
-      "purpose": "独立迁移凭据",
-      "remedy": "只向独立迁移任务挂载受限文件",
-      "placeholders": [
-        "REPLACE_WITH_",
-        "placeholder",
-        "changeme",
-        "change_me"
-      ]
+      "purpose": "验证数据库证书的受信根证书路径",
+      "remedy": "核对当前服务的 DATABASE_SSL_ROOT_CERT",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "数据库"
     },
     {
       "key": "FIRST_ADMIN_FILE",
@@ -434,106 +1204,19 @@
         ]
       },
       "purpose": "首次开通输入",
-      "remedy": "运行 admin-init 并在终端输入或挂载受限文件",
+      "remedy": "核对当前服务的 FIRST_ADMIN_FILE",
       "placeholders": [
         "REPLACE_WITH_",
         "placeholder",
         "changeme",
         "change_me"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
-      "key": "AGENT_BRIDGE_BASE_URL",
-      "kind": "url",
-      "sensitive": false,
-      "scope": "runtime",
-      "when": {
-        "bridge": [
-          "true"
-        ]
-      },
-      "required": "blocking",
-      "sources": {
-        "native": [
-          "process",
-          "environment_private"
-        ],
-        "compose": [
-          "container_process",
-          "container_private"
-        ],
-        "deployment": [
-          "runtime_injection"
-        ]
-      },
-      "purpose": "业务后端可信地址",
-      "remedy": "容器需提供受信 HTTPS 地址，或改用原生回环"
-    },
-    {
-      "key": "AGENT_BRIDGE_COOKIE_NAME",
-      "kind": "string",
-      "sensitive": false,
-      "scope": "runtime",
-      "when": {
-        "bridge": [
-          "true"
-        ]
-      },
-      "required": "blocking",
-      "sources": {
-        "native": [
-          "process",
-          "environment_private"
-        ],
-        "compose": [
-          "container_process",
-          "container_private",
-          "environment_private"
-        ],
-        "deployment": [
-          "runtime_injection"
-        ]
-      },
-      "purpose": "会话 Cookie 名",
-      "remedy": "运行 setup 配置当前服务的会话 Cookie 名"
-    },
-    {
-      "key": "AGENT_BRIDGE_TOKEN",
-      "kind": "secret",
-      "sensitive": true,
-      "scope": "runtime",
-      "when": {
-        "bridge": [
-          "true"
-        ]
-      },
-      "required": "blocking",
-      "sources": {
-        "native": [
-          "process",
-          "environment_private"
-        ],
-        "compose": [
-          "container_process",
-          "container_private",
-          "environment_private"
-        ],
-        "deployment": [
-          "runtime_injection"
-        ]
-      },
-      "purpose": "独立桥接令牌",
-      "remedy": "运行 setup 配置当前服务的独立桥接令牌",
-      "generate": "bridge",
-      "placeholders": [
-        "REPLACE_WITH_",
-        "placeholder",
-        "changeme",
-        "change_me"
-      ]
-    },
-    {
-      "key": "AUTH__WEB_ORIGINS",
+      "key": "AUTH_WEB_ORIGINS",
       "kind": "string",
       "sensitive": false,
       "scope": "runtime",
@@ -549,19 +1232,23 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "允许的页面来源",
-      "remedy": "运行 setup 配置当前服务的允许的页面来源"
+      "remedy": "核对当前服务的 AUTH_WEB_ORIGINS",
+      "defaults": {},
+      "empty_allowed": false,
+      "derive": "web_origins",
+      "group": "轻量应用登录"
     },
     {
-      "key": "AUTH__COOKIE_PATH",
+      "key": "AUTH_COOKIE_PATH",
       "kind": "string",
       "sensitive": false,
       "scope": "runtime",
@@ -577,19 +1264,25 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "会话 Cookie 路径",
-      "remedy": "运行 setup 配置当前服务的会话 Cookie 路径"
+      "remedy": "核对当前服务的 AUTH_COOKIE_PATH",
+      "defaults": {
+        "local": "/api"
+      },
+      "empty_allowed": false,
+      "derive": "cookie_path",
+      "group": "轻量应用登录"
     },
     {
-      "key": "AUTH__COOKIE_PERSISTENT",
+      "key": "AUTH_COOKIE_PERSISTENT",
       "kind": "boolean",
       "sensitive": false,
       "scope": "runtime",
@@ -605,19 +1298,24 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "持久化 Cookie",
-      "remedy": "运行 setup 配置当前服务的持久化 Cookie"
+      "remedy": "核对当前服务的 AUTH_COOKIE_PERSISTENT",
+      "defaults": {
+        "local": "true"
+      },
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
-      "key": "AUTH__EXPIRE_MINUTES",
+      "key": "AUTH_EXPIRE_MINUTES",
       "kind": "integer",
       "sensitive": false,
       "scope": "runtime",
@@ -633,16 +1331,21 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "会话有效分钟数",
-      "remedy": "运行 setup 配置当前服务的会话有效分钟数"
+      "remedy": "核对当前服务的 AUTH_EXPIRE_MINUTES",
+      "defaults": {
+        "local": "4320"
+      },
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "AUTH_LOGIN_MODE",
@@ -661,20 +1364,26 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "登录方式",
-      "remedy": "运行 setup 配置当前服务的登录方式",
+      "remedy": "核对当前服务的 AUTH_LOGIN_MODE",
       "choices": [
         "local",
         "xinjing"
-      ]
+      ],
+      "defaults": {
+        "local": "local"
+      },
+      "empty_allowed": false,
+      "derive": "login_mode",
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_ENTRY_ENABLED",
@@ -696,16 +1405,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "芯境入口开关",
-      "remedy": "运行 setup 配置当前服务的芯境入口开关"
+      "remedy": "核对当前服务的 XJ_ENTRY_ENABLED",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_KID",
@@ -727,16 +1439,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "验签密钥标识",
-      "remedy": "运行 setup 配置当前服务的验签密钥标识"
+      "remedy": "核对当前服务的 XJ_KID",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_AUDIENCE",
@@ -758,16 +1473,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "芯境受众",
-      "remedy": "运行 setup 配置当前服务的芯境受众"
+      "remedy": "核对当前服务的 XJ_AUDIENCE",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_RESOURCE_CODE",
@@ -789,16 +1507,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "芯境资源编码",
-      "remedy": "运行 setup 配置当前服务的芯境资源编码"
+      "remedy": "核对当前服务的 XJ_RESOURCE_CODE",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_PUBLIC_KEY_FILE",
@@ -820,15 +1541,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private"
+          "process",
+          "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "芯境验签公钥",
-      "remedy": "运行 setup 配置当前服务的芯境验签公钥"
+      "remedy": "核对当前服务的 XJ_PUBLIC_KEY_FILE",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_FIRST_VISIT",
@@ -850,21 +1575,24 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "首访策略",
-      "remedy": "运行 setup 配置当前服务的首访策略",
+      "remedy": "核对当前服务的 XJ_FIRST_VISIT",
       "choices": [
         "pending",
         "prelinked",
         "base_role"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_BASE_ROLE_KEY",
@@ -889,16 +1617,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "首访基础角色",
-      "remedy": "运行 setup 配置当前服务的首访基础角色"
+      "remedy": "核对当前服务的 XJ_BASE_ROLE_KEY",
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "轻量应用登录"
     },
     {
       "key": "XJ_LOCAL_MEMBER_IDS",
@@ -920,16 +1651,19 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "指定本地成员",
-      "remedy": "运行 setup 配置当前服务的指定本地成员"
+      "remedy": "核对当前服务的 XJ_LOCAL_MEMBER_IDS",
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "轻量应用登录"
     },
     {
       "key": "OPENAI_BASE_URL",
@@ -944,22 +1678,25 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "模型地址",
-      "remedy": "运行 setup 配置当前服务的模型地址",
+      "remedy": "核对当前服务的 OPENAI_BASE_URL",
       "placeholders": [
         "REPLACE_WITH_",
         "placeholder",
         "changeme",
         "change_me"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "模型与上下文"
     },
     {
       "key": "OPENAI_API_KEY",
@@ -974,22 +1711,25 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "模型访问凭据",
-      "remedy": "运行 setup 配置当前服务的模型访问凭据",
+      "remedy": "核对当前服务的 OPENAI_API_KEY",
       "placeholders": [
         "REPLACE_WITH_",
         "placeholder",
         "changeme",
         "change_me"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "模型与上下文"
     },
     {
       "key": "OPENAI_MODEL",
@@ -1004,22 +1744,1348 @@
           "environment_private"
         ],
         "compose": [
-          "container_process",
-          "container_private",
+          "process",
           "environment_private"
         ],
         "deployment": [
-          "runtime_injection"
+          "process",
+          "environment_private"
         ]
       },
       "purpose": "模型名称",
-      "remedy": "运行 setup 配置当前服务的模型名称",
+      "remedy": "核对当前服务的 OPENAI_MODEL",
       "placeholders": [
         "REPLACE_WITH_",
         "placeholder",
         "changeme",
         "change_me"
-      ]
+      ],
+      "defaults": {},
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_GENERATION_PARAMS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型生成参数的 JSON 对象，按顶层键覆盖业务默认值，单位：无，非敏感",
+      "remedy": "核对当前服务的 MODEL_GENERATION_PARAMS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_MAX_TOKENS_FIELD",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "生成长度字段名称，默认 max_completion_tokens，单位：无，非敏感",
+      "remedy": "核对当前服务的 MODEL_MAX_TOKENS_FIELD",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_CONTEXT_WINDOW",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型上下文窗口容量，单位：token，非敏感",
+      "remedy": "核对当前服务的 MODEL_CONTEXT_WINDOW",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "1000000"
+      },
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_OUTPUT_RESERVE",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型输出预留量，至少覆盖最大生成长度，单位：token，非敏感",
+      "remedy": "核对当前服务的 MODEL_OUTPUT_RESERVE",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_COMPRESSION_TRIGGER_RATIO",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "触发历史压缩的输入占比，上限为 0.9，单位：无，非敏感",
+      "remedy": "核对当前服务的 MODEL_COMPRESSION_TRIGGER_RATIO",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_CONNECT_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型连接超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 MODEL_CONNECT_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "10"
+      },
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型首响应超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "60"
+      },
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MODEL_STREAM_IDLE_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "模型流式响应空闲超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 MODEL_STREAM_IDLE_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "60"
+      },
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "MCP_CALL_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单次 MCP 调用超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 MCP_CALL_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "20"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_BASE_URL",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "注册中心服务地址，单位：无，非敏感",
+      "remedy": "核对当前服务的 NACOS_BASE_URL",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_NAMESPACE_ID",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "注册中心命名空间标识，单位：无，非敏感",
+      "remedy": "核对当前服务的 NACOS_NAMESPACE_ID",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_CONFIG_GROUP",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "配置中心分组，单位：无，非敏感",
+      "remedy": "核对当前服务的 NACOS_CONFIG_GROUP",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "DEFAULT_GROUP"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_AUTH_MODE",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "注册中心认证方式，可选 password 或 none，单位：无，非敏感",
+      "remedy": "核对当前服务的 NACOS_AUTH_MODE",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_USERNAME",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "注册中心只读账号，单位：无，敏感",
+      "remedy": "核对当前服务的 NACOS_USERNAME",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_PASSWORD",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "注册中心账号密码，单位：无，敏感",
+      "remedy": "核对当前服务的 NACOS_PASSWORD",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_MCP_POLICY_DATA_ID",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "配置中心的 MCP 策略标识，单位：无，非敏感",
+      "remedy": "核对当前服务的 NACOS_MCP_POLICY_DATA_ID",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "NACOS_QUERY_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "注册中心查询超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 NACOS_QUERY_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "5"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "MCP_DISCOVERY_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "MCP 端点发现超时，单位：秒，非敏感",
+      "remedy": "核对当前服务的 MCP_DISCOVERY_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "15"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "MCP_SERVICE_AUTH_VALUE",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "MCP 服务完整认证请求头值，单位：无，敏感",
+      "remedy": "核对当前服务的 MCP_SERVICE_AUTH_VALUE",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "MCP_DELEGATION_SECRET",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "MCP-05 标准确认签发密钥，与接收端共享，至少 32 个字符，单位：字符，敏感",
+      "remedy": "核对当前服务的 MCP_DELEGATION_SECRET",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_SERVICE_ENABLED",
+      "kind": "boolean",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "是否开启内置 /mcp 服务间暴露端，默认关闭，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_SERVICE_ENABLED",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "false"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_SERVICE_NAME",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "内置 MCP 服务公开名称与入站 JWT 受众，留空取应用名，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_SERVICE_NAME",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_CONTRACT_VERSION",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "与业务应用版本解耦的 MCP 契约精确版本，开启 Nacos 注册时必填，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_CONTRACT_VERSION",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_BEARER_TOKEN",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "入站 /mcp 独立服务间 Bearer 令牌，非本机回环必填且至少 16 字符，单位：字符，敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_BEARER_TOKEN",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_DELEGATION_SECRET",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": true,
+      "purpose": "入站委托与确认 JWT 共享密钥，至少 32 字符，留空回退 MCP_DELEGATION_SECRET，单位：字符，敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_DELEGATION_SECRET",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_ALLOWED_ISSUERS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "允许调用本 /mcp 的 JWT 签发方白名单，逗号分隔，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_ALLOWED_ISSUERS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "agent-service-template"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_ALLOWED_HOSTS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站 /mcp DNS 重绑定防护 Host 白名单，逗号分隔，非本机回环必填，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_ALLOWED_HOSTS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_ALLOWED_ORIGINS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站 /mcp DNS 重绑定防护 Origin 白名单，逗号分隔，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_ALLOWED_ORIGINS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_DELEGATION_MAX_TTL_SECONDS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站委托 JWT 最大有效期，范围 1 到 3600，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_DELEGATION_MAX_TTL_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "300"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_CONFIRMATION_MAX_TTL_SECONDS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站确认 JWT 最大有效期，范围 1 到 3600，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_CONFIRMATION_MAX_TTL_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "300"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_ACCESS_CLOCK_SKEW_SECONDS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站 JWT 校验时钟偏差容忍窗口，范围 0 到 300，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_ACCESS_CLOCK_SKEW_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "30"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_MAX_OUTPUT_BYTES",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "入站成功结果紧凑 UTF-8 字节上限，范围 1 到 1048576，单位：字节，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_MAX_OUTPUT_BYTES",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "65536"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_NACOS_ENABLED",
+      "kind": "boolean",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "是否向 Nacos 登记内置 /mcp 定义与端点，须同时开启服务暴露，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_NACOS_ENABLED",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "false"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_NACOS_REQUIRED",
+      "kind": "boolean",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "Nacos 注册失败或契约冲突时是否阻断应用启动，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_NACOS_REQUIRED",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "false"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_NACOS_PUBLIC_HOST",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "登记至 Nacos 的可达端点主机地址，开启 Nacos 注册必填，禁 0.0.0.0 或 ::，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_NACOS_PUBLIC_HOST",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_NACOS_ENDPOINT_PORT",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "登记至 Nacos 的可达端点端口，留空取 SERVER_PORT，范围 1 到 65535，单位：端口号，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_NACOS_ENDPOINT_PORT",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_MCP_NACOS_ENDPOINT_SCHEME",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "登记至 Nacos 的可达端点协议，可选 http 或 https，单位：无，非敏感",
+      "remedy": "核对当前服务的 AGENT_MCP_NACOS_ENDPOINT_SCHEME",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "http"
+      },
+      "empty_allowed": false,
+      "group": "工具与服务发现"
+    },
+    {
+      "key": "AGENT_INTEGRATION_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "外部系统集成单次默认总时限，上限为 60，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "10"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "受控 HTTP 连接超时，上限为 60，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_HTTP_CONNECT_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "3"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "受控 HTTP 读取超时，上限为 60，单位：秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_HTTP_READ_TIMEOUT_SECONDS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "8"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单个受控 HTTP 客户端最大并发数，范围 1 到 100，单位：个，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_HTTP_MAX_CONCURRENCY",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "20"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单个通用异步调用器最大并发数，范围 1 到 100，单位：个，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_ASYNC_MAX_CONCURRENCY",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "20"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "单个同步阻塞线程池最大工作线程数，范围 1 到 32，单位：个，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_BLOCKING_MAX_WORKERS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "4"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "调用器并发满额后的最大排队长度，单位：个，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_QUEUE_MAX_SIZE",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "20"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "调用器排队等待超时，单位：毫秒，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "500"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_QUERY_MAX_ROWS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "受控查询单次默认最大返回条数，范围 1 到 1000，单位：条，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_QUERY_MAX_ROWS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "100"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
+    },
+    {
+      "key": "AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "受控 HTTP 解压后最大响应字节数，上限为 10485760，单位：字节，非敏感",
+      "remedy": "核对当前服务的 AGENT_INTEGRATION_HTTP_MAX_RESPONSE_BYTES",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "2097152"
+      },
+      "empty_allowed": false,
+      "group": "外部系统集成"
     }
   ],
   "identity": [],
@@ -1076,12 +3142,13 @@
     ],
     "privileges": [
       "CONNECT",
-      "USAGE",
-      "逐对象授权，见 DBA 说明"
+      "缺域时数据库 CREATE",
+      "目标域 USAGE、CREATE",
+      "受管对象属主和业务访问权限"
     ],
     "timing": "服务启动前，按专库与环境策略执行",
     "rollback": "停止流量，核验备份并恢复到另行核准的目标",
-    "dba": "app/framework/db/protocol_v1/README.md"
+    "dba": "app/framework/db/protocol_v2/README.md"
   },
   "upgrade": {
     "light_managed": [
@@ -1109,5 +3176,6 @@
       "app/business",
       "tests/business"
     ]
-  }
+  },
+  "business_inputs": []
 }

@@ -99,7 +99,7 @@ def approve(record, environment="local", *, light=True):
 
 def light_env(monkeypatch):
     for key, value in dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="fixture-agent", AGENT_AUTH_MODE="required",
-                          AGENT_API_PREFIX="/api/agent", AUTH__WEB_ORIGINS="https://fixture.invalid").items():
+                          AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://fixture.invalid").items():
         monkeypatch.setenv(key, value)
 
 
@@ -585,7 +585,7 @@ sys.exit(main(["prepare","local","--json"]))
 """
     keys = {"SYSTEMROOT", "PATH", "TMP", "TEMP", "APP_ENV", "AGENT_STARTUP_TEST_DB", "PYTHON_DOTENV_DISABLED",
             "PROJECT_ID", "DATABASE_TARGET_FILE", "AGENT_LIGHT_ENABLED", "AGENT_ID", "AGENT_AUTH_MODE",
-            "AGENT_API_PREFIX", "AUTH__WEB_ORIGINS"}
+            "AGENT_API_PREFIX", "AUTH_WEB_ORIGINS"}
     env = {k: v for k, v in os.environ.items() if k.upper() in keys}
     env["FIRST_ADMIN_FILE"] = str(private)
     children = []

@@ -132,14 +132,14 @@ def test_migration_and_administrator_guards():
 @pytest.mark.parametrize("key,value", [
     ("AGENT_LIGHT_ENABLED", "typo"), ("AGENT_BRIDGE_ENABLED", "true"), ("AGENT_AUTH_MODE", "development"),
     ("AGENT_API_PREFIX", "/api"), ("AGENT_ID", ""), ("AGENT_ID", "x/y"), ("APP_ENV", "staging"),
-    ("AUTH__WEB_ORIGINS", "https://*"), ("AUTH__WEB_ORIGINS", ""),
-    ("AUTH__WEB_ORIGINS", "https://site.test/path"), ("AUTH__WEB_ORIGINS", "http://site.test"),
-    ("AUTH__WEB_ORIGINS", "https://site.test:65536"), ("AUTH__WEB_ORIGINS", "https://[abcd::ef::1]"),
-    ("AUTH__EXPIRE_MINUTES", "0"), ("AUTH__COOKIE_PATH", "/"), ("AUTH__COOKIE_PERSISTENT", "maybe"),
+    ("AUTH_WEB_ORIGINS", "https://*"), ("AUTH_WEB_ORIGINS", ""),
+    ("AUTH_WEB_ORIGINS", "https://site.test/path"), ("AUTH_WEB_ORIGINS", "http://site.test"),
+    ("AUTH_WEB_ORIGINS", "https://site.test:65536"), ("AUTH_WEB_ORIGINS", "https://[abcd::ef::1]"),
+    ("AUTH_EXPIRE_MINUTES", "0"), ("AUTH_COOKIE_PATH", "/"), ("AUTH_COOKIE_PERSISTENT", "maybe"),
 ])
 def test_bad_light_config(key, value):
     env = dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="workshop", AGENT_AUTH_MODE="required",
-               AGENT_API_PREFIX="/api/agent", AUTH__WEB_ORIGINS="https://site.test", APP_ENV="production")
+               AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://site.test", APP_ENV="production")
     with pytest.raises(ValueError) as failure:
         load_settings({**env, key: value})
     message = str(failure.value)

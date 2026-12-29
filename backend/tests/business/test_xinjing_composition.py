@@ -317,7 +317,7 @@ def sized_ticket(key, length):
 @pytest.mark.parametrize("base", ["/", "/tools/"])
 def test_navigation_bounds(enabled, key, base):
     # The reverse proxy strips only the site prefix. Cookie Path and the fixed return route retain it.
-    with application(dict(enabled, AUTH__COOKIE_PATH=base + "api")) as site:
+    with application(dict(enabled, AUTH_COOKIE_PATH=base + "api")) as site:
         headers = {"Cookie": "app_session_tools_local=expired", "Sec-Fetch-Dest": "document",
                    "Sec-Fetch-Mode": "navigate", "User-Agent": "offline navigation"}
         for length, code in ((8192, "pending"), (8193, "error")):

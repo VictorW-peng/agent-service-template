@@ -25,7 +25,7 @@ from .test_foundation_composition import ORIGIN, QUESTION, TOOL, deterministic_m
 
 PREFIX = "/api/agent"
 ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="false",
-           AGENT_ID="tools", AGENT_API_PREFIX=PREFIX, AUTH__WEB_ORIGINS=ORIGIN, AUTH__COOKIE_PATH="/api")
+           AGENT_ID="tools", AGENT_API_PREFIX=PREFIX, AUTH_WEB_ORIGINS=ORIGIN, AUTH_COOKIE_PATH="/api")
 WEB = {"Cookie": "app_session_tools_local=web", "X-App-Client": "browser", "Origin": ORIGIN}
 API = {"Authorization": "Bearer api"}
 ROOT = {"username": "workshop-root", "password": "sample-only-42"}
@@ -109,8 +109,8 @@ def test_production_preflight_binds_before_checks(tmp_path):
 def test_light_preflight_reports_only_the_invalid_key(tmp_path):
     # Import the entry with an invalid prefix, then exercise the same CLI with each setting.
     invalid = {"AGENT_API_PREFIX": "/api", "AGENT_AUTH_MODE": "development", "AGENT_ID": "private/id",
-               "AUTH__WEB_ORIGINS": "http://private.invalid", "AUTH__COOKIE_PATH": "/private",
-               "AUTH__COOKIE_PERSISTENT": "private", "AUTH__EXPIRE_MINUTES": "private"}
+               "AUTH_WEB_ORIGINS": "http://private.invalid", "AUTH_COOKIE_PATH": "/private",
+               "AUTH_COOKIE_PERSISTENT": "private", "AUTH_EXPIRE_MINUTES": "private"}
     check = """
 import io, json, os, sys
 from contextlib import redirect_stderr

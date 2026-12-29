@@ -17,7 +17,7 @@ from app.business.light.security import hash_password
 
 ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_ID="workshop",
            AGENT_API_PREFIX="/api/agent", AGENT_BRIDGE_ENABLED="false", APP_ENV="test",
-           AUTH__WEB_ORIGINS="https://site.test")
+           AUTH_WEB_ORIGINS="https://site.test")
 WEB = {"X-App-Client": "browser", "Origin": "https://site.test"}
 ROOT = {"username": "workshop-root", "password": "sample-only-42"}
 AGENT = "business:agent:use"
@@ -183,8 +183,8 @@ def test_password_and_lock_window(site, browser, monkeypatch):
     assert site.post(LOGIN, json={**ROOT, "password": body["new_password"]}).status_code == 200
 
 
-@pytest.mark.parametrize("site", [{"APP_ENV": "production", "AUTH__COOKIE_PATH": "/tools/api",
-                                  "AUTH__COOKIE_PERSISTENT": "false", "AUTH__EXPIRE_MINUTES": "2"}], indirect=True)
+@pytest.mark.parametrize("site", [{"APP_ENV": "production", "AUTH_COOKIE_PATH": "/tools/api",
+                                  "AUTH_COOKIE_PERSISTENT": "false", "AUTH_EXPIRE_MINUTES": "2"}], indirect=True)
 def test_shared_terminal(site, monkeypatch):
     clock = service.now()
     monkeypatch.setattr(service, "now", lambda: clock)
