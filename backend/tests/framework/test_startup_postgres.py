@@ -13,10 +13,9 @@ from app.framework.db.connection import create_engine
 pytestmark = pytest.mark.skipif(not os.getenv("AGENT_STARTUP_TEST_DB"), reason="needs isolated startup fixture")
 
 
-def url_for(record, role):
-    login = record[role]
-    return URL.create("postgresql+asyncpg", login["username"], login["password"],
-                      record["host"], int(record["port"]), record["database"], query={"ssl": "disable"})
+def url_for(record):
+    return URL.create("postgresql+asyncpg", record["username"], record["password"],
+                      record["host"], int(record["port"]), record["database"], query={"ssl": record["ssl_mode"]})
 
 
 @pytest.fixture
@@ -24,7 +23,13 @@ def fixture_db(monkeypatch, tmp_path):
     record = json.loads(Path(os.environ["AGENT_STARTUP_TEST_DB"]).read_text("utf-8"))
     if record["host"] != "127.0.0.1" or not Path(os.environ["AGENT_STARTUP_TEST_DB"]).stem.startswith("agt_"):
         pytest.fail("Use a dedicated disposable agent fixture")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(record, "migration").render_as_string(hide_password=False))
+    if Path(os.environ["AGENT_STARTUP_TEST_DB"]).stem != record["database"]:
+        pytest.fail("Wrong fixture")
+    for key in ("username", "password", "host", "port", "ssl_mode"):
+        monkeypatch.setenv("DATABASE_" + key.upper(), str(record[key]))
+    monkeypatch.setenv("DATABASE_NAME", record["database"])
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_MIGRATION_MODE", "auto")
     monkeypatch.setenv("PROJECT_ID", "agent-fixture")
     monkeypatch.setenv("DATABASE_TARGET_FILE", str(tmp_path / "target.json"))
     monkeypatch.setenv("APP_ENV", "local")
@@ -49,7 +54,7 @@ def test_empty_database_is_never_claimed_by_inspection(fixture_db, capsys):
     assert not Path(os.environ["DATABASE_TARGET_FILE"]).exists()
 
     async def confirm():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
                 assert not await conn.scalar(text("select to_regnamespace('project_meta')"))
@@ -65,7 +70,7 @@ def test_no_adoption_of_unregistered_objects(fixture_db):
     from app.framework.db.inspection import inspect_database, plans
 
     async def confirm():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         selected = {p.schema: p for p in plans(sdk_schema(), ())}
         try:
             async with engine.connect() as conn:
@@ -90,8 +95,8 @@ def approve(record, environment="local", *, light=True):
     target = dict(format=1, project_id="agent-fixture", environment=environment, instance_id="loopback-test",
                   database_name=record["database"], dedicated=True,
                   domains=["agentscope", "agent_app"] + (["light_app"] if light else []),
-                  approved_routes=[dict(host=record["host"], port=record["port"], server_addr=record["host"],
-                                        server_port=record["port"], database_oid=record["database_oid"])])
+                  approved_routes=[dict(host=record["host"], port=record["port"], server_addr=record["server_addr"],
+                                        server_port=record["server_port"], database_oid=record["database_oid"])])
     path = Path(os.environ["DATABASE_TARGET_FILE"])
     path.write_text(json.dumps(target), "utf-8")
     return path
@@ -118,7 +123,7 @@ def test_migration_and_readonly_revalidation(fixture_db, monkeypatch, capsys):
     assert code == 0 and external["databaseState"] == "external" and "database" not in external["verified"]
 
     async def validate():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
                 assert await conn.scalar(text("select count(*) from light_app.member")) == 0
@@ -127,54 +132,6 @@ def test_migration_and_readonly_revalidation(fixture_db, monkeypatch, capsys):
         finally:
             await engine.dispose()
     asyncio.run(validate())
-
-
-def migration_input(monkeypatch, record):
-    from app.framework.db import target
-
-    # Resolve the already provisioned fixture in memory. Never serialise either password.
-    read = target.read_private
-    def controlled(path, **options):
-        if path == "fixture-control":
-            return {**record["migration"], "driver": "postgresql+asyncpg", "host": record["host"],
-                    "port": record["port"], "database": record["database"], "ssl": "disable"}
-        return read(path, **options)
-    monkeypatch.setattr(target, "read_private", controlled)
-    monkeypatch.setenv("DATABASE_MIGRATION_CREDENTIAL_FILE", "fixture-control")
-
-
-def test_production_separate_roles(fixture_db, monkeypatch, capsys):
-    light_env(monkeypatch)
-    record = fixture_db
-    monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(record, "runtime").render_as_string(hide_password=False))
-    target = approve(record, "production")
-    assert command(capsys, "db-validate", "production")[0] == 1
-    assert command(capsys, "db-migrate", "production")[0] == 1
-    with monkeypatch.context() as control:
-        migration_input(control, record)
-        code, result = command(capsys, "db-migrate", "production")
-        assert code == 0 and result["databaseState"] == "migrated", result
-    assert json.loads(target.read_text())["database_id"]
-    assert command(capsys, "db-validate", "production")[1]["databaseState"] == "validated"
-
-    async def verify_privileges():
-        from sqlalchemy.exc import DBAPIError
-        engine = create_engine(url_for(record, "runtime"))
-        try:
-            async with engine.connect() as conn:
-                for sql in ("CREATE TABLE agent_app.fake(x int)", "UPDATE project_meta.revision_stream SET state='ready'",
-                            "DELETE FROM agent_app.alembic_version", "DELETE FROM light_app.application_audit",
-                            "SELECT * FROM light_app.application_audit", "ALTER TABLE agent_app.t_run ADD COLUMN fake int",
-                            "SELECT setval('light_app.member_id_seq', 3)"):
-                    with pytest.raises(DBAPIError) as failure:
-                        await conn.execute(text(sql))
-                    assert failure.value.orig.sqlstate == "42501"
-                    await conn.rollback()
-                assert await conn.scalar(text("SELECT count(*) FROM light_app.member")) == 0
-        finally:
-            await engine.dispose()
-    asyncio.run(verify_privileges())
 
 
 def test_route_proof_with_peer_and_loopback_alias(fixture_db):
@@ -203,7 +160,7 @@ def test_route_proof_with_peer_and_loopback_alias(fixture_db):
 
         async with await asyncio.start_server(forward, "127.0.0.1", 0) as proxy:
             alias = dict(fixture_db, port=proxy.sockets[0].getsockname()[1])
-            engines = [create_engine(url_for(record, "runtime")) for record in (fixture_db, peer, alias)]
+            engines = [create_engine(url_for(record)) for record in (fixture_db, peer, alias)]
             try:
                 async with engines[0].connect() as writer, engines[1].connect() as other, engines[2].connect() as reader:
                     primary, route = await endpoint(writer, None)
@@ -243,7 +200,7 @@ def test_incremental_concurrent_recovery(fixture_db, monkeypatch, tmp_path):
            for name, plan in selected.items()}
 
     async def exercise():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             with patch("app.framework.db.upgrade._apply", side_effect=RuntimeError("interrupted")):
                 with pytest.raises(DatabaseStartupError):
@@ -271,7 +228,7 @@ def test_incremental_concurrent_recovery(fixture_db, monkeypatch, tmp_path):
                     "INSERT INTO light_app.alembic_version VALUES ('future')",
                     "UPDATE light_app.alembic_version SET version_num='unknown'",
                     "UPDATE project_meta.revision_stream SET requires_framework='[]'",
-                    "UPDATE project_meta.managed_domain SET runtime_role='unexpected'",
+                    "UPDATE project_meta.managed_domain SET application_role='unexpected'",
                     "DELETE FROM project_meta.managed_object WHERE kind='index'",
                     "ALTER TABLE agent_app.t_run ADD COLUMN unexpected integer",
                     "CREATE VIEW public.foreign_view AS SELECT 1 AS a",
@@ -334,7 +291,7 @@ def test_first_claim_and_extension(fixture_db, tmp_path, monkeypatch):
     reports = reports_fixture(tmp_path, monkeypatch)
 
     async def exercise():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             results = await asyncio.gather(*(migrate(engine, sdk, schema, selected, target) for _ in range(2)))
             assert len({r.database_id for r in results}) == 1
@@ -378,7 +335,7 @@ def test_light_prepare_and_recovery(fixture_db, monkeypatch, capsys, tmp_path):
     assert command(capsys, "prepare")[0] == 0
 
     async def verify():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
                 assert await conn.scalar(text("SELECT count(*) FROM light_app.member")) == 1
@@ -439,7 +396,7 @@ def test_xinjing_only_admin_concurrency(fixture_db, monkeypatch, capsys, tmp_pat
                    xinjing_subject="fixture-subject")
 
     async def exercise():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async def open_one():
                 return await prepare_administrator(engine, schema, write=True, collect=lambda _: profile)
@@ -480,7 +437,7 @@ def test_interactive_approval(fixture_db, monkeypatch, capsys):
     assert code == 0 and report["status"] == "ok", report
     bound = json.loads(target.read_text("utf-8"))
     assert bound["database_id"]
-    assert bound["instance_id"] == f'loopback:{fixture_db["host"]}:{fixture_db["port"]}'
+    assert bound["instance_id"] == f'{fixture_db["host"]}:{fixture_db["port"]}'
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     assert command(capsys, "prepare")[0] == 0
     assert json.loads(target.read_text("utf-8")) == bound
@@ -490,16 +447,15 @@ def test_production_runtime_admission(fixture_db, monkeypatch, capsys):
     import secrets
 
     from app.framework.agentscope.schema import sdk_schema
-    from app.framework.config.startup import Blocked
     from app.framework.db.startup import managed_database
 
     light_env(monkeypatch)
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(fixture_db, "runtime").render_as_string(hide_password=False))
     approve(fixture_db, "production")
-    with monkeypatch.context() as control:
-        migration_input(control, fixture_db)
-        assert command(capsys, "db-migrate", "production")[0] == 0
+    monkeypatch.delenv("DATABASE_MIGRATION_MODE")
+    assert command(capsys, "db-validate", "production")[0] == 1
+    assert command(capsys, "db-inspect", "production")[1]["databaseState"] == "empty"
+    assert command(capsys, "db-migrate", "production")[0] == 0
     assert command(capsys, "db-validate", "production")[1]["adminState"] == "pending"
     with monkeypatch.context() as control:
         control.setattr("app.startup.collect_admin", lambda _: {
@@ -514,12 +470,7 @@ def test_production_runtime_admission(fixture_db, monkeypatch, capsys):
 
     asyncio.run(admission())
     monkeypatch.setenv("DATABASE_MIGRATION_MODE", "auto")
-    with pytest.raises(Blocked):
-        asyncio.run(admission())
-    monkeypatch.setenv("AGENT_STARTUP_SOCKET", "old-success")
-    with pytest.raises(Blocked):
-        asyncio.run(admission())
-    assert "AGENT_STARTUP_SOCKET" not in os.environ
+    asyncio.run(admission())
     monkeypatch.setenv("DATABASE_MIGRATION_MODE", "disabled")
     assert command(capsys, "db-inspect", "production")[1]["databaseState"] == "external"
     assert command(capsys, "db-validate", "production")[1]["databaseState"] == "validated"
@@ -552,7 +503,7 @@ def test_disconnected_migration_then_two_prepares(fixture_db, monkeypatch, capsy
         assert reached and target.read_bytes() == initial
 
     async def verify(empty):
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
                 if empty:
@@ -577,10 +528,8 @@ from sqlalchemy.engine import URL
 import json, os, sys
 from app.startup import main
 record = json.loads(Path(os.environ["AGENT_STARTUP_TEST_DB"]).read_text("utf-8"))
-login = record["migration"]
-url = URL.create("postgresql+asyncpg", login["username"], login["password"], record["host"],
-                 record["port"], record["database"], query={"ssl":"disable"})
-os.environ["POSTGRESQL_DATABASE_URL"] = url.render_as_string(hide_password=False)
+os.environ.update({"DATABASE_" + k.upper(): str(record[k]) for k in ("username","password","port","host","ssl_mode")})
+os.environ.update(DATABASE_NAME=record["database"], DATABASE_TYPE="postgresql")
 sys.exit(main(["prepare","local","--json"]))
 """
     keys = {"SYSTEMROOT", "PATH", "TMP", "TEMP", "APP_ENV", "AGENT_STARTUP_TEST_DB", "PYTHON_DOTENV_DISABLED",
@@ -621,7 +570,7 @@ def test_java_public_append(fixture_db, capsys):
     selected = {p.schema: p for p in plans(sdk_schema(), ())}
 
     async def existing():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.begin() as conn:
                 await conn.execute(text("CREATE TABLE public.approved_business (id int)"))
@@ -629,23 +578,25 @@ def test_java_public_append(fixture_db, capsys):
                 with pytest.raises(DatabaseStartupError):
                     await inspect_database(conn, proposal, selected, ())
                 raw = await conn.get_raw_connection()
-                # Windows Java loads the SQL resource without Python's newline conversion.
-                sql = (PROTOCOL / "project-meta.sql").read_text("utf-8").replace("\n", "\r\n")
+                # All protocol copies use LF.
+                sql = (PROTOCOL / "project-meta.sql").read_text("utf-8")
                 await raw.driver_connection.execute(sql)
                 bodies = dict((await conn.execute(text("""
                     SELECT proname, prosrc FROM pg_proc WHERE pronamespace='project_meta'::regnamespace
                 """))).all())
-                assert bodies == {name: definition[0].replace("\n", "\r\n")
-                                  for (kind, _, name), definition in definitions(META, "1").items()
+                assert bodies == {name: definition[0]
+                                  for (kind, _, name), definition in definitions(META, "2").items()
                                   if kind == "function"}
                 await conn.execute(text("""
                     INSERT INTO project_meta.database_owner(project_id,environment,instance_id,database_name,database_id)
                     VALUES ('agent-fixture','local','loopback-test',current_database(),gen_random_uuid())
                 """))
                 await conn.execute(text("""SELECT project_meta.approve_domain(
-                    'public','java-backend','application','flyway',session_user::text,session_user::text)"""))
+                    'public','java-backend','application','flyway')"""))
                 await conn.execute(text("CREATE SCHEMA java_framework_history"))
-                await conn.execute(text("CREATE TABLE java_framework_history.flyway_schema_history (version text)"))
+                await conn.execute(text("CREATE TABLE java_framework_history.flyway_schema_history (installed_rank int CONSTRAINT flyway_schema_history_pk PRIMARY KEY, version text, success boolean)"))
+                await conn.execute(text("CREATE INDEX flyway_schema_history_s_idx ON java_framework_history.flyway_schema_history (success)"))
+                await conn.execute(text("INSERT INTO java_framework_history.flyway_schema_history VALUES (1,'1',true)"))
                 await conn.execute(text("""SELECT project_meta.begin_stream(
                     'public','framework','java_framework_history','flyway_schema_history','1',NULL,'1',NULL,
                     jsonb_build_array(jsonb_build_object('kind','table','object_name','approved_business')))"""))
@@ -688,22 +639,17 @@ def test_precreated_empty_production_schemas(fixture_db, monkeypatch, capsys):
 
     light_env(monkeypatch)
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(fixture_db, "runtime").render_as_string(hide_password=False))
     path = approve(fixture_db, "production")
     selected = {p.schema: p for p in plans(sdk_schema(), schema)}
 
     async def existing():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.begin() as conn:
                 for name in selected:
                     await conn.exec_driver_sql(f'CREATE SCHEMA IF NOT EXISTS "{name}"')
                 proposal = json.loads(path.read_text())
-                with pytest.raises(DatabaseStartupError):
-                    await inspect_database(conn, proposal, selected, schema, migration="other",
-                                           runtime=fixture_db["runtime"]["username"])
-                result = await inspect_database(conn, proposal, selected, schema,
-                                                runtime=fixture_db["runtime"]["username"])
+                result = await inspect_database(conn, proposal, selected, schema)
                 assert result.state == "empty"
         finally:
             await engine.dispose()
@@ -711,10 +657,8 @@ def test_precreated_empty_production_schemas(fixture_db, monkeypatch, capsys):
     asyncio.run(existing())
     code, result = command(capsys, "db-inspect", "production")
     assert code == 0 and result["status"] == "pending" and result["databaseState"] == "empty"
-    with monkeypatch.context() as control:
-        migration_input(control, fixture_db)
-        code, result = command(capsys, "db-migrate", "production")
-        assert code == 0 and result["databaseState"] == "migrated", result
+    code, result = command(capsys, "db-migrate", "production")
+    assert code == 0 and result["databaseState"] == "migrated", result
     assert command(capsys, "db-validate", "production")[1]["databaseState"] == "validated"
 
 
@@ -737,7 +681,7 @@ def test_extension_compatibility_revision(fixture_db, tmp_path, monkeypatch, cap
         dict(schema_name="agent_app", stream_id="agent_app", revisions=[old_head])])
 
     async def establish():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             base = {key: value for key, value in previous.items() if key != "reports"}
             await migrate(engine, sdk, (), base, json.loads(path.read_text()))
@@ -746,16 +690,12 @@ def test_extension_compatibility_revision(fixture_db, tmp_path, monkeypatch, cap
             path.write_text(json.dumps(bound))
             async with engine.begin() as conn:
                 await conn.execute(text("CREATE SCHEMA reports"))
-                for approved in (False, True):
-                    if approved:
-                        await conn.execute(text("""SELECT project_meta.approve_domain(
-                            'reports','agent','reports','alembic',session_user::text,session_user::text)"""))
-                    assert (await inspect_database(conn, bound, previous, reports)).state == "upgrade_required"
-                    async with conn.begin_nested() as nested:
-                        await conn.execute(text("CREATE TABLE reports.stray(id int)"))
-                        with pytest.raises(DatabaseStartupError):
-                            await inspect_database(conn, bound, previous, reports)
-                        await nested.rollback()
+                assert (await inspect_database(conn, bound, previous, reports)).state == "upgrade_required"
+                async with conn.begin_nested() as nested:
+                    await conn.execute(text("CREATE TABLE reports.stray(id int)"))
+                    with pytest.raises(DatabaseStartupError):
+                        await inspect_database(conn, bound, previous, reports)
+                    await nested.rollback()
             await migrate(engine, sdk, reports, previous, bound)
             async with engine.begin() as conn:
                 await conn.execute(text("INSERT INTO reports.daily VALUES (42)"))
@@ -784,7 +724,7 @@ def upgrade():
     assert command(capsys, "db-validate")[1]["databaseState"] == "validated"
 
     async def verify():
-        engine = create_engine(url_for(fixture_db, "migration"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
                 assert await conn.scalar(text("SELECT quantity FROM reports.daily")) == 42
@@ -809,27 +749,23 @@ def test_command_diagnostics(fixture_db, monkeypatch, capsys):
     light_env(monkeypatch)
     record = fixture_db
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(record, "runtime").render_as_string(hide_password=False))
     console = Terminal()
     monkeypatch.setattr(sys, "__stderr__", console)
     assert main(["db-inspect", "production"]) == 0
     assert "prepare" in capsys.readouterr().out
     assert all(field in console.getvalue() for field in ("实例", "数据库", "agent-fixture", "production"))
-    assert not any(value in console.getvalue() for role in ("migration", "runtime")
-                   for value in record[role].values())
+    assert not any(value in console.getvalue() for value in (record["username"], record["password"]))
     approve(record, "production")
-    with monkeypatch.context() as control:
-        migration_input(control, record)
-        assert command(capsys, "db-migrate", "production")[0] == 0
+    assert command(capsys, "db-migrate", "production")[0] == 0
     assert main(["db-validate", "production"]) == 0
     output = capsys.readouterr()
     assert "admin-init" in output.out and not output.err
 
     async def change(statement):
-        engine = create_engine(url_for(record, "migration"))
+        engine = create_engine(url_for(record))
         try:
             async with engine.begin() as conn:
-                role = conn.dialect.identifier_preparer.quote_identifier(record["runtime"]["username"])
+                role = conn.dialect.identifier_preparer.quote_identifier(record["username"])
                 await conn.exec_driver_sql(statement.format(role=role))
         finally:
             await engine.dispose()
@@ -843,8 +779,51 @@ def test_command_diagnostics(fixture_db, monkeypatch, capsys):
         try:
             code, report = command(capsys, "db-validate", "production")
             assert code == 1 and report["code"] == expected
-            assert not any(value in json.dumps(report) for role in ("migration", "runtime")
-                           for value in record[role].values())
+            assert not any(value in json.dumps(report) for value in (record["username"], record["password"]))
         finally:
             asyncio.run(change(restore))
     assert command(capsys, "db-validate", "production")[1]["databaseState"] == "validated"
+
+def test_reserved_domain_and_owner_before_migration(fixture_db, capsys):
+    target = approve(fixture_db, light=False)
+    proposal = json.loads(target.read_text())
+    from app.framework.agentscope.schema import sdk_schema
+    from app.framework.db.errors import DatabaseStartupError
+    from app.framework.db.inspection import inspect_database, plans
+    selected = {p.schema: p for p in plans(sdk_schema(), ())}
+
+    async def exercise():
+        engine = create_engine(url_for(fixture_db))
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("CREATE SCHEMA app"))
+                with pytest.raises(DatabaseStartupError):
+                    await inspect_database(conn, proposal, selected, ())
+                reserved = dict(proposal, approved_empty_schemas=["app"])
+                assert (await inspect_database(conn, reserved, selected, ())).state == "empty"
+                await conn.execute(text("CREATE TABLE app.stray(id int)"))
+                with pytest.raises(DatabaseStartupError):
+                    await inspect_database(conn, reserved, selected, ())
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+    assert command(capsys, "db-inspect")[1]["databaseState"] == "empty"
+
+
+def test_before_ddl_binding_and_read_only_restart(fixture_db, monkeypatch, capsys):
+    import tempfile
+    path = approve(fixture_db, light=False)
+    with monkeypatch.context() as control:
+        def deny(*args, **kwargs):
+            raise PermissionError("read only target")
+        control.setattr(tempfile, "NamedTemporaryFile", deny)
+        assert command(capsys, "db-migrate")[0] == 1
+        assert command(capsys, "db-inspect")[1]["databaseState"] == "empty"
+    code, report = command(capsys, "db-migrate")
+    assert code == 0 and report["databaseState"] == "migrated", report
+    binding = json.loads(path.read_bytes())
+    with monkeypatch.context() as control:
+        control.setattr(tempfile, "NamedTemporaryFile", deny)
+        assert command(capsys, "db-prepare")[1]["databaseState"] == "validated"
+        assert json.loads(path.read_bytes()) == binding

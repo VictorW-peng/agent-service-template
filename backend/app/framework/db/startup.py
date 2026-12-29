@@ -11,7 +11,7 @@ from ..config.paths import workspace_directory
 from .connection import create_engine, database_url
 from .declarations import BusinessSchema, domains
 from .inspection import inspect_database, plans
-from .target import confirm_target, database_inputs, read_target, save_binding
+from .target import confirm_target, database_inputs, prepare_binding, read_target, save_binding
 from ..config.startup import Blocked, database_mode
 from .errors import DatabaseStartupError, database_stage
 from .sqlite import sqlite_database
@@ -52,32 +52,20 @@ async def managed_database(sdk, business, action):
     with database_stage("URL configuration"):
         engine = create_engine(database_url())
     try:
-        production = os.getenv("APP_ENV") == "production"
         automatic = action in {"start", "prepare", "db-prepare"} and mode == "auto"
         if action == "db-migrate" and mode == "disabled":
             raise Blocked("DATABASE_MIGRATION_MODE", "外管模式不允许迁移")
-        supervised = automatic and production
-        if supervised:
-            if action != "start" or not os.environ.get("AGENT_STARTUP_SOCKET"):
-                raise Blocked("DATABASE_MIGRATION_MODE", "生产自动迁移需要隔离交接", code="permission")
-            automatic = False  # Web may only inspect, even with a live supervisor.
-        if "AGENT_STARTUP_SOCKET" in os.environ and not (
-                supervised or action == "db-migrate" and production and mode == "auto"):
-            raise Blocked("DATABASE_MIGRATION_MODE", code="permission")
         if action == "prepare" and target is None:
             with database_stage("read-only target inspection"):
                 async with engine.connect() as conn, conn.begin():
                     await conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                     pending = await inspect_database(conn, None, selected, business)
-            target = confirm_target(pending, selected)
+            target = prepare_binding(confirm_target(pending, selected), selected, initial=True)
         if action == "db-migrate" or automatic:
-            if not target or (action in {"start", "db-prepare"} and not target.get("database_id")):
+            if not target or (action == "start" and not target.get("database_id")):
                 raise Blocked("DATABASE_TARGET_FILE", "首次迁移前请确认目标", "运行 prepare", code="target")
             from .upgrade import migrate
             result = await migrate(engine, sdk, business, selected, target)
-            if "AGENT_STARTUP_SOCKET" in os.environ:
-                from .handoff import exchange
-                exchange("db-migrate", selected, result)
             yield engine, result
             return
         with database_stage("read-only database inspection"):
@@ -94,9 +82,6 @@ async def managed_database(sdk, business, action):
                 raise Blocked("DATABASE_TARGET_FILE", "数据库尚未绑定", "运行 prepare 核对目标", code="target")
             if result.state not in {"validated", "external"}:
                 raise Blocked("database", "数据库尚未达到批准版本", "运行独立迁移", code="history")
-        if supervised:
-            from .handoff import exchange
-            exchange("start", selected, result)
         yield engine, result
     finally:
         with database_stage("engine disposal"):

@@ -137,34 +137,34 @@ async def endpoint(conn, target):
     return row, route
 
 
-def migration_url(target):
-    from sqlalchemy.engine import URL
+def prepare_binding(target, selected, *, initial=False):
+    """Exercise the same atomic write path before DDL. Never touch a bound directory."""
+    current = read_target(selected)
+    if current == target and target.get("database_id"):
+        return target
+    if current and current.get("database_id") and current == dict(target, database_id=current["database_id"]):
+        return current
+    if current != target and not (initial and current is None):
+        raise Blocked("DATABASE_TARGET_FILE", "目标批准已经变更", code="target")
     try:
-        data = read_private(os.environ["DATABASE_MIGRATION_CREDENTIAL_FILE"], secret=True)
-        if (set(data) != {"driver","host","port","database","username","password","ssl"}
-                or data["driver"] != "postgresql+asyncpg" or type(data["port"]) is not int
-                or not all(_identifier(data[k]) for k in ("host", "database", "username"))
-                or not isinstance(data["password"], str) or not data["password"].strip()
-                or data["ssl"] not in ("disable","allow","prefer","require","verify-ca","verify-full")
-                or data["database"] != target["database_name"]
-                or not any(data["host"] == route["host"] and data["port"] == route["port"]
-                           for route in target["approved_routes"])):
-            raise ValueError()
-        return URL.create(data["driver"], data["username"], data["password"], data["host"], data["port"],
-                          data["database"], query={"ssl": data["ssl"]})
-    except (TypeError, KeyError, ValueError, OSError):
-        raise Blocked("DATABASE_MIGRATION_CREDENTIAL_FILE", "迁移凭据未受控或与目标不符",
-                      "仅向独立迁移任务提供受限文件", code="permission") from None
+        _write_target(target, target)
+    except (OSError, ValueError):
+        raise Blocked("DATABASE_TARGET_FILE", "首次准备需可写目标目录", "在可写挂载中执行 prepare", code="permission") from None
+    return target
 
 
 def save_binding(target, database_id):
-    import tempfile
-    path = target_file()
     binding = dict(target, database_id=database_id)
     if target.get("database_id"):
         if target != binding:
             raise Blocked("DATABASE_TARGET_FILE", code="target")
         return
+    _write_target(target, binding)
+
+
+def _write_target(target, binding):
+    import tempfile
+    path = target_file()
     if any(p.is_symlink() or p.is_junction() for p in path.parents):
         raise Blocked("DATABASE_TARGET_FILE", code="target")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -179,7 +179,7 @@ def save_binding(target, database_id):
             os.link(stage, path)
         except FileExistsError:
             current = read_private(path)
-            if current == binding:
+            if current == binding and "database_id" in binding:
                 return
             if current != target or "database_id" in current:
                 raise Blocked("DATABASE_TARGET_FILE", "目标冲突", "请核对已有绑定", code="target")
@@ -199,7 +199,7 @@ def describe_target(result):
     import sys
     row = result.server
     if sys.__stderr__ and sys.__stderr__.isatty() and _identifier(row.database_name):
-        print("实例", row.server_addr, row.server_port, "数据库", row.database_name,
+        print("实例", row.server_addr, row.server_port, "数据库 OID", row.database_oid, "数据库", row.database_name,
               "项目", os.environ["PROJECT_ID"], "环境", os.environ["APP_ENV"], file=sys.__stderr__)
 
 
@@ -207,15 +207,14 @@ def confirm_target(result, selected):
     import sys
     row = result.server
     if (os.getenv("APP_ENV") == "production" or not sys.stdin.isatty() or not sys.__stderr__.isatty()
-            or not _identifier(row.database_name) or not ipaddress.ip_address(row.server_addr).is_loopback
-            or result.route["host"] not in {"localhost", "::1", "127.0.0.1"}):
+            or not _identifier(row.database_name) or not _route(result.route)):
         raise Blocked("DATABASE_TARGET_FILE", "尚未批准实际数据库", "在本机终端确认或由部署方提供受控目标", code="target")
-    print("仅核对本机开发或测试专库。禁止将已有业务库作为空库接管。", file=sys.__stderr__)
+    print("请与 Infra 核对实测开发或测试专库。禁止将已有业务库作为空库接管。", file=sys.__stderr__)
     describe_target(result)
     print("确认专用目标请输入 yes，其他输入取消。", file=sys.__stderr__, flush=True)
     if sys.stdin.readline().strip() != "yes":
         raise Blocked("DATABASE_TARGET_FILE", "未确认数据库", "重新运行 prepare", code="target")
     return dict(format=1, project_id=os.environ["PROJECT_ID"], environment=os.environ["APP_ENV"],
-                instance_id=result.instance_id or f"loopback:{row.server_addr}:{row.server_port}",
+                instance_id=result.instance_id or f"{row.server_addr}:{row.server_port}",
                 database_name=row.database_name,
                 dedicated=True, domains=list(selected), approved_routes=[result.route])

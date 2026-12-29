@@ -82,7 +82,7 @@ async def database_action(action, report, interactive=False):
         report["databaseState"] = "blocked"
         remedy = {"target": "核对实际目标与项目归属，禁止自动接管",
                   "history": "核查登记、修订和依赖，确认备份后再运行 db-migrate",
-                  "permission": "核对迁移及运行角色的逐对象授权"}[error.code]
+                  "permission": "核对应用登录、域权限与对象属主"}[error.code]
         stage = error.diagnostic or "数据库预检"
         raise Blocked("database", f"agent {action} 失败，{stage}", remedy, code=error.code) from None
 
