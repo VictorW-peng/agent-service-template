@@ -98,7 +98,18 @@ backend/app/
     ├── WORKFLOW.md                          如何查询与核对订单
     └── OUTPUT.md                            如何呈现结论和明细</code></pre></div>
 <p><code>PromptBundle</code> 仍以一份 <code>manifest.yaml</code> 记录文件顺序、版本和预算。图中第一行是逻辑资源包的清单，其余路径是设计中的源码归属。文件按维护方存放，运行时仍按 05 → 10 → 30 → 90 组装。其中优先级 30 的业务段只出现一次，包含采购定义、核对流程和交付规范。</p>
-<p>QwenPaw 的 PromptManager 用递增的 priority 决定段落顺序：数值越小越靠前，同值保留注册顺序。其当前内置贡献器把执行契约放在 5、工作区提示词放在 10，把环境上下文放在 90，并为能力类段落保留 80–95 之间的空位。本方案沿用 5 和 10，业务段置于 30，任务上下文取 90，留出其余档位供后续贡献器使用；不要在同一个贡献器内给每份文件另编号。</p>
+<h3>基础正文的拼接顺序</h3>
+<p>先按优先级分层，再按清单顺序合并。数值越小越靠前；当前只使用 5、10、30、90 四档，数值之间的空位留给以后加入的贡献器。</p>
+<div class="snippet"><div><span>拼接顺序</span></div><pre><code>EXECUTION_CONTRACT.md
+→ PROFILE.md → SOUL.md → AGENTS.md
+→ BUSINESS.md → WORKFLOW.md → OUTPUT.md
+→ TASK_CONTEXT.md</code></pre></div>
+<ol>
+<li><strong>按优先级取段。</strong> 依次调用 5 的 <code>ProtectedExecutionContractContributor</code>、10 的 <code>AgentPromptContributor</code>、30 的 <code>BusinessPromptContributor</code>、90 的 <code>TaskContextContributor</code>。</li>
+<li><strong>段内按文件顺序拼接。</strong> <code>AgentPromptContributor</code> 依次拼接 <code>PROFILE.md</code>、<code>SOUL.md</code>、<code>AGENTS.md</code>；<code>BusinessPromptContributor</code> 依次拼接 <code>BUSINESS.md</code>、<code>WORKFLOW.md</code>、<code>OUTPUT.md</code>。顺序来自 <code>manifest.yaml</code>，不按目录扫描结果重排。</li>
+<li><strong>只拼接有效正文。</strong> 各段先渲染并去掉首尾空白，只保留本次启用且非空的段；关闭的可选段直接跳过，不留下空段。必需文件缺失时整组校验失败，不生成候选基础正文。</li>
+<li><strong>用空行拼接。</strong> 相邻两段之间统一插入一个空行（<code>\n\n</code>），不添加额外说明文字。全部有效段合并成一份基础系统提示词，不拆成多条 system 消息。</li>
+</ol>
 <h3>内容归属和编辑授权分开管理</h3>
 <div class="tablebox"><table><thead><tr><th>内容</th><th>谁维护基线</th><th>业务方可以做什么</th><th>发布前谁确认</th></tr></thead><tbody>
 <tr><td><code>framework/prompts/platform/EXECUTION_CONTRACT.md</code></td><td>平台团队</td><td>提出修改建议，不可替换、关闭或覆盖契约</td><td>平台负责人</td></tr>
