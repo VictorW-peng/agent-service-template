@@ -209,7 +209,7 @@ class RunTests(unittest.TestCase):
                 self.assertTrue(info.pop("viewer_key"))
                 self.assertEqual(info, {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
-                    "output_types": [],
+                    "output_types": [], "model_configured": True,
                 })
                 health = client.get("/api/health").json()
             with with_model(None, business=business, AGENT_DISPLAY_NAME="新名称",
@@ -218,7 +218,7 @@ class RunTests(unittest.TestCase):
                 self.assertTrue(info.pop("viewer_key"))
                 self.assertEqual(info, {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
-                    "output_types": [],
+                    "output_types": [], "model_configured": True,
                 })
                 self.assertEqual(client.get("/api/health").json(), health)
 
