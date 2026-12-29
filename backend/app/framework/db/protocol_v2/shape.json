@@ -1,0 +1,310 @@
+{
+  "metadataObjects": [
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_database_id_key",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_database_name_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_environment_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_format_version_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_instance_id_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_pkey",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_project_id_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "database_owner_singleton_check",
+      "parent_name": "database_owner"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_check",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_check1",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_check2",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_database_id_fkey",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_domain_id_check",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_domain_id_key",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_engine_check",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_pkey",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_schema_name_check",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_domain_service_id_check",
+      "parent_name": "managed_domain"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_object_check",
+      "parent_name": "managed_object"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_object_kind_check",
+      "parent_name": "managed_object"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_object_object_name_check",
+      "parent_name": "managed_object"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_object_pkey",
+      "parent_name": "managed_object"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "managed_object_schema_name_stream_id_fkey",
+      "parent_name": "managed_object"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_baseline_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_history_schema_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_history_schema_history_table_key",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_history_table_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_pkey",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_requires_framework_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_revision_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_schema_name_fkey",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_state_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_stream_id_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "constraint",
+      "object_name": "revision_stream_target_check",
+      "parent_name": "revision_stream"
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "function",
+      "object_name": "approve_domain",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "function",
+      "object_name": "begin_stream",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "function",
+      "object_name": "finish_stream",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "database_owner_database_id_key",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "database_owner_pkey",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "managed_domain_domain_id_key",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "managed_domain_pkey",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "managed_object_pkey",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "one_session_owner",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "revision_stream_history_schema_history_table_key",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "index",
+      "object_name": "revision_stream_pkey",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "table",
+      "object_name": "database_owner",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "table",
+      "object_name": "managed_domain",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "table",
+      "object_name": "managed_object",
+      "parent_name": ""
+    },
+    {
+      "schema_name": "project_meta",
+      "kind": "table",
+      "object_name": "revision_stream",
+      "parent_name": ""
+    }
+  ],
+  "metadata": {
+    "database_owner": "singleton boolean NOT NULL DEFAULT, format_version smallint NOT NULL DEFAULT, project_id text NOT NULL, environment text NOT NULL, instance_id text NOT NULL, database_name text NOT NULL, database_id uuid NOT NULL, application_role name NOT NULL DEFAULT, created_at timestamp with time zone NOT NULL DEFAULT",
+    "managed_domain": "schema_name text NOT NULL, database_id uuid NOT NULL, service_id text NOT NULL, domain_id text NOT NULL, engine text NOT NULL, application_role name NOT NULL, approved_at timestamp with time zone NOT NULL DEFAULT",
+    "managed_object": "schema_name text NOT NULL, stream_id text NOT NULL, object_name text NOT NULL, kind text NOT NULL, parent_name text NOT NULL DEFAULT",
+    "revision_stream": "schema_name text NOT NULL, stream_id text NOT NULL, history_schema text NOT NULL, history_table text NOT NULL, baseline text NOT NULL, revision text, target text NOT NULL, requires_framework text, state text NOT NULL"
+  }
+}

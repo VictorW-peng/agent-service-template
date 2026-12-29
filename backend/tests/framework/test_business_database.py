@@ -432,16 +432,24 @@ def test_java_public_and_history_require_matching_owners():
     from app.framework.db.inspection import check_application_domain
 
     domain = Row(schema_name="public", domain_id="application", service_id="java-backend",
-                 engine="flyway", migration_role="migrator")
+                 engine="flyway", application_role="migrator")
     history = "java_framework_history"
     stream = ("public", "framework")
-    streams = {stream: Row(history_schema=history, history_table="flyway_schema_history")}
+    streams = {stream: Row(history_schema=history, history_table="flyway_schema_history", revision="1", target="1")}
     item = ("table", "", "item")
     table = ("table", "", "flyway_schema_history")
 
     def check(public=True, schema="migrator", owner="migrator", flyway="migrator"):
-        conn = Row(scalar=AsyncMock(return_value=public))
-        objects = {"public": {item: (owner, None)}, history: {table: (flyway, None)}}
+        def schema_result(ok):
+            return Row(one_or_none=lambda: Row(owned=ok, provisioned=False, usable=True, writable=True))
+        conn = Row(execute=AsyncMock(side_effect=[
+            schema_result(public), schema_result(schema == "migrator"),
+            Row(all=lambda: [Row(success=True, version="1")]),
+        ]))
+        keys = (table, ("index", "", "flyway_schema_history_pk"),
+                ("constraint", "flyway_schema_history", "flyway_schema_history_pk"),
+                ("index", "", "flyway_schema_history_s_idx"))
+        objects = {"public": {item: (owner, None)}, history: {key: (flyway, None) for key in keys}}
         asyncio.run(check_application_domain(conn, domain, streams, {stream: {item}},
                                              {history: schema}, objects, set()))
 
@@ -452,20 +460,20 @@ def test_java_public_and_history_require_matching_owners():
         assert caught.value.code == "permission"
 
 
-def test_project_meta_v1_accepts_only_reviewed_function_bodies():
+def test_project_meta_v2_accepts_only_reviewed_function_bodies():
     import pytest
 
-    from app.framework.db.catalog import META, compare, compare_meta_v1, definitions
+    from app.framework.db.catalog import META, compare, definitions
     from app.framework.db.errors import DatabaseStartupError
 
-    approved = definitions(META, "1")
+    approved = definitions(META, "2")
     owner = "metadata_owner"
     inventory = {key: (owner, value) for key, value in approved.items()}
-    compare_meta_v1(inventory, owner)
+    compare(inventory, approved, owner)
 
     def reject(objects, code="history"):
         with pytest.raises(DatabaseStartupError) as caught:
-            compare_meta_v1(objects, owner)
+            compare(objects, approved, owner)
         assert caught.value.code == code
 
     for name in ("approve_domain", "begin_stream", "finish_stream"):
@@ -473,8 +481,7 @@ def test_project_meta_v1_accepts_only_reviewed_function_bodies():
         source, *attributes = approved[key]
         windows = source.replace("\n", "\r\n")
         assert "\r" not in source and source.count("\n") > 1
-        inventory[key] = (owner, [windows, *attributes])
-        compare_meta_v1(inventory, owner)
+        reject({**inventory, key: (owner, [windows, *attributes])})
         for invalid in (source.replace("\n", "\r\n", 1), source.replace("\n", "\r", 1),
                         windows.replace("\r\n", "\n", 1), windows + " ", source.strip(),
                         source + "-- added", source.replace("BEGIN", "begin", 1)):
@@ -482,11 +489,7 @@ def test_project_meta_v1_accepts_only_reviewed_function_bodies():
         for index, changed in enumerate((not attributes[0], ["search_path=public"], "arg text", "text", "sql")):
             altered = attributes.copy()
             altered[index] = changed
-            reject({**inventory, key: (owner, [windows, *altered])})
-        reject({**inventory, key: ("other", [windows, *attributes])}, "permission")
-        # Identically named business functions do not inherit the protocol exception.
-        with pytest.raises(DatabaseStartupError):
-            compare({key: inventory[key]}, {key: approved[key]}, owner)
-
+            reject({**inventory, key: (owner, [source, *altered])})
+        reject({**inventory, key: ("other", [source, *attributes])}, "permission")
     reject({**inventory, ("function", "", "unknown"): (owner, ["", *attributes])})
     reject({key: value for key, value in inventory.items() if key[0] != "table"})

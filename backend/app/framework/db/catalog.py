@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from .errors import DatabaseStartupError
 
-PROTOCOL = Path(__file__).parent / "protocol_v1"
+PROTOCOL = Path(__file__).parent / "protocol_v2"
 META = "project_meta"
 
 
@@ -110,15 +110,3 @@ def definitions(name, revision, directory=PROTOCOL):
 def compare(actual, expected, owner):
     require({key: definition for key, (_, definition) in actual.items()} == expected, "Database structure mismatch")
     require(all(role == owner for role, _ in actual.values()), "Database object ownership mismatch", code="permission")
-
-
-def compare_meta_v1(actual, owner):
-    expected = definitions(META, "1")
-    # Java may preserve Windows line endings inside dollar-quoted v1 function bodies.
-    for name in ("approve_domain", "begin_stream", "finish_stream"):
-        key = ("function", "", name)
-        source, *attributes = expected[key]
-        windows = [source.replace("\n", "\r\n"), *attributes]
-        if key in actual and actual[key][1] == windows:
-            expected[key] = windows
-    compare(actual, expected, owner)

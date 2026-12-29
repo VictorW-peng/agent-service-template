@@ -23,21 +23,29 @@ def required(schema, definitions, business):
     return result
 
 
-async def verify_role(conn, role, owners):
-    result = (await conn.execute(text("""
+async def verify_role(conn, role):
+    require(await conn.scalar(text("""
         SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-          AND NOT has_database_privilege(oid,current_database(),'CREATE')
+          AND has_database_privilege(oid,current_database(),'CONNECT')
           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
-          AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
-                          AND has_schema_privilege(r.oid,oid,'CREATE'))
         FROM pg_roles r WHERE rolname=:role
-    """), {"role": role})).scalar()
-    require(result and role not in owners, "Runtime login has unsafe privileges", code="permission")
+    """), {"role": role}), "Unsafe application login", code="permission")
 
 
-async def verify_access(conn, schema, role, expected, *, strict, external=False):
-    if not strict and not external:
-        return  # The sole development login owns these objects.
+async def verify_schema(conn, schema, *, create=False, metadata=False):
+    row = (await conn.execute(text("""
+        SELECT pg_get_userbyid(n.nspowner) = session_user AS owned,
+               n.nspowner=d.datdba OR pg_get_userbyid(n.nspowner)='pg_database_owner' AS provisioned,
+               has_schema_privilege(n.oid,'USAGE') AS usable,
+               has_schema_privilege(n.oid,'CREATE') AS writable
+          FROM pg_namespace n CROSS JOIN pg_database d
+         WHERE n.nspname=:schema AND d.datname=current_database()
+    """), {"schema": schema})).one_or_none()
+    require(row and (row.owned or row.provisioned and not metadata) and row.usable
+            and (not create or row.writable), "Schema owner or privileges mismatch", code="permission")
+
+
+async def verify_access(conn, schema, role, expected, *, external=False):
     require(await conn.scalar(text("SELECT has_schema_privilege(CAST(:role AS name),:s,'USAGE')"),
                               {"role": role, "s": schema}), "Missing schema access", code="permission")
     rows = await conn.execute(text("""
@@ -58,11 +66,9 @@ async def verify_access(conn, schema, role, expected, *, strict, external=False)
         if external and row.relname not in expected:
             continue
         require(not row.unsafe_acl and not row.column_acl, "Unexpected grant to another role", code="permission")
-        granted = set(row.rights)
-        if external and not strict and row.owned:
-            # An externally provisioned development owner necessarily has more than runtime CRUD.
-            granted &= expected[row.relname]
-        found[row.relname] = granted
+        require(row.owned and row.relname in expected and expected[row.relname] <= set(row.rights),
+                "Object ownership or privileges mismatch", code="permission")
+        found[row.relname] = expected[row.relname]
     require(found == expected, "Runtime privileges do not match the approved objects", code="permission")
 
 
@@ -71,16 +77,14 @@ async def verify_meta_acl(conn):
         SELECT EXISTS (
             SELECT FROM pg_namespace n, LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
             WHERE n.nspname='project_meta' AND a.grantee<>n.nspowner
-              AND (a.grantee=0 OR a.is_grantable OR a.privilege_type<>'USAGE')
+
         ) OR EXISTS (
             SELECT FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
             WHERE p.pronamespace='project_meta'::regnamespace AND a.grantee<>p.proowner
-              AND (a.grantee=0 OR a.is_grantable OR p.proname='approve_domain'
-                   OR NOT EXISTS (SELECT FROM project_meta.managed_domain WHERE migration_role=pg_get_userbyid(a.grantee)))
         ) OR EXISTS (
             SELECT FROM pg_class c, LATERAL aclexplode(c.relacl) a
             WHERE c.relnamespace='project_meta'::regnamespace AND a.grantee<>c.relowner
-              AND (a.grantee=0 OR a.is_grantable OR a.privilege_type<>'SELECT')
+
         ) OR EXISTS (
             SELECT FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
             WHERE c.relnamespace='project_meta'::regnamespace AND a.attacl IS NOT NULL

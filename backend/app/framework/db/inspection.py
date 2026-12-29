@@ -5,10 +5,10 @@ import os
 
 from sqlalchemy import text
 
-from .catalog import META, PROTOCOL, compare, compare_meta_v1, definitions, inventory, require
+from .catalog import META, PROTOCOL, compare, definitions, inventory, require
 from .declarations import domains
 from .migrations import SCHEMAS, histories
-from .privileges import required, verify_access, verify_meta_acl, verify_role
+from .privileges import required, verify_access, verify_meta_acl, verify_role, verify_schema
 from .target import endpoint, unique
 
 
@@ -110,41 +110,40 @@ def check_dependencies(streams, selected):
     _check_graph(graph, revisions)
 
 
-def check_empty_domain(name, schemas, objects, runtime, migration, strict):
+async def check_empty_domain(conn, name, schemas, objects):
     require(not objects.get(name), "Unregistered objects in selected domain")
     if name in schemas:
-        owner = schemas[name]
-        approved = migration or (None if strict else runtime)
-        require(owner == approved if approved else owner != runtime, "Unapproved schema owner", code="permission")
+        await verify_schema(conn, name, create=True)
 
 
-async def inspect_database(conn, target, selected, business, *, runtime=None, migration=None, external=False):
+async def inspect_database(conn, target, selected, business, *, external=False):
     server, route = await endpoint(conn, target)
-    runtime = runtime or server.login
+    runtime = server.login
     schemas, objects = await inventory(conn)
-    strict = os.getenv("APP_ENV") == "production" or migration and migration != runtime
-    if strict:
-        await verify_role(conn, runtime, set(schemas.values()))
+    await verify_role(conn, runtime)
+    reserved = set((target or {}).get("approved_empty_schemas", []))
     if external:
         require(target and target.get("database_id"), "External management needs an approved target", code="target")
         for name, plan in selected.items():
             require(name in schemas, "Missing externally managed schema")
+            await verify_schema(conn, name)
             expected = required(name, plan.structure, business)
             expected.pop("alembic_version")
-            await verify_access(conn, name, runtime, expected, strict=strict, external=True)
+            await verify_access(conn, name, runtime, expected, external=True)
         return Inspection(server, route, target["database_id"], {}, "external")
     if META not in schemas:
-        require(not objects and schemas.keys() <= selected.keys() and not (target and target.get("database_id")),
+        require(not objects and schemas.keys() <= selected.keys() | reserved and not (target and target.get("database_id")),
                 "Unregistered database requires independent adoption", code="target")
         check_dependencies({}, selected)
         for name in schemas:
-            check_empty_domain(name, schemas, objects, runtime, migration, strict)
+            await check_empty_domain(conn, name, schemas, objects)
         return Inspection(server, route, None, {}, "empty")
-    compare_meta_v1(objects.pop(META, {}), schemas[META])
+    await verify_schema(conn, META, metadata=True)
+    compare(objects.pop(META, {}), definitions(META, "2"), runtime)
     await verify_meta_acl(conn)
     owner = (await conn.execute(text("SELECT * FROM project_meta.database_owner"))).one()
     database_id = str(owner.database_id)
-    require(owner.singleton and owner.format_version == 1 and owner.project_id == os.environ["PROJECT_ID"]
+    require(owner.singleton and owner.format_version == 2 and owner.application_role == runtime and owner.project_id == os.environ["PROJECT_ID"]
             and owner.environment == os.getenv("APP_ENV", "local") and owner.database_name == server.database_name,
             "Database belongs to another project or environment", code="target")
     if target:
@@ -165,39 +164,36 @@ async def inspect_database(conn, target, selected, business, *, runtime=None, mi
         listed.setdefault((row.schema_name, row.stream_id), set()).add((row.kind, row.parent_name, row.object_name))
     current = {}
     allowed = {META, *selected, *registered}
+    for name in reserved - registered.keys():
+        if name in schemas:
+            await check_empty_domain(conn, name, schemas, objects)
+            allowed.add(name)
     for name, domain in registered.items():
+        require(domain.application_role == runtime, "Incorrect application login", code="permission")
         require(str(domain.database_id) == database_id, "Invalid domain owner")
         if domain.service_id != "agent":
             await check_application_domain(conn, domain, streams, listed, schemas, objects, allowed)
             continue
         require(name in selected and name == domain.domain_id and domain.engine == "alembic"
-                and domain.runtime_role == runtime and (not migration or migration == domain.migration_role),
-                "Unapproved Agent domain or login", code="permission")
+                and (name, name) in streams, "Unapproved Agent domain or missing stream")
         plan = selected[name]
-        roles_differ = runtime != domain.migration_role
-        if strict or roles_differ:
-            require(roles_differ, "Runtime role must differ from migration role", code="permission")
-            await verify_role(conn, runtime, {*schemas.values(), domain.migration_role})
-        if (name, name) not in streams:
-            check_empty_domain(name, schemas, objects, runtime, domain.migration_role, strict)
-            continue
         stream = streams[name, name]
         require(stream.history_schema == name and stream.history_table == "alembic_version"
                 and stream.baseline == plan.baseline and stream.target == stream.revision,
                 "Invalid domain or revision stream")
-        require(schemas.get(name) == domain.migration_role, "Agent schema ownership mismatch", code="permission")
+        await verify_schema(conn, name, create=stream.revision != plan.head)
         expected = plan.at(stream.revision)
         require(listed.get((name, name), set()) == expected.keys() - history_objects(), "Invalid managed object list")
-        compare(objects.get(name, {}), expected, domain.migration_role)
+        compare(objects.get(name, {}), expected, runtime)
         versions = (await conn.scalars(text(f'SELECT version_num FROM "{name}".alembic_version'))).all()
         require(versions == [stream.revision], "Tool and registered histories disagree")
-        await verify_access(conn, name, runtime, required(name, expected, business), strict=roles_differ)
+        await verify_access(conn, name, runtime, required(name, expected, business))
         current[name] = stream.revision
     require(all(k[0] != "project_meta" and (registered[k[0]].service_id != "agent" or k[0] == k[1])
                 for k in streams), "Unexpected migration stream")
     require(schemas.keys() <= allowed and objects.keys() <= allowed, "Unknown database object or schema")
     for name in selected.keys() - registered.keys():
-        check_empty_domain(name, schemas, objects, runtime, migration, strict)
+        await check_empty_domain(conn, name, schemas, objects)
     state = "validated" if current == {n: p.head for n, p in selected.items()} else "upgrade_required"
     return Inspection(server, route, database_id, current, state, frozenset(registered), owner.instance_id)
 
@@ -207,37 +203,39 @@ async def check_application_domain(conn, domain, streams, listed, schemas, objec
     require(domain.domain_id == "application" and domain.service_id in ("python-backend", "java-backend"),
             "Unknown application registration")
     relevant = {key: row for key, row in streams.items() if key[0] == name}
-    require(relevant, "Missing application migration evidence")
-    if name == "public" and domain.service_id == "java-backend" and domain.engine == "flyway":
-        # public is built into the database and deliberately not an ordinary empty domain.
-        owner_ok = await conn.scalar(text("""
-            SELECT pg_get_userbyid(n.nspowner)::text IN (:migration, 'pg_database_owner')
-                   OR n.nspowner=d.datdba
-            FROM pg_namespace n CROSS JOIN pg_database d
-            WHERE n.nspname='public' AND d.datname=current_database()
-        """), {"migration": domain.migration_role})
-    else:
-        owner_ok = schemas.get(name) == domain.migration_role
-    require(owner_ok and all(owner == domain.migration_role for owner, _ in objects.get(name, {}).values()),
+    require((name, "framework") in relevant, "Missing application migration evidence")
+    runtime = domain.application_role
+    await verify_schema(conn, name)
+    require(all(owner == runtime for owner, _ in objects.get(name, {}).values()),
             "Application ownership mismatch", code="permission")
     expected = set()
     for key, stream in relevant.items():
+        identifier = key[1]
+        require(identifier in {"framework", "business"} and stream.revision == stream.target,
+                "Unexpected application stream")
         expected.update(listed.get(key, ()))
-        if domain.engine == "alembic":
-            require(stream.history_schema == name and stream.history_table in ("alembic_version","alembic_business_version"),
-                    "Unexpected application history")
-            expected.update(history_objects(stream.history_table))
+        if domain.service_id == "python-backend":
+            table = "alembic_version" if identifier == "framework" else "alembic_business_version"
+            require(domain.engine == "alembic" and name == "app" and stream.history_schema == name
+                    and stream.history_table == table, "Unexpected application history")
+            expected.update(history_objects(table))
+            versions = (await conn.scalars(text(f'SELECT version_num FROM app."{table}"'))).all()
+            require(versions == [stream.revision], "Application tool history mismatch")
         else:
             schema = stream.history_schema
-            require(key[1] in {"framework", "business"} and schema == f"java_{key[1]}_history"
+            require(domain.engine == "flyway" and schema == f"java_{identifier}_history"
                     and stream.history_table == "flyway_schema_history", "Unexpected Flyway history")
             allowed.add(schema)
             actual = objects.get(schema, {})
-            require(schemas.get(schema) == domain.migration_role
-                    and all(owner == domain.migration_role for owner, _ in actual.values()),
+            await verify_schema(conn, schema, metadata=True)
+            require(all(owner == runtime for owner, _ in actual.values()),
                     "Flyway history ownership mismatch", code="permission")
-            require(("table", "", "flyway_schema_history") in actual and all(
-                k in {("table", "", "flyway_schema_history"), ("index", "", "flyway_schema_history_pk"),
+            require(actual.keys() == {("table", "", "flyway_schema_history"), ("index", "", "flyway_schema_history_pk"),
                       ("constraint","flyway_schema_history","flyway_schema_history_pk"),
-                      ("index","","flyway_schema_history_s_idx")} for k in actual), "Unexpected Flyway object")
+                      ("index","","flyway_schema_history_s_idx")}, "Unexpected Flyway object")
+            rows = (await conn.execute(text(
+                f'SELECT version, success FROM "{schema}".flyway_schema_history ORDER BY installed_rank'
+            ))).all()
+            require(rows and all(row.success for row in rows) and rows[-1].version == stream.revision,
+                    "Flyway history mismatch")
     require(objects.get(name, {}).keys() == expected, "Unregistered application object")
