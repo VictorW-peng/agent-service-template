@@ -42,7 +42,7 @@ def collect_admin(needs_subject):
 
 async def database_action(action, report, interactive=False):
     from .bootstrap import application, database_domains, prepare_administrator, sdk_schema
-    from .framework.db.errors import DatabaseStartupError
+    from .framework.db.errors import DatabaseCertificateError, DatabaseStartupError
     from .framework.db.startup import managed_database
     from .framework.db.target import describe_target, read_target
 
@@ -83,6 +83,8 @@ async def database_action(action, report, interactive=False):
         remedy = {"target": "核对实际目标与项目归属，禁止自动接管",
                   "history": "核查登记、修订和依赖，确认备份后再运行 db-migrate",
                   "permission": "核对应用登录、域权限与对象属主"}[error.code]
+        if isinstance(error, DatabaseCertificateError):
+            remedy = "核对服务端证书链、主机名和 DATABASE_SSL_ROOT_CERT 指定的受信根证书"
         stage = error.diagnostic or "数据库预检"
         raise Blocked("database", f"agent {action} 失败，{stage}", remedy, code=error.code) from None
 

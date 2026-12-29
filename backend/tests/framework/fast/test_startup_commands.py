@@ -1,6 +1,7 @@
 """Public short-action protocol. No live database or user configuration."""
 import json
 import os
+import ssl
 from pathlib import Path
 import subprocess
 import sys
@@ -213,6 +214,56 @@ def test_redacted_stage_and_pending(monkeypatch, capsys):
     assert startup.main(["db-validate", "local"]) == 0
     capture = capsys.readouterr()
     assert not capture.err and "admin-init" in capture.out
+
+
+@pytest.mark.parametrize("action", ["db-inspect", "db-prepare"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_certificate_failure_blocks_target_without_migration(action, wrapped, tmp_path, monkeypatch, capsys):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from certifi import where
+    from sqlalchemy.exc import DBAPIError
+
+    from app import startup
+    from app.framework.db import startup as database
+
+    for key, value in dict(APP_ENV="local", DATABASE_TYPE="postgresql", DATABASE_MIGRATION_MODE="validate",
+                           DATABASE_TARGET_FILE=str(tmp_path / "target.json"), PROJECT_ID="sample",
+                           DATABASE_HOST="db.invalid", DATABASE_PORT="5432", DATABASE_USERNAME="runner",
+                           DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="fixture", DATABASE_SSL_MODE="verify-full",
+                           DATABASE_SSL_ROOT_CERT=where()).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(startup, "installation", lambda: None)
+    engine = MagicMock(dispose=AsyncMock())
+    failure = ssl.SSLCertVerificationError(1, f"{PRIVATE}/ca.pem")
+    engine.connect.side_effect = DBAPIError(None, None, failure) if wrapped else failure
+    monkeypatch.setattr(database, "create_engine", lambda url: engine)
+    assert startup.main([action, "local", "--json"]) == 1
+    capture = capsys.readouterr()
+    assert not capture.err and PRIVATE not in capture.out
+    report = json.loads(capture.out)
+    assert report["protocol"] == 1 and report["code"] == "target" and report["status"] == "blocked"
+    assert report["databaseState"] == "blocked" and report["next"] == ""
+    item, = report["missing"]
+    assert item["key"] == "database" and "read-only database inspection" in item["reason"]
+    assert all(token in item["remedy"] for token in ("证书", "主机名", "DATABASE_SSL_ROOT_CERT"))
+    assert "db-migrate" not in capture.out and not list(tmp_path.iterdir())
+    engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    (ConnectionRefusedError(PRIVATE), "target"),
+    (PermissionError(PRIVATE), "permission"),
+    (ssl.SSLError(PRIVATE), "history"),
+    (RuntimeError("SSLCertVerificationError " + PRIVATE), "history"),
+])
+def test_database_stage_preserves_other_error_classes(error, code):
+    from app.framework.db.errors import DatabaseStartupError, database_stage
+
+    with pytest.raises(DatabaseStartupError) as caught:
+        with database_stage("migration and runtime validation"):
+            raise error
+    assert caught.value.code == code and PRIVATE not in str(caught.value)
 
 
 def test_installation_preserves_dependency_key(monkeypatch, capsys):
