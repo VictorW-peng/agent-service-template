@@ -194,3 +194,36 @@ def test_projectized_sample_can_omit_inactive_inputs(tmp_path):
 def test_explicit_empty_is_not_a_listener_or_timeout_default(tmp_path):
     with pytest.raises(ValueError, match="AGENT_ACCESS_TIMEOUT_SECONDS"):
         load_environment(tmp_path, {"AGENT_ACCESS_TIMEOUT_SECONDS": ""})
+
+
+@pytest.mark.parametrize("host,override,expected", [
+    ("127.0.0.1", None, "host.docker.internal"), ("localhost", None, "host.docker.internal"),
+    ("::1", None, "host.docker.internal"), ("db.internal", None, "db.internal"),
+    ("10.8.0.12", None, "10.8.0.12"), ("127.0.0.1", "localhost", "localhost"),
+    ("localhost", "", None),
+])
+def test_container_rewrites_only_file_loopback(tmp_path, host, override, expected):
+    private = tmp_path / "local.env"
+    private.write_text("DATABASE_HOST=" + host)
+    env = {"APP_ENV_FILE": str(private), "AGENT_CONTAINER": "1", "APP_ENV": "local"}
+    if override is not None:
+        env["DATABASE_HOST"] = override
+    if expected is None:
+        with pytest.raises(ValueError, match="DATABASE_HOST"):
+            load_environment(tmp_path, env)
+        assert env["DATABASE_HOST"] == ""
+    else:
+        load_environment(tmp_path, env)
+        assert env["DATABASE_HOST"] == expected
+
+
+def test_business_inputs_apply_to_selected_environment(tmp_path):
+    data = json.loads((paths.ROOT / "startup.json").read_bytes())
+    field = dict(data["inputs"][0], key="FACTORY_CODE", defaults={}, when={"environment": ["test"]})
+    field.pop("derive")
+    data["business_inputs"] = [field]
+    (tmp_path / "startup.json").write_text(json.dumps(data))
+    load_environment(tmp_path, {})
+    with pytest.raises(ValueError, match="FACTORY_CODE"):
+        load_environment(tmp_path, {"APP_ENV": "test"})
+    load_environment(tmp_path, {"APP_ENV": "test", "FACTORY_CODE": "a"})

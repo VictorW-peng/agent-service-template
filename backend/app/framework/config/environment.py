@@ -13,12 +13,28 @@ from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
 def inputs(root):
     schema = json.loads(Path(__file__).with_name("startup.schema.json").read_text("utf-8"))
     data = load(root, "agent", schema)
-    return {i["key"]: i for i in data["inputs"] + data["business_inputs"]
-            if i["scope"] != "first_admin"}
+    entries = {i["key"]: i for i in data["inputs"] if i["scope"] != "first_admin"}
+    entries.update({i["key"]: dict(i, business=True) for i in data["business_inputs"]})
+    return entries
 
 
-INPUTS = inputs(ROOT)
+try:
+    INPUTS = inputs(ROOT)
+except (OSError, ValueError):
+    # Keep the command channel available for a sanitised protocol error.
+    INPUTS = {}
 CONFIG_KEYS = INPUTS.keys()
+
+
+def input_context(name, values):
+    light = values.get("AGENT_LIGHT_ENABLED", "false")
+    bridge = values.get("AGENT_BRIDGE_ENABLED", "false")
+    return dict(environment=name, role="agent", light=light, bridge=bridge,
+                target="container" if values.get("AGENT_CONTAINER") == "1" else "native",
+                session_owner="agent" if light == "true" else "backend" if bridge == "true" else "none",
+                login_mode=values.get("AUTH_LOGIN_MODE", "local"), storage=values.get("DATABASE_TYPE", "postgresql"),
+                cache=values.get("CACHE_TYPE", "database"), first_visit=values.get("XJ_FIRST_VISIT", "pending"),
+                migration_mode=values.get("DATABASE_MIGRATION_MODE", "validate"))
 
 
 def read_example(root: Path) -> dict[str, str]:
@@ -34,12 +50,7 @@ def read_example(root: Path) -> dict[str, str]:
     expected = {key: i["defaults"]["local"] for key, i in declarations.items() if "local" in i["defaults"]}
     # Project generators hide inactive groups. Any visible value, even in an
     # inactive group, must still be the exact reviewed public default.
-    light = expected.get("AGENT_LIGHT_ENABLED", "false")
-    bridge = expected.get("AGENT_BRIDGE_ENABLED", "false")
-    context = dict(environment="local", role="agent", light=light, bridge=bridge, target="native",
-                   session_owner="agent" if light == "true" else "backend" if bridge == "true" else "none",
-                   login_mode=expected.get("AUTH_LOGIN_MODE", "local"),
-                   storage=expected.get("DATABASE_TYPE", "postgresql"))
+    context = input_context("local", expected)
     active = {key for key, item in declarations.items()
               if all(k not in context or context[k] in choices for k, choices in item["when"].items())}
     if (not values.items() <= expected.items() or not set(pending) <= declarations.keys() - expected.keys()
@@ -65,6 +76,8 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
         except (OSError, ValueError):
             raise ValueError(f"{source}: invalid or unreadable environment file, check APP_ENV") from None
     declarations = INPUTS if root == ROOT else inputs(root) if (root / "startup.json").exists() else INPUTS
+    if not declarations:
+        raise ValueError("Invalid startup.json v2")
     if values.keys() - declarations.keys():
         raise ValueError(f"{source}: undeclared environment key")
     if (environ.get("AGENT_CONTAINER") == "1" and name != "production" and "DATABASE_HOST" not in environ
@@ -78,6 +91,11 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
         if item["required"] != "deferred" and not valid_value(item, value):
             raise ValueError(f"{key} is invalid")
         resolved[key] = value
+    context = input_context(name, {**resolved, "AGENT_CONTAINER": environ.get("AGENT_CONTAINER")})
+    for key, item in declarations.items():
+        if (item.get("business") and item["required"] == "blocking" and key not in resolved
+                and all(context.get(k, "start") in choices for k, choices in item["when"].items())):
+            raise ValueError(f"{key} is required")
     environ.update(resolved)
     return name
 

@@ -225,3 +225,18 @@ def test_installation_preserves_dependency_key(monkeypatch, capsys):
     assert startup.main(["db-migrate", "local", "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result["code"] == "dependency" and result["missing"][0]["key"] == "agentscope"
+
+
+def test_incompatible_template_reports_protocol_error(tmp_path):
+    import shutil
+    for name in ("app/startup.py", "app/framework/config/startup.py", "app/framework/config/environment.py",
+                 "app/framework/config/startup_contract.py", "app/framework/config/startup.schema.json",
+                 "app/framework/config/paths.py"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, path)
+    (tmp_path / "startup.json").write_text(json.dumps({"schema_version": 1, "private": PRIVATE}))
+    result = subprocess.run([sys.executable, "-E", "-B", "-m", "app.startup", "check", "local", "--json"],
+                            cwd=tmp_path, capture_output=True, timeout=20)
+    assert result.returncode == 2 and not result.stderr
+    assert json.loads(result.stdout)["code"] == "protocol" and PRIVATE.encode() not in result.stdout

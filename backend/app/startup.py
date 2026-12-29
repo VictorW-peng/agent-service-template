@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 
-from .framework.config.environment import ENVIRONMENTS
+from .framework.config.environment import CONFIG_KEYS, ENVIRONMENTS
 from .framework.config.startup import CONTROL_KEYS, Blocked, config_error, configuration, installation
 
 ACTIONS = {"check", "prepare", "db-inspect", "db-validate", "db-migrate", "db-prepare", "admin-init"}
@@ -145,6 +145,8 @@ def main(args=None):
     # Keep dependency diagnostics off the service command channels.
     previous = logging.root.manager.disable
     try:
+        if not CONFIG_KEYS:
+            raise Blocked("startup.json", "启动声明不兼容", "核对 v2 声明和工具版本", code="protocol")
         logging.disable(logging.CRITICAL)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             missing_model = execute(action, environment, report, not machine)
@@ -156,7 +158,7 @@ def main(args=None):
     finally:
         logging.disable(previous)
     if machine:
-        print(json.dumps(report, ensure_ascii=False))
+        print(json.dumps(report))
     elif report["status"] == "pending":
         print("尚需处理，请运行", report["next"], environment)
     elif report["status"] == "ok":
@@ -167,6 +169,8 @@ def main(args=None):
         print("操作未完成。", report["code"], file=sys.stderr)
         for item in report["missing"]:
             print(item["key"], item["reason"], item["remedy"], file=sys.stderr)
+    if report["code"] == "protocol":
+        return 2
     return int(report["status"] not in {"ok", "pending"})
 
 
