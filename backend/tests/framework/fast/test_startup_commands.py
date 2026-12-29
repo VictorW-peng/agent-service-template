@@ -242,9 +242,7 @@ def test_incompatible_template_reports_protocol_error(tmp_path):
     assert json.loads(result.stdout)["code"] == "protocol" and PRIVATE.encode() not in result.stdout
 
 
-def test_production_process_or_external_file_offline(tmp_path):
-    from app.framework.config.startup_contract import assignment
-
+def formal_environment(tmp_path):
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
     values = dict(AGENT_WORKSPACE_DIR=str(tmp_path), PROJECT_ID="sample", AGENT_LIGHT_ENABLED="true",
                   AGENT_AUTH_MODE="required", AGENT_API_PREFIX="/api/agent", AGENT_ID="sample-agent",
@@ -253,6 +251,13 @@ def test_production_process_or_external_file_offline(tmp_path):
                   DATABASE_USERNAME="example", DATABASE_PASSWORD=PRIVATE, DATABASE_NAME="fixture",
                   DATABASE_SSL_MODE="require", DATABASE_TARGET_FILE=str(tmp_path / "production.json"),
                   OPENAI_BASE_URL="https://model.invalid", OPENAI_MODEL="fixture", OPENAI_API_KEY=PRIVATE)
+    return env, values
+
+
+def test_production_process_or_external_file_offline(tmp_path):
+    from app.framework.config.startup_contract import assignment
+
+    env, values = formal_environment(tmp_path)
     private = tmp_path / "provided.env"
     private.write_text("\n".join(assignment(k, v) for k, v in values.items()), "utf-8")
     for extra, expected in [(values, 0), (dict(APP_ENV_FILE=str(private)), 0),
@@ -286,3 +291,33 @@ def test_reject_incompatible_declared_inputs(tmp_path, invalid):
     (tmp_path / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
     with pytest.raises(ValueError, match="startup.json"):
         read_example(tmp_path)
+
+
+@pytest.mark.parametrize("key", ["AUTH_LOGIN_MODE", "AUTH_COOKIE_PATH", "AGENT_WORKSPACE_DIR",
+                                 "OPENAI_BASE_URL", "DATABASE_PORT", "APP_ENV_FILE"])
+def test_cold_production_preflight_reports_only_declared_keys(tmp_path, key):
+    env, values = formal_environment(tmp_path)
+    if key in {"DATABASE_PORT", "OPENAI_BASE_URL", "APP_ENV_FILE"}:
+        values[key] = PRIVATE
+    else:
+        del values[key]
+    for module, *args in (("app.startup", "check", "production", "--json"), ("app.serve", "--check")):
+        run = subprocess.run([sys.executable, "-E", "-B", "-X", "utf8", "-m", module, *args],
+                             env=env | values | {"APP_ENV": "production"}, cwd=ROOT, capture_output=True, timeout=90)
+        assert PRIVATE.encode() not in run.stdout + run.stderr
+        assert run.returncode != 0
+        if module == "app.startup":
+            assert json.loads(run.stdout)["missing"][0]["key"] == key
+        else:
+            assert key.encode() in run.stderr and b"Traceback" not in run.stderr
+
+
+@pytest.mark.parametrize("key", ["AUTH_LOGIN_MODE", "AUTH_COOKIE_PATH"])
+def test_test_environment_requires_explicit_light_login(tmp_path, key):
+    env, values = formal_environment(tmp_path)
+    del values[key]
+    for model_key in ("OPENAI_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        values.pop(model_key)
+    run = subprocess.run([sys.executable, "-E", "-B", "-m", "app.startup", "check", "test", "--json"],
+                         env=env | values, cwd=ROOT, capture_output=True, timeout=90)
+    assert run.returncode == 1 and json.loads(run.stdout)["missing"][0]["key"] == key
