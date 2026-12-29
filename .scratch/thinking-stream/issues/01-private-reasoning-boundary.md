@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: None (can start immediately)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: None (can start immediately)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 范围与公开性](../spec.md#范围与公开性)、[设计第 1、2、3、6 节](../design.md#模块与接口)及[设计复核 D01](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 范围与公开性](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#范围与公开性)、[设计第 1、2、3、6 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D01](../design-review.md#问题总览)。
 
 本期没有获准的说明来源。原始推理只用于识别模型进展，不进入公开队列、知识校验器或诊断异常。向 04 提供统一的事件白名单与历史读取规则。02 独立处理后续模型输入。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A01 分别向两种推理字段、仅模型可见的工具结果和必查知识注入私有标记。检查新写入的公开事件、普通及实时 SSE、补读、运行详情和会话快照，均无标记。恢复试作中被反转的保密断言。
 - [x] A01 在仅有推理增量时核对空闲超时仍刷新。用跨思考段引用、未引用标题和无效引用验证正文核验、编号及结构化终稿不受干扰。
@@ -26,7 +28,7 @@ Blocked by: None (can start immediately)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A01　`test_thinking.py`、`test_tool_results.py`、`test_knowledge_history.py` 分别注入两种推理、隐藏结果和临时知识。公开事件表、普通与实时补读、详情和快照未检出私有标记。
 2. A01　`test_timeouts.py`、`test_knowledge_required.py`、`test_knowledge_structured.py` 验证推理独占时段仍有进展，跨块引用与结构化证据检查通过。

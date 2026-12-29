@@ -52,7 +52,7 @@ def main():
     action.add_argument("--check-health", action="store_true", help="Probe the running service")
     parser.add_argument("--expected-name")
     parser.add_argument("--expected-version")
-    action.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
+    action.add_argument("--show-model-requests", action="store_true", help="Print local model request counts without message bodies")
     args = parser.parse_args()
     try:
         from .bootstrap import CheckError, check_production, create_app, create_debug_app, health, server_listener

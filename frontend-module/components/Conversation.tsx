@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Brain, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import {
   type AppInfo,
   type Run,
@@ -84,10 +84,6 @@ export function Conversation(props: ConversationProps) {
 
   const {
     draft,
-    thinkingEnabled,
-    toggleThinking,
-    previewEnabled,
-    preview,
     setDraft,
     pending,
     awaitingInput,
@@ -129,9 +125,6 @@ export function Conversation(props: ConversationProps) {
     }
   }, [sideSources, activeSideRunId]);
   const submitted = session ? awaitingInput : props.openingInput;
-  const supported = app?.thinking_control?.supported;
-  const hint = !supported ? "当前模型不支持切换" : thinkingEnabled === null ? "跟随服务端" : "";
-  const thinkingHint = hint || (previewEnabled ? "本机实时预览，仅本页可见" : "用于下一次提问或重新生成");
   const composer = (
     <Composer
       draft={draft}
@@ -141,22 +134,7 @@ export function Conversation(props: ConversationProps) {
       active={active}
       isStopping={isStopping}
       stop={(id) => void control(id, "stop")}
-      toolbarSlot={<>
-        <button
-          type="button"
-          className={thinkingEnabled ? "tool-pill active" : "tool-pill"}
-          disabled={!supported}
-          aria-label="深度思考"
-          aria-pressed={thinkingEnabled ?? (supported ? "mixed" : false)}
-          aria-description={thinkingHint}
-          title={thinkingHint}
-          onClick={toggleThinking}
-        >
-          <Brain size={14} aria-hidden="true" />
-          <span>深度思考{hint && (supported ? " · 跟随服务端" : " · 模型不支持")}</span>
-        </button>
-        {toolbarSlot}
-      </>}
+      toolbarSlot={toolbarSlot}
       outputTypes={availableOutputTypes}
       outputType={effectiveOutputType}
       onOutputTypeChange={handleOutputTypeChange}
@@ -195,11 +173,7 @@ export function Conversation(props: ConversationProps) {
       <div className="conversation chat-stage">
         <MessageList
           groups={turnGroups}
-          selectBranch={(id, index, count) => {
-            const group = turnGroups.find(g => g.original_run_id === id);
-            if (group) preview.forget(group.selectedRun.run_id);
-            selectBranch(id, index, count);
-          }}
+          selectBranch={selectBranch}
           name={app?.name}
           outputTypes={availableOutputTypes}
           contextHeadRunId={session?.context_head_run_id ?? null}

@@ -16,3 +16,6 @@ export {
 export { CitationOriginalError, getAppInfo, getHealth, type AppInfo, type Health } from "./api";
 export { ApiError, createTransport } from "./transport";
 export * from "./types";
+
+export { onThinkingExpiry, readPage } from "./thinking";
+export { thinkingLeft } from "./stream";

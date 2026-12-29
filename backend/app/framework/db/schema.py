@@ -329,3 +329,44 @@ sa.Index(
     mcp_confirmation_jtis.c.created_by,
     mcp_confirmation_jtis.c.expires_at,
 )
+
+# Keep the predicate literal so SQLite and PostgreSQL can both plan a partial index.
+projection = sa.text("event_type NOT IN ('thinking.part.v1', 'thinking.delta')")
+projection_index = sa.Index("idx_session_projection", events.c.session_id, events.c.seq,
+                            sqlite_where=projection, postgresql_where=projection)
+
+thinking_segments = sa.Table(
+    "t_thinking_segment", metadata, *audit(),
+    sa.Column("session_id", row_id, nullable=False, comment="所属会话"),
+    sa.Column("run_id", row_id, sa.ForeignKey(runs.c.id), nullable=False, comment="所属运行"),
+    sa.Column("reply_id", sa.String(128), nullable=False, comment="回复"),
+    sa.Column("block_index", sa.Integer, nullable=False, comment="分段编号"),
+    sa.Column("start_seq", sa.BigInteger, nullable=False, comment="开始序号"),
+    sa.Column("end_seq", sa.BigInteger, comment="正常结束序号"),
+    sa.Column("duration_ms", sa.BigInteger, comment="有效耗时"),
+    sa.Column("proof", sa.String(132), comment="本次核验请求指纹和策略版本"),
+    sa.Column("through", sa.BigInteger, nullable=False, comment="最后提交的批号"),
+    sa.Column("byte_count", sa.BigInteger, nullable=False, comment="正文总字节"),
+    sa.Column("expires_at", sa.BigInteger, nullable=False, comment="到期 UTC 毫秒"),
+    sa.Column("cleaned_seq", sa.BigInteger, comment="已清理的最大事件序号"),
+    sa.UniqueConstraint("run_id", "reply_id", "block_index", name="uk_thinking_segment_block"),
+    comment="获准原生推理段及保留期限",
+)
+sa.Index("idx_thinking_session", thinking_segments.c.session_id, thinking_segments.c.start_seq)
+sa.Index("idx_thinking_expiry", thinking_segments.c.expires_at, thinking_segments.c.id,
+         sqlite_where=thinking_segments.c.cleaned_seq.is_(None),
+         postgresql_where=thinking_segments.c.cleaned_seq.is_(None))
+
+thinking_parts = sa.Table(
+    "t_thinking_part", metadata, *audit(),
+    sa.Column("session_id", row_id, nullable=False, comment="所属会话"),
+    sa.Column("segment_id", row_id, sa.ForeignKey(thinking_segments.c.id, ondelete="CASCADE"),
+              nullable=False, comment="思考段"),
+    sa.Column("n", sa.BigInteger, nullable=False, comment="连续批号"),
+    sa.Column("seq", sa.BigInteger, nullable=False, comment="会话事件序号"),
+    sa.Column("text", sa.Text, nullable=False, comment="限时正文"),
+    sa.Column("byte_count", sa.Integer, nullable=False, comment="UTF-8 字节数"),
+    sa.UniqueConstraint("segment_id", "n", name="uk_thinking_segment_part"),
+    sa.UniqueConstraint("session_id", "seq", name="uk_thinking_session_seq"),
+    comment="可单独清理的思考正文批次",
+)

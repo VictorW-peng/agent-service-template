@@ -67,8 +67,6 @@ async def execute_remote(attempt, invocation, target, arguments, check_access, b
                 current = await permit.revalidate()
         if not current.public:
             meta["app/delegation"] = current.delegation
-        if attempt.debug_secrets is not None:
-            attempt.debug_secrets.update(meta[key] for key in ("app/delegation", "app/confirmation") if key in meta)
         attempt.access.track_tool(source, invocation.initiator, binding_valid)
         permit.claim(invocation.dispatch)
         return meta

@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
@@ -8,7 +9,6 @@ from .access import access_timeout
 from .content import tool_identity, tool_key
 from .errors import AccessDenied, AccessUnavailable, AgentStopped, Missing
 from .rechecks import Rechecks
-from .local_preview import LocalPreview, PreviewFrame
 from .output import Fragment, RunOutput, UnconfirmedOutput
 
 PAGE_SIZE = 128
@@ -27,15 +27,13 @@ class Subscription:
         self.sid = sid
         self.seq = seq
         self.live = live
-        self.page = None
-        self.online_ready = False
-        self.channels = set()
         self.active = None
         self.seen = 0
         self.starts = {}
         self.signal = asyncio.Event()
         self.ending = None
         self.delivering = None
+        self.blocked = set()
         self.pending = deque()
         self.size = 0
 
@@ -43,7 +41,7 @@ class Subscription:
     def delivery(self, row):
         # The generator stays suspended at yield until the ASGI send returns.
         # Keep that send revocable even for a different login of the owner.
-        if row and row.get("restricted_delivery"):
+        if row and (row.get("restricted_delivery") or row.get("type") == "thinking.delta"):
             self.delivering = row["run_id"]
         try:
             yield row
@@ -56,8 +54,6 @@ class Subscription:
         self.ending = reason
         if reason in ACCESS_ENDS and self.interrupt:
             self.interrupt()
-        for channel in tuple(self.channels):
-            channel.detach()
         self.pending.clear()
         self.size = 0
         self.signal.set()
@@ -74,7 +70,7 @@ class Subscription:
 
     async def initialize(self, store):
         head = await store.stream_head(self.sid)
-        if not 0 <= self.seq <= head.seq:
+        if not getattr(head, "minimum", 0) <= self.seq <= head.seq:
             # A client-supplied cursor is not delivery progress until validated.
             self.seq = head.seq
             if not self.ending:
@@ -101,9 +97,6 @@ class Subscription:
                 continue
             row, size = self.pending.popleft()
             self.size -= size
-            if isinstance(row, PreviewFrame):
-                yield row
-                continue
             if isinstance(row, Fragment):
                 # run.started always precedes a preview. A newer read may
                 # already include its commit, or even a later run.
@@ -136,6 +129,7 @@ class Subscription:
             else:
                 return {**row, **self.starts.get(key, {})}
         elif row["type"] == "run.ended":
+            self.blocked.discard(row["run_id"])
             self.active = None
             self.starts.clear()
         return row
@@ -158,8 +152,6 @@ class Events:
         self.access = None
         self.on_denial = on_denial
         self.store = store
-        self.page = None
-        self.channels = {}
         self.waiters = defaultdict(set)
         self.boot_id = uuid4().hex
         self.outputs = {}
@@ -168,26 +160,11 @@ class Events:
     def for_store(self, store, access):
         bound = Events(store, self.on_denial)
         bound.access = access
-        bound.channels = self.channels
         bound.waiters = self.waiters
         bound.outputs = self.outputs
         bound.boot_id = self.boot_id
         bound.shutdown = self.shutdown
         return bound
-
-    def bind_page(self, sid, rid, new_session):
-        if not self.page:
-            return
-        channel = LocalPreview(self.page, rid, self.access)
-        for sub in self.waiters.get(sid, ()):
-            if sub.online_ready:
-                channel.bind(sub)
-        if channel.bound or new_session:
-            self.channels[sid, rid] = channel
-
-    def release_page(self, sid, rid, status):
-        if channel := self.channels.pop((sid, rid), None):
-            channel.finish(status)
 
     def close_login(self, access, reason):
         for listeners in self.waiters.values():
@@ -196,10 +173,10 @@ class Events:
                     sub.end(reason.code)
 
     def close_run(self, sid, rid, reason):
-        self.release_page(sid, rid, "revoked")
         if output := self.outputs.get((sid, rid)):
             output.revoke()
         for sub in self.waiters.get(sid, ()):
+            sub.blocked.add(rid)
             if (sub.delivering != rid and self.access and sub.access
                     and not sub.access.same_login(self.access)):
                 continue
@@ -207,6 +184,12 @@ class Events:
 
     def publish(self, row):
         sid = row["session_id"]
+        output = self.outputs.get((sid, row.get("run_id")))
+        # Once this run has native steps, read all subsequent commits through
+        # the same cursor as the step references, including tools and answers.
+        if row["type"].startswith("thinking.") or (output and output.thinking_number):
+            self.notify(sid)
+            return
         if listeners := self.waiters.get(sid):
             size = len(json.dumps(row, ensure_ascii=False).encode())
             if size > MAX_BYTES and row["type"].startswith("tool."):
@@ -214,8 +197,6 @@ class Events:
                 return
             for sub in listeners:
                 sub.enqueue(row, size)
-        if row["type"] == "thinking.started" and (channel := self.channels.get((sid, row["run_id"]))):
-            channel.committed(row)
 
     def preview(self, sid, fragment):
         for sub in self.waiters.get(sid, ()):
@@ -229,9 +210,12 @@ class Events:
             raise RuntimeError("Run already recording")
         output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview, checks,
                                                access=access)
-        output.local_preview = self.channels.get(key)
+        output.on_invalidate = lambda: self.block(sid, rid)
         try:
             yield output.emit
+        except BaseException:
+            output.invalidate()
+            raise
         finally:
             try:
                 await output.close()
@@ -250,10 +234,13 @@ class Events:
             for sub in listeners:
                 sub.end("close")
 
+    def block(self, sid, rid):
+        for sub in self.waiters.get(sid, ()):
+            sub.blocked.add(rid)
+
     def stop(self, sid, rid):
-        self.release_page(sid, rid, "stopped")
         if output := self.outputs.get((sid, rid)):
-            output.stop()
+            output.invalidate()
 
     def notify(self, sid):
         for sub in self.waiters.get(sid, ()):
@@ -297,16 +284,30 @@ class Events:
                 await checks.ready()
             if sub.ending or not row:
                 return not sub.ending
-            if isinstance(row, PreviewFrame):
-                await admit()
-                if not sub.ending and (output := self.outputs.get((sid, row.channel.rid))):
+            if row["type"] == "thinking.delta":
+                if self.access:
+                    await admit()
+                rid = row["run_id"]
+                output = self.outputs.get((sid, rid))
+                if output and output.access and not output.invalidated and not output.revoked:
                     try:
                         await output.access.recheck()
-                    except (AccessDenied, AccessUnavailable) as exc:
-                        sub.end("access_revoked" if isinstance(exc, AccessDenied) else exc.code)
-                    except AgentStopped:
-                        row.channel.detach()
-                return not sub.ending
+                    except (AccessDenied, AccessUnavailable):
+                        sub.blocked.add(rid)
+                if row.get("text") and rid not in sub.blocked and not sub.ending:
+                    info = await self.store.thinking_status(rid, row["reply_id"], row["block_index"])
+                    row.update(info)
+                if sub.ending:
+                    return False
+                if rid in sub.blocked or (output and (output.invalidated or output.revoked)):
+                    row["body_status"] = "status_only"
+                elif row.get("expires_at") and row["expires_at"] <= int(time.time() * 1000):
+                    row["body_status"] = "expired"
+                if row.get("body_status") != "available":
+                    row["text"] = ""
+                    row.pop("n", None)
+                    row.pop("expires_at", None)
+                    row.pop("remaining_ms", None)
             if not row.get("restricted_delivery"):
                 return True
             if row["type"] not in ("answer.preview", "answer.delta", "thinking.delta", "tool.output", "tool.finished"):
@@ -328,11 +329,6 @@ class Events:
             return not sub.ending
 
         self.waiters[sid].add(sub)
-        if live and self.page:
-            sub.page = self.page
-            for (owner, _), channel in self.channels.items():
-                if owner == sid:
-                    channel.bind(sub)
         try:
             # Capture the tail before yielding, then close the gap between
             # the HTTP admission and registration with close_login().
@@ -362,16 +358,9 @@ class Events:
                 if live and initial and await permitted():
                     initial = False
                     yield sub.ready(head)
-                    sub.online_ready = True
-                    for channel in tuple(sub.channels):
-                        channel.flush()
                 async for row in sub.online():
                     if not await permitted(row):
                         break
-                    if isinstance(row, PreviewFrame):
-                        row = row.take(sub)
-                        if not row:
-                            continue
                     if row and row["type"] == "answer.preview" and row.get("restricted_delivery"):
                         output = self.outputs.get((sid, row["run_id"]))
                         if not output or output.revoked:
@@ -391,8 +380,6 @@ class Events:
         except Missing:
             yield {"type": "session.deleted", "session_id": sid, "seq": sub.seq + 1}
         finally:
-            for channel in tuple(sub.channels):
-                channel.detach()
             self.waiters[sid].discard(sub)
             if not self.waiters[sid]:
                 del self.waiters[sid]

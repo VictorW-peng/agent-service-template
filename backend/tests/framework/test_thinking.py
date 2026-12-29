@@ -42,26 +42,23 @@ def test_per_run_option_and_retry(name):
 
     with with_model(respond, MODEL_THINKING_PARAM="chat_template_kwargs." + name,
                     MODEL_GENERATION_PARAMS=json.dumps({"chat_template_kwargs": {name: True}})) as client:
-        control = client.get("/api/app").json()["thinking_control"]
-        assert control == {"supported": True, "default_enabled": True}
-        first = ask(client, thinking_enabled=False)
+        first = ask(client)
         path = "/api/runs/" + first["run_id"] + "/retry"
         for bad in [None, "true", 0, {}, []]:
             assert client.post("/api/runs", json={"input": "hi", "thinking_enabled": bad}).status_code == 422
             assert client.post(path, json={"thinking_enabled": bad}).status_code == 422
         for bad in ["input", "context", "output_type", "chat_template_kwargs"]:
             assert client.post(path, json={bad: "replace"}).status_code == 422
-        for kwargs in [{"json": {"thinking_enabled": True}}, {}, {"json": {"thinking_enabled": False}}]:
-            result = client.post(path, **kwargs)
-            assert result.status_code == 202
-            assert wait_run(client, result.json()["run_id"])["input"] == "hello"
+        result = client.post(path)
+        assert result.status_code == 202
+        assert wait_run(client, result.json()["run_id"])["input"] == "hello"
         ask(client)
-        assert sent == [{name: value} for value in (False, True, True, False, True)]
+        assert sent == [{name: value} for value in (True, True, True)]
 
 
 def test_unsupported_control_rejected_before_admission():
     with with_model(None) as client:
-        assert client.get("/api/app").json()["thinking_control"] == {"supported": False, "default_enabled": None}
+        assert "thinking_control" not in client.get("/api/app").json()
         assert client.post("/api/runs", json={"input": "hi", "thinking_enabled": False}).status_code == 422
 
 
@@ -103,10 +100,10 @@ def test_control_does_not_override_history_compression():
         return model_stream({"content": "x" * 17000 if len(requests) == 1 else "ok"}, "stop")
 
     with with_model(respond, MODEL_THINKING_PARAM="chat_template_kwargs.thinking", **SMALL) as client:
-        first = ask(client, thinking_enabled=False)
-        second = ask(client, thinking_enabled=True, session_id=first["session_id"])
+        first = ask(client)
+        second = ask(client, session_id=first["session_id"])
         assert second["status"] == "completed"
-        assert [r.get("chat_template_kwargs") for r in requests] == [{"thinking": False}, None, {"thinking": True}]
+        assert [r.get("chat_template_kwargs") for r in requests] == [{"thinking": True}, None, {"thinking": True}]
         assert is_summary(requests[1])
 
 
@@ -137,7 +134,7 @@ def test_concurrent_choices_continue_across_tools():
 
     business = replace(application, local_tools=(read_marker,))
     with with_model(respond, business=business, MODEL_THINKING_PARAM="chat_template_kwargs.thinking") as client:
-        runs = [client.post("/api/runs", json={"input": k, "thinking_enabled": k == "mode-a"}).json()
+        runs = [client.post("/api/runs", json={"input": k}).json()
                 for k in requests]
         for ids in runs:
             run = wait_run(client, ids["run_id"])
@@ -145,7 +142,7 @@ def test_concurrent_choices_continue_across_tools():
             assert run["tools"][0]["name"] == "read_marker"
             assert run["thinking"][0]["start_seq"] < run["tools"][0]["start_seq"]
             assert "private" not in str(run)
-        assert requests == {"mode-a": [True] * 3, "mode-b": [False] * 3}
+        assert requests == {"mode-a": [True] * 3, "mode-b": [True] * 3}
 
 
 def test_conflicting_fields_are_never_delivered():
@@ -158,7 +155,7 @@ def test_conflicting_fields_are_never_delivered():
         assert "private" not in str((run, replay(client, run["session_id"])))
 
 
-def test_preference_survives_login_rotation_but_never_crosses_users_or_agents():
+def test_no_client_preference_across_logins_or_agents():
     from dataclasses import replace
     from app.bootstrap import application
     from app.extensions import Login, Principal, AccessPolicy
@@ -177,10 +174,8 @@ def test_preference_survives_login_rotation_but_never_crosses_users_or_agents():
     first = info("alice", "old", "a")
     fresh = info("alice", "next", "a")
     assert first["viewer_key"] != fresh["viewer_key"]
-    key = first["thinking_preference_key"]
-    assert key == fresh["thinking_preference_key"]
-    assert key != info("bob", "next", "a")["thinking_preference_key"]
-    assert key != info("alice", "next", "b")["thinking_preference_key"]
+    for view in (first, fresh, info("bob", "next", "a"), info("alice", "next", "b")):
+        assert "thinking_preference_key" not in view
 
 
 def test_tool_chain_memory_cannot_see_private_reasoning():
@@ -250,7 +245,7 @@ def test_restart_masks_legacy_replay_and_filters_checkpoints(tmp_path, legacy_su
         snapshot = client.get("/api/sessions/" + sid).json()
         detail = client.get("/api/runs/" + first["run_id"]).json()
         assert snapshot["runs"] == [detail]
-        assert detail["thinking"] == [{**identity, "text": "", "status": "interrupted",
+        assert detail["thinking"] == [{**identity, "text": "", "body_status": "status_only", "status": "interrupted",
                                        "start_seq": block["start_seq"]}]
         for live in (False, True):
             cursors = []
@@ -258,7 +253,7 @@ def test_restart_masks_legacy_replay_and_filters_checkpoints(tmp_path, legacy_su
             frames = replay(client, sid, live=live, after=f"{sid}:{seq}", cursors=cursors)
             assert cursors == [f"{sid}:{n}" for n in range(seq + 1, seq + 4)]
             frame = next(e for e in frames if e["type"] == "thinking.delta")
-            assert frame == dict(type="thinking.delta", session_id=sid, run_id=first["run_id"], **identity, text="")
+            assert frame == dict(type="thinking.delta", session_id=sid, run_id=first["run_id"], **identity, text="", body_status="status_only")
             assert "private-" not in str((frames, snapshot))
         assert ask(client, session_id=sid)["status"] == "completed"
         assert len(requests) == 2 and "delivered" in str(requests[-1])
@@ -276,10 +271,10 @@ def test_follow_server_omits_template(name, params):
 
     with with_model(respond, MODEL_THINKING_PARAM="chat_template_kwargs." + name,
                     MODEL_GENERATION_PARAMS=params) as client:
-        assert client.get("/api/app").json()["thinking_control"] == {"supported": True, "default_enabled": None}
+        assert "thinking_control" not in client.get("/api/app").json()
         run = ask(client)
         assert run["answer"] == "ok" and len(run["thinking"]) == 1
-        assert "chat_template_kwargs" not in sent[0]
+        assert ("chat_template_kwargs" in sent[0]) == (params == "{}")
 
 
 def test_unknown_or_conflicting_model_declaration_fails_at_startup():
@@ -325,8 +320,9 @@ def test_gateway_cannot_trigger_parameter_removal_or_automatic_fallback(gateway)
             option["thinking"] = True
         return model_stream({"reasoning": "private", "content": "ok"}, "stop")
 
-    with with_model(respond, MODEL_THINKING_PARAM="chat_template_kwargs.thinking") as client:
-        run = ask(client, thinking_enabled=False)
+    with with_model(respond, MODEL_THINKING_PARAM="chat_template_kwargs.thinking",
+                    MODEL_GENERATION_PARAMS='{"chat_template_kwargs":{"thinking":false}}') as client:
+        run = ask(client)
         assert sent == [{"thinking": False}]
         if isinstance(gateway, int):
             assert run["status"] == "failed"
@@ -477,4 +473,4 @@ def test_unverified_route_with_split_reasoning_in_content_is_ineligible():
         run = ask(client)
         assert run["status"] == "completed" and not run["thinking"]
         assert "route-canary" in run["answer"]
-        assert client.get("/api/app").json()["thinking_control"]["supported"] is False
+        assert "thinking_control" not in client.get("/api/app").json()

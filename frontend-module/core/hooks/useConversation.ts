@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { CitationOriginalError } from "../api";
 import { Identity, type Viewer } from "../context";
 import { ApiError, isAccessError } from "../transport";
@@ -28,9 +28,6 @@ export function useConversation({
 }: ConversationActions) {
   const viewer = useContext(Identity)!.viewer!;
   const { startRun, controlRun, decideConfirmation } = viewer;
-  const choice = viewer.thinkingChoice;
-  const preview = viewer.preview;
-  const thinkingEnabled = useSyncExternalStore(choice.subscribe, choice.read, choice.read);
   const [draft, setDraft] = useState("");
   const [busy, setPending] = useState(false);
   const pending = busy || sending;
@@ -180,7 +177,6 @@ export function useConversation({
   const isStopping = !!active && (stopping === active || !!turns?.some((run) => run.status === "stopping"));
   const awaitingInput = awaitingRun ? accepted.input : undefined;
   return {
-    thinkingEnabled, toggleThinking: choice.toggle, previewEnabled: choice.localPreview(), preview,
     draft, setDraft, pending: !!pending || awaitingRun, awaitingInput, error, sticky,
     send, control, openCitationOriginal, active, isStopping,
     confirming: effectiveConfirming,

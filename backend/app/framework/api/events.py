@@ -7,7 +7,6 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from ..runtime.content import public_description, public_progress
-from .local_preview import preview_page
 from .schemas import public_confirmation
 
 api = APIRouter()
@@ -54,15 +53,14 @@ PUBLIC_FIELDS = {
     "run.stopping": ("status",),
     "run.ended": ("status", "error"),
     "answer.delta": ("text",),
-    "thinking.started": ("reply_id", "block_index", "kind"),
-    "thinking.delta": ("reply_id", "block_index", "text"),
+    "thinking.started": ("reply_id", "block_index", "kind", "body_status", "expires_at", "remaining_ms"),
+    "thinking.delta": ("reply_id", "block_index", "text", "n", "body_status", "expires_at", "remaining_ms"),
     "thinking.finished": ("reply_id", "block_index", "duration_ms"),
 }
 LIVE_FIELDS = {
     "run.accepted": ("base_run_id", "retry_of_run_id", "original_run_id"),
     "stream.ready": ("cursor", "active_run_id", "through"),
     "answer.preview": ("n", "text"),
-    "thinking.preview": ("reply_id", "block_index", "n", "text", "truncated"),
     "answer.delta": ("first", "through"),
 }
 TOOL_FIELDS = ("invocation_id", "initiator", "reply_id", "tool_call_id", "name", "source", "status", "output",
@@ -83,7 +81,7 @@ def encode_event(event, *, live=False):
         data["progress_text"] = progress
     if "confirmation" in data:
         data["confirmation"] = public_confirmation(data["confirmation"], resolved=kind == "confirmation.resolved")
-    identity = "" if kind in {"stream.ready", "answer.preview", "thinking.preview"} else f"id: {event['session_id']}:{event['seq']}\n"
+    identity = "" if kind in {"stream.ready", "answer.preview"} else f"id: {event['session_id']}:{event['seq']}\n"
     return f"{identity}event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -91,8 +89,6 @@ def encode_event(event, *, live=False):
 async def events(request: Request, sid: str, after: str | None = None, live: Literal["0", "1"] = "0"):
     runs = request.app.state.runs.for_access(request.state.access)
     await runs.revision(sid)
-    if live == "1" and (page := preview_page(request)):
-        runs.events.page = page
     cursor = request.headers.get("Last-Event-ID", after)
     seq = 0
     if cursor is not None:

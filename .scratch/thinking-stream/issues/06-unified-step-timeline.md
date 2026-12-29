@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 前端展示](../spec.md#前端展示)、[设计第 2、3、7 节](../design.md#模块与接口)及[设计复核 D05](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 前端展示](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#前端展示)、[设计第 2、3、7 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D05](../design-review.md#问题总览)。
 
 沿用 StepTrace 作为唯一过程入口，保留公开工具结果及业务渲染器。使用 04 的快照和可控事件流验证。说明由测试帧提供，无需等待 05。开关与偏好归 07。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A08 实施界面前先用可直接打开的 HTML 原型确认进行中、待确认、结束、异常和折叠行为。再以浏览器契约验证完整页、悬浮窗、侧栏和内嵌面板。
 - [x] A08 模拟预查、并行工具逆序结束、确认转决定、过渡正文后二次思考。按首次公开序号稳定混排，未知序号按原序置后。确认卡只出现一次，折叠后仍可操作。纯工具保持原行为，无步骤不显示过程条。
@@ -28,7 +30,7 @@ Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A08　先离线走查 [HTML 原型](../../../docs/prototype/thinking-stream.html)。浏览器用例覆盖独立页、悬浮窗、侧栏和内嵌面板。
 2. A08　预查、旧条目、逆序完成、确认转决定和过渡正文后二次思考按公开顺序显示。折叠不影响确认，纯工具与无步骤回归通过。

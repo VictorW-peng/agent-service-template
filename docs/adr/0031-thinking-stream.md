@@ -4,7 +4,9 @@ status: accepted
 
 # 按公开事件恢复思考步骤，按运行选择模型思考模式
 
-用户需要在等待回答时了解进度。原始推理可能复述临时知识和仅模型可见的工具结果。SDK 私有回复与订阅中的分段也可能不同。按[已确认设计](../../.scratch/thinking-stream/design.md)作出以下决策。
+用户需要在等待回答时了解进度。原始推理可能复述临时知识和仅模型可见的工具结果。SDK 私有回复与订阅中的分段也可能不同。按[当时的设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md)作出以下决策。
+
+> 2026-12-29 · [PR #43](../../.scratch/thinking-stream/review.md) 要求修订下述偏好、原文展示与保存决定。[ADR 0032 提案](0032-native-thinking-stream.md)改由后端统一控制、逐次授权、限期保存。以下保留历史决定，不能作为新方案的验收依据。
 
 ## 公开与恢复
 

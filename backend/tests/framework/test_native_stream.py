@@ -1,0 +1,379 @@
+"""Native delivery through real admission, SDK, SQL projection and SSE replay."""
+import json
+
+import pytest
+
+from support.runs import replay, streamed_reply, wait_run, with_model
+from .test_thinking import ask
+
+ROUTE = {"MODEL_THINKING_PARAM": "chat_template_kwargs.enable_thinking"}
+
+
+def test_request_debug_is_metadata_only(capsys):
+    with with_model(lambda _: streamed_reply({"content": "ok"}), debug_model_requests=True) as client:
+        assert ask(client, input="sensitive-field-96")["status"] == "completed"
+    output = capsys.readouterr()
+    assert "sensitive-field-96" not in str(output)
+    record = next(json.loads(line) for line in output.out.splitlines() if line.startswith('{"run_id"'))
+    assert record["message_count"] > 0
+
+@pytest.mark.parametrize("control", ["thinking_enabled", "reasoning_effort", "extra_body"])
+def test_server_only(control):
+    requests = []
+
+    def model(request):
+        requests.append(json.loads(request.content))
+        return streamed_reply({"content": "answer"})
+
+    with with_model(model, **ROUTE) as client:
+        assert "thinking_control" not in client.get("/api/app").json()
+        run = ask(client)
+        retry = f"/api/runs/{run['run_id']}/retry"
+        for path, body in [("/api/runs", {"input": "hey"}), (retry, {})]:
+            assert client.post(path, json={**body, control: True}).status_code == 422
+            assert client.post(path, params={control: "1"}, json=body).status_code == 422
+        again = client.post(retry).json()
+        assert wait_run(client, again["run_id"])["input"] == "hello"
+    assert len(requests) == 2
+    assert all(r["chat_template_kwargs"] == {"enable_thinking": True} for r in requests)
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_native_replay_and_pages(field):
+    sent = []
+
+    def model(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({field: "first "}, {field: " line\n"}, {"content": "bridge"},
+                              {field: "second", "content": "answer"})
+
+    with with_model(model, **ROUTE) as client:
+        run = ask(client)
+        assert run["answer"] == "bridgeanswer", run
+        events = replay(client, run["session_id"])
+        assert [e["text"] for e in events if e["type"] == "thinking.delta"] == ["first ", " line\n", "second"]
+        assert [e["type"] for e in events if e["type"].startswith(("thinking.", "answer."))] == [
+            "thinking.started", "thinking.delta", "thinking.delta", "thinking.finished", "answer.delta",
+            "thinking.started", "thinking.delta", "thinking.finished", "answer.delta"]
+        for i, block in enumerate(run["thinking"]):
+            assert block["text"] == "" and block["body_status"] == "available"
+            url = f"/api/runs/{run['run_id']}/thinking/{block['reply_id']}/{i}"
+            res = client.get(url, params={"after": 0, "through": block["through"]})
+            assert res.headers["cache-control"] == "no-store"
+            assert "".join(p["text"] for p in res.json()["parts"]) == ("first  line\n", "second")[i]
+        follow = ask(client, session_id=run["session_id"])
+        assert follow["thinking"][0]["body_status"] == "available"
+        assert len(sent) == 2 and "first " not in str(sent[1])
+
+@pytest.mark.parametrize(("public", "legacy"), [(True, False), (False, False), (True, True), (False, True)])
+def test_scope_is_rechecked_after_tool_and_followup(public, legacy, monkeypatch):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import Permit
+    from support.access import TestAccess
+    from support.runs import read_marker
+
+    access = TestAccess()
+    requests = []
+
+    async def decide(login, target):
+        if target.kind == "reuse":
+            return Permit(public=public)
+        if target.kind == "tool" and not public:
+            return Permit(scope_ref="restricted")
+        return await access.decide(login, target)
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) < 3:
+            discovery = len(requests) == 1
+            name = "discover_capabilities" if discovery else "read_marker"
+            args = {"mode": "find", "query": "read_marker"} if discovery else {}
+            return streamed_reply({"tool_calls": [dict(index=0, id=name, type="function",
+                function=dict(name=name, arguments=json.dumps(args)))]}, finish="tool_calls")
+        return streamed_reply({"reasoning": "native-test"}, {"content": "ok"})
+
+    business = replace(application, access=replace(access.policy, decide=decide),
+                       local_tools=(read_marker,), public_thinking_tools=(read_marker,))
+    with with_model(respond, business=business, AGENT_AUTH_MODE="required", **ROUTE) as client:
+        client.headers.update(access.headers("alice"))
+        first = ask(client)
+        assert first["status"] == "completed", first
+        if legacy:
+            from app.framework.agentscope import outline
+            delivered = outline.delivered
+
+            async def old_projection(attempt, message):
+                attempt.retention.history[message.id].pop("native_projection_v1", None)
+                return await delivered(attempt, message)
+
+            monkeypatch.setattr(outline, "delivered", old_projection)
+        second = ask(client, session_id=first["session_id"])
+        assert len(requests) == 4
+        for run in [first, second]:
+            assert run["thinking"][0]["body_status"] == ("available" if public else "status_only"), first["tools"]
+        assert ("native-test" in str(replay(client, first["session_id"], headers=access.headers("alice")))) == public
+        block = first["thinking"][0]
+        path = f"/api/runs/{first['run_id']}/thinking/{block['reply_id']}/0?through=1"
+        assert client.get(path, headers=access.headers("bob")).status_code == 404
+
+@pytest.mark.parametrize("days", [1, 30])
+def test_expiry_deletes_content_and_keeps_boundary(monkeypatch, days):
+    from app.framework.db import thinking
+    from app.framework.db.schema import events, thinking_parts
+    from sqlalchemy import select
+
+    instant = thinking.now_ms()
+    monkeypatch.setattr(thinking, "now_ms", lambda: instant)
+
+    def respond(request):
+        return streamed_reply({"reasoning": "unique-db-marker" + "界" * 24000}, {"content": "ok"})
+
+    config = {"THINKING_RETENTION_DAYS": "1"} if days == 1 else {}
+    with with_model(respond, **ROUTE, **config) as client:
+        run = ask(client)
+        sid = run["session_id"]
+        store = client.app.state.runs.store
+        block, = run["thinking"]
+        path = f"/api/runs/{run['run_id']}/thinking/{block['reply_id']}/0?through={block['through']}"
+        deadline = instant + days * 86400000
+        assert block["expires_at"] == deadline
+        assert block["remaining_ms"] == days * 86400000
+        instant = deadline - 1
+        snapshot = client.get("/api/sessions/" + sid).json()
+        assert snapshot["runs"][0]["thinking"][0]["remaining_ms"] == 1
+        frames = [e for e in replay(client, sid) if e["type"] in ("thinking.started", "thinking.delta")]
+        assert {e["type"] for e in frames} == {"thinking.started", "thinking.delta"}
+        assert all(e["remaining_ms"] == 1 for e in frames)
+        page = client.get(path).json()
+        assert page["remaining_ms"] == 1
+        assert page["next_after"] < block["through"]
+        assert sum(len(p["text"].encode()) for p in page["parts"]) <= 65536
+
+        async def check_storage(removed):
+            async with store.engine.connect() as conn:
+                assert "unique-db-marker" not in str((await conn.execute(select(events.c.payload))).all())
+                assert bool(await conn.scalar(select(thinking_parts.c.id))) is not removed
+                for table in ("messages", "sessions", "t_run"):
+                    stored = (await conn.exec_driver_sql("SELECT * FROM " + table)).all()
+                    assert stored
+                    assert all("unique-db-marker" not in str(value) for row in stored for value in row)
+
+        client.portal.call(check_storage, False)
+        instant = deadline
+        expired = client.get(path).json()
+        assert expired["body_status"] == "expired" and not expired["parts"]
+        assert "remaining_ms" not in expired
+        assert "unique-db-marker" not in str(replay(client, sid))
+        assert client.portal.call(thinking.sweep, store)
+        assert not client.portal.call(thinking.sweep, store)
+        client.portal.call(check_storage, True)
+        expired_block, = client.get("/api/sessions/" + sid).json()["runs"][0]["thinking"]
+        assert expired_block["body_status"] == "expired" and expired_block["status"] == "finished"
+        assert "through" not in expired_block
+        assert replay(client, sid)[-1]["type"] == "reset"
+
+def test_verified_route_rejects_mixed_content_and_preserves_alias():
+    sent = []
+
+    def respond(request):
+        sent.append((request.url.host, json.loads(request.content)))
+        return streamed_reply({"content": "<thi"}, {"content": "nk>confidential-in-content</think>"})
+
+    with with_model(respond, **ROUTE, MODEL_GENERATION_PARAMS='{"reasoning_effort":"medium"}') as client:
+        run = ask(client)
+        assert run["status"] == "failed"
+        assert "confidential-in-content" not in str((run, replay(client, run["session_id"])))
+    assert len(sent) == 1 and sent[0][0] == "test.invalid"
+    assert sent[0][1]["reasoning_effort"] == "medium"
+
+
+def test_debug_injected_private_data(capsys, caplog):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import RunHooks
+
+    from agentscope.middleware import MiddlewareBase
+
+    def bind(run):
+        class Inject(MiddlewareBase):
+            async def on_reply(self, agent, input_kwargs, next_handler):
+                await run.authorize_data("internal")
+                run.update_prompt(data={"marker": "only-in-business-input"})
+                async for event in next_handler(**input_kwargs):
+                    yield event
+
+        return RunHooks(middlewares=(Inject(),))
+
+    def respond(request):
+        assert "only-in-business-input" in request.content.decode()
+        return streamed_reply({"reasoning": "hidden-body-97"}, {"content": "ok"})
+
+    with with_model(respond, business=replace(application, bind=bind), **ROUTE, debug_model_requests=True) as client:
+        run = ask(client)
+        assert run["answer"] == "ok", run
+        assert run["thinking"][0]["body_status"] == "status_only"
+        visible = str((capsys.readouterr(), caplog.text, run, replay(client, run["session_id"])))
+        assert "only-in-business-input" not in visible and "hidden-body-97" not in visible
+
+@pytest.mark.parametrize("reason", ["policy", "invalid", "revoked"])
+def test_stale_segment_proof_is_never_projected(reason):
+    from sqlalchemy import update
+    from app.framework.db.schema import thinking_segments, runs
+
+    with with_model(lambda _: streamed_reply({"reasoning": "discard-clip"}, {"content": "ok"}), **ROUTE) as client:
+        run = ask(client)
+        store = client.app.state.runs.store
+        block, = run["thinking"]
+        path = f"/api/runs/{run['run_id']}/thinking/{block['reply_id']}/0?through=1"
+        assert client.get(path).json()["parts"]
+
+        async def change():
+            async with store.engine.begin() as conn:
+                if reason == "invalid":
+                    await conn.execute(update(thinking_segments).values(proof="v1:" + "0" * 64))
+                elif reason == "revoked":
+                    await conn.execute(update(runs).values(error_code="access_revoked"))
+                else:
+                    store.thinking_policy = "changed"
+
+        client.portal.call(change)
+        assert client.get(path).json()["parts"] == []
+        detail = client.get("/api/runs/" + run["run_id"]).json()
+        assert detail["thinking"][0]["body_status"] == "status_only"
+        assert "discard-clip" not in str(replay(client, run["session_id"]))
+
+@pytest.mark.parametrize("manifest", [None, {"version": 1, "sources": []}])
+@pytest.mark.anyio
+async def test_uncertain_summary_uses_independent_manifest_for_last_turn(manifest):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.framework.runtime.runs import UserRuns
+    run = dict(input="question", answer="answer", structured_output={"value": 1}, citations=[])
+    service = SimpleNamespace(can_restore=lambda _: False, rebuild=lambda sid, turns: turns)
+    history = SimpleNamespace(run=AsyncMock(return_value=run))
+    bound = SimpleNamespace(service=service, history=history)
+    info = dict(base_state={"summary": "must be discarded"}, base_manifest=manifest,
+                base_branch=["r"], session_id="s")
+    turns = await UserRuns._starting_point(bound, info, SimpleNamespace(check_active=lambda: None))
+    if manifest is None:
+        assert not turns
+    else:
+        turn, = turns
+        assert (turn.question, turn.answer, turn.structured_output) == ("question", "answer", {"value": 1})
+
+def test_fixed_template_sends_no_switch_and_still_requires_separate_native_field():
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({"reasoning_content": "fixed"}, {"content": "ok"})
+
+    with with_model(respond, MODEL_THINKING_PARAM="fixed") as client:
+        run = ask(client)
+        assert run["thinking"][0]["body_status"] == "available"
+        assert "fixed" in str(replay(client, run["session_id"]))
+    assert len(sent) == 1 and not {"reasoning_effort", "thinking", "chat_template_kwargs"} & sent[0].keys()
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_live_each_segment_is_readable_before_upstream_answer(field):
+    import asyncio
+    import httpx2 as httpx
+    from support.runs import model_stream
+
+    sent = []
+    signals = [asyncio.Event() for _ in range(4)]
+    fragments = [{field: "first"}, {field: " part"}, {"content": "bridge"}, {field: "second"}]
+
+    class ClockedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for fragment, signal in zip(fragments, signals):
+                yield model_stream(fragment, None).content
+                await asyncio.wait_for(signal.wait(), 3)
+            yield model_stream({"content": "final"}, "stop").content
+
+    def respond(request):
+        sent.append(1)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=ClockedStream())
+
+    def received(event):
+        if event["type"] in ("thinking.delta", "answer.delta", "answer.preview"):
+            for i, fragment in enumerate(fragments):
+                if event["text"] in fragment.values():
+                    signals[i].set()
+
+    with with_model(respond, **ROUTE) as client:
+        ids = client.post("/api/runs", json={"input": "check ordering"}).json()
+        frames = replay(client, ids["session_id"], live=True, on_frame=received)
+        assert frames[-1]["status"] == "completed"
+        assert len(sent) == 1
+        assert [f["text"] for f in frames if f["type"] in ("thinking.delta", "answer.delta")] == [
+            "first", " part", "bridge", "second", "final"]
+        assert all(f["remaining_ms"] > 0 for f in frames if f["type"] == "thinking.delta")
+        ends = [f for f in frames if f["type"] == "thinking.finished"]
+        assert [f["block_index"] for f in ends] == [0, 1]
+        assert all(f["duration_ms"] > 0 for f in ends)
+
+
+@pytest.mark.parametrize("rule_source", ["unchanged", "mapping", "decorator"])
+def test_restart_rechecks_effective_tool_visibility(tmp_path, monkeypatch, rule_source):
+    from dataclasses import replace
+
+    from app.bootstrap import application
+    from app.extensions import ReadOnly, ToolResultRule, tool_policy
+    from app.framework.db.store import _OwnerStore
+    from support.runs import find_response
+
+    def business(source):
+        hidden = ToolResultRule(model=lambda value, context: value, public=None)
+
+        @tool_policy(ReadOnly(), result=hidden if source == "decorator" else None)
+        def marker() -> str:
+            """Read one test value."""
+            return "test-result"
+
+        return replace(application, local_tools=(marker,), public_thinking_tools=(marker,),
+                       local_tool_versions={marker: "1"}, tool_results={marker: hidden} if source == "mapping" else {})
+
+    call = dict(index=0, id="tool", type="function", function=dict(name="marker", arguments="{}"))
+    responses = iter([find_response("marker"), streamed_reply({"tool_calls": [call]}, finish="tool_calls"),
+                      streamed_reply({"reasoning_content": "old-public-segment"}, {"content": "ok"})])
+    config = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path), **ROUTE)
+    with with_model(lambda _: next(responses), business=business("unchanged"), **config) as client:
+        run = ask(client)
+        sid, rid = run["session_id"], run["run_id"]
+        block, = run["thinking"]
+        assert block["body_status"] == "available" and run["tools"][0]["output"] == "test-result"
+        path = f"/api/runs/{rid}/thinking/{block['reply_id']}/0?through=1"
+        assert client.get(path).json()["parts"][0]["text"] == "old-public-segment"
+
+    visible = rule_source == "unchanged"
+    expected = "available" if visible else "status_only"
+    with with_model(lambda _: pytest.fail("history must not invoke a model"), business=business(rule_source),
+                    **config) as client:
+        detail = client.get("/api/runs/" + rid).json()
+        snapshot = client.get("/api/sessions/" + sid).json()["runs"][0]
+        for view in (detail, snapshot):
+            assert view["thinking"][0]["body_status"] == expected
+            assert ("through" in view["thinking"][0]) == visible
+            assert view["answer"] == "ok"
+        page = client.get(path).json()
+        assert page["body_status"] == expected and bool(page["parts"]) == visible
+        assert ("old-public-segment" in str(replay(client, sid))) == visible
+
+        # A page fetched before revocation must also pass the final send-time check.
+        original = _OwnerStore.event_page
+
+        async def prefetched(self, *args, **kwargs):
+            rows = await original(self, *args, **kwargs)
+            for row in rows:
+                if row["type"] == "thinking.delta":
+                    row.update(body_status="available", text="old-public-segment", n=1,
+                               expires_at=block["expires_at"], remaining_ms=block["remaining_ms"])
+            return rows
+
+        monkeypatch.setattr(_OwnerStore, "event_page", prefetched)
+        delta, = [e for e in replay(client, sid, live=True) if e["type"] == "thinking.delta"]
+        assert delta["body_status"] == expected
+        assert ("remaining_ms" in delta) == visible
+        assert delta["text"] == ("old-public-segment" if visible else "")

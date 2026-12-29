@@ -9,8 +9,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from asyncpg import PostgresError
 
-from . import observation, operation_recovery, operations
-from .schema import observations, steps
+from . import thinking, observation, operation_recovery, operations
+from .schema import observations, steps, projection, thinking_parts, thinking_segments
 from .schema import sessions as s, runs as r, events as e, fragments as parts, active
 from ..runtime.contracts import ApprovedBatch, ApprovedProgress, thinking_identity
 from ..runtime.contracts import Fragment, RetryInput, StreamHead, TERMINAL, canonical_json as _canonical_json
@@ -88,10 +88,14 @@ class _Database:
 class Store(_Database):
     """Application maintenance only. User operations require a verified owner."""
 
+    def __init__(self, engine, app_id, *, thinking_policy=None):
+        super().__init__(engine, app_id)
+        self.thinking_policy = thinking_policy
+
     def for_owner(self, owner):
         if owner.app_id != self.app_id or owner.kind not in ("development", "user") or not owner.user_id:
             raise ValueError("Invalid owner for application")
-        return _OwnerStore(self.engine, self.app_id, owner.kind, owner.user_id)
+        return _OwnerStore(self, owner.kind, owner.user_id)
 
     @storage_operation
     async def recover(self):
@@ -105,7 +109,7 @@ class Store(_Database):
             ).all()
         for rid, kind, user_id in rows:
             # A legacy row can only be interrupted here, never exposed via for_owner().
-            binding = _OwnerStore(self.engine, self.app_id, kind, user_id)
+            binding = _OwnerStore(self, kind, user_id)
             await binding.finish(
                 rid, "interrupted", recovery=True, error_code="service_interrupted", error_message="服务重启，运行已中断。"
             )
@@ -137,7 +141,7 @@ class Store(_Database):
     async def purge(self, sid):
         tombstone = sa.and_(s.c.session_no == sid, s.c.created_by == self.app_id, s.c.is_deleted == 1)
         lock_session = sa.select(s.c.id).where(tombstone).with_for_update()
-        for table in (operations.requests, operations.writes, steps, observations, parts, e, r):
+        for table in (operations.requests, operations.writes, steps, observations, parts, thinking_parts, thinking_segments, e, r):
             while True:
                 async with self._write() as conn:
                     session_id = await conn.scalar(lock_session)
@@ -153,8 +157,14 @@ class Store(_Database):
 
 
 class _OwnerStore(_Database):
-    def __init__(self, engine, app_id, kind, user_id):
-        super().__init__(engine, app_id)
+    @property
+    def thinking_policy(self):
+        return self.database.thinking_policy
+
+    def __init__(self, database, kind, user_id):
+        self.database = database
+        app_id = database.app_id
+        super().__init__(database.engine, app_id)
         self._owner = dict(owner_kind=kind, owner_id=user_id)
         self._visible = sa.and_(s.c.created_by == app_id, s.c.is_deleted == 0,
                                 s.c.owner_kind == kind, s.c.owner_id == user_id)
@@ -274,18 +284,20 @@ class _OwnerStore(_Database):
         async with self._read_view() as conn:
             session = await self._session(conn, sid)
             seq = session["revision"]
+            minimum = await conn.scalar(sa.select(sa.func.max(thinking_segments.c.cleaned_seq)).where(
+                thinking_segments.c.session_id == session["id"])) or 0
             current = (await conn.execute(
                 sa.select(r.c.id, r.c.run_no).where(r.c.session_id == session["id"], r.c.created_by == self.app_id, active)
             )).one_or_none()
             if current is None:
-                return StreamHead(seq, None, 0)
+                return StreamHead(seq, None, 0, minimum)
             last = await conn.scalar(
                 sa.select(e.c.payload).where(
                     e.c.session_id == session["id"], e.c.run_id == current.id,
                     e.c.event_type == "answer.delta", e.c.seq <= seq,
                 ).order_by(e.c.seq.desc()).limit(1)
             )
-            return StreamHead(seq, current.run_no, last.get("through", 0) if last else 0)
+            return StreamHead(seq, current.run_no, last.get("through", 0) if last else 0, minimum)
 
     @storage_operation
     async def revision(self, sid):
@@ -325,9 +337,13 @@ class _OwnerStore(_Database):
             if live:
                 accepted = (row for row in rows if row.event_type == "run.accepted")
                 refs = await self._references(conn, session["id"], accepted)
+            if not await thinking.hydrate(conn, session["id"], rows, self.thinking_policy):
+                return []
             events = []
             for row in rows:
                 event = dict(row.payload, seq=row.seq, type=row.event_type, session_id=sid, run_id=row.run_no)
+                if row.event_type == thinking.REFERENCE:
+                    event["type"] = "thinking.delta"
                 if live and row.event_type == "run.accepted":
                     event.update(self._run_ids(row, refs))
                 events.append(event)
@@ -352,7 +368,8 @@ class _OwnerStore(_Database):
             history = [self._run_view(sid, row, refs) for row in rows]
             await operations.populate(conn, session["id"], {r["id"]: v for r, v in zip(rows, history)})
             by_run = {row["run_id"]: [] for row in history}
-            for event in await conn.execute(self._event_query(session)):
+            await thinking.project_segments(conn, session["id"], {v["run_id"]: v for v in history}, self.thinking_policy)
+            for event in await conn.execute(self._event_query(session).where(projection)):
                 by_run[event.run_no].append(event)
             return dict(
                 session_id=sid,
@@ -623,6 +640,9 @@ class _OwnerStore(_Database):
             session, row = await self._locked_run(conn, rid)
             if row["status"] > STATUS["stopping"]:
                 return NAMES[row["status"]]
+            if error_code in thinking.DENIED:
+                await conn.execute(thinking_segments.update().where(
+                    thinking_segments.c.run_id == row["id"]).values(proof=None))
             # stop() can commit before the executor sees the in-memory signal.
             if row["status"] == STATUS["stopping"] and not (recovery and status == "interrupted"):
                 status = "stopped"
@@ -681,6 +701,22 @@ class _OwnerStore(_Database):
             return status
 
     @storage_operation
+    async def thinking_status(self, rid, reply, index):
+        # Revalidate a previously fetched page or SSE batch after asynchronous admission.
+        async with self.engine.connect() as conn:
+            query = thinking.select_segments().join(s, s.c.id == r.c.session_id).where(
+                self._visible, r.c.run_no == rid, r.c.created_by == self.app_id,
+                thinking_segments.c.reply_id == reply, thinking_segments.c.block_index == index)
+            segment = (await conn.execute(query)).one_or_none()
+        return thinking.status(segment, self.thinking_policy)
+
+    @storage_operation
+    async def thinking_page(self, rid, reply, index, after, through):
+        async with self._read_view(lock_run=True) as conn:
+            _, run = await self._locked_run(conn, rid)
+            return await thinking.page(conn, run, reply, index, after, through, self.thinking_policy)
+
+    @storage_operation
     async def run_snapshot(self, rid):
         async with self._read_view(lock_run=True) as conn:
             session, row = await self._locked_run(conn, rid)
@@ -688,7 +724,8 @@ class _OwnerStore(_Database):
             refs = await self._references(conn, session["id"], (row,))
             view = self._run_view(sid, row, refs)
             await operations.populate(conn, session["id"], {row["id"]: view})
-            events = (await conn.execute(self._event_query(session).where(e.c.run_id == row["id"]))).all()
+            await thinking.project_segments(conn, session["id"], {rid: view}, self.thinking_policy, row["id"])
+            events = (await conn.execute(self._event_query(session).where(projection, e.c.run_id == row["id"]))).all()
         return view, events
 
     @storage_operation
@@ -761,8 +798,11 @@ class _OwnerStore(_Database):
                 if (not isinstance(payload, ApprovedBatch) or not text
                         or not valid_public_text(text, allow_blank=True) or len(text.encode()) > 4096):
                     raise ValueError("Unapproved description")
-                payload = dict(payload, _public_source="approved-v1")
-                allowed.update(("text", "_public_source"))
+                if (type(payload.get("n")) is not int or payload["n"] <= 0 or not source_entry_id
+                        or not self.thinking_policy or not thinking.valid_request(payload.get("proof"))
+                        or delivery):
+                    raise ValueError("Invalid native proof")
+                allowed.update(("text", "n", "proof"))
             elif event_type == "thinking.finished" and "duration_ms" in payload:
                 if type(payload["duration_ms"]) is not int or payload["duration_ms"] <= 0:
                     raise ValueError("Invalid duration")
@@ -773,7 +813,10 @@ class _OwnerStore(_Database):
             raise ValueError("Source identity requires boot_id and source_entry_id")
         async with self._write(check_active) as conn:
             session, row = await self._locked_run(conn, rid)
+            if check_active:
+                check_active()
             sid = session["session_no"]
+            duplicate = None
             if source_entry_id is not None:
                 duplicate = (await conn.execute(
                     sa.select(e.c.run_id, e.c.seq, e.c.event_type, e.c.payload).where(
@@ -782,10 +825,15 @@ class _OwnerStore(_Database):
                         e.c.source_entry_id == str(source_entry_id),
                     )
                 )).one_or_none()
-                if duplicate:
-                    if (duplicate.run_id, duplicate.event_type, duplicate.payload) != (row["id"], event_type, payload):
-                        raise StorageError("Conflicting event source")
-                    return dict(duplicate.payload, session_id=sid, run_id=rid, seq=duplicate.seq, type=event_type)
+            if event_type == "thinking.delta":
+                seq = await thinking.append(self, conn, session, row, payload, boot_id, source_entry_id, duplicate)
+                if seq is None:
+                    return None
+                return dict(session_id=sid, run_id=rid, seq=seq, type=event_type)
+            if duplicate:
+                if (duplicate.run_id, duplicate.event_type, duplicate.payload) != (row["id"], event_type, payload):
+                    raise StorageError("Conflicting event source")
+                return dict(duplicate.payload, session_id=sid, run_id=rid, seq=duplicate.seq, type=event_type)
             if row["status"] > STATUS["stopping"]:
                 return
             if event_type == "run.started":
@@ -796,6 +844,11 @@ class _OwnerStore(_Database):
                     .where(r.c.id == row["id"])
                     .values(status=STATUS["running"], updated_at=sa.func.now())
                 )
+            if event_type == "thinking.finished":
+                await conn.execute(thinking_segments.update().where(
+                    thinking_segments.c.run_id == row["id"], thinking_segments.c.reply_id == payload["reply_id"],
+                    thinking_segments.c.block_index == payload["block_index"], thinking_segments.c.end_seq.is_(None)
+                ).values(end_seq=session["revision"] + 1, duration_ms=payload.get("duration_ms")))
             seq = await self._event(
                 conn,
                 session,

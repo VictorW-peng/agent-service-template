@@ -60,7 +60,9 @@ class RunOutput:
         self.boot_id = boot_id
         self.publish = publish
         self.preview = preview
-        self.local_preview = None
+        self.invalidated = False
+        self.on_invalidate = None
+        self.numbers = {}
         self.lock = asyncio.Lock()
         self.started = False
         self.queue_item_id = None
@@ -101,7 +103,7 @@ class RunOutput:
             await self.review_delivery()
         guarded = kind.startswith(("tool.", "thinking.")) or payload.get("restricted_delivery")
         return await self.store.append(rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
-                                       check_active=self.check_access if guarded else None)
+                                       check_active=self.check_thinking if kind.startswith("thinking.") else self.check_access if guarded else None)
 
     async def append(self, kind, payload, source):
         if self.restricted:
@@ -116,20 +118,31 @@ class RunOutput:
         if not self.revoked:
             self.publish(row)
 
-    def revoke(self):
-        self.revoked = True
+    def invalidate(self):
+        if not self.invalidated and self.on_invalidate:
+            self.on_invalidate()
+        self.invalidated = True
         if self.batch and self.block[0] == "thinking.delta":
             self.timer.cancel()
             self.batch.clear()
             self.batch_bytes = 0
         self.stop()
 
+    def check_thinking(self):
+        self.check_access()
+        if self.invalidated:
+            raise AgentStopped()
+
+    def revoke(self):
+        self.revoked = True
+        self.invalidate()
+
     def stop(self):
         self.closed = True
         self.progress.set()
 
     def abort(self):
-        self.stop()
+        self.invalidate()
         self.writer.cancel()
 
     def replay_pending(self, enqueue):
@@ -246,14 +259,19 @@ class RunOutput:
                           f"progress/{invocation}/{len(seen)}")
         seen.add(text)
 
-    async def publish_outline(self, reply_id, block_index, text):
+    async def publish_thinking(self, reply_id, block_index, text, proof):
         """Private run-bound channel. Generic events cannot supply or claim a description."""
         async with self.lock:
             await self.ready()
-            if ((reply_id, block_index) in self.active_blocks and isinstance(text, str)
-                    and len(text) <= MAX_PENDING_BYTES and valid_public_text(text)
-                    and len(text.encode()) <= MAX_PENDING_BYTES):
-                await self.accept_text(dict(reply_id=reply_id, block_index=block_index, text=text), "thinking.delta")
+            if self.invalidated or self.restricted or not self.started:
+                raise AgentStopped()
+            key = reply_id, block_index
+            if key not in self.numbers:
+                self.numbers[key] = 0
+                self.active_blocks.add(key)
+            if key not in self.active_blocks:
+                raise AgentStopped()
+            await self.accept_text(dict(reply_id=reply_id, block_index=block_index, text=text, proof=proof), "thinking.delta")
 
     async def accept_thinking(self, kind, data):
         key = thinking_identity(data)
@@ -266,8 +284,6 @@ class RunOutput:
                 block["kind"] = "outline"
         elif kind == "thinking.finished" and key in self.active_blocks:
             self.active_blocks.remove(key)
-            if self.local_preview:
-                self.local_preview.finish_block(key)
             duration = data.get("duration_ms")
             if type(duration) is int and 0 < duration < 2**53:
                 block["duration_ms"] = duration
@@ -303,7 +319,8 @@ class RunOutput:
                 self.thinking_number += 1
             self.batch.append(part)
             self.batch_bytes += size
-            if len(self.batch) == BATCH_PARTS or self.batch_bytes == BATCH_BYTES:
+            if (len(self.batch) == BATCH_PARTS or self.batch_bytes == BATCH_BYTES
+                    or kind == "thinking.delta" and not self.numbers[data["reply_id"], data["block_index"]]):
                 self.seal()
 
     def seal(self):
@@ -318,8 +335,11 @@ class RunOutput:
             source = f"text/{self.rid}/{first}"
             payload = dict(data, text=text, first=first, through=self.number)
         else:
+            key = data["reply_id"], data["block_index"]
+            self.numbers[key] += 1
+            n = self.numbers[key]
             source = f"think/{self.rid}/d/{self.thinking_number - count + 1}"
-            payload = ApprovedBatch(data, text=text)
+            payload = ApprovedBatch(data, text=text, n=n)
         self.batches.put_nowait(Batch(kind, payload, source, count, self.batch_bytes, self.thinking_number))
         self.batch.clear()
         self.batch_bytes = 0
@@ -327,12 +347,12 @@ class RunOutput:
     async def write(self):
         try:
             while item := await self.batches.get():
-                if self.revoked and item.kind.startswith("thinking."):
+                if (self.invalidated or self.revoked) and item.kind.startswith("thinking."):
                     continue
                 try:
                     await self.append(item.kind, item.payload, item.source)
                 except AgentStopped:
-                    if self.revoked and item.kind.startswith("thinking."):
+                    if (self.invalidated or self.revoked) and item.kind.startswith("thinking."):
                         continue
                     raise
                 if item.kind == "answer.delta":
@@ -352,8 +372,9 @@ class RunOutput:
                 # the authorization failure, not an ambiguous storage failure.
                 return
             # Abort even if the executor is waiting for the model, outside emit().
-            if not self.closed:
-                self.stop()
+            cancel_owner = not self.closed
+            self.invalidate()
+            if cancel_owner:
                 self.owner.cancel()
             raise UnconfirmedOutput() from exc
 

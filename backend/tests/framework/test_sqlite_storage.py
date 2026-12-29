@@ -41,7 +41,7 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar(), 5000)
                     self.assertEqual(Path((await conn.exec_driver_sql("PRAGMA database_list")).first()[2]), self.path)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue(self.sdk.tables.keys() <= tables)
             self.assertTrue(
@@ -95,6 +95,32 @@ class SQLiteStorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
         self.path.rename(self.path.with_suffix(".closed"))
+
+    async def test_v9_upgrade_preserves_answer_and_restricts_legacy_delta(self):
+        async with self.database() as (engine, _):
+            store = development_store(Store(engine, "test"))
+            ids = await store.accept("before upgrade")
+            await store.append(ids["run_id"], "answer.delta", dict(text="answer", first=1, through=1))
+            await store.append(ids["run_id"], "thinking.started", dict(reply_id="r", block_index=0))
+            await store.finish(ids["run_id"], "interrupted")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript("""
+                DROP INDEX idx_session_projection;
+                DROP TABLE t_thinking_part;
+                DROP TABLE t_thinking_segment;
+                UPDATE log_session_event SET event_type='thinking.delta',
+                    payload='{"reply_id":"r","block_index":0,"text":"legacy-canary","restricted_delivery":true}'
+                    WHERE event_type='thinking.started';
+                PRAGMA user_version=9;
+            """)
+        for _ in range(2):
+            async with self.database() as (engine, _):
+                store = development_store(Store(engine, "test"))
+                rows = await store.events(ids["session_id"], 0)
+                self.assertTrue(rows[0]["requires_reuse"])
+                self.assertTrue(rows[0]["restricted_delivery"])
+                self.assertNotIn("legacy-canary", str(rows))
+                self.assertEqual(rows[1]["text"], "answer")
 
     async def test_unrecognized_file_format_preserves_history(self):
         async with self.database() as (engine, _):

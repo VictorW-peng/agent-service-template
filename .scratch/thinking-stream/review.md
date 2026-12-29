@@ -1,0 +1,132 @@
+# PR #43 思考流评审交接
+
+[GitHub 评审原文](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6539031388) · VictorW-peng · 2026-12-29T02:07:49Z · `bfd8faf9c147eb2ef2ca190c32f243035c4e9486` · CHANGES_REQUESTED
+
+## 第 3 轮 · 代码评审通过，验收待完成
+
+2026-12-29，常规第 3/3 轮。目标 origin/main（4e9e579），共同祖先 4fe19e5，HEAD 仍为 bfd8faf。按第 2 轮算法复算工作区 SHA-256 为 `efec9bb89e581c3516deef6c4ff4c0ef82b256bde270303428edd4375b675bdb`，与[修复证据](#第-2-轮修复证据)一致。两版均未提交，按上轮记录和本地文件增量复核。git diff HEAD --check 通过。复用实施方同版本的 109 项后端、12 个子用例及 19 项浏览器用例结果，本轮未重跑。
+
+- [x] R03 已通过。核对 bootstrap 注入、policy_stamp、读取证明及重启测试。显式规则与工具声明都按编译后的本地规则计算，旧证明失效，未改对照保留。详情、快照、分页、补读和预取发前均有断言。应用级失效可能同时隐藏无关旧段。
+- [x] R15 已通过。核对分页跨期后原段清空及后续运行检查、remaining_ms 传递、单调时钟与定时清理。4 个 thinking expiry 用例覆盖原反例、慢时钟、已发布缓存、摘录及展开历史。旧服务缺少剩余时间时仍依赖客户端时钟，SSE 从收帧开始计时，传输延迟未在目标环境量测。
+
+无未解决阻塞项，R14 保留为 P2。代码评审结束。仅 A04、A06、A12 已勾选。A01–A03、A05、A07–A11、A13–A26 按[工单 08](issues/08-gateway-and-upgrade-verification.md#验证记录)补齐真实网关与直连、权限与多页故障、工具及恢复、目标宿主、双库容量与清理、备份和升级回退、支持平台完整离线等证据。ADR 0032 仍为提案。仅补证据不计轮，正式评审尚未通过。
+
+## 第 2 轮 · 评审未通过
+
+2026-12-29。第 1 轮为下附 PR #43 正式评审，开发自审不计轮。目标 origin/main（4e9e579），共同祖先 4fe19e5。交付为 bfd8faf 加本地修改和未跟踪文件。backend、frontend-module、test-host 改动按路径排序，逐项拼接路径、NUL 和文件内容（删除为空），SHA-256 为 `58b33b90b34ffc02e1b4746bfa906f378110f0fc26ea0b812305627efb041877`。未验证与目标分支新增提交的合并结果。
+
+因规格替换及主路径重写，按完整范围复审。下表“已通过”仅指原缺陷在本版代码及现有受控证据中已解决。复核了出站请求与工具许可、历史重建、写队列与补读、双库迁移、前端恢复与折叠。复用下列关联测试记录，本轮另做策略和分页反例，git diff HEAD --check 通过。
+
+### R03 · P0 · 待复验 · 09、11 · A02、A22
+
+[设计 §1](design.md#撤权和异常的交付边界)要求读取时按当前策略重验。原跨轮 error_code 路径已有修复，但 [policy_stamp](../../backend/app/framework/agentscope/outline.py#L25) 未纳入工具结果公开规则。固定应用、模板和工具版本，保留 read_marker 的审核声明，从无规则改为 ToolResultRule(model=双参数选择器, public=None)。本轮调用 compile_tool_results 和 approved_tool 得到 True → False，两次策略摘要仍为同一个 81cc8ff1…，用旧 bind 证明调用 [status](../../backend/app/framework/db/thinking.py#L38) 仍返回 available。涉及该工具的旧段可经分页和 SSE 补读继续披露。已有测试直接替换策略字符串，未覆盖真实配置生成。
+
+- [x] 保持版本不变，先用公开工具落段，改为隐藏后重启，验证旧段快照、分页、补读和预取发前检查均拒读。覆盖显式配置与工具声明默认规则，保留未改策略的可读对照。
+
+### R15 · P1 · 待复验 · 12 · A22、A25
+
+[设计 §5](design.md#期限与删除)要求按服务端剩余期限清缓存。[restoreThinking](../../frontend-module/core/thinking.ts#L53) 在分页中到期时返回临时对象，[调用方](../../frontend-module/core/hooks/useSession.ts#L75) 忽略返回值并发布原快照。本轮用 TypeScript 转译实际模块，模拟 through=2、到期 200、两页分别在 100 和 201 返回。函数返回 expired，原段仍为 available、through=2、text=第一页。组件的本地时间判断能遮挡文字，未同步清除缓存。另见 [ThinkingStep](../../frontend-module/components/ThinkingTrace.tsx#L77) 和 useSession 均直接比较客户端 Date.now()，客户端时钟落后时已打开的静态历史可超过服务端期限继续显示。
+
+- [x] 分页跨期时在发布前清掉该段文字和批数、标过期并继续检查剩余运行。用可控时间验证第二页跨期、浏览器慢五分钟和已展开历史无后续事件三种情况，核对页面、摘录和内存状态。
+
+### 第 2 轮修复证据
+
+2026-12-29，实施方本地回归，待设计方复验。修复基于 `bfd8faf`，未暂存、未提交、未推送。按本轮同一算法计算 backend、frontend-module、test-host 共 59 个差异路径，SHA-256 为 `efec9bb89e581c3516deef6c4ff4c0ef82b256bde270303428edd4375b675bdb`。上方复现描述保留第 2 轮发现，勾选仅表示对应本地验证已完成。
+
+- **R03**　[重启回归](../../backend/tests/framework/test_native_stream.py) `test_restart_rechecks_effective_tool_visibility` 修复前两种隐藏配置均读到旧段，对照组通过。启动后策略摘要和实时许可共用编译后的工具结果规则。显式映射和工具声明均会使应用级旧证明失效，规则未变且仍公开的对照组可读。重启后检查运行详情、会话快照、正文分页、SSE 补读及已预取批次发前复核，三组通过。该策略按应用收紧，可能一并隐藏未使用该工具的旧段。
+- **R15**　[浏览器回归](../../test-host/tests/framework/contract.spec.ts) 的 4 个 `thinking expiry` 用例修复前均失败，修复后通过。100、201 两次取页面对期限 200，原段正文清空、批数归零、标为过期，后续运行继续检查。慢五分钟时按服务端 `remaining_ms` 换算为本地单调时钟期限，快照和分页从发请求时计时，流式帧从收到时计时。无新事件时，验证已发布及当前缓存、折叠摘录、展开历史和翻页不续期。旧服务仅有 `expires_at` 时仍依赖客户端时钟。
+- **本机受控验证**　macOS，SQLite 临时库和模拟上游。在 `backend/` 运行 `.venv/bin/python -m pytest -q -n 2 tests/framework/test_native_stream.py tests/framework/test_public_outline.py tests/framework/test_thinking.py tests/framework/test_committed_stream.py`，109 项、12 个子用例通过。覆盖 1 天和 30 天期限，核对剩余 1 毫秒和到期边界。在 `test-host/` 运行 `npm run test:contract -- --grep thinking`，导入边界、TypeScript、构建及 19 项 Playwright 用例通过。未在真实网关或目标宿主复测。
+
+### 后续交接
+
+仅剩 1 轮常规代码复审。R03、R15 已补修复版本和关联回归，待设计方复验。R14 不阻塞。规格目前仅 A04、A06、A12 勾选，其余 A01–A03、A05、A07–A11、A13–A26 仍缺部分证据，详见[工单 08](issues/08-gateway-and-upgrade-verification.md#验证记录)。真实双路由、两页撤权、故障恢复、目标宿主、双库容量、备份与升级回退、支持平台全量离线仍待补齐。ADR 0032 仍为提案。
+
+## 复验记录
+
+2026-12-29 根据修订[规格](spec.md)与[设计](design.md)在 `bfd8faf` 上本地实施。无新提交、未推送。以下证据由实施方提供，状态已按第 3 轮复验更新。R14 是文档建议。下表为本地交接记录，原文附后。实施方按行补提交、环境、用例和结果后标“待复验”，设计方复验后标“已通过”或“重新打开”。模拟、实机、未执行分列，缺环境写入[工单 08](issues/08-gateway-and-upgrade-verification.md)。
+
+| 编号 | 工单 | 验收 | 状态 | 修复提交与证据 |
+| --- | --- | --- | --- | --- |
+| R01 | 09 | A01、A17 | 已通过 | 实际许可、同值工具结果、历史追问的公共和限权对照见 test_native_stream、test_public_outline |
+| R02 | 09 | A01 | 已通过 | 调试计数与私有注入标记检查通过。部署后台日志待实机检查 |
+| R03 | 09、11、12 | A02、A22 | 已通过 | 见[第 2 轮修复证据](#第-2-轮修复证据)，新增两种有效规则重启拒读和未变对照。两页故障矩阵待补 |
+| R04 | 09、11 | A07 | 已通过 | 首批受阻时异常、取消、超时、撤权和停止均未迟发。另测已提交前缀新旧订阅隔离 |
+| R05 | 10 | A05 | 已通过 | 独立清单有效时保留末轮问题、回答、终稿，无效清单剔除。真实窗口未测 |
+| R06 | 10 | A14、A15 | 已通过 | 省略 kind 的唯一发现及移除新版证明后的工具历史重证。公共与受限对照通过 |
+| R07 | 11、12 | A04、A12 | 已通过 | 两种推理字段分别暂停至 HTTP 收到增量。覆盖两段、过渡正文、空白与同帧 |
+| R08 | 11 | A07、A23 | 已通过 | 延迟高水位期间并发通知，思考起止与回答的已提交序号连续且无重复 |
+| R09 | 11 | A06、A23 | 已通过 | 1 MiB 中文堵写后跨块、批次分页重建、丢回执幂等和双预算通过 |
+| R10 | 12 | A23 | 已通过 | 四轮 1 MiB 元数据模拟，第五轮首片先到，展开历史按页取回。真实长会话待验 |
+| R11 | 12 | A09 | 已通过 | 独立页、面板、抽屉、悬浮窗开合历史列表均未替换订阅 |
+| R12 | 10、12 | A03、A10 | 已通过 | 移除三模式与客户端控制。缺省、固定模板、强度、422、重试、旧偏好模拟通过。真实网关待验 |
+| R13 | 12 | A08、A21 | 已通过 | 手动折叠、续段、确认、键盘、回看和过期的浏览器用例通过，目标宿主待验 |
+| R14 | 08 | A26 | P2 保留 | 同步配置、迁移、原型和文档。ADR 0032 仍为提案，部署及回退待验 |
+| R15 | 12 | A22、A25 | 已通过 | 见[第 2 轮修复证据](#第-2-轮修复证据)，分页跨期、慢时钟、无事件清缓存通过 |
+
+### 本地验证范围
+
+- 修复版本为当前未提交工作区。测试使用合成输入和受控 HTTP 上游，未访问真实模型。部署缺口与[手动测试步骤](issues/08-gateway-and-upgrade-verification.md#本机手动复验)单列。
+- 在 `backend/` 用 pytest 运行 `test_native_stream`、`test_thinking`、`test_public_outline`、`test_local_preview`、`test_committed_stream`、`test_sqlite_storage`，116 项和 27 个子测试通过。
+- `test-host/` 的 `npm run test:contract` 包含导入约束、TypeScript、构建及 106 项浏览器用例，全部通过。
+- 本机隔离 PostgreSQL 仅开放私有 Unix 套接字，先跑 `app.migrate`，再用 unittest 运行 `test_store_postgres`、`test_observation_postgres`、`test_business_database`、`test_storage_startup`，35 项通过。迁移中的 JSON 文字参数解析问题已用 jsonb_build_object 修复。测试库已关闭并清理。
+- 完整离线结果见 [08](issues/08-gateway-and-upgrade-verification.md#验证记录)。以上结果不代替网关、生产容量、升级回退或正式评审。
+
+## Standards
+
+开发自审对照 `dce2c2c`。以下是静态自审发现和随后本地改动，仍需独立复验。
+
+1. R03、ADR 0019 的运行级读取复核有缺口。分页等待准入后、另一登录的 SSE 预取批次可能交付过期或已撤权文字。修复后发前共用 `thinking_status` 并检查连接及运行状态。
+2. 来源证明曾只校验版本前缀。现绑定最终请求摘要、策略版本、会话、运行、回复与段号，快照、补读和分页按当前策略核验。
+3. 判断性建议为到期段先停止接收，再检查批号。已调整顺序，避免下一片误报断序。
+
+## Spec
+
+1. P0　设计第 1 节要求按当前策略重验来源。原读取可能在权限等待期间继续返回旧页。补充了失效证明、变更策略和撤权对照，失效页无正文。
+2. P0　设计第 1 节要求旧订阅不得迟发。原运行异常只关闭写队列。现同步封闭旧订阅上的该运行，预取批次清空文字，普通停止后独立授权的新查询可取先前提交的前缀。
+3. P1　规格 A14 要求从清单和调用配对重证旧公开工具。现检查实际工具来源、许可、调用 ID、历史观察和完整结果。缺证时仍降级。
+4. P2　规格要求超长运行到期后停止写入。现有段过期后不再检查后续批号或写入新片。
+
+规范轴 3 项（含 1 条建议），最严重为撤权与读取之间的竞态。规格轴 4 项，最严重为 P0 的来源复核和旧订阅迟发。
+
+---
+
+## 请求修改 · 思考流的目标与交付范围
+
+当前版本 `bfd8faf` 暂缓合入。请先在本 PR 补充修订后的设计和验收方案，再完成实现和回归。下列第一部分是本轮讨论后调整的产品要求，第二部分是现有实现的缺陷。具体技术方案请由作者提出并说明取舍。
+
+### 一、调整后的要求
+
+1. **后端统一控制思考模式。** 目标部署默认开启，采用均衡的默认思考强度。移除用户开关、偏好存储以及提问和重试时由客户端指定思考模式或强度的能力。请说明目标模型、模板与网关如何实现并验证这一默认值，包括不支持强度调节时的行为。
+2. **内网正式环境支持原生流式展示。** 目标体验与 DeepSeek 网页端类似。通过 LiteLLM → vLLM 接入时，获准的业务调用收到首个独立推理增量就展示，随后连续追加。覆盖首问、连续追问、重新生成、工具调用前后及同一响应的多段思考。每段可独立折叠，工具进度、确认和正式回答保持分离。当前 [bootstrap.py L199](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/bootstrap.py#L199) 和 [model.py L104](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/agentscope/model.py#L104) 将原文预览限定在本机官方直连。请验证实际网关返回的 `reasoning_content` 或 `reasoning` 与正文分离。不能用额外提示词生成的四行 `[思路]` 代替原生增量。没有推理信号时不补造内容或耗时。
+3. **按每次模型调用判断可见性。** 输入含隐藏工具结果、受限知识、私有业务数据或来源无法核实时，该段只显示真实状态和可得耗时，不展示或存入可回看的思考正文。工具返回和追问后重新判断。已有工具和确认的可见范围保持不变。撤权后停止交付并清除相应缓存。思考原文不得进入调试日志、复制的正式回答、跨轮模型输入或历史摘要。
+4. **获准展示的思考正文需要持久化。** 默认保留 **30 天**，部署可配置。运行中刷新或断线重连，能完整恢复已持久化的部分并接续后续增量，保持顺序、去重、不重复执行模型或工具。过期后保留步骤状态与耗时，明确提示正文已过期。删除会话时清理关联内容。
+
+   请给出容量估算和验证方法，说明长推理及高并发下的写入量、历史会话读取成本、异常中断与恢复、过期清理、读取授权和 SDK 私有副本如何处理。尤其关注 [store.py L337](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/db/store.py#L337) 当前会话快照读取全部事件的成本。存储介质、数据结构和写入策略由作者设计。
+
+### 二、当前版本的阻塞问题与回归场景
+
+请优先处理 R01–R04。其余按新设计逐项核对。若旧路径被移除，请给出替代行为和回归证据，无需为了修复旧逻辑保留已取消的功能。
+
+| 编号 | 触发条件、实际影响与复验要求 |
+|---|---|
+| R01 | [outline.py L117](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/agentscope/outline.py#L117) 已审核工具本次只获 `Permit(scope_ref=...)`，返回后及追问仍请求并发布自由说明。请对照公共与受限授权，受限材料仍在输入时只保留状态和耗时。 |
+| R02 | [model.py L67](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/agentscope/model.py#L67) 本地请求调试下，`authorize_data` 后通过 `update_prompt(data=...)` 注入的受限字段出现在标准输出。请验证私有上下文不进调试消息或日志。 |
+| R03 | [useSession.ts L61](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/frontend-module/core/hooks/useSession.ts#L61) 第一轮断线期间撤权，另一页已发起第二轮。重连收到第一轮撤权状态后，本页仍可重新打开缓存原文。请覆盖第二轮进行中和已完成两种情况。 |
+| R04 | [events.py L225](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/runtime/events.py#L225) 开始事件写入阻塞时执行器抛错，排空公开写入期间仍会发送待发预览。请覆盖失败和超时，确保停止交付后不再发送暂存原文。 |
+| R05 | [runs.py L253](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/runtime/runs.py#L253) 旧摘要触发历史重建时，即使独立授权清单有效且无需重新授权，最后一轮结构化终稿、问题和正文也会一起丢失。请保留可复用的已交付结果并排除不可信摘要。 |
+| R06 | [outline.py L86](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/agentscope/outline.py#L86) 已审核公开工具在合法省略 `kind` 的唯一匹配发现流程中，或在旧版关闭思考时调用后，后续追问失去说明资格。请验证可核实的公开工具历史不会阻断后续原生展示。 |
+| R07 | [events.py L268](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/agentscope/events.py#L268) 同一响应中“推理 → 过渡正文 → 再次推理 → 最终正文”只显示第一段预览。请验证两段均能在对应正文前实时阅读，分别编号。 |
+| R08 | [events.py L352](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/runtime/events.py#L352) 在订阅就绪后发起追问，延迟读取最新游标时，可能出现 `thinking.finished → answer.delta → thinking.preview`。请验证历史补读与实时推送同时到达时，同一思考段的增量先于结束事件和后续正文。 |
+| R09 | [local_preview.py L106](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/backend/app/framework/runtime/local_preview.py#L106) 前一块占满 128 帧后，新块丢失开头，队列恢复后尾片以 `n=1` 无提示送出。请验证跨块超限不会把残缺内容当作完整前缀。 |
+| R10 | [localPreview.ts L135](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/frontend-module/core/localPreview.ts#L135) 断线期间结束的运行仅靠快照恢复后仍占用活动配额。四轮各 1 MiB 后第五轮首片即被截断。请验证快照恢复后已结束的运行不会继续挤占新一轮的活动配额。 |
+| R11 | [useSession.ts L175](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/frontend-module/core/hooks/useSession.ts#L175) 嵌入端仅开合历史列表就可能重建订阅，导致本轮后续预览中断。请在面板、抽屉和悬浮窗验证不切换会话时增量连续。 |
+| R12 | [api.ts L211](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/frontend-module/core/api.ts#L211) 等待订阅就绪时切换开关会改变已点击的重试请求。移除用户选择后，请验证提问、重试和工具续接均遵循后端配置，旧偏好不再生效。 |
+| R13 | [StepTrace.tsx L172](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/frontend-module/components/StepTrace.tsx#L172) 预查时手动收起，首个思考块开始后会自动重开。预览与公开说明同块到达时内外标题也会冲突。请验证手动选择优先及活动阶段标题一致。 |
+
+R14 为非阻塞的文档建议。请在修订设计时对齐规格、ADR 0031、现行文档与验收口径，区分已实现和已实测的部署能力。
+
+### 三、复验与交付
+
+- 本轮 Windows 离线复测 `test_public_outline.py`、`test_local_preview.py` 共 62 项通过。上表 R11、R13 来自静态路径检查，其他 11 项用受控模型、内存替身或前端状态模块复现，尚未在真实内网端点验证。
+- 原规格仍未勾选 A03、A05、A10、A18、A19、A22、A23。请按新目标调整对应验收项，补充目标内网链路、工具续接、受限调用、刷新重连、容量与过期清理、升级回退等证据。缺少环境的项目请单列，模拟结果与真实联调分别记录。
+- PR 描述中的全量 Python 测试有 9 项失败、7 项错误，作者已说明与在 macOS 运行 Linux 生命周期用例有关。请在支持的平台补齐拟合入版本的完整离线通过记录。修订后请按编号说明处理结果、对应提交和测试证据，再请求复审。

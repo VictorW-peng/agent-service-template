@@ -1,28 +1,46 @@
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { clearThinking, onThinkingExpiry, restoreThinking } from "../thinking";
+import { useContext, useEffect, useRef, useState, useEffectEvent } from "react";
 import { ApiError } from "../transport";
 import { Identity } from "../context";
-import { createStream, events } from "../stream";
+import { createStream, events, pruneThinking, thinkingLeft } from "../stream";
 import type { Session } from "../types";
 import { createPainter } from "./paint";
 
 export function useSession(sid: string | undefined, revision: number, changed: () => void) {
   const viewer = useContext(Identity)!.viewer!;
-  const { getRun, getSession, preview, thinkingChoice } = viewer;
-  const local = useSyncExternalStore(thinkingChoice.subscribe, thinkingChoice.localPreview, thinkingChoice.localPreview);
+  const { getRun, getSession } = viewer;
+  const notify = useEffectEvent(changed);
   const [paused, setPaused] = useState(false);
   const [session, setSession] = useState<Session>();
+  const hasThinking = useEffectEvent(() => session?.runs.some(r =>
+    r.thinking?.some(b => b.body_status === "available")));
+  const expire = useRef<((now: number) => void) | undefined>(undefined);
+  useEffect(() => {
+    if (!session) return;
+    const now = performance.now();
+    let deadline = Infinity;
+    for (const run of session.runs) {
+      for (const block of run.thinking ?? []) {
+        if (block.body_status === "available") {
+          deadline = Math.min(deadline, now + thinkingLeft(block, now));
+        }
+      }
+    }
+    if (!Number.isFinite(deadline)) return;
+    return onThinkingExpiry(deadline, () => {
+      const at = performance.now();
+      expire.current?.(at);
+      // Clear the visible copy even while verification is holding back new frames.
+      setSession(current => current && { ...current, runs: current.runs.map(run => pruneThinking(run, at)) });
+    });
+  }, [session]);
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
-  // This page owns the preview across reconnects, but not across conversation changes.
-  useEffect(() => {
-    if (sid) return () => preview.leave(sid);
-  }, [sid, preview]);
   const accepted = useRef<(id: string, outputType?: string | null) => void>(undefined);
   useEffect(() => {
     setError("");
     setDeleted(false);
     setPaused(false);
-    preview.enter(sid, local);
     if (!sid) return;
     const sessionId = sid;
     let timer: number | undefined;
@@ -34,15 +52,16 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     }
 
     function missing() {
-      preview.clear();
       disconnect();
       setSession(undefined);
       setDeleted(true);
-      changed();
+      notify();
     }
 
     function reload(delay = 0) {
       disconnect();
+      setSession(current => current && clearThinking(current));
+      window.clearTimeout(timer);
       timer = window.setTimeout(() => void connect(true), delay);
     }
 
@@ -54,7 +73,12 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       try {
         if (reconnecting) await viewer.verify(signal);
         if (signal.aborted) return;
+        const requestedAt = performance.now();
         const snapshot = await getSession(sessionId, signal);
+        if (signal.aborted) return;
+        // Revocation restores only the authoritative answer captured before this subscription.
+        const baseline = clearThinking(snapshot);
+        await restoreThinking(viewer, snapshot, signal, requestedAt);
         if (signal.aborted) return;
         setSession(snapshot);
         setError("");
@@ -62,13 +86,13 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         if (reconnecting && !snapshot.active_run_id &&
             (failure === "access_revoked" || failure === "access_unavailable")) {
           // A lost control frame must not start a new stream. A user action can.
-          preview.clear();
           accepted.current = () => reload();
           return;
         }
-        const stream = createStream(snapshot, local ? preview : undefined);
+        const stream = createStream(snapshot);
         const feed = new AbortController();
         const painter = createPainter(viewer, signal, stream.view, setSession);
+        expire.current = stream.expire;
         accepted.current = (id, outputType) => {
           if (outputType && stream.seedOutputType(id, outputType)) {
             painter.flush();
@@ -78,26 +102,24 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         let closed = false;
         function closeFeed() {
           closed = true;
-          preview.offline();
           accepted.current = undefined;
           feed.abort();
         }
         disconnect = () => {
+          expire.current = undefined;
           controller.abort();
           // A closed feed may already have been replaced by the final run.
           if (!closed) {
-            preview.disconnected();
             closeFeed();
-            setSession(viewer.pending ? stream.publishedPrefix() : stream.view(false));
+            setSession(clearThinking(viewer.pending ? stream.publishedPrefix() : stream.view(false)));
           }
         };
         function revoked(data: string) {
-          preview.clear();
           const { code } = JSON.parse(data);
           closeFeed();
           controller.abort();
           if (code === "access_revoked") {
-            setSession(snapshot);
+            setSession(baseline);
             setError("无权继续访问。");
             setPaused(true);
           } else {
@@ -111,7 +133,6 @@ export function useSession(sid: string | undefined, revision: number, changed: (
           try {
             const final = await getRun(runId, signal);
             if (signal.aborted) return;
-            if (final.error_code === "access_revoked" || final.error_code === "access_unavailable") preview.clear();
             const terminal = !["accepted", "running", "stopping"].includes(final.status);
             setSession(s => s && {
               ...s,
@@ -122,7 +143,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             if (!signal.aborted) setSession(stream.view(false));
           }
           if (!signal.aborted) {
-            changed();
+            notify();
             reload();
           }
         }
@@ -149,7 +170,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
             const action = stream.accept(event);
             if (action.type === "ignore") return;
             if (action.type === "deleted") return missing();
-            if (action.type === "accepted" || action.type === "reset") changed();
+            if (action.type === "accepted" || action.type === "reset") notify();
             if (action.type === "reset") return reload();
             // A ready frame or duplicate alone does not mean the stream has recovered.
             retryDelay = 1000;
@@ -166,13 +187,32 @@ export function useSession(sid: string | undefined, revision: number, changed: (
         retry();
       }
     }
+    function recheck() {
+      if (!document.hidden && hasThinking()) reload();
+    }
+    function resume() {
+      if (document.visibilityState !== "hidden") reload();
+    }
+    function hide() {
+      disconnect();
+      window.clearTimeout(timer);
+      setSession(current => current && clearThinking(current));
+    }
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", resume);
     void connect();
     return () => {
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", resume);
       accepted.current = undefined;
       disconnect();
       window.clearTimeout(timer);
     };
-  }, [sid, revision, changed, viewer, local, preview]);
+  }, [sid, revision, viewer]);
   return {
     session: session?.session_id === sid ? session : undefined,
     error,

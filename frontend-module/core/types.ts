@@ -40,6 +40,13 @@ export interface ToolCall {
 }
 
 export interface ThinkingBlock {
+  body_status?: "available" | "status_only" | "expired";
+  through?: number;
+  expires_at?: number;
+  remaining_ms?: number;
+  /** Local performance.now() deadline, never sent to the server. */
+  deadline?: number;
+  windowed?: boolean;
   kind?: "reasoning" | "outline";
   start_seq: number;
   status: "active" | "finished" | "interrupted";

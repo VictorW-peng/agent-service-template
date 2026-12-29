@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: [03 模型思考能力与参数配置](03-model-thinking-capability.md)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: [03 模型思考能力与参数配置](03-model-thinking-capability.
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](../spec.md#模型参数、能力与历史)、[设计第 5、6 节](../design.md#模块与接口)及[设计复核 D02](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#模型参数能力与历史)、[设计第 5、6 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D02](../design-review.md#问题总览)。
 
 复用 03 的能力声明和参数映射。前端只表达选择，后端负责严格校验并固定每次运行的选项。偏好存储方式由实施时按隔离要求确定。用模拟网关核对请求，真实部署验收交 08。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A10 先用可直接打开的 HTML 原型确认开关、跟随服务端和禁用提示，再做浏览器验证。支持切换的目标配置首次默认开启，未知默认值显示跟随服务端。旧服务缺能力信息或不支持时禁用并说明原因，不发送已有偏好。
 - [x] A10 关闭后新建会话验证沿用偏好。切换用户先清空旧选择，确认身份后再加载。切换应用、Agent 及切回原身份时核对隔离与恢复。
@@ -26,7 +28,7 @@ Blocked by: [03 模型思考能力与参数配置](03-model-thinking-capability.
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A10　原型与浏览器契约验证默认开启、未知时跟随服务端、旧端禁用、可见禁用提示和省略请求参数。
 2. A10　`test_preference_survives_login_rotation_but_never_crosses_users_or_agents` 与浏览器切换验证不同身份和 Agent 隔离，同一身份重新登录、跨入口和新会话沿用原选择。另切换应用名再切回，偏好键按应用隔离并恢复。

@@ -101,6 +101,7 @@ class DirectThinking(BaseModel, strict=True, extra="forbid"):
     type: Literal["enabled", "disabled"]
 
 
+FIXED = "fixed"  # Verified always-on template, no request switch.
 DIRECT = "thinking.type"
 CONTROLS = {
     DIRECT: DirectThinking,
@@ -113,12 +114,14 @@ def thinking_field(environ):
     name = environ.get("MODEL_THINKING_PARAM") or "none"
     if name == "none":
         return None
-    if name not in CONTROLS:
+    if name != FIXED and name not in CONTROLS:
         raise ValueError("MODEL_THINKING_PARAM: unsupported template parameter")
     return name
 
 
 def thinking_default(generation, field):
+    if field == FIXED:
+        return True
     if not field:
         return None
     key, option = field.split(".")
@@ -126,17 +129,6 @@ def thinking_default(generation, field):
     if field == DIRECT and value is not None:
         return value == "enabled"
     return value
-
-
-def for_run(generation, field, enabled):
-    params = deepcopy(generation)
-    if enabled is not None:
-        if field is None:
-            raise ValueError("Thinking control unavailable")
-        key, option = field.split(".")
-        value = ("enabled" if enabled else "disabled") if field == DIRECT else enabled
-        params.setdefault("extra_body", {})[key] = {option: value}
-    return params
 
 
 def resolve_generation(business, environ):
@@ -149,12 +141,21 @@ def resolve_generation(business, environ):
         for key in ("thinking", "chat_template_kwargs"):
             if key in adapters:
                 raise ValueError(f"MODEL_THINKING_PARAM conflicts with generation_extensions.{key}")
-        adapters[field.split(".")[0]] = TypeAdapter(CONTROLS[field])
+        if "reasoning_effort" in adapters:
+            raise ValueError("MODEL_THINKING_PARAM conflicts with generation_extensions.reasoning_effort")
+        adapters["reasoning_effort"] = TypeAdapter(Literal["low", "medium", "high"])
+        if field != FIXED:
+            adapters[field.split(".")[0]] = TypeAdapter(CONTROLS[field])
     try:
         overrides = json.loads(environ.get("MODEL_GENERATION_PARAMS") or "{}")
     except ValueError:
         raise ValueError("MODEL_GENERATION_PARAMS: invalid JSON") from None
     validate_values("MODEL_GENERATION_PARAMS", overrides, adapters)
+    if field and field != FIXED:
+        key, option = field.split(".")
+        overrides.setdefault(key, {option: "enabled" if field == DIRECT else True})
+        if overrides.get("reasoning_effort") and (overrides[key] or {}).get(option) in (False, "disabled"):
+            raise ValueError("MODEL_GENERATION_PARAMS.reasoning_effort requires thinking")
     params = {}
     extra = {}
     for key, value in (business.generation_defaults | overrides).items():

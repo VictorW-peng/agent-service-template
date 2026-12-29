@@ -1,20 +1,14 @@
-"""Decide eligibility for one business call, then consume its public content prefix."""
+"""Check final inputs against application approval and per-invocation evidence."""
 import json
 import re
-from datetime import datetime
 from hashlib import sha256
 
 from agentscope.agent import InjectionConfig
 from agentscope.message import TextBlock
 
-from ..prompts.loader import framework_templates
-from ..runtime.errors import valid_public_text
-from .discovery import DiscoverCapabilities
-
-STEP = "[思路] "
-ANSWER = "[回答]"
-MAX_LINES = 4
-MAX_BYTES = 1024
+from .discovery import DiscoverCapabilities, search
+from .results import compile_tool_results
+from .tool_access import local_source
 
 # Only the reviewed stock instructions qualify implicitly, even if agent.md is replaced.
 STOCK_INSTRUCTIONS_SHA256 = "0a7b2ba9aa1ff8730f53d8352b17f2e8f6cfd13f8e49f4699f7c693db8c38124"
@@ -26,6 +20,22 @@ def public_role(declaration, compiled):
     if declaration.public_instructions is not None:
         return declaration.public_instructions
     return sha256(compiled.instructions.encode()).hexdigest() == STOCK_INSTRUCTIONS_SHA256
+
+
+def policy_stamp(business, prompts, version, field, *, tool_rules=None):
+    """Invalidate old segment approvals on a deployment or public source change."""
+    if tool_rules is None:
+        tool_rules = compile_tool_results(business)
+    tools = sorted((fn.__module__, fn.__qualname__, business.local_tool_versions.get(fn),
+                    fn.__doc__ or "") for fn in business.public_thinking_tools)
+    policy = [version, field, public_role(business.prompts, prompts), prompts.instructions, tools,
+              business.bind is None, business.memory is None, business.agent_cls.__qualname__]
+    # As in approved_tool, any result projection excludes the tool from native
+    # disclosure. Preserve the existing stamp when all reviewed tools are unfiltered.
+    filtered = sorted(local_source(fn) for fn in business.public_thinking_tools if tool_rules.has_local(fn))
+    if filtered:
+        policy.append(filtered)
+    return sha256(json.dumps(policy, ensure_ascii=False).encode()).hexdigest()
 
 
 def verified_request(body, expected):
@@ -43,17 +53,24 @@ def public_hint(block):
     return isinstance(block.hint, str) and _clock.fullmatch(block.hint)
 
 
-def outline_fingerprint(message):
+def projection_fingerprint(attempt, message):
     # The SDK removes internal discovery exchanges before the following turn.
     content = [b for b in message.content if getattr(b, "name", None) != DiscoverCapabilities.name]
     visible = message.model_copy(update={"content": content})
-    return sha256(visible.model_dump_json().encode()).hexdigest()
+    tools = []
+    for block in content:
+        if block.type == "tool_call":
+            fn = attempt.tools.local_tools.get(block.name)
+            if fn is None:
+                return None
+            tools.append((local_source(fn), attempt.approved_versions.get(fn)))
+    return sha256(json.dumps([visible.model_dump_json(), tools]).encode()).hexdigest()
 
 
 def approved_tool(attempt, name):
     function = attempt.tools.local_tools.get(name)
     return (function is not None and any(function is item for item in attempt.approved_tools)
-            and not attempt.tool_rules.for_local(function))
+            and not attempt.tool_rules.has_local(function))
 
 
 def public_exchange(attempt, message):
@@ -83,9 +100,8 @@ def public_exchange(attempt, message):
                 query = json.loads(call.input)
             except (TypeError, ValueError):
                 return False
-            if (not isinstance(query, dict) or query.keys() != {"mode", "kind", "query"}
-                    or query["mode"] != "find" or query["kind"] != "tool"
-                    or not isinstance(query["query"], str) or not approved_tool(attempt, query["query"])
+            _, matches = search(attempt.capabilities.catalog, query)
+            if (len(matches) != 1 or matches[0].kind != "tool" or not approved_tool(attempt, matches[0].name)
                     or result != '{"status":"matched"}'):
                 return False
         elif (not approved_tool(attempt, block.name)
@@ -94,28 +110,64 @@ def public_exchange(attempt, message):
     return not calls
 
 
+def old_exchange(attempt, message, run, entry):
+    """Cross-check the saved SDK pair with the independent public receipt and adopted source."""
+    pending = {}
+    seen = set()
+    for block in message.content:
+        if block.type == "text" or (block.type == "hint" and public_hint(block)):
+            continue
+        if block.type == "tool_call" and message.role == "assistant":
+            if block.id in seen or not approved_tool(attempt, block.name):
+                return False
+            seen.add(block.id)
+            pending[block.id] = block.name
+            continue
+        if (block.type != "tool_result" or block.state != "success" or pending.pop(block.id, None) != block.name
+                or not isinstance(block.output, list) or not all(isinstance(b, TextBlock) for b in block.output)):
+            return False
+        source = local_source(attempt.tools.local_tools[block.name])
+        if not any(s.kind == "tool" and s.public and s.initiator == "model" and s.source == source
+                   and s.origin_run_id == run["run_id"] for s in attempt.access.sources):
+            return False
+        observations = [o for o in entry.get("observations", []) if o.get("call") == block.id]
+        tools = [t for t in run["tools"] if t.get("reply_id") == message.id and t.get("tool_call_id") == block.id]
+        if len(tools) != 1 or len(observations) != 1:
+            return False
+        receipt, tool = observations[0], tools[0]
+        if (receipt.get("run_id") != run["run_id"] or receipt.get("reply") != message.id
+                or receipt.get("binding") != list(source) or not receipt.get("id")
+                or receipt["id"] != tool.get("invocation_id") or receipt.get("scope") != "session"
+                or receipt.get("notice_chars") != 0 or receipt.get("readable") is not True
+                or tool.get("initiator") != "model" or tool.get("source") != "local"
+                or tool.get("name") != block.name or tool.get("status") != "success"
+                or tool.get("output_status") or tool.get("output") != "".join(b.text for b in block.output)):
+            return False
+    return not pending
+
+
 async def delivered(attempt, message):
     entry = attempt.retention.history.get(message.id, {})
     origin = entry.get("message", {})
     if (origin.get("scope") != "session" or origin.get("source") != ["message", message.role]
             or origin.get("id") != message.id or message.role not in ("user", "assistant")):
         return False
-    proof = entry.get("public_outline")
+    proof = entry.get("native_projection_v1")
     if proof:
         return (not any(getattr(b, "name", None) == DiscoverCapabilities.name for b in message.content)
-                and proof == outline_fingerprint(message) and all(
+                and proof == projection_fingerprint(attempt, message) and all(
                     approved_tool(attempt, b.name) for b in message.content if b.type == "tool_call"))
-    # Old snapshots have no public proof. Only accept exact delivered plain text.
-    if not attempt.read_delivered or any(
-            b.type != "text" and not (b.type == "hint" and public_hint(b)) for b in message.content):
+    if not attempt.read_delivered or not origin.get("run_id"):
         return False
     run = await attempt.read_delivered(origin["run_id"])
     text = "".join(b.text for b in message.content if b.type == "text")
-    return run["status"] == "completed" and text == run["input" if message.role == "user" else "answer"]
+    return (run["status"] == "completed" and not run.get("requires_reuse")
+            and text == run["input" if message.role == "user" else "answer"]
+            and old_exchange(attempt, message, run, entry))
 
 
 async def public_messages(attempt, messages, tools):
-    if (not attempt.public_instructions or not messages or not attempt.reply_ids
+    if (attempt.access is None or attempt.access.restricted or not attempt.public_instructions or not messages or not attempt.reply_ids
             or attempt.business_prompt_id != messages[0].id or messages[0].role != "system"
             or attempt.knowledge or attempt.requirements or attempt.data_json or attempt.hooks.middlewares
             or attempt.retention.summaries or attempt.retention.refs or attempt.skills.packages):
@@ -142,117 +194,4 @@ async def public_messages(attempt, messages, tools):
             return None
     if not question:
         return None
-    prompt = messages[0].model_copy(deep=True)
-    prompt.content[0].text += "\n\n" + framework_templates()["runtime/public_outline.md"]
-    return [prompt, *messages[1:]]
-
-
-class PublicOutline:
-    def __init__(self, attempt, publish):
-        self.attempt = attempt
-        self.publish = publish
-        self.reply = attempt.reply_ids[-1]
-        attempt.outline_call += 1
-        self.call = attempt.outline_call
-        self.wire_delta = None
-        self.synthetic = False
-        self.block = None
-        self.index = None
-        self.has_answer = False
-        self.cutoff = None
-        self.pending = ""
-        self.lines = 0
-        self.closed = False
-
-    async def filter_chunk(self, chunk):
-        choice = chunk.choices[0]
-        delta = choice.delta
-        private = getattr(delta, "reasoning_content", None)
-        boundary = bool(delta.tool_calls) or choice.finish_reason == "tool_calls"
-        if not self.closed:
-            if private and self.cutoff is not None:
-                # Do not let a later reasoning block borrow the first block's prefix.
-                delta.content = self.pending + (delta.content or "") or None
-                self.pending = ""
-                await self.close()
-            elif boundary or delta.content or (choice.finish_reason and self.pending):
-                # AgentScope uses naive local timestamps. Capture arrival before batching.
-                if self.cutoff is None:
-                    self.cutoff = datetime.now().isoformat()
-                if private:
-                    # Bind the real SDK signal before processing content from the same frame.
-                    signal = chunk.model_copy(deep=True)
-                    signal.usage = None
-                    signal.choices[0].finish_reason = None
-                    signal.choices[0].delta.content = None
-                    signal.choices[0].delta.tool_calls = None
-                    yield signal
-                    delta.reasoning_content = None
-                    if getattr(delta, "reasoning", None):
-                        delta.reasoning = None
-                if delta.content or not boundary:
-                    delta.content = await self.feed(
-                        delta.content or "", final=bool(choice.finish_reason) and not boundary) or None
-                if boundary:
-                    self.pending = ""
-                    await self.close()
-        if delta.content and delta.content.strip():
-            self.has_answer = True
-
-    async def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        if self.attempt.outline is not self:
-            return
-        if self.synthetic:
-            await self.attempt.sink("thinking.finished", dict(reply_id=self.reply, block_index=self.index))
-        elif self.block is not None and self.cutoff is not None:
-            await self.attempt.finish_thinking(self.reply, self.block, self.cutoff)
-
-    async def feed(self, text, *, final=False):
-        """Consume only complete, approved lines. Forward the unconsumed suffix verbatim."""
-        if not text and final:
-            text, self.pending = self.pending, ""
-        while text:
-            # Limit the slice before encoding even if a single HTTP chunk is huge.
-            end = text.find("\n", 0, MAX_BYTES + 1)
-            count = end + 1 if end >= 0 else min(len(text), MAX_BYTES + 1)
-            part = self.pending + text[:count]
-            line = part.removesuffix("\n").removesuffix("\r")
-            step = self.lines < MAX_LINES and (STEP.startswith(line) or line.startswith(STEP))
-            answer = self.lines and ANSWER.startswith(line)
-            if (not (step or answer) or not valid_public_text(part, allow_blank=True)
-                    or len(part.removesuffix("\n").encode()) > MAX_BYTES):
-                break
-            if end < 0 and not final:
-                self.pending = part
-                return ""
-            if answer and line == ANSWER:
-                self.pending = ""
-                await self.close()
-                return text[count:]
-            value = line.removeprefix(STEP)
-            if not line.startswith(STEP) or not valid_public_text(value) or "\r" in value:
-                break
-            self.attempt.check_active()
-            await self.attempt.access.recheck()
-            if self.attempt.outline is not self or self.attempt.outline_call != self.call:
-                raise RuntimeError("Stale outline source")
-            if self.block is None:
-                self.synthetic = True
-                self.block = object()
-                indices = self.attempt.thinking_indices[self.reply]
-                self.index = indices[self.block] = len(indices)
-                await self.attempt.sink("thinking.started", dict(
-                    reply_id=self.reply, block_index=self.index, kind="outline"))
-            await self.publish(self.reply, self.index, value + "\n")
-            self.lines += 1
-            self.pending = ""
-            text = text[count:]
-        if not text and not final:
-            return ""
-        tail = self.pending + text
-        self.pending = ""
-        await self.close()
-        return tail
+    return messages

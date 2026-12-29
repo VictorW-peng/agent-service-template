@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: None (can start immediately)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: None (can start immediately)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](../spec.md#模型参数、能力与历史)、[设计第 6 节](../design.md#模块与接口)及[设计复核 D01、D03](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#模型参数能力与历史)、[设计第 6 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D01、D03](../design-review.md#问题总览)。
 
 从检查点和模拟模型请求独立验证。普通与知识运行都清理成功状态副本，旧状态在窗口选择前清理。保留角色、消息标识、授权依据和工具配对。不得用公开步骤补齐模型历史，也不新增原始推理存储。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A02 对普通和知识运行分别执行保存、重启、追问、重试、摘要和受控回读。检查下一次请求、检查点、摘要及长期记忆输入，旧推理和临时知识均未回流。
 - [x] A02 模拟撤权、不可证明安全的旧摘要和旧回读材料，验证按已交付历史重建。失败、停止、中断不更新成功起点，重试从原问题起点重新授权。
@@ -26,7 +28,7 @@ Blocked by: None (can start immediately)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A02　`test_thinking.py`、`test_memory.py`、`test_knowledge_history.py`、`test_context_readback.py` 检查保存、重启、追问、重试、压缩和回读。普通工具续接时记忆钩子也只收到清理后的消息。
 2. A02　`test_history_access.py`、`test_runs.py` 和 SQLite 重启用例覆盖权限变化与旧摘要、回读引用不可证明时的重建。失败、中断与停止均保留原成功起点。

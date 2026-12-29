@@ -16,10 +16,143 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = await make_store_engine()
         self.addAsyncCleanup(engine.dispose)
-        self.store = development_store(Store(engine, "test"))
+        self.store = development_store(Store(engine, "test", thinking_policy="test"))
         self.events = Events(self.store)
         ids = await self.store.accept("hello")
         self.sid, self.rid = ids["session_id"], ids["run_id"]
+
+    async def test_stop_fences_prefetched_thinking_but_new_history_can_read_prefix(self):
+        sid, rid = self.sid, self.rid
+        async with self.events.record(sid, rid) as emit:
+            await emit("run.started", {"_entry_id": "start"})
+            output = self.events.outputs[sid, rid]
+            await output.publish_thinking("a", 0, "already committed", "v1:" + "a" * 64)
+            await output.drain()
+            async with aclosing(self.events.subscribe(sid, 2)) as old:
+                self.assertEqual((await anext(old))["type"], "thinking.started")
+                self.events.stop(sid, rid)
+                delta = await anext(old)
+                self.assertEqual(delta["text"], "")
+                self.assertNotIn("n", delta)
+        await self.store.finish(rid, "stopped")
+        async with aclosing(self.events.subscribe(sid, 3)) as fresh:
+            self.assertEqual((await anext(fresh))["text"], "already committed")
+
+    async def test_delayed_high_water_cannot_reorder_live_thinking_and_answer(self):
+        sid, rid = self.sid, self.rid
+        read = self.store.stream_head
+        paused, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args):
+            head = await read(*args)
+            if not paused.is_set():
+                paused.set()
+                await release.wait()
+            return head
+
+        async with aclosing(self.events.subscribe(sid, 0, live=True)) as stream:
+            self.assertEqual((await anext(stream))["seq"], 1)
+            self.assertEqual((await anext(stream))["type"], "stream.ready")
+            with patch.object(self.store, "stream_head", delayed):
+                self.events.notify(sid)
+                pending = asyncio.create_task(anext(stream))
+                await asyncio.wait_for(paused.wait(), 2)
+                try:
+                    async with self.events.record(sid, rid) as emit:
+                        await emit("run.started", {"_entry_id": "start"})
+                        out = self.events.outputs[sid, rid]
+                        await out.publish_thinking("a", 0, "first", "v1:" + "a" * 64)
+                        await emit("thinking.finished", dict(reply_id="a", block_index=0))
+                        await emit("answer.delta", dict(_entry_id=1, text="answer"))
+                finally:
+                    release.set()
+                rows = [await asyncio.wait_for(pending, 2)]
+                while rows[-1]["type"] != "answer.delta":
+                    rows.append(await asyncio.wait_for(anext(stream), 2))
+                self.assertEqual([row["seq"] for row in rows if "seq" in row], [2, 3, 4, 5, 6])
+                self.assertEqual([row["type"] for row in rows[:4]],
+                                 ["run.started", "thinking.started", "thinking.delta", "thinking.finished"])
+
+    async def test_one_mib_backpressure_preserves_next_block_and_paged_prefix(self):
+        from app.framework.runtime.output import MAX_PENDING_BYTES, MAX_PENDING_PARTS
+        sid, rid = self.sid, self.rid
+        body = "界" * 349525 + "!"
+        async with self.events.record(sid, rid) as emit:
+            await emit("run.started", {"_entry_id": "start"})
+            output = self.events.outputs[sid, rid]
+            before, release = asyncio.Event(), asyncio.Event()
+            append = self.store.append
+
+            async def hold(*args, **kwargs):
+                before.set()
+                await release.wait()
+                return await append(*args, **kwargs)
+
+            with patch.object(self.store, "append", hold):
+                send = asyncio.create_task(output.publish_thinking("a", 0, body, "v1:" + "a" * 64))
+                try:
+                    await asyncio.wait_for(before.wait(), 2)
+                    self.assertFalse(send.done())
+                    self.assertLessEqual(output.pending_bytes, MAX_PENDING_BYTES)
+                    self.assertLessEqual(output.pending_parts, MAX_PENDING_PARTS)
+                finally:
+                    release.set()
+                await asyncio.wait_for(send, 20)
+            await emit("thinking.finished", dict(reply_id="a", block_index=0))
+            await output.publish_thinking("a", 1, "next-first", "v1:" + "b" * 64)
+            await emit("thinking.finished", dict(reply_id="a", block_index=1))
+        from app.framework.runtime.sessions import Sessions
+        first, second = (await Sessions(self.store).run(rid))["thinking"]
+        self.assertGreater(first["through"], 128)
+        after, text = 0, []
+        while after < first["through"]:
+            page = await self.store.thinking_page(rid, "a", 0, after, first["through"])
+            self.assertGreater(page["next_after"], after)
+            after = page["next_after"]
+            text.extend(p["text"] for p in page["parts"])
+        self.assertEqual("".join(text), body)
+        self.assertEqual(second["through"], 1)
+        self.assertEqual((await self.store.thinking_page(rid, "a", 1, 0, 1))["parts"][0]["text"], "next-first")
+
+    async def test_failed_executor_invalidates_blocked_first_write_before_cleanup(self):
+        for reason in ("failure", "timeout", "cancelled", "revoked"):
+            with self.subTest(reason=reason):
+                ids = await self.store.accept("case " + reason)
+                sid, rid = ids["session_id"], ids["run_id"]
+                entered, release = asyncio.Event(), asyncio.Event()
+                original = self.store.append
+
+                async def delayed(target, kind, payload, **kwargs):
+                    if kind == "thinking.delta":
+                        entered.set()
+                        await release.wait()
+                    return await original(target, kind, payload, **kwargs)
+
+                async def execute():
+                    async with self.events.record(sid, rid) as emit:
+                        await emit("run.started", {"_entry_id": "start"})
+                        output = self.events.outputs[sid, rid]
+                        await output.publish_thinking("a", 0, "not-to-be-delivered", "v1:" + "f" * 64)
+                        await entered.wait()
+                        if reason == "revoked":
+                            output.revoke()
+                        if reason == "cancelled":
+                            raise asyncio.CancelledError
+                        if reason == "timeout":
+                            raise TimeoutError
+                        raise RuntimeError
+
+                with patch.object(self.store, "append", delayed):
+                    task = asyncio.create_task(execute())
+                    try:
+                        await asyncio.wait_for(entered.wait(), 2)
+                        await asyncio.sleep(0)
+                        self.assertTrue(self.events.outputs[sid, rid].invalidated)
+                    finally:
+                        release.set()
+                    with self.assertRaises((RuntimeError, TimeoutError, asyncio.CancelledError)):
+                        await task
+                self.assertEqual([r["type"] for r in await self.store.events(sid, 0)], ["run.accepted", "run.started"])
 
     async def test_paged_replay_respects_cursor_and_deletion_discards_backlog(self):
         sid, rid = self.sid, self.rid
@@ -501,28 +634,28 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
         payload = dict(block, text="private", _public_source="approved-v1")
         with self.assertRaises(ValueError):
             await self.store.append(self.rid, "thinking.delta", payload)
-        sources = iter([None, "", "bad\x00", "\ud800", "x" * 262145, *["好"] * 64, "界" * 1500])
+        sources = [*["好"] * 64, "界" * 1500]
         published = []
         output = RunOutput(self.store, self.sid, self.rid, "boot", published.append, self.events.preview)
         with patch.object(self.store, "append", lose_once):
             try:
                 await output.emit("run.started", {"_entry_id": "start"})
-                await output.emit("thinking.started", block)
                 for text in sources:
                     await output.emit("thinking.delta", payload)
-                    await output.publish_outline("a", 0, text)
+                    await output.publish_thinking("a", 0, text, "v1:" + "a" * 64)
                 await output.emit("thinking.finished", block)
                 await output.emit("thinking.delta", payload)
             finally:
                 await output.close()
-        descriptions = [row for row in published if row["type"] == "thinking.delta"]
-        self.assertEqual([len(row["text"]) for row in descriptions], [64, 1365, 135])
+        descriptions = [row for row in await self.store.events(self.sid, 0) if row["type"] == "thinking.delta"]
+        self.assertEqual([len(row["text"]) for row in descriptions], [1, 63, 1365, 135])
         self.assertEqual(attempts[0], attempts[1])
         self.assertTrue(all(self.rid in key and len(key) <= 128 for key in attempts))
         self.assertNotIn("_public_source", encode_event(descriptions[0]))
         self.assertNotIn("private", str(await self.store.events(self.sid, 0)))
         view = await Sessions(self.store).run(self.rid)
-        self.assertEqual(view["thinking"][0]["text"], "好" * 64 + "界" * 1500)
+        self.assertEqual(view["thinking"][0]["text"], "")
+        self.assertEqual("".join(row["text"] for row in descriptions), "好" * 64 + "界" * 1500)
 
     async def test_thinking_only_boundaries_apply_backpressure_and_stop_releases_waiter(self):
         from app.framework.runtime.errors import AgentStopped
@@ -551,7 +684,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(waiter, 1)
                 finally:
                     release.set()
-        self.assertEqual([r["type"] for r in await self.store.events(self.sid, 2)], ["thinking.started"])
+        self.assertEqual([r["type"] for r in await self.store.events(self.sid, 2)], [])
 
     async def test_sdk_empty_duplicate_and_interrupted_thinking(self):
         from app.framework.agentscope.events import Attempt
@@ -599,21 +732,21 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
             output = RunOutput(self.store, self.sid, rid, "boot", published.append, self.events.preview)
             try:
                 await output.emit("run.started", {"_entry_id": rid})
-                await output.emit("thinking.started", block)
+                await output.publish_thinking(**block, text="首片", proof="v1:" + "a" * 64)
                 await output.drain()
                 with patch.object(asyncio.get_running_loop(), "call_later") as timer:
-                    await output.publish_outline(**block, text="公开")
+                    await output.publish_thinking(**block, text="公开", proof="v1:" + "a" * 64)
                     delay, seal = timer.call_args.args
                     self.assertEqual(delay, 0.1)
                     seal()
                     timer.return_value.cancel.assert_called_once()
                 await output.drain()
-                self.assertEqual(published[-1]["text"], "公开")
+                self.assertEqual((await self.store.events(self.sid, published[-1]["seq"] - 1))[0]["text"], "公开")
                 await output.emit("thinking.finished", block)
             finally:
                 await output.close()
             self.assertEqual([e["type"] for e in published],
-                             ["run.started", "thinking.started", "thinking.delta", "thinking.finished"])
+                             ["run.started", "thinking.delta", "thinking.delta", "thinking.finished"])
             with self.assertRaisesRegex(StorageError, "Conflicting event source"):
                 await original(rid, "thinking.started", dict(block, block_index=1),
                                boot_id="boot", source_entry_id=sources[-3])
@@ -686,7 +819,7 @@ class CommittedStreamTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(task, 2)
         view = await Sessions(self.store).run(rid)
         self.assertEqual(view["status"], "failed")
-        self.assertEqual([item["status"] for item in view["thinking"]], ["interrupted"])
+        self.assertEqual(view["thinking"], [])
 
     async def test_thinking_failure_at_capacity_wakes_waiter_without_publishing_a_finish(self):
         from app.framework.runtime.contracts import Executor, ReplyReader

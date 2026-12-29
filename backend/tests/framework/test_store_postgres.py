@@ -22,6 +22,46 @@ from support.store_fixture import development_store
     os.environ.get("STORE_TEST_POSTGRESQL_URL"), "requires migrated PostgreSQL test database"
 )
 class PostgreSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_segment_reconnect_page_expiry_and_cleanup(self):
+        from unittest.mock import patch
+        from app.framework.db import thinking
+        from app.framework.runtime.events import Events
+
+        url = os.environ["STORE_TEST_POSTGRESQL_URL"]
+        engine = create_engine(url)
+        self.addAsyncCleanup(engine.dispose)
+        app_id = "native-" + uuid4().hex
+        app = Store(engine, app_id, thinking_policy="verified")
+        owner = development_store(app)
+        ids = await owner.accept("fixture")
+        sid, rid = ids["session_id"], ids["run_id"]
+
+        async def cleanup():
+            await app.recover()
+            if sid in await owner.visible_sessions():
+                await owner.delete(sid)
+            await app.purge(sid)
+
+        self.addAsyncCleanup(cleanup)
+        events = Events(owner)
+        async with events.record(sid, rid) as emit:
+            await emit("run.started", {"_entry_id": "start"})
+            channel = events.outputs[sid, rid]
+            await channel.publish_thinking("reply", 0, "测试" * 1000, "v1:" + "f" * 64)
+            await emit("thinking.finished", dict(reply_id="reply", block_index=0, duration_ms=50))
+        await owner.finish(rid, "interrupted")
+        peer = development_store(Store(engine, app_id, thinking_policy="verified"))
+        block, = (await Sessions(peer).run(rid))["thinking"]
+        self.assertEqual(block["through"], 2)
+        page = await peer.thinking_page(rid, "reply", 0, 0, 2)
+        self.assertEqual("".join(p["text"] for p in page["parts"]), "测试" * 1000)
+        self.assertEqual((await peer.thinking_status(rid, "reply", 0))["body_status"], "available")
+        with patch.object(thinking, "now_ms", return_value=block["expires_at"]):
+            self.assertTrue(await thinking.sweep(app))
+            self.assertFalse(await thinking.sweep(app))
+            self.assertEqual((await peer.thinking_page(rid, "reply", 0, 0, 2))["body_status"], "expired")
+            self.assertGreater((await peer.stream_head(sid)).minimum, 0)
+
     async def test_migrated_owner_constraints_and_index(self):
         from sqlalchemy import text
         from sqlalchemy.exc import IntegrityError

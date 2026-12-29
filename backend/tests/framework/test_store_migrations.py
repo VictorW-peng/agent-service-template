@@ -38,7 +38,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         async def scalars(statement, parameters=None):
             rows = MagicMock()
             if "alembic_version" in str(statement):
-                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0010_embedded_mcp_service"
+                head = "0005_voice_profiles" if "agentscope" in str(statement) else "0011_native_thinking"
                 rows.all.return_value = [head]
             else:
                 denied = parameters.get("table") == table and privilege in parameters["privileges"]
@@ -125,7 +125,7 @@ class MigrationTests(unittest.TestCase):
         from app.framework.db.migrations import histories
 
         sdk = SimpleNamespace(versions=history_for("agent_app").dir + "/versions")
-        self.assertEqual(dict(histories(sdk))["agentscope"], "0010_embedded_mcp_service")
+        self.assertEqual(dict(histories(sdk))["agentscope"], "0011_native_thinking")
 
     def test_published_run_context_revision_uses_current_startup_error(self):
         from app.framework.db.errors import DatabaseStartupError
@@ -153,8 +153,13 @@ class MigrationTests(unittest.TestCase):
 
     def test_locked_heads_and_postgres_constraints(self):
         self.assertEqual(
-            history_for("agent_app").get_current_head(), "0010_embedded_mcp_service"
+            history_for("agent_app").get_current_head(), "0011_native_thinking"
         )
+        revision = history_for("agent_app").get_revision("0011_native_thinking")
+        with capture_ddl() as output:
+            revision.module.upgrade()
+        for name in ("t_thinking_segment", "t_thinking_part", "idx_session_projection", "idx_thinking_expiry"):
+            self.assertIn(name, output.getvalue())
         revision = history_for("agent_app").get_revision("0010_embedded_mcp_service")
         self.assertEqual(revision.down_revision, "0009_tool_confirmation")
         with capture_ddl() as output:
@@ -192,7 +197,7 @@ class MigrationTests(unittest.TestCase):
         engine = create_mock_engine("postgresql://", collect)
         metadata.create_all(engine)
         sql = "\n".join(ddl)
-        self.assertEqual(sql.count("CREATE TABLE agent_app."), 11)
+        self.assertEqual(sql.count("CREATE TABLE agent_app."), 13)
         with capture_ddl() as output:
             revision.module.upgrade()
         for fragment in ("internal_reason VARCHAR(64)", "CONSTRAINT ck_t_run_internal_reason CHECK",
@@ -218,7 +223,7 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("UPDATE ", output.getvalue())
         self.assertIn("output_type TEXT", sql)
         self.assertIn("structured_output JSONB", sql)
-        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 21)
+        self.assertEqual(sql.count("DEFAULT CURRENT_TIMESTAMP"), 25)
         self.assertIn("UNIQUE (session_id, run_id, ref, part_no)", sql)
 
     def test_run_results_revision_adds_only_nullable_columns(self):

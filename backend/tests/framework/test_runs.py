@@ -207,7 +207,7 @@ class RunTests(unittest.TestCase):
             with with_model(None, business=business) as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
-                self.assertEqual(info.pop("thinking_control"), {"supported": False, "default_enabled": None})
+                self.assertNotIn("thinking_control", info)
                 self.assertEqual(info, {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
                     "output_types": [],
@@ -217,7 +217,7 @@ class RunTests(unittest.TestCase):
                             AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
-                self.assertEqual(info.pop("thinking_control"), {"supported": False, "default_enabled": None})
+                self.assertNotIn("thinking_control", info)
                 self.assertEqual(info, {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
                     "output_types": [],

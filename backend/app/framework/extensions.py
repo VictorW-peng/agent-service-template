@@ -684,7 +684,7 @@ class BusinessApp[C]:
     branding: Branding
     prompts: BusinessPrompts | None = None
     local_tools: tuple[Callable, ...] = ()
-    public_outline_tools: tuple[Callable, ...] = ()
+    public_thinking_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
     context: ContextPolicy[C] | None = None
     bind: Callable[[Run[C]], RunHooks] | None = None

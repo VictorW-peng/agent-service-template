@@ -20,19 +20,7 @@ class KnowledgeTrial(BaseModel, strict=True, extra="forbid"):
         return value
 
 
-class ThinkingChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    thinking_enabled: bool | None = None
-
-    @field_validator("thinking_enabled")
-    @classmethod
-    def require_boolean(cls, value):
-        if value is None:
-            raise ValueError("Expected a boolean")
-        return value
-
-
-class RunRequest(ThinkingChoice):
+class RunRequest(BaseModel, strict=True, extra="forbid"):
     input: Question
     session_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
     output_type: Annotated[str, StringConstraints(min_length=1)] | None = None

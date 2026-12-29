@@ -335,15 +335,11 @@ def thinking_identity(data):
 
 @dataclass(frozen=True)
 class AcceptedRun:
-    thinking_enabled: bool | None = field(default=None, kw_only=True)
     publish_progress: Callable[[str, str], Awaitable[None]] | None = field(
         default=None, kw_only=True, repr=False, compare=False)
     read_delivered: Callable[[str], Awaitable[dict]] | None = field(
         default=None, kw_only=True, repr=False, compare=False)
-    preview_delta: Callable[[str, int, str], None] | None = field(
-        default=None, kw_only=True, repr=False, compare=False)
-    publish_outline: Callable[[str, int, str], Awaitable[None]] | None = field(
-        default=None, kw_only=True, repr=False, compare=False)
+    publish_thinking: Callable | None = field(default=None, kw_only=True, repr=False, compare=False)
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
@@ -371,6 +367,7 @@ class StreamHead:
     seq: int
     active_run_id: str | None
     through: int
+    minimum: int = 0
 
 
 CommittedEvent = dict[str, object]

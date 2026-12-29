@@ -235,7 +235,8 @@ backend/
 │                   ├── 0007_run_observation.py
 │                   ├── 0008_knowledge_delivery.py
 │                   ├── 0009_tool_confirmation.py
-│                   └── 0010_embedded_mcp_service.py
+│                   ├── 0010_embedded_mcp_service.py
+│                   └── 0011_native_thinking.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -470,26 +471,30 @@ if run.context is not None:
 - 每项独立替换，省略或传 `None` 保留原值。传 `requirements=""`、`data={}` 分别清空。工具返回后可调用 `run.update_prompt(requirements="根据回执核对结果。")`，从下一次推理起生效。
 - 临时要求和数据不追加到历史，历史回答与工具结果仍保留。追问时以当前授权的对象为准。重试从原问题的起点恢复原引用，按当前权限重新预查并使用最新角色。可连续传入两个不同对象再省略对象，核对模型请求中的临时数据随之切换和清除。
 
-### 本机实时预览
+### 原生思考流与工具进度
 
-在隔离测试环境中使用非敏感样例。确认 `backend/.env.local` 已配置本人授权的 DeepSeek 模型和凭据。官方端点只接受 `https://api.deepseek.com` 或其 `/v1` 路径。需要本机回环监听、开发身份和默认关闭的请求调试输出。在 `backend/` 启动前台服务时可临时设置以下参数。
+服务端从 `OPENAI_BASE_URL` 和 `OPENAI_MODEL` 读取地址与别名。内网保持 AgentScope → LiteLLM → vLLM → DeepSeek，本机直连单独配置。先核对所有目标和回退路由的实际模板、解析器及工具协议。确认推理字段与正式回答分离，再选择对应的 **请求字段**。页面没有思考模式或强度选择。
+
+| `MODEL_THINKING_PARAM` | 已核验的路由约定 |
+| --- | --- |
+| `none` 或未配置 | 未声明能力。保留原请求，不开放思考正文 |
+| `chat_template_kwargs.enable_thinking` 或 `chat_template_kwargs.thinking` | 向模板发送对应的布尔字段，缺省为 true。只选模板实际使用的一个字段 |
+| `thinking.type` | 发送 `{"thinking":{"type":"enabled"}}`，适用于接受该协议的端点 |
+| `fixed` | 已核实模板固定开启，无需发送开关。未知路由禁止使用 |
+
+只有端到端实测支持中档时才设置 `MODEL_GENERATION_PARAMS={"reasoning_effort":"medium"}`。只有开关时省略强度，记录模型默认值及其限制。要取消某个请求参数，在生成参数中将对应顶层键设为 `null`。取消可调开关也会关闭该路由的文字交付。端点拒参时检查路由配置，不自动换地址或删参重试。
+
+本机直连已核实支持 `thinking.type` 时，可在 `backend/` 临时启动。先停止原实例并备份整个工作区的 `.storage`。保留本机的模型地址、别名与凭据，删除旧的 `MODEL_THINKING_DESCRIPTION` 以及冲突的生成参数。仅在授权的测试环境使用非敏感问题。
 
 ```sh
-APP_ENV=local MODEL_THINKING_PARAM=thinking.type \
-MODEL_GENERATION_PARAMS='{"thinking":{"type":"enabled"}}' \
-MODEL_THINKING_DESCRIPTION=local_live \
-uv run --locked python -m app.serve
+APP_ENV=local MODEL_THINKING_PARAM=thinking.type uv run --locked python -m app.serve
 ```
 
-用同源本机页面打开对话。上述配置默认开启「深度思考」，若之前手动关闭过，点一次即可打开。实时预览随深度思考自动启停，悬停可查看提示。后续提问和重新生成沿用当前选择。第一段有效的 `reasoning_content` 到达后即可阅读，工具开始前后分条显示。每条可单独收起，公开说明在没有实时文字时继续生效。关闭深度思考、刷新或切换会话后不恢复旧的临时文字，断线后不补发。复制回答仅包含答案。
+依次测试首问、追问、重新生成和公开工具。浏览器的会话事件流应按顺序出现 `thinking.started`、获准的 `thinking.delta`、`thinking.finished`。新段首批提交后即可显示，刷新后展开历史按页读取。上游未发送独立字段时没有思考步骤。实际路由和工具回传限制需单独[验收](../.scratch/thinking-stream/issues/08-gateway-and-upgrade-verification.md)。
 
-仅在本机直连且本次模型输入满足下方公开条件时才投递预览。不要在生产、网关、共享页面或含私有业务信息的环境启用。通过反向代理时必须保留同源浏览器来源信息和原始 Host。临时预览不会新增数据库历史副本，SDK 自身的私有存储仍遵守既有规则。
+仅当角色指令可以向会话本人公开时才声明 `BusinessPrompts(public_instructions=True)`。默认仅认可原版已审核指令。将审核通过的本地函数同时登记到 `BusinessApp.local_tools` 与 `public_thinking_tools`，并核对 `local_tool_versions`。这不授予工具权限。每次模型请求仍要核对实际授权、来源和用户可见的完整结果。限权、隐藏、截断、私有注入或无法核实时只交付真实边界与可得耗时。
 
-### 公开思路和工具进度
-
-后端配置 `MODEL_THINKING_DESCRIPTION=public_outline` 且本轮思考显式开启或部署默认开启时，每次业务推理独立校验。模型用 `[思路] ` 开头的完整行输出简短方法，再用单行 `[回答]` 引出正文，或直接发起原生工具调用。每次最多四行，每行含标记至多 1 KiB。实际思考可能先持续一段时间，直到模型写出公开内容才有文字。无说明时保留真实阶段，未启用时兼容原部署。
-
-只有指令可对用户公开时才在 `BusinessPrompts` 声明 `public_instructions=True`。框架只自动认可审核过的原版通用指令。自定义指令默认不开放，显式设为 `False` 可禁用。只将定义、参数和完整结果均已审核可公开的本地函数同时注册到 `BusinessApp.local_tools` 和 `BusinessApp.public_outline_tools`。后者不会授予调用权限。带独立结果投影、未审核工具、知识、记忆、私有业务数据、中间件或不可核实的摘要时，保留原有上下文，限制自由说明。授权失败立即停止。模型接口还须支持本轮工具续接，内网和直连分别验证。
+`THINKING_RETENTION_DAYS` 为正整数，默认 30。首批落库时确定该段到期时间。到期立即拒读，后台分批清理。旧预览、旧说明和 SDK 历史均不用于补录。
 
 已在执行的异步本地模型工具可以从 `app.extensions` 导入 `report_tool_progress`，在实际读完一页后调用 `await report_tool_progress("page", page_number)`。阶段还可用 `"items"` 或 `"batch"`，传入可公开的非负整数。只在确实取得对应进度时调用，不能传原始日志、参数或结果。每次调用最多展示 64 条去重里程碑。未提供进度源时保留真实调用状态。带 `ToolResultRule` 的工具不通过此接口发布进度。
 
@@ -504,8 +509,8 @@ from pydantic import Field
 application = BusinessApp(
     agent=AgentData(name="assistant", system_prompt=prompt),
     branding=Branding(),
-    generation_defaults={"temperature": 0.3, "enable_thinking": False},
-    generation_extensions={"top_k": Annotated[int, Field(gt=0)], "enable_thinking": bool},
+    generation_defaults={"temperature": 0.3},
+    generation_extensions={"top_k": Annotated[int, Field(gt=0)]},
 )
 ```
 
@@ -518,7 +523,7 @@ MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'
 MODEL_MAX_TOKENS_FIELD=max_tokens
 ```
 
-此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
+此时省略温度。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
 临时核对模型请求时，使用 `local` 环境并设置 `AGENT_AUTH_MODE=development`。在服务根目录按当前运行方式选择命令。
 
@@ -528,9 +533,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 | 已在后台运行，重启以启用调试 | `.\service.ps1 restart local --show-model-requests` | `bash service.sh restart local --show-model-requests` |
 | 跟随后台日志 | `.\service.ps1 logs` | `bash service.sh logs` |
 
-按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
-
-请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
+调试只显示运行代号、调用序号、阶段、消息数与工具数。通过受控测试捕获非敏感出站选项核对参数。终端和后台日志均不转储消息、参数、工具定义、响应或凭据。调试结束后去掉启动开关并重启。
 
 ### 按运行号排查耗时和用量
 

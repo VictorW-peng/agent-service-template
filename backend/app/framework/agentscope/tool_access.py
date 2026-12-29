@@ -240,7 +240,10 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     except AuditUnavailable:
         invocation.record("not_sent", reason="audit_unavailable")
         raise
-    return await recheck(attempt, invocation, source, arguments, delegated=delegated)
+    current = await recheck(attempt, invocation, source, arguments, delegated=delegated)
+    if permit.public and current.public:
+        attempt.public_permits.add(invocation.invocation_id)
+    return current
 
 
 @contextmanager

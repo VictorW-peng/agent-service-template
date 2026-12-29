@@ -30,13 +30,13 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_secrets=None, observation=None, operations=None, resources=None,
+                 debug_requests=False, observation=None, operations=None, resources=None,
                  execution_policy=None):
         self.operations = operations
         self.observation = observation
         self.resources = resources
         self.execution_policy = execution_policy
-        self.debug_secrets = debug_secrets
+        self.debug_requests = debug_requests
         self.request_sequence = 0
         self.generation = generation or {}
         self.compression = (None, None)
@@ -61,16 +61,14 @@ class Attempt:
         self.processing = {}
         self.clients = []
         self.text_indices = {}
-        self.preview_delta = None
-        self.publish_outline = None
+        self.publish_thinking = None
+        self.public_permits = set()
         self.public_instructions = False
         self.approved_tools = ()
         self.public_results = {}
         self.visible_outputs = {}
         self.business_prompt_id = None
         self.completed_public_tool = False
-        self.outline_call = 0
-        self.outline = None
         self.thinking_indices = {}
         self.thinking_started = {}
         self.tools = None
@@ -266,33 +264,10 @@ class Attempt:
                 # The public event contains identity only. A separate bound stream can
                 # consume a matching wire delta once, never the accumulated SDK block.
                 if key not in indices and isinstance(event.get("delta"), str) and event["delta"]:
-                    outline = self.outline
-                    if outline and not outline.closed and reply == outline.reply:
-                        if outline.block is None:
-                            outline.block = key
-                            outline.index = len(indices)
-                        else:
-                            await outline.close()
                     indices[key] = len(indices)
                     await emit("thinking.started", {**payload, "block_index": indices[key]})
-                    if self.completed_public_tool and self.publish_outline and not outline:
-                        await self.access.recheck()
-                        await self.publish_outline(reply, indices[key], "工具已执行完成，正在整理结果。\n")
-                    self.completed_public_tool = False
-                current = self.outline
-                if (self.preview_delta and current and not current.closed and current.wire_delta
-                        and self.access is not None and not self.access.restricted
-                        and (reply, key) == (current.reply, current.block)
-                        and event.get("delta") == current.wire_delta):
-                    self.preview_delta(reply, indices[key], current.wire_delta)
-                    current.wire_delta = None
             elif key in starts and kind == "THINKING_BLOCK_END":
-                outline = self.outline
-                if outline and not outline.closed and (reply, key) == (outline.reply, outline.block):
-                    if outline.cutoff is None:
-                        outline.cutoff = event.get("created_at")
-                else:
-                    await self.finish_thinking(reply, key, event.get("created_at"), emit=emit)
+                await self.finish_thinking(reply, key, event.get("created_at"), emit=emit)
         elif kind == "TEXT_BLOCK_START":
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
@@ -344,7 +319,7 @@ class Attempt:
                 if rule is not None:
                     self.filtered_invocations.add(invocation.invocation_id)
                 payload["result_source"] = "public_event" if invocation.invocation_id in self.filtered_invocations else "sdk"
-                if self.publish_outline and payload["result_source"] == "sdk" and invocation.source == "local":
+                if self.public_instructions and payload["result_source"] == "sdk" and invocation.source == "local":
                     self.visible_outputs[invocation.invocation_id] = sha256()
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
@@ -375,7 +350,8 @@ class Attempt:
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})
-                    if self.completed_public_tool and digest and "output" not in payload:
+                    if (self.completed_public_tool and digest and "output" not in payload
+                            and invocation.invocation_id in self.public_permits):
                         self.public_results[reply, call] = (invocation.name, digest.digest())
 
 

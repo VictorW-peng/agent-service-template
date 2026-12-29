@@ -3570,12 +3570,12 @@ test("thinking events and tools form one ordered, recoverable timeline", async (
   await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
   const block = { run_id: "R1", reply_id: "rep1", block_index: 0 };
   const tool = { run_id: "R1", tool_call_id: "tool", name: "查询订单" };
-  await emit("thinking.started", block, 4);
-  await emit("thinking.delta", { ...block, text: "**已授权** [1] ![](https://example.invalid/x) <img src=x>" }, 5);
+  await emit("thinking.started", { ...block, body_status: "available" }, 4);
+  await emit("thinking.delta", { ...block, body_status: "available", n: 1, text: "**已授权** [1] ![](https://example.invalid/x) <img src=x>" }, 5);
   const trace = page.locator("article .step-trace");
   const button = trace.locator(".step-trigger");
-  await expect(button).toContainText("解题思路");
-  await expect(trace.locator("strong")).toHaveText("已授权");
+  await expect(button).toContainText("正在思考");
+  await expect(trace.locator(".thinking-raw")).toContainText("**已授权**");
   await expect(trace.locator("img,a")).toHaveCount(0);
   await expect(page.locator(".waiting-box")).toHaveCount(0);
   await emit("thinking.finished", { ...block, duration_ms: 1800 }, 6);
@@ -3595,7 +3595,7 @@ test("thinking events and tools form one ordered, recoverable timeline", async (
   await expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
-test("thinking outline appends before the answer and respects manual collapse", async ({ page }) => {
+test("thinking native appends before the answer and respects manual collapse", async ({ page }) => {
   const emit = await controlledStream(page);
   const running = { ...run, status: "running", answer: "" };
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({
@@ -3605,16 +3605,16 @@ test("thinking outline appends before the answer and respects manual collapse", 
   await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
   const block = { run_id: "R1", reply_id: "rep1", block_index: 0 };
   const trigger = page.locator("article .step-trigger");
-  const text = page.locator("article .thinking-description");
-  await emit("thinking.started", block, 4);
+  const text = page.locator("article .thinking-raw");
+  await emit("thinking.started", { ...block, body_status: "available" }, 4);
   await expect(trigger).toContainText("正在思考");
-  await emit("thinking.delta", { ...block, text: "先分组。\n" }, 5);
-  await expect(trigger).toContainText("解题思路");
+  await emit("thinking.delta", { ...block, body_status: "available", n: 1, text: "先分组。\n" }, 5);
+  await expect(trigger).toContainText("正在思考");
   await expect(text).toBeVisible();
   await expect(text).toHaveText("先分组。");
   await expect(page.locator("article .answer")).toHaveCount(0);
   await trigger.click();
-  await emit("thinking.delta", { ...block, text: "再称量。\n" }, 6);
+  await emit("thinking.delta", { ...block, body_status: "available", n: 2, text: "再称量。\n" }, 6);
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await trigger.click();
   await expect(text).toHaveText("先分组。 再称量。");
@@ -3624,7 +3624,7 @@ test("thinking outline appends before the answer and respects manual collapse", 
   await expect(page.locator("article .answer")).toHaveText("正式答案");
 });
 
-test("thinking outline and parallel tool progress stay separate through reverse finishes", async ({ page }) => {
+test("thinking native and parallel tool progress stay separate through reverse finishes", async ({ page }) => {
   const emit = await controlledStream(page);
   const running = { ...run, status: "running", answer: "" };
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({
@@ -3636,7 +3636,7 @@ test("thinking outline and parallel tool progress stay separate through reverse 
   await emit("thinking.started", { ...block, kind: "outline" }, 43);
   const header = page.locator("article .step-trigger");
   await expect(header).toContainText("处理思路");
-  await emit("thinking.delta", { ...block, text: "分别查询两个月。" }, 44);
+  await emit("thinking.delta", { ...block, body_status: "available", n: 1, text: "分别查询两个月。" }, 44);
   await emit("thinking.finished", { ...block, duration_ms: 20000 }, 45);
   const first = { run_id: "R1", tool_call_id: "same", invocation_id: "A", name: "上月" };
   const second = { ...first, invocation_id: "B", name: "本月" };
@@ -3653,81 +3653,41 @@ test("thinking outline and parallel tool progress stay separate through reverse 
   await expect(items.first()).toContainText("上月结果");
   await expect(items.last()).toContainText("本月结果");
   await expect(items.locator(".tool-progress li")).toHaveText(["已读取第 1 页", "已处理 7 条"]);
-  await emit("thinking.started", { ...block, block_index: 1 }, 53);
-  await emit("thinking.delta", { ...block, block_index: 1, text: "计算差额。" }, 54);
-  await expect(header).toContainText("处理思路");
+  await emit("thinking.started", { ...block, block_index: 1, body_status: "available" }, 53);
+  await emit("thinking.delta", { ...block, block_index: 1, body_status: "available", n: 1, text: "计算差额。" }, 54);
+  await expect(header).toContainText("正在思考");
   await expect(page.locator(".thinking-step").first()).not.toContainText("秒");
 });
 
-test("thinking preference follows viewer and retry takes the current explicit choice", async ({ page }) => {
-  let viewer = "A";
-  let preference = "first";
-  let defaultEnabled: boolean | null = true;
-  let supported = true;
-  let data: unknown;
+test("thinking is server controlled even with legacy browser preferences", async ({ page }) => {
   await controlledStream(page);
+  await page.addInitScript(() => localStorage.setItem("agent-chat-thinking:first", "false"));
   await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: viewer, name: "助手", tools: [], suggestions: [],
-    thinking_preference_key: preference,
-    thinking_control: { supported, default_enabled: defaultEnabled },
+    viewer_key: "A", name: "助手", tools: [], suggestions: [], local_thinking_preview: true,
+    thinking_preference_key: "first", thinking_control: { supported: true, default_enabled: true },
   }}));
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
+  let data: unknown;
   await page.route("**/api/agent/runs/R1/retry", r => {
-    data = r.request().postDataJSON();
+    data = [r.request().postData(), r.request().headers()["x-local-preview"] ?? null];
     return r.fulfill({ status: 202, json: { run_id: "R2" } });
   });
-  await page.goto("/");
-  const toggle = page.getByRole("button", { name: "深度思考", exact: true });
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await toggle.click();
   await page.goto("/chat/S1");
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "重新生成" }).click();
-  await expect.poll(() => data).toEqual({ thinking_enabled: false });
-  viewer = "B";
-  preference = "second";
-  await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  defaultEnabled = null;
-  await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "mixed");
-  await expect(toggle).toContainText("跟随服务端");
-  viewer = "A-rotated";
-  preference = "first";
-  await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  supported = false;
-  await page.reload();
-  await expect(toggle).toBeDisabled();
-  await expect(toggle).toContainText("模型不支持");
-  await expect(toggle).toHaveAccessibleDescription("当前模型不支持切换");
-  await page.route("**/api/agent/runs", r => {
-    data = r.request().postDataJSON();
-    return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R3" } });
-  });
-  await page.getByRole("textbox", { name: "本轮问题" }).fill("继续");
-  await page.getByRole("button", { name: "发送" }).click();
-  await expect.poll(() => data).toEqual({ session_id: "S1", input: "继续" });
+  await expect.poll(() => data).toEqual([null, null]);
+  await expect(page.getByRole("button", { name: "深度思考" })).toHaveCount(0);
 });
 
-test("thinking prototype keeps confirmation accessible and supports keyboard toggling", async ({ page }) => {
-  await page.goto("file://" + path.resolve("../docs/prototype/thinking-stream.html"));
-  await expect(page.locator("#steps")).toBeHidden();
-  await page.locator("#state").selectOption({ index: 2 });
-  await page.locator("#trigger").press("Enter");
-  await expect(page.locator("#steps")).toBeHidden();
-  await page.locator("#approve").click();
-  await expect(page.locator("#trigger")).toHaveText("正在思考");
-  await page.locator("#state").selectOption({ label: "解题思路" });
-  await expect(page.locator("#steps")).toContainText("先将 12 个球分成三组。");
-  await expect(page.locator("#answer")).toBeEmpty();
-  await page.locator("#mode").selectOption({ index: 2 });
-  await expect(page.locator("#choice")).toBeDisabled();
-  await page.locator("#mode").selectOption({ label: "本机直连" });
-  await expect(page.locator("#choice")).toHaveText("深度思考");
-  await expect(page.locator("#choice")).toHaveAttribute("title", "本机实时预览，仅本页可见");
-  await page.locator("#choice").click();
-  await expect(page.locator("#choice")).toHaveText("深度思考");
+test("thinking prototype clears inaccessible bodies", async ({ page }) => {
+  await page.goto("file://" + path.resolve("../docs/prototype/thinking-live-preview.html"));
+  await page.locator("#lost").click();
+  await expect(page.locator(".body")).toHaveCount(0);
+  await page.locator("#restore").click();
+  await expect(page.locator(".body").first()).toBeVisible();
+  await page.locator("#expire").click();
+  await expect(page.locator("#title")).toHaveText("思考正文已过期");
+  await page.locator("#deny").click();
+  await expect(page.locator("#restore")).toBeDisabled();
 });
 
 test("thinking history sums only complete timings and keeps copied answers clean", async ({ page, context }) => {
@@ -3772,7 +3732,7 @@ test("thinking preserves confirmation visibility and ordering through a decision
   await page.goto("/chat/S1");
   await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
   const block = { run_id: "R1", reply_id: "reply", block_index: 0 };
-  await emit("thinking.started", block, 4);
+  await emit("thinking.started", { ...block, body_status: "available" }, 4);
   await emit("thinking.delta", { ...block, text: "" }, 5);
   await emit("thinking.finished", block, 6);
   const confirmation = {
@@ -3874,7 +3834,7 @@ test("thinking invalid identity, orphan end and gap each restore the snapshot", 
   await expect(page.locator(".step-trace")).toHaveCount(0);
 });
 
-test("thinking timeline and explicit choice work in each embedded entry", async ({ page }) => {
+test("thinking timeline and server defaults work in each embedded entry", async ({ page }) => {
   await controlledStream(page);
   await page.route("**/api/agent/app", r => r.fulfill({ json: {
     viewer_key: "A", name: "助手", tools: [], suggestions: [],
@@ -3897,151 +3857,229 @@ test("thinking timeline and explicit choice work in each embedded entry", async 
     await trace.click();
     await expect(page.locator(".thinking-step")).toContainText("思考结束");
     const toggle = page.getByRole("button", { name: "深度思考", exact: true });
-    if (mode === "panel") await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(toggle).toHaveCount(0);
   }
   await page.getByRole("textbox", { name: "本轮问题" }).fill("追问");
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  await expect.poll(() => sent).toMatchObject({ thinking_enabled: false, input: "追问" });
+  await expect.poll(() => sent).toEqual({ input: "追问", session_id: "S1" });
 });
 
-test("thinking local preview streams before newlines and folds each block independently", async ({ page }) => {
+const coreUrl = "/@fs/" + path.resolve("../frontend-module/core").replaceAll("\\", "/");
+
+test("thinking expiry during restore discards the prefix and checks later runs", async ({ page }) => {
+  await page.goto("/embedded?drawer");
+  const result = await page.evaluate(async url => {
+    const { restoreThinking }: typeof import("../../../frontend-module/core/thinking") = await import(url + "/thinking.ts");
+    const block = { reply_id: "rep", block_index: 0, status: "active", text: "", start_seq: 1,
+      body_status: "available", through: 2, expires_at: 200 };
+    const later = { ...block, text: "later-marker", expires_at: 500 };
+    const session = { active_run_id: "R1", runs: [
+      { run_id: "R1", thinking: [block] },
+      { run_id: "R2", error_code: "access_revoked", thinking: [later] },
+    ] };
+    let now = 100;
+    let n = 0;
+    const viewer = { async getThinking() {
+      if (++n === 2) now = 201;
+      return { body_status: "available", through: 2, next_after: n, expires_at: 200,
+        parts: [{ n, seq: n, text: "prefix-marker" }] };
+    } };
+    const original = Date.now;
+    try {
+      Date.now = () => now;
+      await restoreThinking(viewer as unknown as Parameters<typeof restoreThinking>[0],
+        session as unknown as Parameters<typeof restoreThinking>[1], new AbortController().signal);
+      return { n, block, later };
+    } finally {
+      Date.now = original;
+    }
+  }, coreUrl);
+  expect(result.n).toBe(2);
+  expect(result.block).toMatchObject({ text: "", through: 0, body_status: "expired" });
+  expect(result.later).toMatchObject({ text: "", through: 0, body_status: "status_only" });
+});
+
+test("thinking expiry clears stream memory despite a slow client clock", async ({ page }) => {
+  await page.goto("/embedded?drawer");
+  const result = await page.evaluate(async url => {
+    const { restoreThinking }: typeof import("../../../frontend-module/core/thinking") = await import(url + "/thinking.ts");
+    const { createStream }: typeof import("../../../frontend-module/core/stream") = await import(url + "/stream.ts");
+    const block = { reply_id: "rep", block_index: 0, status: "active", start_seq: 1,
+      body_status: "available", text: "", through: 1, expires_at: Date.now() + 305000, remaining_ms: 5000 };
+    const session = { session_id: "S1", cursor: "S1:3", active_run_id: "R1", runs: [
+      { run_id: "R1", thinking: [block] },
+    ] } as unknown as Parameters<typeof restoreThinking>[1];
+    const viewer = { async getThinking() {
+      return { ...block, next_after: 1, parts: [{ n: 1, seq: 2, text: "memory-marker" }] };
+    } };
+    await restoreThinking(viewer as unknown as Parameters<typeof restoreThinking>[0], session, new AbortController().signal);
+    const stream = createStream(session);
+    const before = stream.view().runs[0].thinking![0].text;
+    stream.expire(performance.now() + 6000);
+    return { before, after: [stream.publishedPrefix(), stream.view()].map(view => view.runs[0].thinking![0]) };
+  }, coreUrl);
+  expect(result.before).toBe("memory-marker");
+  for (const block of result.after) expect(block).toMatchObject({ text: "", through: 0, body_status: "expired" });
+});
+
+test("thinking expiry removes the live excerpt with a slow clock and no new events", async ({ page }) => {
+  await page.clock.install();
   const emit = await controlledStream(page);
-  await page.setViewportSize({ width: 390, height: 820 });
-  await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "one", name: "助手", suggestions: [], tools: [], local_thinking_preview: true,
-    thinking_control: { supported: true, default_enabled: true },
-  } }));
-  let key: string | undefined;
-  await page.route("**/api/agent/runs", r => {
-    key = r.request().headers()["x-local-preview"];
-    return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } });
-  });
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: {
     ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "" }],
   } }));
-  await page.goto("/");
-  await expect(page.getByRole("button", { name: "本机实时预览" })).toHaveCount(0);
-  const toggle = page.getByRole("button", { name: "深度思考", exact: true });
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(toggle).toHaveText("深度思考");
-  await expect(toggle).toHaveAttribute("title", "本机实时预览，仅本页可见");
-  await page.getByRole("textbox", { name: "本轮问题" }).fill(run.input);
-  await page.getByRole("button", { name: "发送" }).click();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
-  expect(key).toMatch(/^[a-f0-9]{64}$/);
-  expect(await page.evaluate(() => window.previewHeaders.at(-1))).toBe(key);
-  const block = { run_id: "R1", reply_id: "rep1", block_index: 0 };
-  const outer = page.locator("article .step-trigger");
-  const buttons = page.locator(".thinking-step button");
-  const body = page.locator(".thinking-raw");
-  await emit("thinking.started", block, 4);
-  await expect(outer).toContainText("正在思考");
-  await expect(buttons).toHaveCount(0);
-  await emit("thinking.preview", { ...block, n: 1, text: "第一段" });
-  await expect(body).toHaveText("第一段");
-  await expect(page.locator(".answer")).toHaveCount(0);
-  await buttons.first().press("Space");
-  const more = "\n\n  第二段\n三\n四\n五\n<img src=x>" + "x".repeat(150);
-  await emit("thinking.preview", { ...block, n: 2, text: more });
-  await emit("thinking.preview", { ...block, n: 2, text: more });
-  await emit("thinking.delta", { ...block, text: "公开说明" }, 5);
-  await outer.click();
-  await outer.click();
-  await expect(buttons.first()).toHaveAttribute("aria-expanded", "false");
-  await buttons.first().press("Enter");
-  await emit("thinking.finished", { ...block, duration_ms: 1300 }, 6);
-  const second = { ...block, block_index: 1 };
-  await emit("thinking.started", second, 7);
-  await emit("thinking.preview", { ...second, n: 1, text: "第二次" });
-  await expect(body).toHaveCount(2);
-  expect(await body.first().textContent()).toBe("第一段" + more);
-  await expect(page.locator(".thinking-step img")).toHaveCount(0);
-  expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(390);
-  await emit("thinking.preview", { ...second, n: 3, text: "跳号" });
-  await expect(page.getByText("预览不完整")).toBeVisible();
-  await emit("thinking.finished", second, 8);
-  await expect(buttons.last()).toHaveAttribute("aria-expanded", "false");
-  await expect(buttons.first()).toHaveAttribute("aria-expanded", "true");
-  await emit("answer.delta", { run_id: "R1", first: 1, through: 1, text: "结果" }, 9);
-  await expect(page.locator(".answer")).toHaveText("结果");
-});
-
-test("thinking retry waits for preview subscription and handles SSE before the HTTP response", async ({ page }) => {
-  const emit = await controlledStream(page);
-  await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "one", name: "助手", suggestions: [], tools: [], local_thinking_preview: true,
-    thinking_control: { supported: true, default_enabled: false },
-  } }));
-  let pending: Route | undefined;
-  await page.route("**/api/agent/runs/R1/retry", r => { pending = r; });
-  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
   await page.goto("/chat/S1");
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
-  const toggle = page.getByRole("button", { name: "深度思考", exact: true });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
-  await expect(toggle).toHaveText("深度思考");
-  await expect(toggle).toHaveAttribute("title", "本机实时预览，仅本页可见");
-  await page.waitForFunction(() => window.sources.length === 2);
-  await page.getByRole("button", { name: "重新生成" }).click();
-  expect(pending).toBeUndefined();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 }, undefined, 1);
-  await expect.poll(() => !!pending).toBeTruthy();
-  const key = pending!.request().headers()["x-local-preview"];
-  expect(await page.evaluate(() => window.previewHeaders)).toEqual([null, key]);
-  await emit("run.accepted", { run_id: "R2", input: run.input, base_run_id: null, retry_of_run_id: "R1",
-    original_run_id: "R1" }, 4, 1);
-  const block = { run_id: "R2", block_index: 0, reply_id: "A" };
-  await emit("thinking.started", block, 5, 1);
-  await emit("thinking.preview", { ...block, n: 1, text: "首片" }, undefined, 1);
-  await expect(page.locator(".thinking-raw")).toHaveCount(0);
-  await pending!.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } });
-  await expect(page.locator(".thinking-raw")).toHaveText("首片");
-  await emit("thinking.preview", { ...block, n: 2, text: "末片", truncated: true }, undefined, 1);
-  await expect(page.locator(".thinking-raw")).toHaveText("首片末片");
-  await expect(page.getByText("预览已截断")).toBeVisible();
-  await emit("access.closed", { code: "access_revoked" }, undefined, 1);
-  await expect(page.locator("body")).not.toContainText("首片");
-  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(key);
+  const block = { run_id: "R1", reply_id: "r", block_index: 0, body_status: "available",
+    expires_at: Date.now() + 305000, remaining_ms: 5000 };
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+  await emit("thinking.started", block, 4);
+  await emit("thinking.delta", { ...block, n: 1, text: "excerpt-marker" }, 5);
+  await expect(page.locator(".thinking-raw")).toHaveText("excerpt-marker");
+  await page.locator(".thinking-toggle").click();
+  await expect(page.locator(".thinking-excerpt")).toContainText("excerpt-marker");
+  await page.clock.fastForward(6000);
+  await expect(page.getByText("思考正文已过期")).toBeVisible();
+  await expect(page.getByText(/excerpt-marker/)).toHaveCount(0);
+  await expect(page.locator(".thinking-toggle")).toHaveCount(0);
 });
 
-test("thinking off removes preview headers and survives reload in local mode", async ({ page }) => {
-  const emit = await controlledStream(page);
-  await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "local", name: "助手", suggestions: [], tools: [], local_thinking_preview: true,
-    thinking_control: { supported: true, default_enabled: true },
+test("thinking expiry removes open history with a slow clock and no new events", async ({ page }) => {
+  await page.clock.install();
+  await controlledStream(page);
+  const block = { reply_id: "rep", block_index: 0, status: "finished", text: "", start_seq: 1,
+    body_status: "available", through: 2, expires_at: Date.now() + 310000, remaining_ms: 10000 };
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: {
+    ...snapshot, runs: [{ ...run, thinking: [block] }],
   } }));
-  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
-  const sent: unknown[] = [];
-  await page.route(/\/api\/agent\/runs(?:\/R1\/retry)?$/, r => {
-    const request = r.request();
-    sent.push([request.postDataJSON().thinking_enabled, request.headers()["x-local-preview"]]);
-    return r.fulfill({ status: 202, json: { session_id: "S1", run_id: "R2" } });
+  await page.route("**/api/agent/runs/R1/thinking/rep/0?*", r => {
+    const n = Number(new URL(r.request().url()).searchParams.get("after")) + 1;
+    return r.fulfill({ json: { ...block, remaining_ms: n === 1 ? 5000 : 9000, next_after: n,
+      parts: [{ n, seq: n + 1, text: "history-marker-" + n }] } });
   });
   await page.goto("/chat/S1");
-  const toggle = page.getByRole("button", { name: "深度思考", exact: true });
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
-  const key = await page.evaluate(() => window.previewHeaders[0]);
-  expect(key).toMatch(/^[a-f0-9]{64}$/);
-  await toggle.click();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 }, undefined, 1);
-  expect(await page.evaluate(() => window.previewHeaders[1])).toBeNull();
-  await expect(toggle).toHaveText("深度思考");
-  await page.getByRole("button", { name: "重新生成" }).click();
-  await expect.poll(() => sent).toEqual([[false, undefined]]);
-  await page.reload();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  expect(await page.evaluate(() => window.previewHeaders)).toEqual([null]);
-  await page.getByRole("textbox", { name: "本轮问题" }).fill("关闭时提问");
-  await page.getByRole("button", { name: "发送", exact: true }).click();
-  await expect.poll(() => sent).toEqual([[false, undefined], [false, undefined]]);
-  await page.reload();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 });
-  await toggle.click();
-  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 }, undefined, 1);
-  const fresh = await page.evaluate(() => window.previewHeaders[1]);
-  expect(fresh).toMatch(/^[a-f0-9]{64}$/);
-  expect(fresh).not.toEqual(key);
+  await page.locator(".step-trigger").click();
+  await page.locator(".thinking-toggle").click();
+  await expect(page.locator(".thinking-raw")).toHaveText("history-marker-1");
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page.locator(".thinking-raw")).toHaveText("history-marker-2");
+  await page.clock.fastForward(6000);
+  await expect(page.getByText("思考正文已过期")).toBeVisible();
+  await expect(page.locator(".thinking-raw, .thinking-toggle")).toHaveCount(0);
+});
+
+test("thinking history is fetched on expansion and expires while open", async ({ page }) => {
+  await controlledStream(page);
+  const block = { reply_id: "rep", block_index: 0, status: "finished", text: "", start_seq: 1,
+    body_status: "available", through: 1, expires_at: Date.now() + 5000 };
+  let pages = 0;
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: {
+    ...snapshot, runs: [{ ...run, thinking: [block] }],
+  } }));
+  await page.route("**/api/agent/runs/R1/thinking/rep/0?*", r => {
+    pages++;
+    return r.fulfill({ json: { body_status: "available", expires_at: block.expires_at,
+      through: 1, next_after: 1, parts: [{ n: 1, seq: 2, text: "<b>historical text</b>" }] } });
+  });
+  await page.goto("/chat/S1");
+  await page.locator(".step-trigger").click();
+  expect(pages).toBe(0);
+  await page.locator(".thinking-toggle").click();
+  await expect(page.locator(".thinking-raw")).toHaveText("<b>historical text</b>");
+  await expect(page.getByText("思考正文已过期")).toBeVisible({ timeout: 7000 });
+  await expect(page.locator(".thinking-raw")).toHaveCount(0);
+});
+
+test("thinking rechecks earlier runs on focus even if a later run is active", async ({ page }) => {
+  await controlledStream(page);
+  let denied = false;
+  let reads = 0;
+  const block = { reply_id: "rep", block_index: 0, status: "finished", text: "", start_seq: 1,
+    body_status: "available", through: 1, expires_at: Date.now() + 60000 };
+  await page.route("**/api/agent/sessions/S1", r => {
+    reads++;
+    return r.fulfill({ json: { ...snapshot, active_run_id: "R2", runs: [
+      { ...run, thinking: [block], error_code: denied ? "access_revoked" : null },
+      { ...run, run_id: "R2", base_run_id: "R1", status: "running", answer: "" },
+    ] } });
+  });
+  await page.route("**/api/agent/runs/R1/thinking/rep/0?*", r => r.fulfill({
+    json: { body_status: "available", expires_at: block.expires_at,
+      through: 1, next_after: 1, parts: [{ n: 1, seq: 2, text: "first-page-marker" }] },
+  }));
+  await page.goto("/chat/S1");
+  await page.locator(".step-trigger").first().click();
+  await page.locator(".thinking-toggle").click();
+  await expect(page.getByText("first-page-marker")).toBeVisible();
+  denied = true;
+  const before = reads;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText("first-page-marker")).toHaveCount(0);
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(page.locator(".thinking-toggle")).toHaveCount(0);
+});
+
+test("thinking stream survives opening history in all four hosts", async ({ page }) => {
+  const emit = await controlledStream(page);
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: {
+    ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "" }],
+  } }));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  for (const mode of ["page", "panel", "drawer", "widget"]) {
+    await page.goto(mode === "page" ? "/chat/S1" : "/embedded?open=1&sid=S1&" + mode);
+    if (mode === "drawer") await button("Open").click();
+    const block = { run_id: "R1", reply_id: "r", block_index: 0, body_status: "available" };
+    await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 });
+    await emit("thinking.started", block, 4);
+    await emit("thinking.delta", { ...block, n: 1, text: "before-" }, 5);
+    await expect(page.locator(".thinking-raw")).toHaveText("before-");
+    if (mode === "page") {
+      await button("收起会话栏").click();
+      await button("展开会话栏").click();
+    } else {
+      await button("历史记录").click();
+      await button("返回当前对话").click();
+    }
+    await emit("thinking.delta", { ...block, n: 2, text: "after" }, 6);
+    await expect(page.locator(".thinking-raw")).toHaveText("before-after");
+    expect(await page.evaluate(() => window.streamSignals.map(signal => signal.aborted))).toEqual([false]);
+  }
+});
+
+test("thinking resumes after four long histories without fetching them for the next answer", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const expires_at = Date.now() + 60000;
+  const runs = Array.from({ length: 4 }, (_, i) => ({
+    ...run, run_id: "R" + (i + 1), base_run_id: i ? "R" + i : null,
+    thinking: [{ reply_id: "rep", block_index: 0, start_seq: i * 260 + 1, status: "finished",
+      body_status: "available", expires_at, through: 256, text: "" }],
+  }));
+  let pages = 0;
+  await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: {
+    ...snapshot, runs, context_head_run_id: "R4", cursor: "S1:1040",
+  } }));
+  await page.route("**/api/agent/runs/*/thinking/rep/0?*", r => {
+    pages++;
+    const after = Number(new URL(r.request().url()).searchParams.get("after"));
+    const parts = Array.from({ length: 16 }, (_, i) => ({
+      seq: 2 + after + i, n: 1 + after + i, text: String.fromCharCode(65 + after / 16).repeat(4096),
+    }));
+    return r.fulfill({ json: { body_status: "available", expires_at, through: 256, parts, next_after: after + 16 } });
+  });
+  await page.goto("/chat/S1");
+  await emit("stream.ready", { cursor: "S1:1040", active_run_id: null, through: 0 });
+  await emit("run.accepted", { run_id: "R5", original_run_id: "R5", input: "第五轮",
+    base_run_id: "R4", retry_of_run_id: null }, 1041);
+  await emit("run.started", { run_id: "R5" }, 1042);
+  const block = { run_id: "R5", reply_id: "next", block_index: 0, body_status: "available", expires_at };
+  await emit("thinking.started", block, 1043);
+  await emit("thinking.delta", { ...block, n: 1, text: "首片" }, 1044);
+  await expect(page.locator(".thinking-raw")).toHaveText("首片");
+  expect(pages).toBe(0);
+  const oldest = page.locator(".step-trace").first();
+  await oldest.locator(".step-trigger").click();
+  await oldest.locator(".thinking-toggle").click();
+  await expect(oldest.locator(".thinking-raw")).toHaveText("A".repeat(65536));
+  await oldest.getByRole("button", { name: "下一页" }).click();
+  await expect(oldest.locator(".thinking-raw")).toHaveText("B".repeat(65536));
+  expect(pages).toBe(2);
 });

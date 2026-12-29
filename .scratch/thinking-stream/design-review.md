@@ -1,6 +1,8 @@
 # thinking-stream 规格与设计评审问题清单
 
-- **评审对象**：[spec.md](spec.md)、[design.md](design.md)
+> 本文记录旧设计复核。PR #43 的修订要求与复验状态见[评审交接](review.md)。
+
+- **评审对象**：[spec.md](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md)、[design.md](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md)
 - **基线版本**：`docs/thinking-stream-design`（`0ded9e5`）
 - **评审日期**：2026-12-25
 - **复核日期**：2026-12-26
@@ -16,7 +18,7 @@
 | D04 | P1 | 成立。待写配额、预览顺序与输入处理存在缺口，原幂等键描述不充分 | 设计 2、4 | A06、A07 |
 | D05 | P1 | 成立。混排需要快照顺序数据，标题和折叠需要独立状态 | 设计 3、7 | A08、A09 |
 
-**处理状态**。五项均已写入[设计修订提案](design.md)，待复核。尚未修复工作区代码，也未执行[实施验收](spec.md#验收清单)。公开范围、历史协议和交互取舍见[待确认项](spec.md#待确认项)。正式实现评审仍使用 `review.md`。
+**处理状态**。五项均已写入[设计修订提案](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md)，待复核。尚未修复工作区代码，也未执行[实施验收](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)。公开范围、历史协议和交互取舍见[待确认项](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#待确认项)。正式实现评审仍使用 `review.md`。
 
 ## 复核依据与修订说明
 

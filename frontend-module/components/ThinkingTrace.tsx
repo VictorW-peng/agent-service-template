@@ -1,7 +1,6 @@
-import { memo, useId, type ReactNode } from "react";
+import { memo, useId, useContext, useEffect, useReducer, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import type { MdNode } from "./markdown/parseAst";
+import { Identity, onThinkingExpiry, readPage, thinkingLeft } from "../core";
 import type { Run, ThinkingBlock } from "../core";
 
 function seconds(blocks: readonly ThinkingBlock[]): string {
@@ -30,60 +29,86 @@ export function thinkingTitle(run: Run): string {
   if (tools.length > 1) return "正在调用 " + tools.length + " 个工具…";
   if (tools.length) return "正在调用 " + (tools[0].name || "工具") + "…";
   if (blocks.some(b => b.status === "active" && b.kind === "outline")) return "处理思路";
-  if (blocks.some(b => b.status === "active" && b.text)) return run.tools.length ? "处理思路" : "解题思路";
   return blocks.some(b => b.status === "active") ? "正在思考" : "正在生成回答";
-}
-
-// The answer renderer supports resources, citations and diagrams. Descriptions
-// deliberately use only an allowlist of inert elements.
-function description(node: MdNode, key: number): ReactNode {
-  const children = node.children?.map(description);
-  switch (node.type) {
-    case "text": return node.value;
-    case "strong": return <strong key={key}>{children}</strong>;
-    case "emphasis": return <em key={key}>{children}</em>;
-    case "paragraph": return <p key={key}>{children}</p>;
-    case "inlineCode": return <code key={key}>{node.value}</code>;
-    case "code": return <pre key={key}>{node.value}</pre>;
-    case "break": return <br key={key} />;
-    case "list": return <ul key={key}>{children}</ul>;
-    case "listItem": return <li key={key}>{children}</li>;
-    default: return children;
-  }
 }
 
 interface StepProps {
   block: ThinkingBlock;
-  hasTools: boolean;
+  runId: string;
   expanded: boolean;
   toggle: () => void;
-  preview?: { text: string; notice?: string };
 }
 
-export const ThinkingStep = memo(function ThinkingStep({ block, hasTools, expanded, toggle, preview }: StepProps) {
+function HistoryPage({ runId, block, onDeadline }: Pick<StepProps, "block" | "runId"> & {
+  onDeadline: (deadline: number) => void;
+}) {
+  const viewer = useContext(Identity)!.viewer!;
+  const [offsets, setOffsets] = useState([0]);
+  const [page, setPage] = useState<Awaited<ReturnType<typeof readPage>>>();
+  const [failed, setFailed] = useState(false);
+  const after = offsets.at(-1)!;
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(undefined);
+    setFailed(false);
+    void readPage(viewer, runId, block, after, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (result.body_status === "expired") onDeadline(0);
+      else if (result.deadline !== undefined) onDeadline(result.deadline);
+      setPage(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [viewer, runId, block, after, onDeadline]);
+  if (failed) return <small>思考正文读取中断，请重新展开。</small>;
+  if (!page) return <small>正在读取…</small>;
+  if (page.body_status !== "available") {
+    return <small>{page.body_status === "expired" ? "思考正文已过期" : "思考正文不可用"}</small>;
+  }
+  return <>
+    {after > 0 && <button type="button" onClick={() => setOffsets(offsets.slice(0, -1))}>上一页</button>}
+    <div className="thinking-raw">{page.text}</div>
+    {page.next_after < page.through &&
+      <button type="button" onClick={() => setOffsets([...offsets, page.next_after])}>下一页</button>}
+  </>;
+}
+
+export const ThinkingStep = memo(function ThinkingStep({ block, runId, expanded, toggle }: StepProps) {
   const id = useId();
-  const text = preview?.text || block.text;
-  const label = block.status === "interrupted" ? (block.kind === "outline" ? "处理中断" : "思考中断")
+  const [history, setHistory] = useState<ThinkingBlock>();
+  const [expired, setExpired] = useState(false);
+  const [pageDeadline, shortenDeadline] = useReducer((previous: number, next: number) => Math.min(previous, next), Infinity);
+  const { deadline, expires_at } = block;
+  useEffect(() => {
+    const now = performance.now();
+    const end = Math.min(pageDeadline, now + thinkingLeft({ deadline, expires_at }, now));
+    setExpired(false);
+    return onThinkingExpiry(end, () => setExpired(true));
+  }, [deadline, expires_at, pageDeadline]);
+  const expiredNow = block.body_status === "expired" || (block.body_status === "available" &&
+    (expired || thinkingLeft(block) <= 0 || pageDeadline <= performance.now()));
+  const readable = !expiredNow && block.body_status === "available" && !!block.through;
+  const label = block.status === "interrupted" ? "思考中断"
     : block.kind === "outline" ? "处理思路"
-    : preview?.text ? (block.status === "active" ? "正在思考" : "思考" + seconds([block]))
-    : block.text ? (hasTools ? "处理思路" : "解题思路") + seconds([block])
-    : block.status === "active" ? "正在思考" : "思考结束" + seconds([block]);
-  return (
-    <div className="thinking-step">
-      {!text ? <span>{label}</span> : <>
-        <button type="button" className="thinking-toggle" aria-expanded={expanded} aria-controls={id}
-          onClick={toggle}>
-          <ChevronRight size={14} aria-hidden="true" />
-          <span>{label}</span>
-          {!expanded && <span className="thinking-excerpt">· {text.slice(0, 240).replace(/\s+/g, " ")}</span>}
-        </button>
-        <div id={id} hidden={!expanded}>
-          {expanded && (preview?.text
-            ? <div className="thinking-raw">{preview.text}</div>
-            : <div className="thinking-description">{description(fromMarkdown(block.text), 0)}</div>)}
-        </div>
-      </>}
-      {preview?.notice && <small className="thinking-notice">{preview.notice}</small>}
-    </div>
-  );
+    : block.status === "active" ? "正在思考" : (readable ? "思考" : "思考结束") + seconds([block]);
+  return <div className="thinking-step">
+    {!readable ? <span>{label}</span> : <>
+      <button type="button" className="thinking-toggle" aria-expanded={expanded} aria-controls={id} onClick={toggle}>
+        <ChevronRight size={14} aria-hidden="true" /><span>{label}</span>
+        {!expanded && block.text &&
+          <span className="thinking-excerpt">· {block.text.slice(0, 240).replace(/\s+/g, " ")}</span>}
+      </button>
+      <div id={id} hidden={!expanded}>
+        {expanded && (history || !block.text ? <>
+          {history && <button type="button" onClick={() => setHistory(undefined)}>返回最新片段</button>}
+          <HistoryPage runId={runId} block={history ?? block} onDeadline={shortenDeadline} />
+        </> : <>
+          {block.windowed && <button type="button" onClick={() => setHistory({ ...block, text: "" })}>从头阅读</button>}
+          <div className="thinking-raw">{block.text}</div>
+        </>)}
+      </div>
+    </>}
+    {expiredNow && <small className="thinking-notice">思考正文已过期</small>}
+  </div>;
 });

@@ -10,6 +10,8 @@ from .schema import (
     confirmations,
     events,
     fragments,
+    thinking_parts,
+    thinking_segments,
     mcp_confirmation_jtis,
     observations,
     runs,
@@ -34,6 +36,8 @@ REQUIRED_TABLE_PRIVILEGES = {
     confirmations.fullname: CRUD,
     writes.fullname: CRUD,
     confirmation_audits.fullname: UPSERT,
+    thinking_segments.fullname: CRUD,
+    thinking_parts.fullname: ("SELECT", "INSERT", "DELETE"),
     fragments.fullname: ("SELECT", "INSERT", "DELETE"),
     events.fullname: ("SELECT", "INSERT", "DELETE"),
     mcp_confirmation_jtis.fullname: ("SELECT", "INSERT", "DELETE"),
@@ -51,7 +55,7 @@ def required_table_privileges(conn, business):
 
 
 def sequence_columns(business):
-    for table in (sessions, runs, events, fragments, observations, steps, audits, confirmations, writes, confirmation_audits):
+    for table in (sessions, runs, events, thinking_parts, thinking_segments, fragments, observations, steps, audits, confirmations, writes, confirmation_audits):
         yield table.fullname, "id"
     if business:
         for table, grant in business.grants.items():

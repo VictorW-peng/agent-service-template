@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: None (can start immediately)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: None (can start immediately)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](../spec.md#模型参数、能力与历史)、[设计第 5 节](../design.md#模块与接口)及[设计复核 D02、D03](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 模型参数、能力与历史](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#模型参数能力与历史)、[设计第 5 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D02、D03](../design-review.md#问题总览)。
 
 向 07 提供应用信息中的 thinking_control、默认值解析和按声明映射布尔值的能力。只通过 LiteLLM 使用现有 OpenAI 兼容链路。声明与实际路由是否一致由 08 验证，不凭别名、URL 或单次响应推断。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A03 对比升级前后未配置和 none 模式的请求，确认无新增参数、原有业务扩展可用。检查应用信息只公开 supported 和 default_enabled，未知默认值为 null。
 - [x] A03 分别模拟 chat_template_kwargs 下的 enable_thinking 和 thinking 两种声明。对比开启、关闭、省略及顶层 null 的实际 HTTP 载荷，后两者在无运行覆盖时由服务端决定。检查配置示例与启动读取一致。
@@ -26,7 +28,7 @@ Blocked by: None (can start immediately)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A03　`test_fixed_mode_preserves_existing_business_parameters`、`test_generation.py` 验证未配置与 none 不注入字段，保留原业务参数。能力对象仅含两项，默认值未知时为 null。
 2. A03　`test_per_run_option_and_retry`、`test_follow_server_omits_template` 抓取两种模板的开、关、省略及顶层 null 请求。核对 `backend/.env.example`、配置清单和启动解析。

@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 持久化与写入调度](../spec.md#持久化与写入调度)、[设计第 1、2、4 节](../design.md#模块与接口)及[设计复核 D04](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 持久化与写入调度](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#持久化与写入调度)、[设计第 1、2、4 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D04](../design-review.md#问题总览)。
 
 沿用单个有序写入任务。仅通过受信测试入口验证可选说明，生产环境没有默认说明来源。来源、活动块和整轮可见范围必须在交付前确定。06 可独立使用相同契约的模拟帧。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A06 注入未经授权、知识检索、受限工具结果、待核验或权限不明场景，验证仅保留阶段。测试空说明、NUL、不可编码文本及超过 256 KiB 的单次输入，确认整次舍弃且不回显，不影响正常正文。
 - [x] A06 用中文跨 UTF-8 边界及可控计时器验证 100 毫秒、4 KiB、64 片任一阈值触发封批。切换类型或块、遇边界和收尾时先封批，旧计时器不影响新批。工具、确认和回复保存前等待此前写入。
@@ -27,7 +29,7 @@ Blocked by: [04 思考事件与状态恢复](04-thinking-events-and-recovery.md)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A06　`test_thinking.py`、`test_knowledge_history.py`、`test_committed_stream.py` 覆盖无生产来源、受限上下文、伪造来源、空说明、NUL、不可编码字符和超限输入，均无未授权说明。
 2. A06　受信测试源验证 100 毫秒计时器、64 片、4 KiB 中文分片、切块、换类型和收尾。正文持续输入按首片启动计时，工具与回复保存等待前序提交。

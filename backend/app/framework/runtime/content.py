@@ -8,7 +8,7 @@ from .contracts import TERMINAL, thinking_identity
 
 def public_description(data):
     # Legacy trial records were raw SDK deltas. Keep their cursor but never their value.
-    return data["text"] if data.get("_public_source") == "approved-v1" and isinstance(data.get("text"), str) else ""
+    return data["text"] if data.get("_public_source") == "native-v1" and isinstance(data.get("text"), str) else ""
 
 
 def public_progress(data):
@@ -153,7 +153,9 @@ def project(run, events, final_blocks):
                 tool["status"] = "unknown"
     order = {reply: index for index, reply in enumerate(run["reply_ids"])}
     run["thinking"] = sorted(thinkings.values(), key=lambda item: item["start_seq"])
+    segments = run.pop("_segments", {})
     for item in run["thinking"]:
+        item.update(segments.get(item["start_seq"], {"body_status": "status_only"}))
         if item["status"] == "active" and run["status"] in TERMINAL:
             item["status"] = "interrupted"
     for item in [run.get("pending_confirmation"), *run.get("confirmations", [])]:

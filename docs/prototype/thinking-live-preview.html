@@ -39,7 +39,9 @@ small{color:var(--accent);letter-spacing:1px;display:block;margin-bottom:7px}
 <main>
 <header><small>交互原型　/　离线样例</small><h1>从第一段文字到工具返回</h1>
 思考还在继续时，能否随时收起、打开任意一条，并在工具返回后接着读下一段？本页分批播放示例文字，未连接模型或工具。
-<nav id="tabs"></nav><p id="scene"></p>
+<nav id="tabs"></nav>
+<aside id="recovery"><button id="lost">模拟断线</button><button id="restore">重新连接</button>
+<button id="deny">撤销授权</button><button id="expire">正文到期</button></aside><p id="scene"></p>
 <aside><button id="play">播放</button><button id="next">下一段</button><button id="skip">下一阶段</button><button id="reset">重播</button><button id="end">看完成效果</button></aside>
 </header>
 <div id="question"></div>
@@ -94,6 +96,7 @@ function draw(){
 }
 function move(action){pos=advance(c,pos,action);draw()}
 function start(example){
+ el('restore').disabled=true;
  c=example;pos={i:0,n:4};
  el('scene').textContent=c.note;el('question').textContent=c.question;el('timeline').open=true;
  [...el('tabs').children].forEach((b,i)=>b.setAttribute('aria-pressed',c===cases[i]));
@@ -113,6 +116,25 @@ cases.forEach(example=>{const b=document.createElement('button');b.textContent=e
 el('play').onclick=()=>play(!timer);
 el('reset').onclick=()=>start(c);
 for(const id of ['next','skip','end'])el(id).onclick=()=>{play(false);move(id)};
+function hideBodies(label, canRead){
+ play(false);
+ el('timeline').open=true;
+ el('steps').replaceChildren();
+ el('title').textContent=label;
+ el('stats').textContent='正文与摘录已清除';
+ for(const id of ['play','next','skip','end'])el(id).disabled=true;
+ el('restore').disabled=!canRead;
+}
+el('lost').onclick=()=>hideBodies('连接已断开',true);
+el('deny').onclick=()=>hideBodies('无权继续访问',false);
+el('expire').onclick=()=>hideBodies('思考正文已过期',false);
+el('restore').onclick=()=>{
+ const saved=pos;
+ start(c);
+ pos=saved;
+ draw();
+ el('scene').textContent='已恢复保存的内容，从原位置继续。';
+};
 start(cases[0]);
 </script>
 </html>

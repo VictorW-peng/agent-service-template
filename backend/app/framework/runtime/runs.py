@@ -136,16 +136,16 @@ class UserRuns:
     def subscribe(self, sid, seq, *, live=False, interrupt=None):
         return self.events.subscribe(sid, seq, live=live, interrupt=interrupt)
 
-    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None, thinking_enabled=None):
-        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type, recheck, thinking_enabled)
+    async def accept(self, question, sid=None, saved=None, context=None, *, output_type=None, recheck=None):
+        return await self._admit(self.store.accept, (question, sid), sid, saved, context, output_type, recheck)
 
     async def retry_input(self, rid):
         return await self.store.retry_input(rid)
 
-    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None, thinking_enabled=None):
-        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck, thinking_enabled)
+    async def retry(self, rid, saved=None, context=None, *, output_type=None, session_id=None, recheck=None):
+        return await self._admit(self.store.retry, (rid,), session_id, saved, context, output_type, recheck)
 
-    async def _admit(self, command, args, sid, saved, context, output_type, recheck, thinking_enabled):
+    async def _admit(self, command, args, sid, saved, context, output_type, recheck):
         object_type = type(context).__name__ if context is not None else None
         try:
             async with access_timeout(self.access.timeout, deadline=self.admission_deadline):
@@ -155,11 +155,9 @@ class UserRuns:
         except AccessDenied:
             raise ObjectDenied from None
         ids = await self.manager.recovery.admit(command(*args, saved, output_type=output_type), self.finish)
-        self.events.bind_page(ids["session_id"], ids["run_id"], sid is None)
-        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck,
-                             thinking_enabled=thinking_enabled)
+        return self.dispatch(ids, context, saved=saved, object_type=object_type, permit=permit, recheck=recheck)
 
-    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None, thinking_enabled=None):
+    def dispatch(self, ids, context, *, saved=None, object_type=None, permit=None, recheck=None):
         sid, rid = ids["session_id"], ids["run_id"]
         access = for_run(self.access, **ids, context=saved, permit=permit, object_type=object_type)
         agent_id = self.access.owner.app_id
@@ -168,8 +166,7 @@ class UserRuns:
                                      template_version=self.manager.template_version, token_limit=self.manager.token_limit,
                                      cleanup_tasks=self.manager.observation_cleanup)
         stopping = asyncio.Event()
-        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck,
-                                                thinking_enabled=thinking_enabled))
+        task = asyncio.create_task(self.execute(sid, rid, stopping, context, access, recheck=recheck))
         active = self.active[rid] = Active(sid, stopping, task, self.store, access, observation)
 
         def invalidated(reason, admission):
@@ -187,7 +184,6 @@ class UserRuns:
             task.cancel()
 
         def finished(task):
-            self.events.release_page(sid, rid, active.committed_status)
             # Keep cancelled runs until close() persists their terminal status.
             if not self.closing and self.active.get(rid) is active:
                 self.active.pop(rid, None)
@@ -206,8 +202,6 @@ class UserRuns:
             log_event(event, run_id=rid, **fields)
 
     async def finish(self, rid, status, *, stage="commit", **details):
-        if status != "completed" and (running := self.active.get(rid)):
-            self.events.release_page(running.sid, rid, status)
         committed = await commit_with_retry(self.store.finish, rid, status, **details)
         if active := self.active.get(rid):
             # A follow-up can already subscribe while this run's observation is draining.
@@ -255,8 +249,8 @@ class UserRuns:
         if not uncertain and self.access.decide is None:
             return base
         branch = info["base_branch"]
-        sources = None if uncertain else decode(info["base_manifest"], branch)
-        if sources is not None and await access.adopt(sources, available=self.service.can_reuse):
+        sources = decode(info["base_manifest"], branch)
+        if not uncertain and sources is not None and await access.adopt(sources, available=self.service.can_reuse):
             access.check_active()
             return info["base_state"]
         access.check_active()
@@ -283,7 +277,7 @@ class UserRuns:
                                        structured_output=run["structured_output"], citations=run["citations"]))
         return self.service.rebuild(info["session_id"], turns)
 
-    async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None, thinking_enabled=None):
+    async def execute(self, sid, rid, stopping, context, access=None, *, recheck=None):
         if access is None:
             access = for_run(self.access, session_id=sid, run_id=rid, context=None, permit=None)
         active = self.active.get(rid)
@@ -311,18 +305,15 @@ class UserRuns:
             if canonical_json(info["context"]) != canonical_json(saved):
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
-                                   info["output_type"], access=access, recheck=recheck, thinking_enabled=thinking_enabled,
+                                   info["output_type"], access=access, recheck=recheck,
                                    observation=active.observation if active else None,
                                    base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
                                    read_fragments=partial(self.store.read_fragments, rid),
                                    can_read=partial(self.store.can_read, rid))
             async with self.events.record(sid, rid, checks=checks, access=access) as emit:
-                if getattr(self.service, "public_outline", False):
-                    channel = self.events.outputs[sid, rid].local_preview
-                    accepted = replace(accepted, preview_delta=channel.push if channel else None,
-                                       publish_outline=self.events.outputs[sid, rid].publish_outline,
-                                       publish_progress=self.events.outputs[sid, rid].publish_progress,
-                                       read_delivered=self.history.run)
+                output = self.events.outputs[sid, rid]
+                accepted = replace(accepted, publish_thinking=output.publish_thinking,
+                                   publish_progress=output.publish_progress, read_delivered=self.history.run)
                 async with self.execution_deadline(rid, stopping) as expires:
                     access.check_active()
                     if active:

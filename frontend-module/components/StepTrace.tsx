@@ -1,4 +1,4 @@
-import { useContext, useState, useSyncExternalStore } from "react";
+import { useContext, useState } from "react";
 import clsx from "clsx";
 import {
   AlertTriangle,
@@ -11,7 +11,6 @@ import {
   XCircle,
 } from "lucide-react";
 import {
-  Identity,
   ToolRenderers,
   toolKey,
   type Run,
@@ -147,8 +146,6 @@ function originLabel(tool: ToolCall): string | null {
 }
 
 export function StepTrace({ run }: StepTraceProps) {
-  const preview = useContext(Identity)!.viewer!.preview;
-  useSyncExternalStore(preview.subscribe, preview.revision, preview.revision);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const confirmations = run.confirmations ?? [];
   const blocks = run.thinking ?? [];
@@ -169,11 +166,8 @@ export function StepTrace({ run }: StepTraceProps) {
     ? isActiveRun && Boolean(thinking || isExecuting || run.pending_confirmation || !hasStableAnswer)
     : phase === "executing" || hasConfirmations;
 
-  const [manual, setManual] = useState<{ key: string; open: boolean } | null>(null);
-  const phaseKey = `${run.run_id}:${phase}:${hasConfirmations ? 1 : 0}`;
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
-  const open = mixed ? (overrides[run.run_id] ?? defaultOpen)
-    : manual && manual.key === phaseKey ? manual.open : defaultOpen;
+  const open = overrides[run.run_id] ?? defaultOpen;
 
   if (totalCount === 0) return null;
 
@@ -218,9 +212,7 @@ export function StepTrace({ run }: StepTraceProps) {
         type="button"
         className="step-trigger"
         aria-expanded={open}
-        onClick={() => mixed
-          ? setOverrides(previous => ({ ...previous, [run.run_id]: !open }))
-          : setManual({ key: phaseKey, open: !open })}
+        onClick={() => setOverrides(previous => ({ ...previous, [run.run_id]: !open }))}
       >
         <span className="step-trigger-icon" aria-hidden="true">
           {busy ? (
@@ -247,8 +239,7 @@ export function StepTrace({ run }: StepTraceProps) {
             if ("block_index" in item) {
               const key = JSON.stringify([run.session_id, run.run_id, item.reply_id, item.block_index]);
               const visible = expanded[key] ?? (isActiveRun && item.status === "active");
-              return <ThinkingStep key={key} block={item} hasTools={run.tools.length > 0}
-                preview={preview.read(run, item)} expanded={visible}
+              return <ThinkingStep key={key} block={item} runId={run.run_id} expanded={visible}
                 toggle={() => setExpanded(old => ({ ...old, [key]: !visible }))} />;
             }
             if ("confirmation_id" in item) return (

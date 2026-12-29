@@ -2,6 +2,8 @@
 
 Status: done
 
+> 仅记录旧版验收。新要求见[修订规格](../spec.md)，后续修复见[评审交接](../review.md)。
+
 Blocked by: [01 修复原始推理泄露](01-private-reasoning-boundary.md)
 
 ## 交付目标
@@ -10,13 +12,13 @@ Blocked by: [01 修复原始推理泄露](01-private-reasoning-boundary.md)
 
 ## 依据与分工
 
-按 2026-12-26 用户确认的修订设计拆单。见[规格 · 公开事件](../spec.md#公开事件)、[设计第 1、2、3、7 节](../design.md#模块与接口)及[设计复核 D01、D03、D05](../design-review.md#问题总览)。
+按 2026-12-26 用户确认的修订设计拆单。见[规格 · 公开事件](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#公开事件)、[设计第 1、2、3、7 节](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#模块与接口)及[设计复核 D01、D03、D05](../design-review.md#问题总览)。
 
 交付可独立验证的订阅与快照契约。以运行、回复和块号标识思考，按会话事件序号恢复。向 05 提供边界事件和可选说明契约，向 06 提供思考、工具与确认的首次公开序号。发布时遵循 08 的客户端先行顺序。
 
 ## 验收
 
-对照[规格验收清单](../spec.md#验收清单)与[测试设计](../design.md#测试设计)，按下列场景逐项记录结果。
+对照[规格验收清单](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#验收清单)与[测试设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md#测试设计)，按下列场景逐项记录结果。
 
 - [x] A04 模拟空块、重复、孤立、迟到信号和多回复交错。仅本次业务回复第一条非空增量触发一次 thinking.started，匹配结束只发一次 thinking.finished。每个回复从 0 编号，正文编号和预览序号独立。
 - [x] A04 对同块 SDK 起止时间验证毫秒差。缺失、非法、时区不可比较、倒序或不足 1 毫秒时省略耗时，正常结束仍为 finished。停止、失败或重启恢复后未结束块为 interrupted，不补造结束。
@@ -26,7 +28,7 @@ Blocked by: [01 修复原始推理泄露](01-private-reasoning-boundary.md)
 
 ## 验证记录
 
-2026-12-26 · 代码 `948cabd`，见[验证汇总](../spec.md#实施验证)。以下顺序与验收项一致。
+2026-12-26 · 代码 `948cabd`，见[验证汇总](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md#实施验证)。以下顺序与验收项一致。
 
 1. A04　`test_sdk_empty_duplicate_and_interrupted_thinking` 与 `test_interleaved_replies_number_their_own_thinking_blocks` 覆盖块号 0、空块、重复、迟到和交错回复，每个回复单独编号。
 2. A04　`test_only_positive_comparable_durations_in_whole_milliseconds` 验证缺失、非法、反序、混合时区、亚毫秒和 1,001 毫秒边界。整数计算保留精度。未结束块在超时或中断后标记 interrupted。

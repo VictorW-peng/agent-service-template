@@ -1,11 +1,9 @@
-from hashlib import sha256
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
-from ..runtime.contracts import canonical_json
 from ..mcp_service import MCPSecurityMiddleware
 from . import events, knowledge, runs, sessions
 from .access import RequestAccess
@@ -30,8 +28,6 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
               api_prefix: str = "/api", mcp_enabled: bool = False):
     app = FastAPI(title=name, version=version, lifespan=lifespan)
     # The application route also serves hosts that manage their own lifespan.
-    app.state.local_preview = False
-    app.state.thinking_control = {"supported": False, "default_enabled": None}
     app.add_middleware(RequestAccess, api_prefix=api_prefix)
     if mcp_enabled:
         app.add_middleware(MCPSecurityMiddleware)
@@ -69,16 +65,9 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
     @app.get(f"{api_prefix}/app")
     async def application(request: Request):
         state = request.app.state
-        info = {**state.branding, "thinking_control": state.thinking_control,
+        info = {**state.branding,
                 "viewer_key": request.state.viewer_key, "tools": await state.public_tools(),
                 "output_types": [dict(item) for item in public_output_types]}
-        if state.local_preview:
-            info["local_thinking_preview"] = True
-        if state.thinking_control["supported"]:
-            # A stable local preference namespace only. Never accept it for access checks.
-            owner = request.state.access.owner
-            scope = canonical_json(["thinking", name, owner.app_id, owner.kind, owner.user_id])
-            info["thinking_preference_key"] = sha256(scope.encode()).hexdigest()
         return info
 
     register_errors(app)
