@@ -3,8 +3,8 @@ services:
   app:
     volumes:
       - type: bind
-        source: ${AGENT_TARGET_DIR:-./.startup}
-        target: /service/backend/.startup
+        source: ${AGENT_TARGET_DIR:-./.startup/targets}
+        target: /service/backend/.startup/targets
         read_only: false
         bind:
           create_host_path: false

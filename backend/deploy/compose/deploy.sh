@@ -10,7 +10,7 @@ fail() {
 }
 
 usage() {
-    fail 'usage: bash deploy.sh prepare (--pull | --load FILE) | check | activate | auto'
+    fail 'usage: bash deploy.sh prepare (--pull | --load FILE) | check | db-prepare | db-migrate | admin-init | activate'
 }
 
 # Treat the release as data. Never evaluate its contents or inherit an alternate image.
@@ -47,19 +47,23 @@ verify_image() {
         fail 'image role, application, revision or template baseline mismatch'
 }
 
+files=(-f "$root/compose.yaml")
 compose() {
-    docker compose -p "$RELEASE_NAME" --env-file /dev/null -f "$root/compose.yaml" "$@"
+    docker compose -p "$RELEASE_NAME" --env-file /dev/null "${files[@]}" "$@"
 }
 
 configuration() {
     verify_image
-    export AGENT_ENV_FILE=${AGENT_ENV_FILE:-"${root%/*}/.env.production"}
-    [[ $AGENT_ENV_FILE == /* && -f $AGENT_ENV_FILE && -r $AGENT_ENV_FILE ]] ||
-        fail 'set AGENT_ENV_FILE to an absolute readable production configuration path'
-    if grep -qE $'^(\xef\xbb\xbf)?[[:space:]]*APP_ENV=' "$AGENT_ENV_FILE"; then
-        fail 'remove APP_ENV from production configuration'
+    if [[ -v APP_ENV_FILE ]]; then
+        [[ $APP_ENV_FILE == /* && -f $APP_ENV_FILE && -r $APP_ENV_FILE ]] ||
+            fail 'set APP_ENV_FILE to an absolute readable production configuration path'
+        files+=(-f "$root/compose.file.yaml")
     fi
-    export AGENT_TARGET_DIR=${AGENT_TARGET_DIR:-"${root%/*}/.startup"}
+    if [[ -v AGENT_CERT_DIR ]]; then
+        [[ $AGENT_CERT_DIR == /* && -d $AGENT_CERT_DIR ]] || fail 'invalid AGENT_CERT_DIR'
+        files+=(-f "$root/compose.certificates.yaml")
+    fi
+    export AGENT_TARGET_DIR=${AGENT_TARGET_DIR:-"${root%/*}/.startup/targets"}
     [[ $AGENT_TARGET_DIR == /* && -d $AGENT_TARGET_DIR && ! -L $AGENT_TARGET_DIR ]] ||
         fail 'set AGENT_TARGET_DIR to the approved binding directory'
     compose config --quiet || fail 'invalid Compose configuration'
@@ -67,9 +71,6 @@ configuration() {
 
 check() {
     configuration
-    if grep -qE '^[[:space:]]*DATABASE_MIGRATION_MODE=.*auto' "$AGENT_ENV_FILE"; then
-        fail 'use the supervised auto command or switch to validate after an independent migration'
-    fi
     # Only show the application's sanitized preflight diagnostics.
     compose run --rm --no-deps -T --pull never app .venv/bin/python -m app.serve --check \
         --host 0.0.0.0 --port 8000 --expected-name "$RELEASE_NAME" --expected-version "$RELEASE_VERSION" \
@@ -88,14 +89,16 @@ case "$stage" in
             usage
         fi
         verify_image ;;
-    auto)
+    db-prepare|db-migrate|admin-init)
         [[ $# == 1 ]] || usage
-        [[ $EUID == 0 && -f $root/launch.py ]] || fail 'use the root-owned deployment bundle'
-        unset DOCKER_CONTEXT
-        export DOCKER_HOST=unix:///var/run/docker.sock
-        export PATH=/usr/bin:/bin
         configuration
-        exec /usr/bin/python3 -I -B "$root/auto.py" ;;
+        if [[ $stage == admin-init ]]; then
+            [[ ${FIRST_ADMIN_FILE:-} == /* && -f $FIRST_ADMIN_FILE ]] || fail 'provide FIRST_ADMIN_FILE'
+            files+=(-f "$root/compose.admin.yaml")
+        else
+            files+=(-f "$root/compose.prepare.yaml")
+        fi
+        compose run --rm --no-deps -T --pull never app .venv/bin/python -B -m app.startup "$stage" production --json </dev/null ;;
     check|activate)
         [[ $# == 1 ]] || usage
         check
