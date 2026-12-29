@@ -25,7 +25,10 @@ def production(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://model.invalid")
     monkeypatch.setenv("OPENAI_MODEL", "fixture")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db.invalid/app")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_USERNAME", "user")
+    monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
     return business
 
 
@@ -51,11 +54,11 @@ def test_preflight_does_not_listen_or_connect(production, monkeypatch, tmp_path)
     ("OPENAI_API_KEY", "", "OPENAI_API_KEY"),
     ("OPENAI_BASE_URL", " ", "OPENAI_BASE_URL"),
     ("OPENAI_MODEL", "", "OPENAI_MODEL"),
-    ("POSTGRESQL_DATABASE_URL", "", "POSTGRESQL_DATABASE_URL"),
-    ("POSTGRESQL_DATABASE_URL", "sqlite:///test-secret", "POSTGRESQL_DATABASE_URL"),
-    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:0/app", "POSTGRESQL_DATABASE_URL"),
-    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://user:test-secret@db:99999/app", "POSTGRESQL_DATABASE_URL"),
-    ("POSTGRESQL_DATABASE_URL", "postgresql+asyncpg://db/app?ssl=test-secret", "POSTGRESQL_DATABASE_URL"),
+    ("DATABASE_PASSWORD", "", "DATABASE_PASSWORD"),
+    ("DATABASE_TYPE", "sqlite", "DATABASE_TYPE"),
+    ("DATABASE_PORT", "0", "DATABASE_PORT"),
+    ("DATABASE_PORT", "99999", "DATABASE_PORT"),
+    ("DATABASE_SSL_MODE", "test-secret", "DATABASE_SSL_MODE"),
     ("AGENT_WORKSPACE_DIR", __file__, "AGENT_WORKSPACE_DIR"),
     ("AGENT_WORKSPACE_DIR", "", "AGENT_WORKSPACE_DIR"),
     ("AGENT_API_PREFIX", "test-secret", "AGENT_API_PREFIX"),
@@ -112,8 +115,8 @@ def test_invalid_listener_rejected_without_echoing_input(production, monkeypatch
 
 
 def test_production_startup_never_falls_back_to_sqlite(production, monkeypatch, tmp_path):
-    monkeypatch.delenv("POSTGRESQL_DATABASE_URL")
-    with pytest.raises(DatabaseStartupError, match="POSTGRESQL_DATABASE_URL"):
+    monkeypatch.delenv("DATABASE_PASSWORD")
+    with pytest.raises(DatabaseStartupError, match="DATABASE_PASSWORD"):
         with TestClient(bootstrap.create_app(business=production)):
             pytest.fail("unexpected startup")
     assert not (tmp_path / ".storage").exists()
@@ -192,3 +195,18 @@ def test_health_rejects_unready_or_incorrect_instance(listener, monkeypatch, cap
     err = capsys.readouterr().err
     assert field in err
     assert "test-secret" not in err
+
+
+@pytest.mark.parametrize("environment", ["local", "test", "production"])
+def test_health_identifies_only_development_instances(monkeypatch, environment):
+    monkeypatch.setattr(settings, "APP_ENV", environment)
+    monkeypatch.setenv("PROJECT_ID", "quality-hub")
+    app = bootstrap.create_app(business=replace(bootstrap.application, access=TestAccess().policy))
+    app.state.missing = []
+    response = TestClient(app).get("/api/health")
+    assert response.status_code == 200
+    assert "project_id" not in response.json()
+    headers = {k: v for k, v in response.headers.items() if k.startswith("x-app-")}
+    assert headers == ({} if environment == "production" else {
+        "x-app-project": "quality-hub", "x-app-service": "agent", "x-app-env": environment,
+    })

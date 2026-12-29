@@ -64,8 +64,10 @@ switch -CaseSensitive ($action) {
         Invoke-WindowsAction install -RefreshLock:($arguments.Count -eq 1)
     }
     { $_ -cin @('run', 'start', 'restart') } {
-        $target = 'local'
+        $target = if (Test-Path Env:APP_ENV) { $env:APP_ENV } else { 'local' }
+        if ($target -cnotin @('local', 'test')) { Stop-InvalidArguments }
         if ($arguments.Count -and $arguments[0] -cin @('local', 'test')) {
+            if ((Test-Path Env:APP_ENV) -and $target -cne $arguments[0]) { Stop-InvalidArguments }
             $target = $arguments[0]
             $arguments = @($arguments | Select-Object -Skip 1)
         }

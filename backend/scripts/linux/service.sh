@@ -222,9 +222,13 @@ check_production() {
 }
 
 prepare_start() {
-  APP_ENV=local
   SERVER_ARGS=()
-  if [[ "${1:-}" =~ ^(local|test|production)$ ]]; then APP_ENV="$1"; shift; fi
+  if [[ "${1:-}" =~ ^(local|test|production)$ ]]; then
+    [[ ! -v APP_ENV || "$APP_ENV" == "$1" ]] || usage_error
+    APP_ENV="$1"; shift
+  fi
+  APP_ENV=${APP_ENV-local}
+  [[ "$APP_ENV" =~ ^(local|test|production)$ ]] || usage_error
   if [ "$#" -eq 1 ] && [ "$1" = --show-model-requests ] && [ "$APP_ENV" = local ]; then
     SERVER_ARGS+=("$1")
   elif [ "$#" -ne 0 ]; then

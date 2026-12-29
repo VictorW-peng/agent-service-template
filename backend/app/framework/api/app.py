@@ -1,8 +1,11 @@
+import os
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
+from ..config import settings
 from ..mcp_service import MCPSecurityMiddleware
 from . import events, knowledge, runs, sessions
 from .access import RequestAccess
@@ -58,7 +61,11 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
             "resources": statuses,
             "mcp_service": mcp_health,
         }
-        return JSONResponse(payload, status_code=200 if ready else 503)
+        headers = {}
+        if settings.APP_ENV in {"local", "test"}:
+            headers = {"X-App-Project": os.environ["PROJECT_ID"], "X-App-Env": settings.APP_ENV,
+                       "X-App-Service": "agent"}
+        return JSONResponse(payload, status_code=200 if ready else 503, headers=headers)
 
     @app.get(f"{api_prefix}/app")
     async def application(request: Request):

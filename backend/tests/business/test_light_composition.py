@@ -41,7 +41,7 @@ def test_application_contract(tmp_path):
     from scripts.export_application import main
 
     target = tmp_path / "openapi.json"
-    assert "AGENT_LIGHT_ENABLED" not in os.environ and "POSTGRESQL_DATABASE_URL" not in os.environ
+    assert os.getenv("AGENT_LIGHT_ENABLED", "false") == "false" and "POSTGRESQL_DATABASE_URL" not in os.environ
     subprocess.run([sys.executable, "-B", "scripts/export_application.py", "--output", str(target)], check=True)
     offline = json.loads(target.read_bytes())
     assert sum(len(methods) for methods in offline["paths"].values()) == 14
@@ -98,7 +98,10 @@ def test_application_contract(tmp_path):
 def production_env(tmp_path):
     return {**os.environ, "APP_ENV": "production", "PYTHON_DOTENV_DISABLED": "1",
             "OPENAI_API_KEY": "mock", "OPENAI_MODEL": "mock", "OPENAI_BASE_URL": "https://model.invalid",
-            "AGENT_WORKSPACE_DIR": str(tmp_path), "POSTGRESQL_DATABASE_URL": "postgresql+asyncpg://db.invalid/mock"}
+            "AGENT_WORKSPACE_DIR": str(tmp_path), "DATABASE_TYPE": "postgresql",
+            "DATABASE_HOST": "db.invalid", "DATABASE_NAME": "mock", "DATABASE_USERNAME": "app",
+            "DATABASE_PASSWORD": "fixture", "DATABASE_PORT": "5432", "DATABASE_SSL_MODE": "require",
+            "AGENT_AUTH_MODE": "required"}
 
 
 def test_production_preflight_binds_before_checks(tmp_path):
@@ -143,7 +146,7 @@ for key, value in cases.items():
 def test_export_with_incomplete_environment(tmp_path, settings, cookie):
     target = tmp_path / "application.json"
     subprocess.run([sys.executable, "-B", "scripts/export_application.py", "--output", str(target)],
-                   env={**os.environ, **settings}, check=True)
+                   env={**os.environ, "AGENT_ID": "", **settings}, check=True)
     schema = json.loads(target.read_bytes())
     assert schema["components"]["securitySchemes"]["Cookie"]["name"] == cookie
     assert len(schema["paths"]) == 12 and sum(map(len, schema["paths"].values())) == 14
@@ -169,7 +172,7 @@ assert not hasattr(sys.modules["app.business"], "bind_application")
 assert "/api/auth/login" not in app.openapi()["paths"]
 sys.argv = ["app.serve", "--check"]
 runpy.run_module("app.serve", run_name="__main__")
-os.environ.pop("POSTGRESQL_DATABASE_URL")
+os.environ.pop("DATABASE_PASSWORD")
 sys.argv = ["app.migrate", "--json"]
 with patch("app.startup.main", return_value=0) as migrate:
     try:
@@ -383,7 +386,7 @@ def test_selection_and_startup(local):
         assert one.state.business.database is declaration.database
         assert [d.name for d in one.state.domains] == ["light_app"]
         assert not local.checks
-        with pytest.raises(RuntimeError, match="POSTGRESQL_DATABASE_URL"), TestClient(one):
+        with pytest.raises(RuntimeError, match="DATABASE_TYPE"), TestClient(one):
             pytest.fail("Light application requires a business database")
         local.admin = False
         with model_environment(None, **ENV) as database:
