@@ -852,3 +852,47 @@ def test_external_checks_bound_identity_without_version(fixture_db, monkeypatch,
     for changed in (dict(instance_id="another"), dict(database_id="40000000-0000-4000-8000-000000000001")):
         path.write_text(json.dumps(binding | changed))
         assert command(capsys, "db-prepare")[0] == 1
+
+
+def test_bound_auto_restart_and_existing_admin(fixture_db, monkeypatch, capsys, tmp_path):
+    """After production_runtime_admission, use the same approved, isolated fixture."""
+    import tempfile
+
+    from app.bootstrap import application, database_domains, sdk_schema
+    from app.framework.db.startup import managed_database
+
+    light_env(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "production")
+    path = approve(fixture_db, "production")
+    proposal = json.loads(path.read_bytes())
+
+    async def admission():
+        engine = create_engine(url_for(fixture_db))
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("SET TRANSACTION READ ONLY"))
+                identity = await conn.scalar(text("SELECT database_id FROM project_meta.database_owner"))
+                assert await conn.scalar(text("SELECT count(*) FROM light_app.member")) == 1
+                assert await conn.scalar(text("SELECT member_id FROM light_app.member_role WHERE role_id=1")) == 1
+        finally:
+            await engine.dispose()
+        path.write_text(json.dumps(dict(proposal, database_id=str(identity))), "utf-8")
+        initial = path.read_bytes()
+
+        def deny(*args, **kwargs):
+            raise PermissionError("read only target directory")
+
+        monkeypatch.setattr(tempfile, "NamedTemporaryFile", deny)
+        for mode in ("auto", "auto", None):
+            if mode:
+                monkeypatch.setenv("DATABASE_MIGRATION_MODE", mode)
+            else:
+                monkeypatch.delenv("DATABASE_MIGRATION_MODE", raising=False)
+            async with managed_database(sdk_schema(), database_domains(application), "start") as (_, result):
+                assert result.state == "validated"
+            assert path.read_bytes() == initial
+
+    asyncio.run(admission())
+    monkeypatch.setenv("FIRST_ADMIN_FILE", str(tmp_path / "already-removed.json"))
+    code, result = command(capsys, "admin-init", "production")
+    assert code == 0 and result["adminState"] == "ready"
