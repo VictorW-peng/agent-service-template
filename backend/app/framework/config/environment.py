@@ -80,7 +80,7 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
         raise ValueError("Invalid startup.json v2")
     # The updater retains obsolete keys. Only declared inputs can enter the process.
     values = {k: v for k, v in values.items() if k in declarations}
-    if (environ.get("AGENT_CONTAINER") == "1" and name != "production" and "DATABASE_HOST" not in environ
+    if (environ.get("AGENT_CONTAINER") == "1" and name == "local" and "DATABASE_HOST" not in environ
             and values.get("DATABASE_HOST") in {"127.0.0.1", "localhost", "::1"}):
         values["DATABASE_HOST"] = "host.docker.internal"
     resolved = {}
@@ -88,12 +88,14 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
         value = environ.get(key, values.get(key, item["defaults"].get(name)))
         if value is None:
             continue
-        if item["required"] != "deferred" and not valid_value(item, value):
+        deferred_empty = item["required"] == "deferred" and name != "production" and value == ""
+        if not deferred_empty and not valid_value(item, value):
             raise ValueError(f"{key} is invalid")
         resolved[key] = value
     context = input_context(name, {**resolved, "AGENT_CONTAINER": environ.get("AGENT_CONTAINER")})
     for key, item in declarations.items():
-        if (item.get("business") and item["required"] == "blocking" and key not in resolved
+        required = item["required"] == "blocking" or (name == "production" and item["required"] == "deferred")
+        if (item.get("business") and required and not resolved.get(key)
                 and all(context.get(k, "start") in choices for k, choices in item["when"].items())):
             raise ValueError(f"{key} is required")
     environ.update(resolved)

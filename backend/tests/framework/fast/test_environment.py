@@ -48,14 +48,14 @@ def test_example_rejects_contract_drift(tmp_path, replacement):
 
 def test_external_file_is_exclusive_and_required(tmp_path):
     path = tmp_path / "provided"
-    env = {"APP_ENV": "production", "APP_ENV_FILE": str(path), "OPENAI_API_KEY": ""}
+    env = {"APP_ENV": "production", "APP_ENV_FILE": str(path), "AGENT_PRINCIPAL_ID": ""}
     with pytest.raises(ValueError, match="APP_ENV_FILE"):
         load_environment(tmp_path, env)
-    path.write_bytes(b'OPENAI_API_KEY=ignored\r\nDATABASE_PASSWORD = "  x#=y$%\\z  "\r\n')
+    path.write_bytes(b'AGENT_PRINCIPAL_ID=ignored\r\nDATABASE_PASSWORD = "  x#=y$%\\z  "\r\n')
     (tmp_path / ".env.production").write_text("invalid")
     load_environment(tmp_path, env)
     assert env["DATABASE_PASSWORD"] == "  x#=y$%\\z  "
-    assert env["OPENAI_API_KEY"] == ""
+    assert env["AGENT_PRINCIPAL_ID"] == ""
     process = {"APP_ENV": "production"}
     load_environment(tmp_path, process)
     assert "DATABASE_PASSWORD" not in process
@@ -248,3 +248,44 @@ def test_forbidden_private_keys_are_rejected_even_with_unknown_keys(tmp_path, ke
     with pytest.raises(ValueError) as error:
         load_environment(tmp_path, {})
     assert "secret-marker" not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["local", "test", "production"])
+def test_invalid_model_url_never_becomes_configured(tmp_path, monkeypatch, name):
+    env = dict(APP_ENV=name, OPENAI_BASE_URL="private-invalid", OPENAI_MODEL="fixture", OPENAI_API_KEY="fixture")
+    with pytest.raises(ValueError, match="OPENAI_BASE_URL") as failure:
+        load_environment(tmp_path, env)
+    assert "private-invalid" not in str(failure.value)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert settings.missing_settings() == ["OPENAI_BASE_URL"]
+
+
+@pytest.mark.parametrize("name", ["local", "test"])
+def test_empty_deferred_input_preserves_model_free_login(tmp_path, name):
+    env = dict(APP_ENV=name, OPENAI_BASE_URL="", OPENAI_API_KEY="", OPENAI_MODEL="")
+    load_environment(tmp_path, env)
+    assert all(env[key] == "" for key in settings.MODEL_ENV)
+
+
+def test_deferred_business_input_is_required_in_production(tmp_path):
+    data = json.loads((paths.ROOT / "startup.json").read_bytes())
+    field = next(i for i in data["inputs"] if i["key"] == "OPENAI_BASE_URL")
+    data["business_inputs"] = [dict(field, key="BUSINESS_URL")]
+    (tmp_path / "startup.json").write_text(json.dumps(data))
+    for env in ("local", "test"):
+        load_environment(tmp_path, {"APP_ENV": env})
+        load_environment(tmp_path, {"APP_ENV": env, "BUSINESS_URL": ""})
+    for settings in ({}, {"BUSINESS_URL": ""}, {"BUSINESS_URL": "bad"}):
+        with pytest.raises(ValueError, match="BUSINESS_URL"):
+            load_environment(tmp_path, {"APP_ENV": "production", **settings})
+    load_environment(tmp_path, {"APP_ENV": "production", "BUSINESS_URL": "https://fixture.invalid"})
+
+
+@pytest.mark.parametrize("name", ["test", "production"])
+def test_non_development_container_keeps_private_loopback(tmp_path, name):
+    path = tmp_path / "private.env"
+    path.write_text("DATABASE_HOST=127.0.0.1")
+    env = {"APP_ENV": name, "APP_ENV_FILE": str(path), "AGENT_CONTAINER": "1"}
+    load_environment(tmp_path, env)
+    assert env["DATABASE_HOST"] == "127.0.0.1"

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from uuid import NAMESPACE_URL, uuid5
 
-from .environment import load_environment, resolve_api_prefix, resolve_server_listener, resolve_shutdown_timeout
+from .startup_contract import valid_value
+from .environment import INPUTS, load_environment, resolve_api_prefix, resolve_server_listener, resolve_shutdown_timeout
 from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
 APP_ENV = load_environment(ROOT)
@@ -69,7 +70,8 @@ def auth_mode(*, debug_model_requests: bool = False) -> str:
 
 def missing_settings() -> list[str]:
     return [name for name in MODEL_ENV
-            if not (value := os.getenv(name, "").strip()) or value.startswith("REPLACE_WITH_")
+            if not valid_value(INPUTS[name], raw := os.getenv(name, ""))
+            or not (value := raw.strip()) or value.startswith("REPLACE_WITH_")
             or value.lower() in {"placeholder", "change_me", "changeme"}]
 
 
