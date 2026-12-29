@@ -44,4 +44,32 @@
 - [ ] A1、A2、A3、A6 的真实 Docker 构建、每层和离线镜像扫描、容器及 systemd 冷重启与只读挂载。当前只有源码包、模拟部署、配置解析、故障注入和应用启动入口证据。
 - [ ] A2、A3、A4 的第三类预建域属主、完整旧协议实库、跨服务依赖异常、异机内网、同名异库、克隆和证书服务器握手。只使用已分配的九个库。
 - [ ] A4–A7 的 Linux 原生双端实机、PID 复用、授权历史重启、完整根工程与再克隆矩阵。WSL 现有 Python 3.12，未安装另一个运行环境。
-- [ ] 平台独立评审与当前组合联验。真实模型、生产环境、发布和全量离线 PR 门禁均未执行。
+- [ ] 平台独立评审与当前组合联验。真实模型、生产环境和发布未执行。后续完整离线回归见下文 R11。
+
+## R11 · 第二轮代码评审后的完整离线回归
+
+2026-12-29，Windows，适用版本 `feat/project-environment` 的 `df15655`。第二轮[评审原文](review.md)已记录代码评审通过、验收待完成。本次仅补证，未修改实现和测试。**完整离线回归未通过**，不作为 PR 门禁通过证据。
+
+在 [backend](../../backend/) 使用现有 CPython 3.13.9 锁环境，设置 `UV_OFFLINE=1`、`PYTHONUTF8=1`、`PYTHONDONTWRITEBYTECODE=1` 和 `PYTHON_DOTENV_DISABLED=1`，隔离临时目录与 pytest 缓存。未传入外部凭据或专项开关，未连接真实数据库、访问外部模型或拉取镜像。按 [README 完整离线测试](../../README.md#完整离线测试)顺序执行两组。
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `uv lock --check --offline` | 0 | 锁检查通过，解析 144 个包。 |
+| `uv run --locked pytest -q -n 4 --dist worksteal --durations=15` | 1 | 1873 通过、33 失败、2 个准备错误、46 跳过、5 个警告，另有 529 个子测试通过，550.17 秒。 |
+| `uv run --locked pytest -q ../scripts/tests` | 0 | 11 通过、0 跳过，23.02 秒。 |
+
+第一组跳过 PostgreSQL 启动专库 24 项、其他 PostgreSQL 14 项、Linux 安装与部署 6 项、Windows 缺符号链接权限 1 项和 Docker 1 项。警告为 Nacos 的 Pydantic 配置弃用提示 4 次和 JWT 验证测试的密钥长度提示 1 次。
+
+### 失败定位
+
+只重跑首轮失败或准备错误的节点，不将复跑通过数加到首轮统计。在 `backend/` 使用 `uv run --locked pytest -q -n 0 --basetemp=../.r9526` 加下述 27 个原失败节点，另用独立短目录 `../.u9526` 同法重跑其余 8 个节点。临时目录均为本次专用的新目录。
+
+- 27 项在短路径单进程下全部通过，耗时 117.62 秒。涉及 `test_complete_budget` 1 项、`test_context_provenance` 8 项、`test_context_readback` 3 项、`test_knowledge_delivery` 1 项、`test_knowledge_history` 2 项、`test_knowledge_required` 3 项、`test_knowledge_structured` 1 项、`test_local_skills` 1 项、`test_skill_scripts` 7 项。原长路径单进程抽查 3 项仍失败，追踪到 SDK 回复状态为 error。预算用例在 AgentScope 创建会话技能目录的 `.equipping-*` 深层路径时出现 `WinError 3`。四进程使用 `--basetemp=../.codex-temp/r11s` 仍有额外工作进程子目录，27 项仍失败。短路径复跑只说明这些节点可在该条件下通过。
+- 其余 8 项短路径单进程仍为 6 失败、2 个准备错误，耗时 22.98 秒。以下三组均待处理。
+  - [服务夹具](../../backend/tests/framework/test_service.py)复制了模板元数据和配置代码，缺少 `startup.json`，导致加载器报 `Invalid startup.json v2`。前台运行、启动日志、启动失败日志、监听配置 4 项失败，健康检查和重启预检 2 项在准备阶段失败。
+  - [业务数据库测试](../../backend/tests/framework/test_business_database.py)的 `test_java_public_and_history_require_matching_owners` 使用仅有 `execute` 的连接替身，[对端授权检查](../../backend/app/framework/db/privileges.py)第 80 行调用 `conn.scalar` 时触发 `AttributeError`。
+  - [导入规则](../../backend/tests/framework/fast/test_imports.py)的 `ImportPolicy::test_repository` 报告两处越界引用，分别为 `app/framework/api/app.py:8` 引用 `app.framework.config.settings` 和 `app/serve.py:63` 引用 `app.framework.config.startup.config_error`。
+
+### 同版本平台联验
+
+父仓 `49ffbcb` 的 `docs/workflows/project-environment.md` 第八节记录了初始化器 `d9211b1` 与 Agent `df15655` 的独立、轻量、桥接三种组合共九组三环境配置加载通过，并只读核对 PG 17.12 专库终态。空库没有登记或业务对象，恢复库的 v2 归属匹配且三条修订流就绪。恢复操作见本仓 R02，本次没有连接专库。其余跨仓组合和专项验收沿用原范围，未在本次补验。
