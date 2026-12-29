@@ -84,3 +84,12 @@ Windows 下在 `backend/` 运行 `tests/framework/fast/test_environment.py`、`t
   - 跨仓 `startup_contract.py`、`startup.schema.json` 字节一致性与新增文档相对路径检查：通过。
   - 在 `backend/` 以 `-B -p no:cacheprovider` 独立运行 13 个关联离线测试模块（`tests/framework/fast/test_environment.py`、`tests/framework/fast/test_startup_commands.py`、`tests/framework/fast/test_target_v2.py`、`tests/framework/test_preflight.py`、`tests/framework/test_store_migrations.py`、`tests/business/test_light_application.py`、`tests/business/test_light_composition.py`、`tests/business/test_light_database.py`、`tests/business/test_xinjing_composition.py`、`tests/business/test_foundation_composition.py`、`scripts/tests/test_production_launch.py`、`scripts/tests/test_container.py`、`../scripts/tests/test_release_template.py`）：**243 passed, 15 subtests passed**（0 failed，耗时 253.53s）。
 - **结论与依据**：**代码评审通过，验收待完成**（适用版本 `feat/project-environment` `df15655`）。全部代码阻塞项（`R01`–`R05`）及相邻改进项（`R06`、`R07`、`跨仓 R07`）均已修复并通过独立离线复验，增量改动未引入新缺陷。待补验收缺口 `R08`–`R11` 保持未验分列，不计为已通过；待按本仓与平台职责补齐对应实测证据（或经用户明确取消）并完成向 `main` 提 PR 前的完整离线测试后，方可转入正式评审通过及 `/doc-sync` 收尾。
+
+## 实施方增量验收交接
+
+以下为第二轮之后的修复与验证，供第三轮增量复核。保留前两轮评审结论与验收缺口，未变更工单状态。
+
+| 编号 | 提交 | 状态 | 实施方证据 |
+| --- | --- | --- | --- |
+| R11 | `d457c8a`、`97db061` | 待复验 | 补齐服务分发夹具并隔离宿主默认值，补测 Java 两域额外授权拒绝，调整健康身份头和冷启动诊断的依赖方向。原 8 个失败节点全部通过。[短路径单进程全量](verification.md#r11-稳定失败修复和短路径全量复验)通过 1908 项及 529 个子测试，跳过 46 项，另仓根脚本 11 项通过。Windows 长路径限制仍在，未复跑四进程。 |
+| R09 | `5be0b27` | 待复验 | 证书验证失败按目标连接阻断，脱敏提示核对证书和主机名，保留其他错误分类。[定向复验](verification.md#r09-证书校验错误分类复验)通过 77 项及 23 个子测试，跳过 1 个 PostgreSQL 子测试。未将前一版本全量或平台实库证据计为本提交的全量与实库通过。 |

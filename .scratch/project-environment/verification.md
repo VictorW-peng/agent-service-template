@@ -73,3 +73,31 @@
 ### 同版本平台联验
 
 父仓 `49ffbcb` 的 `docs/workflows/project-environment.md` 第八节记录了初始化器 `d9211b1` 与 Agent `df15655` 的独立、轻量、桥接三种组合共九组三环境配置加载通过，并只读核对 PG 17.12 专库终态。空库没有登记或业务对象，恢复库的 v2 归属匹配且三条修订流就绪。恢复操作见本仓 R02，本次没有连接专库。其余跨仓组合和专项验收沿用原范围，未在本次补验。
+
+## R11 稳定失败修复和短路径全量复验
+
+2026-12-29，`feat/project-environment`，从 `047abe2` 继续。以下全量结果适用 `97db061`，后续 R09 的代码改动另列。保留前次失败记录和第二轮评审原文。
+
+- `d457c8a` 让安装服务夹具按分发布局复制 `startup.json`，并隔离宿主 pytest 导入应用时写入的本地默认值，避免覆盖受测服务的 test 身份模式与私有文件。Java 连接替身按 schema 和对象名核对两次权限查询。正常授权通过，业务表、历史表额外授权和原有四类归属不符均返回 `permission`。未修改数据库权限规则。
+- `97db061` 由装配层传入开发健康身份头，生产无身份头。配置加载失败时保留原异常并附上声明内的脱敏键名，预检入口不再导入框架配置模块。导入规则、原有断言和鉴权限制均保留。
+- 先在 Windows 单进程复跑上节 8 个稳定失败节点。补齐声明后首跑 5 项通过，3 项因继承 local 默认值而失败。隔离夹具环境后以 `uv run --locked pytest -q -n 0 --basetemp=../.b8f84` 加原 8 个节点复跑，全部通过，1 个警告，160.59 秒。涵盖 6 个服务入口、Java 归属与授权、仓库导入边界。
+
+在 [backend](../../backend/) 使用现有 CPython 3.13.9 锁环境，`UV_OFFLINE=1`、`PYTHONUTF8=1`、`PYTHON_DOTENV_DISABLED=1`、`PYTHONDONTWRITEBYTECODE=1`，临时输出与 pytest 缓存独立。以下命令顺序执行，分别使用全新短目录，未传入外部凭据或专项开关。
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `uv lock --check --offline` | 0 | 解析 144 个包。 |
+| `uv run --locked pytest -q -n 0 --durations=15 --basetemp=../.c8f84` | 0 | 默认收集业务、框架和服务脚本，1908 通过，另 529 个子测试通过，46 跳过，2 个警告，1854.91 秒。 |
+| `uv run --locked pytest -q ../scripts/tests --basetemp=../.d8f84` | 0 | 仓根结构和发布脚本 11 通过，0 跳过，18.33 秒。 |
+
+46 项跳过包括 24 项启动专库、14 项其他 PostgreSQL、6 项 Linux、1 项 Windows 符号链接权限和 1 项 Docker。警告分别为 Nacos 的 Pydantic 配置弃用和 JWT 验证测试的密钥长度提示。Windows 深层会话技能目录的长度限制仍在，本次未复跑长路径或四进程，未改变工作区策略。复现时为每次 `--basetemp` 另选不存在的专用短目录，避免 pytest 清空已有内容。
+
+平台另反馈，`97db061` 在轻量、Python 桥接两个专库的 HTTP 登录、健康身份头、未登录 401、授权后缺模型 503 及错误环境名、路径的预检脱敏已通过。该证据由平台提供，本次实施方未连接专库。R11 的跨仓验收仍由平台核对。
+
+## R09 证书校验错误分类复验
+
+平台在 `97db061` 实库发现错误 CA、测试证书缺少 Authority Key Identifier 时，`db-inspect` 和 `db-prepare` 将证书验证失败误报为迁移历史异常。实施方使用离线引擎替身复现两条命令，分别注入直接异常和 SQLAlchemy 包装的 `ssl.SSLCertVerificationError`，修复前 4 个反例均返回 `history`，5 项对照通过。
+
+`5be0b27` 仅将上述类型归为 `target`，保留协议版本 1、阻断状态和检查阶段，提示核对证书链、主机名和 `DATABASE_SSL_ROOT_CERT`。回归验证不输出私有路径或迁移建议，不写绑定文件，释放引擎。普通连接失败、权限不足、非证书 SSL 错误及仅文本提到证书异常的运行错误均保留原分类。未改动 TLS 配置、目标批准或授权逻辑。
+
+同一离线环境执行 `uv run --locked pytest -q -n 0 --basetemp=../.f8f84 tests/framework/fast/test_startup_commands.py tests/framework/test_store_migrations.py tests/framework/test_storage_startup.py tests/framework/fast/test_imports.py::ImportPolicy::test_repository`。退出码 0，77 项与 23 个子测试通过，1 个 PostgreSQL 子测试跳过，1 个 Nacos 警告，141.18 秒。此提交仅复验关联模块，未重跑完整离线套件，证书实库复核与其他 R09 专项仍由平台安排。
