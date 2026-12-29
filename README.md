@@ -60,7 +60,7 @@ POSTGRESQL_DATABASE_URL=
 本机调试和调试容器按环境变量选择存储。生产环境必须配置 PostgreSQL。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
 
 - **SQLite** 仅用于单机单进程开发。`POSTGRESQL_DATABASE_URL` 未设置或留空时，首次启动自动创建 `backend/.agent-workspace/.storage/agent.sqlite3`。可用 `AGENT_WORKSPACE_DIR` 指定工作区，跨目录启动时请用绝对路径。启动日志显示实际文件位置。
-- **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。同一个账号负责自动迁移、权限校验和日常读写。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
+- **PostgreSQL** 用于正式部署和声明了模板业务表的应用。按[首次部署准备](docs/first-deployment.md)填写 `POSTGRESQL_DATABASE_URL`。新生成项目按根目录向导确认目标并准备数据库。本机开发专库可共用一个账号。生产默认校验，迁移由独立身份执行。连接配置无效、连接失败、迁移失败或权限不足时，应用停止启动，不会切换到 SQLite。
 
 SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 9，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
 
@@ -267,7 +267,7 @@ docker compose up -d --wait
 
 访问 `http://127.0.0.1:15002/api/health` 检查唯一的 `app` 容器。它在容器内监听 `0.0.0.0:8000`，按需用 `BIND_ADDRESS`、`BACKEND_PORT` 调整宿主映射，避免与本机服务冲突。使用预构建镜像时指定 `BACKEND_IMAGE`。配置变更后重新创建容器。持久卷 `agent-workspace` 挂载到 `/service/workspace`，默认助手未配置数据库时会在卷内使用 SQLite。
 
-正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码直接运行或可选的 systemd 托管](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。使用 PostgreSQL 时，应用启动后取得迁移锁，依次升级 SDK、模板和已声明的业务域，提交后用同一账号校验权限并恢复会话。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
+正式发布在 Linux 按业务标签构建。现场按[首次部署准备](docs/first-deployment.md)接入 `BusinessApp.access` 并配置 PostgreSQL，选择[源码直接运行或可选的 systemd 托管](docs/releases/README.md#部署正式源码包)或[生产 Compose](docs/releases/README.md#部署正式镜像)。生产默认在启动前独立迁移。显式开启启动迁移时，必须通过[隔离启动器](backend/app/framework/db/protocol_v1/README.md#linux-源码部署)执行短任务，再由运行账号复验。保持 `AGENT_PRINCIPAL_ID`、`AGENT_ID` 和本人编号稳定，才能继续读取已归属的本人会话。
 
 ### 流式输出部署与回退
 

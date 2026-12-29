@@ -16,7 +16,7 @@
 ## 3. 部署、发布与升级
 
 - [模板与业务应用发布](releases/README.md)：模板发版、子树挂载和升级、源码部署包与单后端镜像。
-- [首次部署准备](first-deployment.md)覆盖正式登录、旧共享历史隔离、PostgreSQL 单账号建库及权限核对。
+- [首次部署准备](first-deployment.md)覆盖正式登录、旧共享历史隔离、PostgreSQL 目标批准、迁移分权及权限核对。
 - [存量应用升级](releases/existing-app.md)：旧版整仓项目迁入新挂载目录和独立业务 schema 的操作步骤。
 - [v0.2.0 发布说明与旧版整仓迁移](releases/notes/v0.2.0.md) · [v0.1.0](releases/notes/v0.1.0.md) · [发布说明模板](releases/template.md)。
 
