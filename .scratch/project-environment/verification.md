@@ -1,0 +1,47 @@
+# Agent 项目环境开发验证记录
+
+2026-12-29 · `feat/project-environment` · 基线 `4e9e579`，本轮自审后的代码 `dbb680b`。规格、设计、实施拆单分别在 `12ce467`、`94c0eaa`、`a41b953`。本记录用于开发交接。独立 Carbon high 评审由平台安排，工单保留原状态。
+
+## 复验方法
+
+以下路径相对 [backend](../../backend/)，仓根工具另注。在 Windows 使用现有 Python 3.13.9 服务环境，离线采用 `python -m pytest -p no:cacheprovider -q` 加表中模块或节点，禁用隐式环境文件读取，临时目录独立。按改动分批运行，结果有重叠，未相加。真实数据库由平台分配 PG 17.12 专库，测试进程通过 `AGENT_STARTUP_TEST_DB` 读取相应私有夹具，各用独立非超级用户。按下表逐个选择 `tests/framework/test_startup_postgres.py::test_<节点>`。需空库的用例不能对留有数据的库整组重跑。
+
+| 工单与范围 | 方法和证据 |
+| --- | --- |
+| 01 · A4、A5、R2-4 | 初始化器 `project_init.startup_contract.load` 校验 100 项模板声明，调用 `configure` 和 `render` 后再用双方校验器读取，独立、桥接、轻量本地、轻量芯境分别有 82、85、87、95 项样例。`tests/framework/fast/test_environment.py`、`test_startup_commands.py` 覆盖单文件、空值、重复键和控制项、按条件业务必填、回环覆盖、无副作用检查。 |
+| 02 · A4 | `tests/framework/test_store_migrations.py`、`test_storage_startup.py`、`test_preflight.py` 与短动作校验覆盖分字段、特殊字符、证书与五种 TLS、SQLite 限制、SDK 权限。`python tests/check_restart.py --window accepted` 在 `1fe5a9d` 对应工作树通过两次 SQLite 恢复。旧 STORE 测试连接未注入，相关可选用例跳过。 |
+| 03、06 · A6、R2-4 | `d4e1e42` 前后小写 `service.ps1 prepare local -json` 从退出 2 修至退出 0。`scripts/windows/tests/RepeatedStart.Tests.ps1` 模拟受管进程通过。`tests/business/test_light_composition.py` 修复离线导出后 20 项通过。`test_foundation_access.py` 与 `tests/framework/test_preflight.py` 联同 01 的两模块共 122 项通过，另 1 项错误协议编码失败，修正后关联 7 项通过。覆盖开发三头与生产无头、认证、失效凭据和容器桥接。MCP、权限及集成组合修复前 114 项通过、2 项失败，修复生产夹具后关联 47 项通过。 |
+| 04、05 · A2、A3、R2-1 至 R2-3 | `1ed6004`、`7efc800` 至 `dbb680b`。与协调仓的 LF SQL、目标和预留样例逐字节一致。首次专库实测核对 50 个元数据对象与三函数。实库节点、范围见下节。 |
+| 07 · A1、A5、A7 | `scripts/tests/test_lifecycle.py` 的 `test_light_release_update_and_finish`、`test_light_upgrade_conflicts`、`test_upgrade_refuses_private_paths_and_ignored_obstructions_before_writing` 通过，覆盖两种挂载和定制保留。`git check-ignore` 命中私有环境、目标、证书和首管路径。`scripts/tests/test_container.py`、`test_release.py` 及仓根 `scripts/tests/test_release_template.py` 排除真实镜像后 34 项通过。`f2a5409` 增补误跟踪首管文件与密钥后，构建上下文、升级拒绝和独立源码包三项通过。 |
+| 08 · A1–A3、R2-2、R2-3 | `scripts/tests/test_production_launch.py`、源码包离线调用和 `test_production_process_or_external_file_offline` 通过。`8d758e5` 实测生产纯进程、指定私有文件、缺失文件阻断，无联网或建库。PG 常驻路径见下节。 |
+| 09 · A1–A4、A6、R2-1 至 R2-4 | `84a0e92` 对应工作树在 WSL Bash 做语法检查，`python3 -B -m unittest scripts.tests.test_compose_deploy` 的 4 项模拟 Docker 调用通过。Compose v5.7.1 使用 `--env-file /dev/null` 分别对开发叠加 `compose.prepare.yaml` 和生产编排执行 `config --quiet` 通过。后续开发地址改写测试 7 项通过。 |
+| 10 · A1–A7 | `b513a8f` 文档及 ADR，检查相对路径、`git diff --check`、发布边界。新增引用的本地文件均存在。README 原有的 `backend/app/business/prompts/system.md` 引用缺失，属业务提示词旧链接，本次未改。未修改 v1 SQL 和已发布迁移目录。 |
+
+## 专库实测
+
+| 专库 | 节点与结果 |
+| --- | --- |
+| `agt_local` | `empty_database_is_never_claimed_by_inspection`、`no_adoption_of_unregistered_objects`、`interactive_approval` 通过。真实回环数据库配模拟 TTY，取消、确认、复跑通过。`route_proof_with_peer_and_loopback_alias[alias]` 实测代理异址的双连接同库证明和锁释放。 |
+| `agt_preset` | `reserved_domain_and_owner_before_migration`、`before_ddl_binding_and_read_only_restart` 与 `external_checks_bound_identity_without_version` 通过。pg_database_owner 预建应用域、对端空域、未知对象、写回失败前无 DDL、绑定后免写和外管拒绝错误实例与库标识。最后一项在 `dbb680b` 对应工作树复验。 |
+| `agt_proto` | `incremental_concurrent_recovery` 通过。模拟迁移中断与提交后写回失败，从 SDK 0004、框架 0009、轻量 0002 并发升级，只有一个写者。核对序列、历史、跨域依赖、属主、约束和陌生对象异常。 |
+| `agt_auto` | `production_runtime_admission`、`bound_auto_restart_and_existing_admin` 通过。生产选项下默认只读拒绝空库，独立迁移、首管、外管检查。在禁止目标写入条件下两次 auto 后恢复默认 validate，首管文件已撤除时不重复读入。使用数据库启动入口，未运行生产服务。 |
+| `agt_light` | `actual_login_and_history_without_model` 通过。TestClient 真实登录、成员与业务读取，缺模型 503，列表仍为空。 |
+| `agt_ext` | `first_claim_and_extension` 通过。并发首次登记复用唯一标识，追加 reports 新域，保留原流并验证读写。 |
+| `agt_peer` | `java_public_append` 用模拟 Flyway 历史验证 Java public 追加。`registered_peer_grants_and_routine_drift` 在 `dbb680b` 对应工作树通过，逐项注入并回滚表和列额外授权、函数属性、工具失败记录与约束漂移。 |
+| `agt_crash` | `disconnected_migration_then_two_prepares` 通过。只终止本测试的写连接，确认整笔回滚、批准文件内容不变。随后两个独立准备进程仅创建一份登记、首管和审计。 |
+| `agt_xj` | `xinjing_only_admin_concurrency` 通过。临时密钥和本机票据验证芯境单通道，审计失败回滚、并发开通、口令拒绝与票据登录。 |
+
+## 平台反馈的联验
+
+- 应用仓 `4f4d4b3` 与 Agent `7efc800` 完成 Python 双向追加和双方预建空域双序。应用仓 `3782c5d` 与 Agent `84a0e92` 完成 Java 双序 PG 和 HTTP。
+- 初始化器 `b70c423`、应用仓 `3782c5d`、Agent `d4e1e42` 的 `/tools/` 轻量项目经 Windows 根入口完成缺依赖安装、准备、启动、登录 200、重复启动同 PID、检查、停止和停止状态复核。
+- 以上为平台固定版本证据。最终自审增加了对端授权和函数检查，当前组合由平台独立复验。
+
+## 自审和待验范围
+
+按配置、认证、数据库写入、交付四条路径复核。已修复派生样例误拒、空值回退、声明错误编码、旧测试依赖、外管标识漏查、目标预检重排、对端 ACL 及首管文件进入构建上下文。已知取舍为单账号具备改表能力，外管跳过内置版本核验。业务角色和首管并不因数据库权限自动获得授权。
+
+- [ ] A1、A2、A3、A6 的真实 Docker 构建、每层和离线镜像扫描、容器及 systemd 冷重启与只读挂载。当前只有源码包、模拟部署、配置解析、故障注入和应用启动入口证据。
+- [ ] A2、A3、A4 的第三类预建域属主、完整旧协议实库、跨服务依赖异常、异机内网、同名异库、克隆和证书服务器握手。只使用已分配的九个库。
+- [ ] A4–A7 的 Linux 原生双端实机、PID 复用、授权历史重启、完整根工程与再克隆矩阵。WSL 现有 Python 3.12，未安装另一个运行环境。
+- [ ] 平台独立评审与当前组合联验。真实模型、生产环境、发布和全量离线 PR 门禁均未执行。
