@@ -119,6 +119,48 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                 engine.dispose.assert_not_awaited()
             engine.dispose.assert_awaited_once()
 
+    async def test_validate_mode_only_recovers_verified_targets_during_preparation(self):
+        from app.framework.config.startup import Blocked
+        from app.framework.db.startup import managed_database
+
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        conn = engine.connect.return_value.__aenter__.return_value
+        conn.begin = MagicMock()
+        target = {"dedicated": True}
+        bound = dict(target, database_id="verified-id")
+        result = SimpleNamespace(database_id=None, state="empty")
+        with (patch.dict(os.environ, DATABASE_TYPE="postgresql", DATABASE_USERNAME="runner",
+                         DATABASE_PASSWORD="fixture", PROJECT_ID="demo", DATABASE_MIGRATION_MODE="validate"),
+              patch("app.framework.db.startup.create_engine", return_value=engine),
+              patch("app.framework.db.startup.read_target", return_value=target) as read,
+              patch("app.framework.db.startup.inspect_database", return_value=result),
+              patch("app.framework.db.startup.prepare_binding", return_value=target) as prepare,
+              patch("app.framework.db.startup.save_binding") as save,
+              patch("alembic.command.upgrade") as migrate):
+            for state in ("empty", "upgrade_required", "validated"):
+                result.state = state
+                result.database_id = None if state == "empty" else "verified-id"
+                for action in ("db-validate", "db-prepare", "prepare"):
+                    if state == "validated" and action != "db-validate":
+                        continue
+                    with self.assertRaises(Blocked) as failure:
+                        async with managed_database(sdk_schema(), None, action):
+                            self.fail("unbound target admitted")
+                    self.assertEqual(failure.exception.code, "target" if state == "validated" else "history")
+                    if state != "validated":
+                        self.assertIn("db-migrate", failure.exception.item["remedy"])
+            save.assert_not_called()
+            prepare.assert_not_called()
+            for action in ("db-prepare", "prepare"):
+                read.side_effect = [target, bound]
+                async with managed_database(sdk_schema(), None, action) as (_, status):
+                    self.assertEqual(status.state, "validated")
+                save.assert_called_once_with(target, "verified-id")
+                save.reset_mock()
+            self.assertTrue(all("READ ONLY" in str(call.args[0]) for call in conn.execute.await_args_list))
+            migrate.assert_not_called()
+
     async def test_standalone_migration_requires_postgres(self):
         with patch.dict(os.environ, DATABASE_TYPE="sqlite"), \
              self.assertRaisesRegex(RuntimeError, "DATABASE_TYPE"):

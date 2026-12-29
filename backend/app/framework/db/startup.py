@@ -73,15 +73,18 @@ async def managed_database(sdk, business, action):
                 await conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 result = await inspect_database(conn, target, selected, business,
                                                 external=mode == "disabled" and action != "db-validate")
-        if (action == "prepare" and target and not target.get("database_id")
-                and result.database_id and result.state == "validated"):
-            save_binding(target, result.database_id)
-            target = read_target(selected)
         if action != "db-inspect":
-            if not target or target.get("database_id") != result.database_id or not result.database_id:
-                raise Blocked("DATABASE_TARGET_FILE", "数据库尚未绑定", "运行 prepare 核对目标", code="target")
+            if not target or target.get("database_id", result.database_id) != result.database_id:
+                raise Blocked("DATABASE_TARGET_FILE", "缺少批准或标识冲突", "核对目标授权", code="target")
             if result.state not in {"validated", "external"}:
-                raise Blocked("database", "数据库尚未达到批准版本", "运行独立迁移", code="history")
+                raise Blocked("database", "数据库尚未达到批准版本", "运行独立迁移 db-migrate", code="history")
+            # Restore only local evidence after the read-only inspection has fully succeeded.
+            if (action in {"prepare", "db-prepare"} and not target.get("database_id")
+                    and result.database_id and result.state == "validated"):
+                save_binding(prepare_binding(target, selected), result.database_id)
+                target = read_target(selected)
+            if not target or not result.database_id or target.get("database_id") != result.database_id:
+                raise Blocked("DATABASE_TARGET_FILE", "数据库尚未绑定", "运行 db-prepare 核对目标", code="target")
         yield engine, result
     finally:
         with database_stage("engine disposal"):

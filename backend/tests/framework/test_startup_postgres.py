@@ -104,7 +104,8 @@ def approve(record, environment="local", *, light=True):
 
 def light_env(monkeypatch):
     for key, value in dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="fixture-agent", AGENT_AUTH_MODE="required",
-                          AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://fixture.invalid").items():
+                          AGENT_API_PREFIX="/api/agent", AUTH_WEB_ORIGINS="https://fixture.invalid",
+                          AUTH_LOGIN_MODE="local", AUTH_COOKIE_PATH="/api").items():
         monkeypatch.setenv(key, value)
 
 
@@ -941,3 +942,60 @@ def test_registered_peer_grants_and_routine_drift(fixture_db):
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def review_environment(monkeypatch, tmp_path, name):
+    light_env(monkeypatch)
+    monkeypatch.setenv("APP_ENV", name)
+    monkeypatch.setenv("DATABASE_MIGRATION_MODE", "validate")
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    if name == "production":
+        monkeypatch.setenv("OPENAI_MODEL", "fixture")
+        monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://fixture.invalid")
+
+
+def test_validate_approved_empty_requires_migration(fixture_db, tmp_path, capsys, monkeypatch):
+    import io
+    import sys
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    target = Path(os.environ["DATABASE_TARGET_FILE"])
+    review_environment(monkeypatch, tmp_path, "test")
+    monkeypatch.setattr(sys, "__stderr__", Terminal())
+    monkeypatch.setattr(sys, "stdin", Terminal("yes\n"))
+    code, report = command(capsys, "prepare", "test")
+    assert target.is_file() and "database_id" not in json.loads(target.read_bytes())
+    assert code == 1 and report["code"] == "history" and "db-migrate" in report["missing"][0]["remedy"]
+    for name in ("test", "production"):
+        review_environment(monkeypatch, tmp_path, name)
+        original = approve(fixture_db, name).read_bytes()
+        for action in ("db-validate", "db-prepare", "prepare"):
+            code, result = command(capsys, action, name)
+            assert code == 1 and result["code"] == "history" and "db-migrate" in result["missing"][0]["remedy"]
+            assert target.read_bytes() == original
+        assert command(capsys, "db-inspect", name)[1]["databaseState"] == "empty"
+
+
+def test_validate_recovers_binding_without_migration(fixture_db, tmp_path, capsys, monkeypatch):
+    review_environment(monkeypatch, tmp_path, "production")
+    path = approve(fixture_db, "production")
+    original = path.read_bytes()
+    assert command(capsys, "db-migrate", "production")[0] == 0
+    bound = json.loads(path.read_bytes())
+    assert bound["database_id"]
+    path.write_bytes(original)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("validate must not execute migrations")
+
+    monkeypatch.setattr("app.framework.db.upgrade.migrate", forbidden)
+    assert command(capsys, "db-validate", "production")[0] == 1
+    assert path.read_bytes() == original
+    code, report = command(capsys, "db-prepare", "production")
+    assert code == 0 and report["databaseState"] == "validated" and report["adminState"] == "pending"
+    assert json.loads(path.read_bytes()) == bound
+    assert command(capsys, "db-validate", "production")[0] == 0
