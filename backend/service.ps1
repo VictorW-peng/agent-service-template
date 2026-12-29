@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 if (!$args.Count) {
     @'
 Usage: .\service.ps1 <action> [arguments]
+  setup [local]                  Configure an independent template checkout and install dependencies (no database)
   check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test> [-json]  Validate settings or prepare before startup
   install [--refresh-lock]        Install locked dependencies in .venv
   run [local|test]                Run in foreground (Ctrl+C stops the service)
@@ -12,13 +13,16 @@ Usage: .\service.ps1 <action> [arguments]
   logs                            Follow .runtime/windows/service.log (Ctrl+C exits)
   test <pytest selectors>         Run selected tests without stopping
   verify | clean                  Run all tests or clear test and analysis caches while stopped
-Configuration: .env.local (default) or .env.test. Copy .env.example to get started.
+Configuration: .env.local (default) or .env.test. APP_ENV_FILE selects one external file.
+In a standalone Git checkout, first run/start local also prepares the service.
 '@
     exit 0
 }
 $action = $args[0]
-if ($action -in @('install','run','start','restart') -and
-    ((Test-Path Env:FIRST_ADMIN_FILE) -or (Test-Path Env:DATABASE_MIGRATION_CREDENTIAL_FILE) -or (Test-Path Env:AGENT_MIGRATION_INPUT))) {
+# Windows PowerShell 5.1's Env: provider can hide inherited empty values.
+$processKeys = [Environment]::GetEnvironmentVariables().Keys
+if ($action -in @('setup','install','run','start','restart') -and
+    ('FIRST_ADMIN_FILE' -in $processKeys -or 'DATABASE_MIGRATION_CREDENTIAL_FILE' -in $processKeys -or 'AGENT_MIGRATION_INPUT' -in $processKeys)) {
     [Console]::Error.WriteLine('Remove task inputs before installation or service startup.')
     exit 1
 }
@@ -32,6 +36,14 @@ function Stop-InvalidArguments {
 }
 
 switch -CaseSensitive ($action) {
+    'setup' {
+        if ($arguments.Count -gt 1 -or ($arguments.Count -and $arguments[0] -cne 'local') -or
+            ('APP_ENV' -in $processKeys -and $env:APP_ENV -cne 'local') -or 'APP_ENV_FILE' -in $processKeys) {
+            Stop-InvalidArguments
+        }
+        Invoke-LocalSetup setup
+        exit 0
+    }
     { $_ -cin @('check', 'prepare', 'db-inspect', 'db-validate', 'db-migrate', 'db-prepare', 'admin-init') } {
         if ($arguments.Count -lt 1 -or $arguments.Count -gt 2 -or $arguments[0] -cnotin @('local','test') -or
             ($arguments.Count -eq 2 -and $arguments[1] -ine '-json')) { Stop-InvalidArguments }
@@ -64,15 +76,18 @@ switch -CaseSensitive ($action) {
         Invoke-WindowsAction install -RefreshLock:($arguments.Count -eq 1)
     }
     { $_ -cin @('run', 'start', 'restart') } {
-        $target = if (Test-Path Env:APP_ENV) { $env:APP_ENV } else { 'local' }
+        $target = if ('APP_ENV' -in $processKeys) { $env:APP_ENV } else { 'local' }
         if ($target -cnotin @('local', 'test')) { Stop-InvalidArguments }
         if ($arguments.Count -and $arguments[0] -cin @('local', 'test')) {
-            if ((Test-Path Env:APP_ENV) -and $target -cne $arguments[0]) { Stop-InvalidArguments }
+            if ('APP_ENV' -in $processKeys -and $target -cne $arguments[0]) { Stop-InvalidArguments }
             $target = $arguments[0]
             $arguments = @($arguments | Select-Object -Skip 1)
         }
         if ($arguments.Count -and ($arguments.Count -ne 1 -or $arguments[0] -cne '--show-model-requests' -or $target -ne 'local')) {
             Stop-InvalidArguments
+        }
+        if ($action -ne 'restart' -and $target -eq 'local' -and 'APP_ENV_FILE' -notin $processKeys) {
+            Invoke-LocalSetup launch
         }
         Invoke-WindowsAction $action -Environment $target -ShowModelRequests:($arguments.Count -eq 1)
     }

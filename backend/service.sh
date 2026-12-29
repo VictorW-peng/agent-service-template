@@ -3,6 +3,7 @@ set -euo pipefail
 if [ "$#" -eq 0 ]; then
   cat <<'HELP'
 Usage: bash service.sh <action> [arguments]
+  setup [local]                         Configure an independent template checkout and install dependencies (no database)
   install [--refresh-lock]               Install development dependencies in .venv
   install production [--wheels DIR]      Install locked runtime dependencies only
   check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test|production> [--json]  Validate settings or prepare before startup
@@ -14,6 +15,7 @@ Usage: bash service.sh <action> [arguments]
   test <pytest selectors>         Run selected tests without stopping
   verify | clean                  Run all tests or clean caches while stopped
 Configuration: .env.local or .env.test. Production uses process inputs. APP_ENV_FILE selects one file.
+In a standalone Git checkout, first run/start local also prepares the service.
 HELP
   exit 0
 fi
@@ -27,12 +29,15 @@ usage_error() {
 }
 
 action=$1
-if [[ $action =~ ^(install|run|start|restart)$ && ( -v DATABASE_MIGRATION_CREDENTIAL_FILE || -v FIRST_ADMIN_FILE || -v AGENT_MIGRATION_INPUT ) ]]; then
+if [[ $action =~ ^(setup|install|run|start|restart)$ && ( -v DATABASE_MIGRATION_CREDENTIAL_FILE || -v FIRST_ADMIN_FILE || -v AGENT_MIGRATION_INPUT ) ]]; then
   echo "Remove task inputs before installation or service startup." >&2
   exit 1
 fi
 shift
 case "$action" in
+  setup)
+    [[ ${APP_ENV-local} == local && ! -v APP_ENV_FILE && ( $# == 0 || ( $# == 1 && $1 == local ) ) ]] || usage_error
+    run_local_setup setup ;;
   run|start|restart)
     prepare_start "$@"
     if [ "$action" = run ]; then

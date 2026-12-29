@@ -17,6 +17,7 @@
 | 操作 | Linux | Windows PowerShell |
 | --- | --- | --- |
 | 查看帮助 | `bash service.sh` | `.\service.ps1` |
+| 独立 Git 检出生成三套配置并安装依赖，不连库 | `bash service.sh setup local` | `.\service.ps1 setup local` |
 | 安装 | `bash service.sh install` | `.\service.ps1 install` |
 | 离线检查 | `bash service.sh check local --json` | `.\service.ps1 check local -json` |
 | 受控准备 | `bash service.sh prepare local` | `.\service.ps1 prepare local` |

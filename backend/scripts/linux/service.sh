@@ -221,6 +221,26 @@ check_production() {
   "$VENV_PYTHON" -m app.serve --check --expected-name "$name" --expected-version "$version"
 }
 
+needs_local_setup() {
+  [[ -f "$SERVICE_ROOT/scripts/setup_local.py" &&
+     ( -e "$SERVICE_ROOT/.git" || -e "$SERVICE_ROOT/../.git" ) &&
+     ! -e "$SERVICE_ROOT/project-manifest.json" && ! -e "$SERVICE_ROOT/../project-manifest.json" &&
+     ! -e "$SERVICE_ROOT/../../project-manifest.json" &&
+     ( ! -f "$SERVICE_ROOT/.env.local" || ! -f "$SERVICE_ROOT/.env.test" ||
+       ! -f "$SERVICE_ROOT/.env.production" || -e "$SERVICE_ROOT/.startup/setup-local.pending" ) ]]
+}
+
+run_local_setup() (
+  if [[ -v FIRST_ADMIN_PASSWORD ]]; then
+    echo "Remove task inputs before local setup." >&2; exit 1
+  fi
+  cd "$SERVICE_ROOT" || exit 1
+  [[ ! -L scripts/setup_local.py && ! -L scripts ]] || { echo "Refusing linked setup script." >&2; exit 1; }
+  local python=python3.13
+  command -v "$python" >/dev/null || python=python3
+  exec "$python" -I -B -X utf8 scripts/setup_local.py "$1"
+)
+
 prepare_start() {
   SERVER_ARGS=()
   if [[ "${1:-}" =~ ^(local|test|production)$ ]]; then
@@ -235,6 +255,9 @@ prepare_start() {
     echo "Usage: bash service.sh $action [local|test|production] [--show-model-requests (local only)]" >&2; exit 2
   fi
   [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }
+  if [[ $action != restart && $APP_ENV == local && ! -v APP_ENV_FILE ]] && needs_local_setup; then
+    run_local_setup launch || exit $?
+  fi
   if [ "$action" = run ]; then
     prepare_workspace
     require_python

@@ -18,9 +18,21 @@
 
 后端需要 Python 3.13 和 uv。运行测试宿主另需 Node.js 24 和 npm 11。下文以模板仓 `backend/` 为服务根目录，业务项目替换为实际挂载目录。
 
-首次调试默认助手时，在 `backend/` 把 [.env.example](backend/.env.example) 复制为 `.env.local`。Linux 用 `cp .env.example .env.local`，PowerShell 用 `Copy-Item .env.example .env.local`。已有配置时请直接编辑，旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
+直接检出模板 Git 仓库后，在 `backend/` 选择一种方式。无需安装业务初始化技能。Windows 的 `python`、Linux 的 `python3.13`（找不到时使用 `python3`）须为 Python 3.13。
 
-在 `.env.local` 中修改以下配置，保留示例中的 `AGENT_AUTH_MODE=development`。将已有的 `DATABASE_TYPE` 改为 `sqlite`，取消模型项注释后填写。每个键只写一次。
+| 目标 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 准备 IDE 配置和依赖，不连接数据库、不启动服务 | `.\service.ps1 setup local` | `bash service.sh setup local` |
+| 首次配置并前台运行 | `.\service.ps1 run local` | `bash service.sh run local` |
+| 首次配置并后台启动 | `.\service.ps1 start local` | `bash service.sh start local` |
+
+`setup` 可省略 `local`。按提示补齐本地缺项，默认 PostgreSQL 需要应用登录和密码。向导按 `startup.json` 生成私有的 `.env.local`、`.env.test`、`.env.production`，保留手工配置，不把进程值写回文件。测试和生产配置须另行核对。重复执行前请确认私有文件已被 Git 忽略且未纳入索引。不要传入 `APP_ENV_FILE`、首管文件或迁移凭据。
+
+独立检出中缺少任一环境文件或存在 `.startup/setup-local.pending` 时，`run local` 和 `start local` 在启动前自动接入向导，按需执行 `prepare local`。准备失败时先核对提示，再重复原命令。数据库目标批准和首管仍通过受控入口完成。三套文件齐全且无待办时沿用原启动流程，需要单独准备数据库时见[启动开发服务](#启动开发服务)。
+
+自动接入要求服务脚本旁有 `scripts/setup_local.py`，服务目录或其父目录有 `.git`，且服务目录向上三层（含自身）均无 `project-manifest.json`。已装配项目使用项目根入口。外部配置文件模式、test、production、`restart` 和离线检查不自动初始化。旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
+
+仅在本机单进程调试默认助手时，可预先在 `.env.local` 中设置 `DATABASE_TYPE=sqlite`，保留 `AGENT_AUTH_MODE=development`。需要对话时再按 [.env.example](backend/.env.example) 填写模型配置。已有键直接编辑，每个键只写一次。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
@@ -35,7 +47,7 @@ DATABASE_TYPE=sqlite
 
 `development` 只供 `local` 单人调试，所有请求共用固定身份。`test` 和 `production` 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），业务应用须[接入已有登录和权限](docs/business-agent.md#接入已有登录和权限)。沿用 `development` 或缺少正式认证策略都会导致启动失败。切换存储不会切换认证方式。
 
-配置好默认助手后，可直接[安装依赖并启动开发服务](#启动开发服务)。首次调试建议用 `run`，需要让服务在后台运行时用 `start`。
+日常启停和独立的安装、检查、准备命令见[启动开发服务](#启动开发服务)。
 
 ### 模型窗口
 
@@ -163,6 +175,7 @@ services:
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
 | 查看帮助 | `.\service.ps1` | `bash service.sh` |
+| 独立模板本机初始化 | `.\service.ps1 setup` | `bash service.sh setup` |
 | 安装 | `.\service.ps1 install` | `bash service.sh install` |
 | 前台运行 | `.\service.ps1 run` | `bash service.sh run` |
 | 后台启动 | `.\service.ps1 start` | `bash service.sh start` |

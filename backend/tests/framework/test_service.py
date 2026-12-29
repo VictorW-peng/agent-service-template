@@ -77,7 +77,7 @@ def control(service, *args):
 def test_service_help_is_read_only(service):
     result = control(service)
     assert result.returncode == 0, result.stderr
-    for word in ("install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "clean",
+    for word in ("setup [local]", "install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "clean",
                  ".env.local", ".env.test", ".runtime"):
         assert word.encode() in result.stdout
     assert b"build" not in result.stdout
