@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if (!$args.Count) {
     @'
 Usage: .\service.ps1 <action> [arguments]
-  check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test> [-Json]  Validate settings or prepare before startup
+  check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test> [-json]  Validate settings or prepare before startup
   install [--refresh-lock]        Install locked dependencies in .venv
   run [local|test]                Run in foreground (Ctrl+C stops the service)
   start | restart [local|test]    Start or restart in background
@@ -34,7 +34,7 @@ function Stop-InvalidArguments {
 switch -CaseSensitive ($action) {
     { $_ -cin @('check', 'prepare', 'db-inspect', 'db-validate', 'db-migrate', 'db-prepare', 'admin-init') } {
         if ($arguments.Count -lt 1 -or $arguments.Count -gt 2 -or $arguments[0] -cnotin @('local','test') -or
-            ($arguments.Count -eq 2 -and $arguments[1] -cne '-Json')) { Stop-InvalidArguments }
+            ($arguments.Count -eq 2 -and $arguments[1] -ine '-json')) { Stop-InvalidArguments }
         $python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
         if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
             if ($arguments.Count -eq 2) {

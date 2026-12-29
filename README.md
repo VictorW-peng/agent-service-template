@@ -156,6 +156,8 @@ services:
 
 ### 启动开发服务
 
+在 `backend/` 中，Windows 用 `./service.ps1 check local -json` 或 `./service.ps1 prepare local -json`，Linux 用 `bash service.sh check local --json` 或 `bash service.sh prepare local --json`。短动作只在标准输出写一条脱敏 JSON。退出码 0 表示动作完成，1 表示阻塞或失败，2 表示参数或协议错误。
+
 在 `backend/` 运行。Windows 原生使用 PowerShell，无需 WSL 或 Docker。Linux 另需 Bash、flock、setsid 和 curl。两端都在服务根目录的 `.venv/` 安装依赖。虚拟环境由所在平台创建，不能跨系统复用。
 
 | 操作 | Windows PowerShell | Linux |

@@ -22,11 +22,16 @@ def invoke(*args, **settings):
         command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./service.ps1"]
     else:
         command = ["bash", "service.sh"]
-    result = subprocess.run([*command, *args, "-Json" if os.name == "nt" else "--json"],
+    result = subprocess.run([*command, *args, "-json" if os.name == "nt" else "--json"],
                             cwd=ROOT, env=env, capture_output=True, timeout=120)
     assert PRIVATE.encode() not in result.stdout + result.stderr
     assert b"Traceback" not in result.stderr
     return result.returncode, json.loads(result.stdout) if result.returncode != 2 else None
+
+
+def test_prepare_lowercase_json():
+    status, report = invoke("prepare", "local")
+    assert status == 0 and report["phase"] == "prepare" and report["status"] == "ok"
 
 
 def test_check_service():
