@@ -101,3 +101,29 @@
 `5be0b27` 仅将上述类型归为 `target`，保留协议版本 1、阻断状态和检查阶段，提示核对证书链、主机名和 `DATABASE_SSL_ROOT_CERT`。回归验证不输出私有路径或迁移建议，不写绑定文件，释放引擎。普通连接失败、权限不足、非证书 SSL 错误及仅文本提到证书异常的运行错误均保留原分类。未改动 TLS 配置、目标批准或授权逻辑。
 
 同一离线环境执行 `uv run --locked pytest -q -n 0 --basetemp=../.f8f84 tests/framework/fast/test_startup_commands.py tests/framework/test_store_migrations.py tests/framework/test_storage_startup.py tests/framework/fast/test_imports.py::ImportPolicy::test_repository`。退出码 0，77 项与 23 个子测试通过，1 个 PostgreSQL 子测试跳过，1 个 Nacos 警告，141.18 秒。此提交仅复验关联模块，未重跑完整离线套件，证书实库复核与其他 R09 专项仍由平台安排。
+
+## 第三轮评审后的平台补证
+
+依据平台仓 `fa5ef74` 的 `docs/workflows/project-environment.md` 第八节「分阶段实测」末五项。以下结果由平台实测，本仓本次仅核对记录。[第三轮评审](review.md)结论为代码评审通过、验收待完成，适用版本 `c4bcaef`，对应运行代码 `5be0b27`。
+
+### R09 从 Git 导出版本复测 TLS
+
+第三轮评审时可见的是与证书修复代码核对过的测试副本。平台随后直接从 Git 导出 Agent `c4bcaef`，在原先由 Java 率先登记、强制 TLS 的本机 PostgreSQL 17.12 专库独立复测。使用错误 CA 分别执行 `db-inspect`、`db-validate`、`db-prepare`，三次均返回 `status=blocked` 和 `code=target`，提示核对 `DATABASE_SSL_ROOT_CERT`，未输出测试证书路径、堆栈或迁移建议。恢复受信 CA 后 `verify-full` 通过，库内标识和原绑定文件内容均未改变。复测使用本次临时证书，未修改系统信任或调用外部服务。
+
+### R10、R11 五组开发项目联验
+
+固定初始化器 `374aa5e`、应用模板 `7ddcabd`、Agent `c4bcaef`。重新生成五组 React 项目，分别搭配 Java、Python、Java + Agent、Python + Agent、轻量 Agent，共 12 个组件。
+
+| 范围 | 平台实测结果 |
+| --- | --- |
+| 生成与 Git | 12 个组件的三环境文件均已生成，`PROJECT_ID` 和 `APP_NAME` 与项目及角色一致。私有文件被忽略，环境文件中仅 `.env.example` 进入索引和历史。测试与生产配置未带入本地密码或令牌，前端无数据库密码项。 |
+| WSL 配置合并 | 五组的开发、准备、生产及分角色外部文件 Compose 配置均可合并。未构建或运行这五组业务镜像。 |
+| Windows 首启与浏览器 | 使用本机依赖缓存，预置目标批准和首管文件。Windows PowerShell 5.1 在各项目根执行 `dev.ps1 start local -json`，五组各用一个 PostgreSQL 17.12 空库完成首启，`check`、`status` 通过。真实服务经 `/tools/` 的 HTTP 和 Chromium 登录均成功，普通应用可访问台账。三个带 Agent 的组合均能查看助手状态，缺模型时页面禁止发送，已授权请求返回 503 和 `model_not_configured`。运行中再次启动均复用原 PID。未调用外部模型或外部身份服务。 |
+| Windows 停服后再启动 | 五组停服后执行 `dev.ps1 start -json`，默认选择 `local`，未再次传入 `FIRST_ADMIN_FILE`。原管理员可经 HTTP 登录并查询本人信息。绑定文件内容及修改时间不变。逐库核对 v2 项目归属、实际库名、登录、各域及绑定标识一致，修订流就绪。再次停止后全部服务为 `stopped`，项目 Git 工作树干净。 |
+
+### 尚待验收的范围
+
+- **R08**　真实镜像构建与逐层秘密扫描、容器和 systemd 的生产只读挂载及显式 `auto` 冷重启仍待验。Windows 本机进程停启未模拟操作系统重启。
+- **R09**　上述复测仅补强制 TLS 专库证据。`datdba` 预建域、v1 旧协议拒绝、跨服务依赖冲突、异常首管、异机及同名异库和克隆的其余场景仍待验。
+- **R10**　Linux Python 3.13 的 `service.sh` 实机生命周期、PID 复用防护和带授权历史的进程重启仍待验。
+- **R11**　五组 Windows 开发联验覆盖上述路径，三仓其余组合与收尾仍待完成。短路径单进程全量通过 1908 项及 529 个子测试、跳过 46 项、另仓根 11 项通过的结果仅属于 `97db061`。`5be0b27` 的实施方定向回归为 77 项及 23 个子测试通过、1 个 PostgreSQL 子测试跳过。拟合入代码仍需按仓规补齐完整离线回归，Windows 长路径与多进程限制未复测。
