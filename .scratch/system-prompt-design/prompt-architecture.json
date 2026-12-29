@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "系统提示词架构：四层基础正文到模型请求",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "prompt-architecture.html",
+    "views": [
+      {
+        "id": "sources",
+        "label": "四层来源",
+        "focus": [
+          "contract",
+          "agentBaseline",
+          "businessPrompt",
+          "taskContext"
+        ],
+        "note": "四个贡献器按优先级分别读取文件；同一组内按清单顺序合并。"
+      },
+      {
+        "id": "assemble",
+        "label": "基础正文拼接",
+        "focus": [
+          "contract",
+          "agentBaseline",
+          "businessPrompt",
+          "taskContext",
+          "promptManager",
+          "basePrompt"
+        ],
+        "note": "5 → 10 → 30 → 90，空行分隔，合成一份基础系统提示词。"
+      },
+      {
+        "id": "request",
+        "label": "最终模型请求",
+        "focus": [
+          "basePrompt",
+          "finalize",
+          "runtimeAdditions",
+          "systemMessage",
+          "modelRequest"
+        ],
+        "note": "模板补充当次要求与环境能力，业务事实单列为临时 UserMsg。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "contract",
+      "type": "security",
+      "label": "平台执行契约",
+      "sublabel": "05 · ProtectedExecutionContractContributor",
+      "tag": "EXECUTION_CONTRACT.md",
+      "pos": [
+        30,
+        60
+      ],
+      "size": [
+        270,
+        80
+      ]
+    },
+    {
+      "id": "agentBaseline",
+      "type": "database",
+      "label": "助手通用基线",
+      "sublabel": "10 · AgentPromptContributor",
+      "tag": "PROFILE → SOUL → AGENTS",
+      "pos": [
+        30,
+        150
+      ],
+      "size": [
+        270,
+        80
+      ]
+    },
+    {
+      "id": "businessPrompt",
+      "type": "database",
+      "label": "业务提示词",
+      "sublabel": "30 · BusinessPromptContributor",
+      "tag": "BUSINESS → WORKFLOW → OUTPUT",
+      "pos": [
+        30,
+        240
+      ],
+      "size": [
+        270,
+        80
+      ]
+    },
+    {
+      "id": "taskContext",
+      "type": "database",
+      "label": "任务上下文",
+      "sublabel": "90 · TaskContextContributor",
+      "tag": "TASK_CONTEXT.md",
+      "pos": [
+        30,
+        330
+      ],
+      "size": [
+        270,
+        80
+      ]
+    },
+    {
+      "id": "promptManager",
+      "type": "backend",
+      "label": "PromptManager",
+      "sublabel": "按优先级，段内按清单",
+      "tag": "5 → 10 → 30 → 90",
+      "pos": [
+        345,
+        150
+      ],
+      "size": [
+        170,
+        86
+      ]
+    },
+    {
+      "id": "basePrompt",
+      "type": "backend",
+      "label": "基础系统提示词",
+      "sublabel": "非空段用空行拼接成一份文本",
+      "tag": "同一运行复用 · 记录来源",
+      "pos": [
+        580,
+        150
+      ],
+      "size": [
+        190,
+        86
+      ]
+    },
+    {
+      "id": "finalize",
+      "type": "backend",
+      "label": "on_model_call · 最终整理",
+      "sublabel": "补充当次要求、环境、知识与能力",
+      "tag": "检查 system 唯一且居首",
+      "pos": [
+        835,
+        150
+      ],
+      "size": [
+        220,
+        86
+      ]
+    },
+    {
+      "id": "runtimeAdditions",
+      "type": "cloud",
+      "label": "当次要求与运行说明",
+      "sublabel": "requirements · 环境 · 知识 · 能力",
+      "tag": "按需启用",
+      "pos": [
+        835,
+        315
+      ],
+      "size": [
+        220,
+        80
+      ]
+    },
+    {
+      "id": "systemMessage",
+      "type": "frontend",
+      "label": "首条 system 消息",
+      "sublabel": "基础正文 + 动态补充",
+      "tag": "messages[0]",
+      "pos": [
+        1120,
+        150
+      ],
+      "size": [
+        200,
+        86
+      ]
+    },
+    {
+      "id": "modelRequest",
+      "type": "external",
+      "label": "模型请求",
+      "sublabel": "POST /chat/completions",
+      "tag": "OpenAIChatModel · messages + tools",
+      "pos": [
+        1120,
+        315
+      ],
+      "size": [
+        200,
+        80
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "PromptBundle · 文件、顺序、版本",
+      "wraps": [
+        "contract",
+        "agentBaseline",
+        "businessPrompt",
+        "taskContext"
+      ],
+      "pad": 24
+    }
+  ],
+  "connections": [
+    {
+      "id": "contract-to-manager",
+      "from": "contract",
+      "to": "promptManager",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "agent-to-manager",
+      "from": "agentBaseline",
+      "to": "promptManager",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "business-to-manager",
+      "from": "businessPrompt",
+      "to": "promptManager",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "task-to-manager",
+      "from": "taskContext",
+      "to": "promptManager",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "manager-to-base",
+      "from": "promptManager",
+      "to": "basePrompt",
+      "label": "空行拼接"
+    },
+    {
+      "id": "base-to-finalize",
+      "from": "basePrompt",
+      "to": "finalize",
+      "label": "基础正文"
+    },
+    {
+      "id": "runtime-to-finalize",
+      "from": "runtimeAdditions",
+      "to": "finalize",
+      "label": "追加",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "finalize-to-system",
+      "from": "finalize",
+      "to": "systemMessage",
+      "label": "唯一 system"
+    },
+    {
+      "id": "system-to-request",
+      "from": "systemMessage",
+      "to": "modelRequest",
+      "label": "messages[0]",
+      "labelDy": 24
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "四层，始终按同一顺序拼接",
+      "items": [
+        "5 平台执行契约 → 10 助手通用基线 → 30 业务提示词 → 90 任务上下文",
+        "PROFILE → SOUL → AGENTS；BUSINESS → WORKFLOW → OUTPUT",
+        "只取启用且非空的段，段间空行，最后合成一份基础正文"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "基础正文之外，模板再补齐请求",
+      "items": [
+        "on_model_call 补充当次要求、运行环境、知识规则与能力说明",
+        "业务事实单列为临时 UserMsg；其他消息和 tools 仍进入同一模型请求",
+        "数字只决定文本顺序，授权仍由执行端核验"
+      ]
+    }
+  ]
+}
