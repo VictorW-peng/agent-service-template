@@ -78,8 +78,8 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
     declarations = INPUTS if root == ROOT else inputs(root) if (root / "startup.json").exists() else INPUTS
     if not declarations:
         raise ValueError("Invalid startup.json v2")
-    if values.keys() - declarations.keys():
-        raise ValueError(f"{source}: undeclared environment key")
+    # The updater retains obsolete keys. Only declared inputs can enter the process.
+    values = {k: v for k, v in values.items() if k in declarations}
     if (environ.get("AGENT_CONTAINER") == "1" and name != "production" and "DATABASE_HOST" not in environ
             and values.get("DATABASE_HOST") in {"127.0.0.1", "localhost", "::1"}):
         values["DATABASE_HOST"] = "host.docker.internal"

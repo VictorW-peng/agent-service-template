@@ -227,3 +227,24 @@ def test_business_inputs_apply_to_selected_environment(tmp_path):
     with pytest.raises(ValueError, match="FACTORY_CODE"):
         load_environment(tmp_path, {"APP_ENV": "test"})
     load_environment(tmp_path, {"APP_ENV": "test", "FACTORY_CODE": "a"})
+
+
+def test_unknown_private_inputs_are_preserved_but_never_exported(tmp_path):
+    path = tmp_path / ".env.local"
+    original = b"DEPRECATED_KEY=kept\nAGENT_CONTAINER=1\nDATABASE_HOST=127.0.0.1\nSERVER_PORT=10010\n"
+    path.write_bytes(original)
+    env = {}
+    load_environment(tmp_path, env)
+    assert "DEPRECATED_KEY" not in env and "AGENT_CONTAINER" not in env
+    assert env["SERVER_PORT"] == "10010" and env["DATABASE_HOST"] == "127.0.0.1"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("key", ["APP_ENV", "APP_ENV_FILE", "FIRST_ADMIN_FILE", "FIRST_ADMIN_PASSWORD",
+                                 "DATABASE_MIGRATION_CREDENTIAL_FILE", "DATABASE__URL", "DATABASE_URL",
+                                 "POSTGRESQL_DATABASE_URL"])
+def test_forbidden_private_keys_are_rejected_even_with_unknown_keys(tmp_path, key):
+    (tmp_path / ".env.local").write_text(f"DEPRECATED_KEY=kept\n{key}=secret-marker\n")
+    with pytest.raises(ValueError) as error:
+        load_environment(tmp_path, {})
+    assert "secret-marker" not in str(error.value)
