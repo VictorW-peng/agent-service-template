@@ -480,7 +480,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             await supervisor.shutdown()
             await resources.close()
 
+    health_headers = {}
+    if settings.APP_ENV in {"local", "test"}:
+        health_headers = {"X-App-Project": os.environ["PROJECT_ID"], "X-App-Env": settings.APP_ENV,
+                          "X-App-Service": "agent"}
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
+                     health_headers=health_headers,
                      lifespan=lifespan, business=business, api_prefix=prefix, mcp_enabled=mcp_enabled,
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),

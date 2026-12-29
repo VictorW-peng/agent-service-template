@@ -10,7 +10,15 @@ from .startup_contract import valid_value
 from .environment import INPUTS, load_environment, resolve_api_prefix, resolve_server_listener, resolve_shutdown_timeout
 from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
-APP_ENV = load_environment(ROOT)
+try:
+    APP_ENV = load_environment(ROOT)
+except ValueError as error:
+    # A failed bootstrap cannot export its diagnostics to the CLI. Carry only the
+    # declared key across that boundary, retaining the original exception type.
+    from .startup import config_error
+
+    error.startup_config_key = config_error(error).item["key"]
+    raise
 TEMPLATE = json.loads(TEMPLATE_FILE.read_text(encoding="utf-8"))
 PROJECT = (json.loads(APPLICATION_FILE.read_text(encoding="utf-8")) if APPLICATION_FILE.exists()
            else {"name": "agent-service-template-backend", "version": TEMPLATE["version"]})

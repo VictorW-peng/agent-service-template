@@ -60,10 +60,8 @@ def main():
         from .bootstrap import CheckError, check_production, create_app, create_debug_app, health, server_listener
     except Exception as error:
         if args.check or args.check_health:
-            from .framework.config.startup import config_error
-
-            key = config_error(error).item["key"]
-            if key != "agent":
+            key = getattr(error, "startup_config_key", None)
+            if key and key != "agent":
                 parser.error("invalid " + key)
             parser.error("cannot load APP_ENV settings, application manifest or app.business.application")
         raise
