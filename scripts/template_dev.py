@@ -28,6 +28,9 @@ BACKEND, TEST_HOST, RT_ROOT = REPO / "backend", REPO / "test-host", REPO / ".run
 RT = RT_ROOT / ("windows" if os.name == "nt" else "linux")
 OTHER_RT = RT_ROOT / ("linux" if os.name == "nt" else "windows")
 HOST = "127.0.0.1"
+IS_WINDOWS = os.name == "nt"
+PROC_ROOT = Path("/proc")
+LINUX_STOP_WAIT_SECONDS = 5.0
 PREFIX_RE = re.compile(r"^/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 TOKEN_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -292,53 +295,162 @@ def read_state() -> dict | None:
         and type(d.get("port")) is int and 1 <= d["port"] <= 65535 and type(d.get("backendPort")) is int and 1 <= d["backendPort"] <= 65535
         and isinstance(d.get("proxyPrefix"), str) and isinstance(d.get("apiPrefix"), str)
         and ((isinstance(d.get("created"), str) and bool(re.fullmatch(r"[0-9]+", d["created"])) and isinstance(d.get("executable"), str) and isinstance(d.get("entrypoint"), str))
-             if os.name == "nt" else (isinstance(d.get("startTime"), str) and bool(re.fullmatch(r"[0-9]+", d["startTime"]))))
+             if IS_WINDOWS else (isinstance(d.get("startTime"), str) and bool(re.fullmatch(r"[0-9]+", d["startTime"]))))
     )
     if not ok:
         raise DevError("Invalid test-host identity record; no process was changed.")
     return d
 
 
-def _proc_meta(pid: int):
-    if os.name == "nt":
-        ps = shutil.which("powershell.exe") or shutil.which("pwsh.exe") or tool("powershell.exe")
-        res = subprocess.run([ps, "-NoProfile", "-Command", WIN_PROC_PS.format(pid=pid)], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-        raw = res.stdout.strip()
-        if res.returncode != 0 or raw == "unavail":
-            raise DevError("Unable to verify Windows process identity; no process was changed.")
-        return None if not raw or raw == "null" else json.loads(raw)
+def _win_proc(pid: int) -> dict | None:
+    ps = shutil.which("powershell.exe") or shutil.which("pwsh.exe") or tool("powershell.exe")
+    res = subprocess.run([ps, "-NoProfile", "-Command", WIN_PROC_PS.format(pid=pid)], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    raw = res.stdout.strip()
+    if res.returncode != 0 or raw == "unavail":
+        raise DevError("Unable to verify Windows process identity; no process was changed.")
+    return None if not raw or raw == "null" else json.loads(raw)
+
+
+def _linux_stat(pid: int) -> tuple[str, int, int, str] | None:
     try:
-        t = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+        t = (PROC_ROOT / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
         return None
     except OSError as exc:
         raise DevError("Unable to inspect process state; no process was changed.") from exc
-    f = t[t.rfind(")") + 2 :].split()
-    return (f[0], f[19]) if len(f) > 19 else None
+    rparen = t.rfind(")")
+    if rparen < 0:
+        raise DevError("Invalid /proc stat format; no process was changed.")
+    f = t[rparen + 2 :].split()
+    if len(f) <= 19:
+        raise DevError("Invalid /proc stat fields; no process was changed.")
+    try:
+        return (f[0], int(f[2]), int(f[3]), f[19])
+    except ValueError as exc:
+        raise DevError("Invalid /proc stat fields; no process was changed.") from exc
+
+
+def _linux_member_owned(pid: int, info: tuple[str, int, int, str], st: dict, *, is_leader: bool) -> bool | None:
+    _, pgrp, session, start_str = info
+    pgid = st["processId"]
+    if pgrp != pgid or session != pgid:
+        return False
+    expected_start = int(st["startTime"])
+    actual_start = int(start_str)
+    if (actual_start != expected_start) if is_leader else (actual_start < expected_start):
+        return False
+    try:
+        entries = set((PROC_ROOT / str(pid) / "environ").read_bytes().split(b"\0"))
+    except (FileNotFoundError, ProcessLookupError):
+        return None if not (PROC_ROOT / str(pid) / "stat").exists() else False
+    except OSError:
+        return False
+    return (
+        f"AGENT_TEMPLATE_DEV_HOST_ROOT={st['root']}".encode() in entries
+        and f"AGENT_TEMPLATE_DEV_HOST_TOKEN={st['token']}".encode() in entries
+    )
+
+
+def _linux_scan_group(st: dict) -> tuple[bool, list[int], list[int]]:
+    pgid = st["processId"]
+    expected_start = int(st["startTime"])
+    leader_alive = False
+    live_members: list[int] = []
+    verified_zombies: list[int] = []
+
+    leader = _linux_stat(pgid)
+    if leader is not None:
+        if leader[0] == "Z":
+            if leader[1] != pgid or leader[2] != pgid or int(leader[3]) != expected_start:
+                raise DevError("Process identity mismatch; no process was changed.")
+            verified_zombies.append(pgid)
+        else:
+            owned = _linux_member_owned(pgid, leader, st, is_leader=True)
+            if owned is False:
+                raise DevError("Process identity mismatch; no process was changed.")
+            if owned is True:
+                leader_alive = True
+                live_members.append(pgid)
+
+    try:
+        proc_entries = list(PROC_ROOT.iterdir())
+    except OSError as exc:
+        raise DevError("Unable to scan /proc for process group verification; record retained.") from exc
+
+    for entry in proc_entries:
+        if not entry.name.isdigit():
+            continue
+        mpid = int(entry.name)
+        if mpid == pgid:
+            continue
+        try:
+            raw_stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
+            continue
+        rparen = raw_stat.rfind(")")
+        if rparen < 0:
+            continue
+        f = raw_stat[rparen + 2 :].split()
+        if len(f) <= 19:
+            continue
+        try:
+            info = (f[0], int(f[2]), int(f[3]), f[19])
+        except ValueError:
+            continue
+        if info[1] != pgid:
+            continue
+        if info[0] == "Z":
+            if info[2] != pgid or int(info[3]) < expected_start:
+                raise DevError("Process identity mismatch in process group; record retained and no process was changed.")
+            verified_zombies.append(mpid)
+            continue
+        owned = _linux_member_owned(mpid, info, st, is_leader=False)
+        if owned is False:
+            raise DevError("Process identity mismatch in process group; record retained and no process was changed.")
+        if owned is True:
+            live_members.append(mpid)
+
+    return leader_alive, live_members, verified_zombies
+
+
+def _linux_group_state(st: dict) -> tuple[str, list[int]]:
+    pgid = st["processId"]
+    leader_alive, live_members, verified_zombies = _linux_scan_group(st)
+    if live_members:
+        return ("alive" if leader_alive else "residual"), live_members
+    try:
+        os.kill(-pgid, 0)
+    except ProcessLookupError:
+        return "dead", []
+    except PermissionError as exc:
+        raise DevError("Process identity mismatch; no process was changed.") from exc
+    if verified_zombies:
+        return "dead", []
+    leader_alive, live_members, verified_zombies = _linux_scan_group(st)
+    if live_members:
+        return ("alive" if leader_alive else "residual"), live_members
+    try:
+        os.kill(-pgid, 0)
+    except ProcessLookupError:
+        return "dead", []
+    except PermissionError as exc:
+        raise DevError("Process identity mismatch; no process was changed.") from exc
+    if verified_zombies:
+        return "dead", []
+    raise DevError("Unable to confirm residual process group ownership; record retained and no process was changed.")
 
 
 def check_process(st: dict) -> str:
-    pid, info = st["processId"], _proc_meta(st["processId"])
-    if info is None:
-        return "dead"
-    if os.name == "nt":
+    if IS_WINDOWS:
+        info = _win_proc(st["processId"])
+        if info is None:
+            return "dead"
         exe_ok = os.path.normcase(os.path.normpath(info.get("exe") or "")) == os.path.normcase(os.path.normpath(st["executable"]))
         cmd = info.get("cmd") or ""
         if str(info.get("created")) != st["created"] or not exe_ok or st["entrypoint"].lower() not in cmd.lower() or not re.search(rf"(?:^|\s)--port\s+{st['port']}(?:\s|$)", cmd):
             raise DevError("Process identity mismatch; no process was changed.")
         return "alive"
-    if info[0] == "Z":
-        return "dead"
-    try:
-        entries = set(Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"))
-        ok = info[1] == st["startTime"] and os.getsid(pid) == pid and f"AGENT_TEMPLATE_DEV_HOST_ROOT={st['root']}".encode() in entries and f"AGENT_TEMPLATE_DEV_HOST_TOKEN={st['token']}".encode() in entries
-    except FileNotFoundError:
-        return "dead"
-    except OSError:
-        ok = False
-    if not ok:
-        raise DevError("Process identity mismatch; no process was changed.")
-    return "alive"
+    return _linux_group_state(st)[0]
 
 
 def stop_host() -> None:
@@ -347,8 +459,8 @@ def stop_host() -> None:
         print("test-host: stopped.")
         return
     status, pid = check_process(st), st["processId"]
-    if status == "alive":
-        if os.name == "nt":
+    if IS_WINDOWS:
+        if status == "alive":
             tk = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
             subprocess.run([str(tk) if tk.is_file() else "taskkill.exe", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
             end = time.monotonic() + 10.0
@@ -356,27 +468,24 @@ def stop_host() -> None:
                 time.sleep(0.15)
             if check_process(st) == "alive":
                 raise DevError("test-host stop timed out; identity record and logs retained.")
-        else:
-            def pg_alive() -> bool:
-                try:
-                    os.kill(-pid, 0)
-                    return True
-                except ProcessLookupError:
-                    return False
-                except PermissionError:
-                    return True
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                if check_process(st) != "alive":
+    elif status in {"alive", "residual"}:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            state_now, _ = _linux_group_state(st)
+            if state_now == "dead":
+                break
+            try:
+                os.killpg(pid, sig)
+            except ProcessLookupError:
+                break
+            except PermissionError as exc:
+                raise DevError("Process identity mismatch; no process was changed.") from exc
+            end = time.monotonic() + LINUX_STOP_WAIT_SECONDS
+            while time.monotonic() < end:
+                if _linux_group_state(st)[0] == "dead":
                     break
-                try:
-                    os.killpg(pid, sig)
-                except ProcessLookupError:
-                    break
-                end = time.monotonic() + 5.0
-                while pg_alive() and time.monotonic() < end:
-                    time.sleep(0.1)
-            if pg_alive():
-                raise DevError("test-host process group still exists after stop timeout; record retained.")
+                time.sleep(0.1)
+        if _linux_group_state(st)[0] != "dead":
+            raise DevError("test-host process group still exists after stop timeout; record retained.")
     safe_path(RT / "host.json").unlink(missing_ok=True)
     print("test-host: removed stale process record; logs retained." if status == "dead" else "test-host: stopped; logs retained.")
 
@@ -384,8 +493,8 @@ def stop_host() -> None:
 def start_or_reuse_host(cfg: dict, backend: dict) -> None:
     st = read_state()
     if st is not None:
-        if check_process(st) == "dead":
-            raise DevError("Stale test-host process record exists. Run stop first.")
+        if check_process(st) != "alive":
+            raise DevError("Stale or residual test-host process record exists. Run stop first.")
         if any(st[k] != cfg[k] for k in ("port", "backendPort", "proxyPrefix", "apiPrefix")):
             raise DevError("test-host configuration changed. Use restart to apply new port or proxy prefix.")
         if not http_ready(st["url"] + "/"):
@@ -406,14 +515,18 @@ def start_or_reuse_host(cfg: dict, backend: dict) -> None:
         kw["creationflags" if os.name == "nt" else "start_new_session"] = (0x08000000 | 0x00000200) if os.name == "nt" else True
         with host_log.open("ab") as s:
             proc = subprocess.Popen([node_exe, str(vite_js), "--host", HOST, "--port", str(cfg["port"]), "--strictPort"], stdout=s, **kw)
-        info = _proc_meta(proc.pid)
-        if info is None or (os.name != "nt" and info[0] == "Z"):
-            proc.poll()
-            raise DevError(f"test-host exited during startup. Inspect {host_log}.")
-        rec = {
-            "root": root_str, "token": token, "processId": proc.pid, "host": HOST, **cfg, "logPath": str(host_log),
-            **({"created": info["created"], "executable": info["exe"], "entrypoint": str(vite_js)} if os.name == "nt" else {"startTime": info[1]}),
-        }
+        if os.name == "nt":
+            info = _win_proc(proc.pid)
+            if info is None:
+                raise DevError(f"test-host exited during startup. Inspect {host_log}.")
+            os_fields = {"created": info["created"], "executable": info["exe"], "entrypoint": str(vite_js)}
+        else:
+            li = _linux_stat(proc.pid)
+            if li is None or li[0] == "Z":
+                proc.poll()
+                raise DevError(f"test-host exited during startup. Inspect {host_log}.")
+            os_fields = {"startTime": li[3]}
+        rec = {"root": root_str, "token": token, "processId": proc.pid, "host": HOST, **cfg, "logPath": str(host_log), **os_fields}
         sf = safe_path(RT / "host.json")
         atomic_write(sf, json.dumps(rec, indent=2) + "\n")
         end = time.monotonic() + 60.0
@@ -467,8 +580,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             st = read_state()
             if st is not None:
-                if check_process(st) == "dead":
+                proc_state = check_process(st)
+                if proc_state == "dead":
                     kind, msg = "error", "stale process record; run stop"
+                elif proc_state == "residual":
+                    kind, msg = "error", "residual child process in group; run stop"
                 elif http_ready(st["url"] + "/"):
                     kind, msg = "ready", f"ready: PID {st['processId']}, {st['url']} -> {st['proxyTarget']}"
                 else:
@@ -503,8 +619,8 @@ def main(argv: list[str] | None = None) -> int:
         pre_cfg = resolve_cfg(pre_env)
         if action == "start":
             if st is not None:
-                if check_process(st) == "dead":
-                    raise DevError("Stale test-host process record exists. Run stop first.")
+                if check_process(st) != "alive":
+                    raise DevError("Stale or residual test-host process record exists. Run stop first.")
                 if any(st[k] != pre_cfg[k] for k in ("port", "backendPort", "proxyPrefix", "apiPrefix")):
                     raise DevError("test-host configuration changed. Use restart to apply new port or proxy prefix.")
             else:
