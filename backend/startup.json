@@ -935,7 +935,7 @@
       "purpose": "数据库类型",
       "remedy": "核对当前服务的 DATABASE_TYPE",
       "defaults": {
-        "local": "postgresql",
+        "local": "sqlite",
         "test": "postgresql",
         "production": "postgresql"
       },
