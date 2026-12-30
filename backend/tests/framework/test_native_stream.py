@@ -9,6 +9,23 @@ from .test_thinking import ask
 ROUTE = {"MODEL_THINKING_PARAM": "chat_template_kwargs.enable_thinking"}
 
 
+def test_thinking_grant_expires_on_next_call_or_settlement():
+    from app.framework.runtime.run_access import BoundAccess
+
+    access = BoundAccess(None, "session", "run", None)
+    first = access.begin_thinking("reply", b"same request")
+    second = access.begin_thinking("reply", b"same request")
+    assert not access.allows_thinking("reply", first)
+    assert not access.allows_thinking("other", second)
+    access.end_thinking(first)
+    assert access.allows_thinking("reply", second)
+    access.end_thinking(second)
+    assert not access.allows_thinking("reply", second)
+    third = access.begin_thinking("reply", b"same request")
+    assert access.begin_thinking("reply", None) is None
+    assert not access.allows_thinking("reply", third)
+
+
 def test_request_debug_is_metadata_only(capsys):
     with with_model(lambda _: streamed_reply({"content": "ok"}), debug_model_requests=True) as client:
         assert ask(client, input="sensitive-field-96")["status"] == "completed"
@@ -16,6 +33,60 @@ def test_request_debug_is_metadata_only(capsys):
     assert "sensitive-field-96" not in str(output)
     record = next(json.loads(line) for line in output.out.splitlines() if line.startswith('{"run_id"'))
     assert record["message_count"] > 0
+
+
+@pytest.mark.parametrize("change", ["system", "definition", "unchanged"])
+def test_changed_prompt_or_offered_schema_blocks_native_text(monkeypatch, change):
+    from copy import deepcopy
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.framework.agentscope.context import window
+    from support.runs import read_marker
+
+    prepare = window.prepare
+
+    async def change_after_selection(*args, **kwargs):
+        messages, tools, choice = await prepare(*args, **kwargs)
+        if change == "system":
+            messages[0].content[0].text += " changed-fixture"
+        elif change == "definition":
+            tools = deepcopy(tools)
+            tools[0]["function"]["description"] += " changed-fixture"
+        return messages, tools, choice
+
+    def respond(request):
+        assert (b"changed-fixture" in request.content) == (change != "unchanged")
+        return streamed_reply({"reasoning": "hidden-fixture"}, {"content": "ok"})
+
+    monkeypatch.setattr(window, "prepare", change_after_selection)
+    with with_model(respond, business=replace(application, local_tools=(read_marker,)), **ROUTE) as client:
+        run = ask(client)
+        assert run["answer"] == "ok"
+        expected = "available" if change == "unchanged" else "status_only"
+        assert run["thinking"][0]["body_status"] == expected
+        assert ("hidden-fixture" in str(replay(client, run["session_id"]))) == (change == "unchanged")
+
+
+def test_private_history_created_while_thinking_disabled(tmp_path):
+    from dataclasses import replace
+    from app.bootstrap import application
+
+    private = replace(application, prompts=replace(application.prompts, public_instructions=False))
+    config = dict(default_storage=True, AGENT_WORKSPACE_DIR=str(tmp_path), **ROUTE)
+    with with_model(lambda _: streamed_reply({"content": "private-derived"}), business=private,
+                    MODEL_GENERATION_PARAMS='{"chat_template_kwargs":{"enable_thinking":false}}', **config) as client:
+        first = ask(client)
+
+    def respond(request):
+        assert b"private-derived" in request.content
+        return streamed_reply({"reasoning_content": "hidden-fixture"}, {"content": "ok"})
+
+    with with_model(respond, **config) as client:
+        follow = ask(client, session_id=first["session_id"])
+        assert follow["answer"] == "ok"
+        assert follow["thinking"][0]["body_status"] == "status_only"
+        assert "hidden-fixture" not in str(replay(client, first["session_id"]))
+
 
 @pytest.mark.parametrize("control", ["thinking_enabled", "reasoning_effort", "extra_body"])
 def test_server_only(control):
@@ -65,11 +136,15 @@ def test_native_replay_and_pages(field):
         assert follow["thinking"][0]["body_status"] == "available"
         assert len(sent) == 2 and "first " not in str(sent[1])
 
-@pytest.mark.parametrize(("public", "legacy"), [(True, False), (False, False), (True, True), (False, True)])
-def test_scope_is_rechecked_after_tool_and_followup(public, legacy, monkeypatch):
+@pytest.mark.parametrize(("public", "legacy", "exclude"), [
+    (True, False, False), (False, False, False), (True, True, False), (False, True, False),
+    (False, False, True),
+])
+def test_scope_is_rechecked_after_tool_and_followup(public, legacy, exclude, monkeypatch):
     from dataclasses import replace
     from app.bootstrap import application
-    from app.extensions import Permit
+    from app.extensions import ContextPolicy, Permit
+    from pydantic import BaseModel
     from support.access import TestAccess
     from support.runs import read_marker
 
@@ -95,6 +170,15 @@ def test_scope_is_rechecked_after_tool_and_followup(public, legacy, monkeypatch)
 
     business = replace(application, access=replace(access.policy, decide=decide),
                        local_tools=(read_marker,), public_thinking_tools=(read_marker,))
+    if exclude:
+        class Reference(BaseModel, strict=True, frozen=True, extra="forbid"):
+            number: int
+
+        async def authorize(request, context):
+            async def read(target):
+                return target.source != ("local", "read_marker") or target.run_id == target.origin_run_id
+            return read
+        business = replace(business, context=ContextPolicy(Reference, authorize))
     with with_model(respond, business=business, AGENT_AUTH_MODE="required", **ROUTE) as client:
         client.headers.update(access.headers("alice"))
         first = ask(client)
@@ -110,8 +194,11 @@ def test_scope_is_rechecked_after_tool_and_followup(public, legacy, monkeypatch)
             monkeypatch.setattr(outline, "delivered", old_projection)
         second = ask(client, session_id=first["session_id"])
         assert len(requests) == 4
-        for run in [first, second]:
-            assert run["thinking"][0]["body_status"] == ("available" if public else "status_only"), first["tools"]
+        assert first["thinking"][0]["body_status"] == ("available" if public else "status_only")
+        if exclude:
+            assert "sample-marker" not in str(requests[-1]) and "ok" not in [
+                m.get("content") for m in requests[-1]["messages"]]
+        assert second["thinking"][0]["body_status"] == ("available" if public or exclude else "status_only")
         assert ("native-test" in str(replay(client, first["session_id"], headers=access.headers("alice")))) == public
         block = first["thinking"][0]
         path = f"/api/runs/{first['run_id']}/thinking/{block['reply_id']}/0?through=1"

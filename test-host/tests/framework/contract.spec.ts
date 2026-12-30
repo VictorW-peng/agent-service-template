@@ -3723,7 +3723,7 @@ test("thinking is server controlled even with legacy browser preferences", async
   await controlledStream(page);
   await page.addInitScript(() => localStorage.setItem("agent-chat-thinking:first", "false"));
   await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "A", name: "助手", tools: [], suggestions: [], local_thinking_preview: true,
+    viewer_key: "A", name: "助手", model_configured: true, tools: [], suggestions: [], local_thinking_preview: true,
     thinking_preference_key: "first", thinking_control: { supported: true, default_enabled: true },
   }}));
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
@@ -3897,7 +3897,7 @@ test("thinking invalid identity, orphan end and gap each restore the snapshot", 
 test("thinking timeline and server defaults work in each embedded entry", async ({ page }) => {
   await controlledStream(page);
   await page.route("**/api/agent/app", r => r.fulfill({ json: {
-    viewer_key: "A", name: "助手", tools: [], suggestions: [],
+    viewer_key: "A", name: "助手", model_configured: true, tools: [], suggestions: [],
     thinking_preference_key: "entry-user", thinking_control: { supported: true, default_enabled: true },
   } }));
   const thinking = [{ reply_id: "rep", block_index: 0, status: "finished", text: "", start_seq: 1, duration_ms: 2000 }];

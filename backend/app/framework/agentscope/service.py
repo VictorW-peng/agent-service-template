@@ -27,7 +27,7 @@ from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import MemoryView, RunToolBinding, template_agent
 from .generation import thinking_default
-from .outline import projection_fingerprint, public_exchange, public_role
+from .outline import private_sources_in_input, projection_fingerprint, public_exchange, public_role
 from .reasoning import without_thinking
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
@@ -129,6 +129,7 @@ class AgentService(SessionStorage):
         self.debug_requests = debug_model_requests
         self.generation = generation or {}
         self.thinking_field = thinking_field
+        self.reviewed_dispatch = None
         self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
@@ -187,6 +188,12 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools, attempt.policies)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if self.business.bind is not None:
+                    dispatch = self.reviewed_dispatch
+                    attempt.public_instructions &= bool(
+                        dispatch and dispatch.accepts(attempt.hooks.middlewares)
+                        and attempt.hooks == RunHooks(middlewares=attempt.hooks.middlewares)
+                    )
                 if self.knowledge is not None:
                     try:
                         plan = knowledge_plan(self.knowledge.config, self.business.knowledge, attempt.hooks.knowledge)
@@ -244,7 +251,7 @@ class AgentService(SessionStorage):
             attempt.publish_thinking = accepted.publish_thinking
         attempt.public_instructions = bool(
             public_role(business.prompts, self.prompts) and business.agent_cls is Agent
-            and business.memory is None and business.bind is None and accepted.context is None
+            and business.memory is None and accepted.context is None
             and accepted.output_type is None and not business.generation_extensions)
         attempt.approved_tools = business.public_thinking_tools
         attempt.approved_versions = business.local_tool_versions
@@ -410,8 +417,15 @@ class AgentService(SessionStorage):
                 saved_state = delivered_state(saved_state, attempt.reply_ids, history)
                 saved_state.reply_context.structured_output = structured_value
             state = attempt.retention.save(saved_state, declaration, structured_value)
+            if attempt.private_reply:
+                # A missing proof on a new private response must not fall back
+                # to the legacy delivered-text comparison on a later turn.
+                for entry in state["history"]:
+                    if entry["id"] == saved_state.reply_id:
+                        entry["native_withheld"] = True
             if (attempt.public_instructions and not attempt.knowledge and attempt.access is not None
-                    and not attempt.access.restricted and not attempt.data_json and not attempt.requirements):
+                    and not attempt.private_reply and not private_sources_in_input(attempt)
+                    and not attempt.data_json and not attempt.requirements):
                 history = {item["id"]: item for item in state["history"]}
                 for message in saved_state.context:
                     if message.id not in (attempt.input_id, saved_state.reply_id) or message.id not in history:

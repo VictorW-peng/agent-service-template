@@ -1,13 +1,15 @@
 # 后端控制、按调用授权的原生思考流设计
 
-2026-12-29 · [规格](spec.md) · [PR #43 评审原文与交接](review.md) · [ADR 提案](../../docs/adr/0032-native-thinking-stream.md)
+2026-12-30 · [规格](spec.md) · [PR #43 最新复审](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6552979073) · [前轮交接](review.md) · [ADR 提案](../../docs/adr/0032-native-thinking-stream.md)
 
-**本地已实施，尚待复验。** 以[交接表](review.md#复验记录)为准。 基线 `bfd8faf` 已实现前端开关、公开说明和本机临时预览。内网实际模型、模板、解析器及强度尚未核实。原[设计复核 D01–D05](design-review.md)与[旧设计](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/design.md)保留为历史依据。
+**本轮本地修复待复验。** `6d013a2` 已实现后端配置、原生流与限期存储。对照 `main@4e9e579`，本轮先解决 R16 启动兼容，再解决 R17 台账场景的调用授权。沿用现有 SSE、分页接口、保留期限和前端交互。内网实际模型、模板、解析器及强度仍待实测。
 
 ## 模块与接口
 
 | 评审要求 | 设计与验收入口 |
 | --- | --- |
+| R16 · P0 · 合入 #44 后启动校验失败 | [PostgreSQL 启动与迁移](#r16-postgresql-启动与迁移) · A27 |
+| R17 · P1 · 台账启用后普通问答缺少思考正文 | [台账绑定与实际输入](#r17-台账绑定与实际输入) · A28、A29 |
 | 优先处理受限工具、调试泄露、撤权和失败交付 | [逐次授权与停止交付](#1-先封住受限数据和迟到交付) · [09](issues/09-delivery-safety.md) |
 | 后端默认开启、均衡强度和内网适配 | [路由核验](#2-后端默认值和路由核验) · [10](issues/10-server-policy.md) |
 | 追问与工具前后连续展示 | [历史和工具](#3-历史工具与-sdk-副本) · [分段与顺序](#4-从模型首片到会话事件) · [12](issues/12-chat.md) |
@@ -42,6 +44,17 @@ R01–R04 先在现有路径复现并阻断，再用同一组反例覆盖新路�
 R01 的关键在授权发生处。保存本次许可范围类别、实际解析的工具身份与版本、调用和结果对应关系、公开投影一致性及消息指纹。受限标记随结果、引用和派生摘要传播，不能凭工具注册、同值摘要、成功状态或旧 `public_outline` 指纹消除。证明写入独立受保护的来源清单，不在 SSE 携带范围、指令或内部名称。工具权限与确认规则遵循 [ADR 0016](../../docs/adr/0016-tool-result-visibility.md) 和 [ADR 0025](../../docs/adr/0025-tool-operation-confirmation.md)。
 
 R02 将 `show_request` 改成输出允许清单。保留运行代号、调用序号、阶段、计数、耗时、经校验的思考控制枚举和错误码。禁止打印消息、提示、临时数据、工具定义与参数、原始响应、未知扩展、请求头、凭据和异常对象。覆盖压缩、HTTP 调试、SDK 跟踪、标准流、后台日志和 SQL 参数日志。用非敏感夹具在测试进程内捕获出站选项，不靠生产请求转储取证。同步缩小 [ADR 0013](../../docs/adr/0013-model-generation-parameters.md) 的调试范围。
+
+### R17 台账绑定与实际输入
+
+`6d013a2` 中，[服务入口](../../backend/app/framework/agentscope/service.py)把 `business.bind is None` 并入指令公开判断，[public_messages](../../backend/app/framework/agentscope/outline.py)遇到中间件就拒绝，并在仅提供发现入口时把整个工具目录加入核验。结果是同一普通问题在无绑定时为 `available`，启用台账后为 `status_only`。本轮将核验范围限定在框架能证明的本次调用输入与输出路径。
+
+1. **绑定与透传。** [轻量应用和业务桥接](../../backend/app/business/agent.py)共用 [bind_tooling](../../backend/app/business/tooling.py)。把可公开指令的审核与是否安装绑定分开。由框架对照已审核的绑定、钩子实现及版本，逐个核对组合后的中间件。普通问答下 `LedgerDispatch` 只参与工具分派，台账专用的 `_LedgerList` 单独处理要求与答案，只有确认该分支未注入要求、数据或替换答案时才允许通过。遇到台账专用分支的 `update_prompt`、结果过滤、未知钩子或无法核实的改写，保留该业务逻辑并禁止本次原文交付。不能仅凭问题字符串、类名或中间件自报透传放行。
+2. **目录与发现。** 注册工具不等于向模型提供了其定义。仅发送 `DiscoverCapabilities` 时核对公开入口本身和系统提示中的实际能力说明，不遍历未发送的目录。实际带入目录摘要、工具说明或发现结果时逐项核验，仍遵循 R06 的唯一匹配与来源要求。定义可见不授予执行或结果展示权限。
+3. **调用与返回。** 工具前的获准段可实时交付。工具返回后重新绑定许可、实参、调用标识、模型所见结果与完整公开结果。已审核的公开工具通过后可继续展示。`list_in_use_tooling` 使用 `ToolResultRule(model=_model_result)`，不得整体加入 `public_thinking_tools`，也不能因用户有台账查看权就放行其模型投影。实际输入含受限或未证实材料时不写正文批次。
+4. **发出与交付。** 在中间件运行前保留可信来源与预期输入，核对改写后的消息、实际工具定义、参数和上下文。沿用 [model.py](../../backend/app/framework/agentscope/model.py) 的 `verified_request` 在最终 HTTP 出站点比对完整报文，避免以改写后的同一份数据自证。校验通过才为当前调用建立证明。`NativeSegment.push` 与 [RunOutput.publish_thinking](../../backend/app/framework/runtime/output.py) 校验同一调用和段的证明、当前权限与失效状态，禁止跨调用复用。
+5. **受限材料退出。** [运行授权](../../backend/app/framework/runtime/run_access.py)的 `restricted` 汇总整轮已用来源，保留它对业务授权、结果保护和历史复用的约束。思考正文另按本次输入及其派生关系判断。仅在证明受限原值、摘要、引用及派生内容均已退出时才可重新展示，不能清空运行授权记录换取展示。首次核验失败的段不得中途补发。授权失效仍立即停止交付。
+6. **追问与回看。** 生成 `native_projection_v1` 时核实实际交付消息与工具配对，禁止用绑定存在与否替代证明。追问与重新生成从各自分支重新核验。将已审核透传规则及版本纳入 `policy_stamp`，保留工具结果规则与版本检查。沿用 [段证明校验](../../backend/app/framework/db/thinking.py)，不修改 0011 表结构。旧证明无法验证时拒读，策略收紧后不得通过刷新、分页、补读或缓存重新取得原文。保留 R03 的保守失效策略和 R15 的 `remaining_ms` 过期清理。
 
 ### 撤权和异常的交付边界
 
@@ -165,10 +178,31 @@ R02 将 `show_request` 改成输出允许清单。保留运行代号、调用序
 
 ## 7. 升级与回退
 
+### R16 PostgreSQL 启动与迁移
+
+[0011_native_thinking](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 已接在 `0010_embedded_mcp_service` 之后。#44 的 [plans](https://github.com/VictorW-peng/agent-service-template/blob/4e9e579f73e4d452dbd1e2db85537ea007967b12/backend/app/framework/db/inspection.py#L27-L43) 在连接数据库前核对每个域的迁移头与批准清单末项。`agent_app` 仍以 0010 结尾，故自动合并结果会报 `DatabaseStartupError: Unapproved migration head`。保留 0011 迁移并补全审批链。
+
+1. **同步分支。** 实施时同步最新 `main`。按评审基线，冲突涉及 `backend/app/framework/api/app.py`、`backend/app/framework/api/runs.py`、`frontend-module/core/api.ts`、`docs/current/README.md`、`docs/current/agent-service.md`。合并时同时保留 #44 启动与身份校验、当前请求契约、运行授权和思考分页。自动合并的数据库模块也需逐项核对。
+2. **批准结构。** 依照 [#44 的 protocol_v1 规范](https://github.com/VictorW-peng/agent-service-template/blob/4e9e579f73e4d452dbd1e2db85537ea007967b12/backend/app/framework/db/protocol_v1/README.md)，使用锁定依赖，在独立一次性 PostgreSQL 17.12 空库的回滚事务内顺序重放冻结迁移。复核真实结构后在 `backend/app/framework/db/protocol_v1/structure.json` 的 `agent_app` 下保留 0009、0010，末尾追加完整 0011 定义。核对两张思考表、外键、唯一约束、序列归属和会话投影、段查询、到期清理索引。禁止从待升级库反向批准结构。
+3. **声明升级路径。** `backend/startup.json` 的 `database.revisions` 为 `agent_app` 分别声明 `empty`、`0009_tool_confirmation`、`0010_embedded_mcp_service` 到 `0011_native_thinking` 的路径。按原修订图依次执行，已登记 0011 只校验。其他域保持原路径，复核业务域对框架版本的兼容声明，冲突时阻断。
+4. **审阅与授权。** 同步 `protocol_v1/review.sql` 的 0011 变更和各起点的增量授权。核对 [permissions.py](../../backend/app/framework/db/permissions.py) 与 #44 权限检查一致。运行角色对 `t_thinking_segment` 可增删改查，对 `t_thinking_part` 仅可查询、插入、删除，对相应序列仅授 `USAGE`。迁移身份与运行身份分离，不放宽 DDL 权限、跳过清单或手改版本。审阅 SQL 不直接用于生产迁移。
+
+### 发布与回退顺序
+
 1. 先盘点宿主、长连接、旧配置、授权声明与 SDK 副本。旧 `public_outline_tools` 仅是旧说明审核记录，不能直接授权原生推理。迁移为明确审核过的工具定义范围，再逐次核验实际许可。旧 `MODEL_THINKING_DESCRIPTION` 移除并给出迁移提示，不翻译为新授权。
 2. 先安装增量迁移与能识别新引用、拒读和脱敏的兼容读取版本，暂不写新正文。先更新客户端，使旧后端也收到不带偏好的请求，清退旧长连接，再启用严格 API 和已验路由。未兼容的宿主不能接新写入端。旧事件保留原序号，禁止旧预览、旧说明或 SDK 记录补正文。
 3. 回退先停接新写、终止旧订阅并排空安全事件，再切换到兼容读取版本。保留新表、失效标记、最早可续读游标和清理任务。禁止直接切回会忽略授权或无法识别序号缺口的旧二进制。验证旧请求、升级中断、重启、过期及回退后再升级均不重复执行。
 
 ## 测试设计
 
-以[规格 A01–A26](spec.md#验收清单)为验收索引，[评审交接表](review.md#复验记录)关联 R01–R14。先在 `bfd8faf` 用受控夹具复现，再在修复提交复验。移除旧路径时保存替代行为的反例与正例。按[日常验证](../../README.md#日常验证)选择关联用例。真实路由、双库、宿主、升级与最终全量记录见[08](issues/08-gateway-and-upgrade-verification.md)。所有证据只含版本、用例、非敏感标记检查结果和数值，不附原始推理。
+按[规格 A27–A29](spec.md#验收清单)分别收集两个修复提交的证据。R16 的反例来自 `6d013a2` 与 `4e9e579` 的集成结果，R17 的反例来自 `6d013a2` 的模拟上游对照。执行结果见[本地修复记录](review.md#r16r17-本地修复待复验)。
+
+| 验收 | 验证方法与通过条件 |
+| --- | --- |
+| A27 · R16 清单 | 在集成版本执行 `list(plans(sdk_schema(), None))` 并覆盖轻量应用组合。框架计划、实际迁移头和启动清单均指向 0011。缺审批或伪造迁移头仍拒绝。 |
+| A27 · R16 实库 | 使用独立获准的 PostgreSQL 空库及含历史会话的已登记 0010 库，分别初始化、升级，运行身份通过 `db-validate`、服务启动及探活。检查历史不丢、写入和读取思考段、过期清理、再次启动无重复迁移。再验 0009 起点、结构漂移、缺序列权限与越权角色。仅生成计划或 SQLite 通过不算实库通过。 |
+| A28 · R17 正例 | 同一非敏感问题、相同模拟流，对照无绑定、轻量台账和业务桥接台账。依次首问、两次追问、重试及公开工具前后暂停上游。核对无需用户参数，首片早于正文、后续追加、`available`、无额外台账调用，刷新后完整恢复。 |
+| A28 · R17 反例 | 分别注入台账专用要求、模型投影、隐藏结果、私有知识、未知中间件、最终报文改写与受限历史。核对 `status_only`、真实耗时可缺省、无正文批次且补读无原文。移除材料及派生内容后重验。再测撤权、策略收紧、旧缓存与分页跨期。 |
+| A29 · R17 内网 | 在目标 LiteLLM → vLLM → DeepSeek 上按[逐跳证据](#如何证明均衡与原生流生效)核对默认开启与实际均衡档位，复测普通多轮、重试、工具续接、受限输入和刷新恢复。模拟、直连、内网分列，缺环境注明未执行。 |
+
+按[日常验证](../../README.md#日常验证)选关联用例。原 A01–A26 和 R01–R15 的证据见[前轮记录](review.md)及[工单 08](issues/08-gateway-and-upgrade-verification.md)。复审时按 R16、R17 分列提交、环境、用例与结果，保留未验证项，不附凭据、业务报文或原始推理。

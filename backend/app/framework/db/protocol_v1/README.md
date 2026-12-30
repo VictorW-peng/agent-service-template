@@ -16,7 +16,7 @@
 
 1. 对备份进行独立恢复验证，核对目标路由与登记，停写并隔离流量。独立部署使用 `python -m app.migrate` 或 `bash service.sh db-migrate production`。该操作不启动 Web，不创建成员。运行账号使用原连接，生产迁移账号只通过本次进程的 DATABASE_MIGRATION_CREDENTIAL_FILE 提供。该受限 JSON 含 driver（postgresql+asyncpg）、host、port（整数）、database、username、password 和 ssl。缺项、额外字段、同身份或未批准的路由均阻断。迁移完成后撤除输入。
 2. 两端分别只读预检，在两条固定会话上取得并交叉确认独立随机锁，释放后复查消失。先获取整库双整数会话锁 (1095782476,1)，再获取原 AgentDB1 事务锁。等待上限分别为 15 秒。连接变化或锁丢失时停止，核查真实登记后重试。
-3. 同一事务内按 agentscope、agent_app、所选 light_app、扩展顺序执行，首次建域并执行整个修订图。支持已登记起点为 SDK 0004_sops 到 0005_voice_profiles、框架 0009_tool_confirmation 到 0010_embedded_mcp_service、轻量 light_0001 或 light_0002 到 light_0003。更早存量须独立核准。light_0003 取得成员表排他锁，只将尚未让出保留编号的序列前移，已有较大值不回退。每个域已有同版历史仅复核。
+3. 同一事务内按 agentscope、agent_app、所选 light_app、扩展顺序执行，首次建域并执行整个修订图。支持已登记起点为 SDK 0004_sops 到 0005_voice_profiles、框架 0009_tool_confirmation 或 0010_embedded_mcp_service 到 0011_native_thinking、轻量 light_0001 或 light_0002 到 light_0003。更早存量须独立核准。light_0003 取得成员表排他锁，只将尚未让出保留编号的序列前移，已有较大值不回退。每个域已有同版历史仅复核。
 4. 按 [权限声明](../permissions.py)、[轻量授权](../../../business/light/db/__init__.py)和扩展 grants 给独立运行角色最小授权。每个域只授 USAGE，工具表只授 SELECT。序列仅向声明列对应的实际序列授 USAGE。application_audit 只授 INSERT。运行身份不得拥有 DDL、重置序列、改登记或迁移历史的权限。迁移同一事务内比对实际结构与授权，提交后由运行连接复读，最后再写本机绑定。元数据域所有者与迁移登录不同须在追加域前由所有者使用 approve_domain 预授权。
 5. 任何失败先隔离服务，检查是否已提交。失败前版本不明、存在 preparing 或未登记结构须停止并独立核查。事务回滚后可重试，提交后中断只补取已核定绑定。禁止重新执行已登记修订或以覆盖版本记录修复。需要回退时先验证旧版兼容性，否则恢复备份到新批准目标并重验。
 

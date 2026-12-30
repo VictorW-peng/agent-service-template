@@ -225,6 +225,16 @@ class RunToolkit(Toolkit):
             if candidates or skills.packages:
                 self.bind_private(DiscoverCapabilities(), attempt.capabilities.discover)
 
+    def public_schemas(self):
+        schemas = {}
+        if DiscoverCapabilities.name in self.schemas:
+            schemas[DiscoverCapabilities.name] = self.schemas[DiscoverCapabilities.name]
+        for name in self.local_names:
+            fn = self.run.local_tools[name]
+            if any(fn is approved for approved in self.attempt.approved_tools):
+                schemas[name] = structured.tool_schema(self._approved[name])
+        return deepcopy(schemas)
+
     async def get_tool_schemas(self, groups=None):
         # Refresh before business middleware narrows this step. Discovery does not pin a grant.
         if self.attempt is not None and SearchKnowledge.name in self.attempt.capabilities.business:
@@ -413,6 +423,10 @@ class RunToolkit(Toolkit):
         original = self.call_binding.identity.get() if self.attempt is not None else identity
         reply, call_id, name = original
         key = reply, call_id
+        if (self.attempt is not None and original in self.attempt.public_arguments
+                and (identity != original or not self.attempt.matches_public_call(reply, tool_call))):
+            # A later restoration of the original arguments cannot prove what ran.
+            self.attempt.public_arguments.pop(original)
         if name in self.private or tool_call.name in self.private:
             result = UNAVAILABLE
             if (self.bound_call(state, tool_call) and self.trusted(name)

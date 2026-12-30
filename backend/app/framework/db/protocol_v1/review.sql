@@ -1211,7 +1211,132 @@ ALTER TABLE agent_app.log_tool_audit ADD CONSTRAINT ck_log_tool_audit_owner CHEC
 
 UPDATE agent_app.alembic_version SET version_num='0010_embedded_mcp_service' WHERE agent_app.alembic_version.version_num = '0009_tool_confirmation';
 
--- Grants from empty to 0010_embedded_mcp_service
+-- Revision 0011_native_thinking
+
+CREATE TABLE agent_app.t_thinking_segment (
+	id BIGSERIAL NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	created_by VARCHAR(64) NOT NULL,
+	updated_by VARCHAR(64) NOT NULL,
+	is_deleted SMALLINT DEFAULT '0' NOT NULL,
+	session_id BIGINT NOT NULL,
+	run_id BIGINT NOT NULL,
+	reply_id VARCHAR(128) NOT NULL,
+	block_index INTEGER NOT NULL,
+	start_seq BIGINT NOT NULL,
+	end_seq BIGINT,
+	duration_ms BIGINT,
+	proof VARCHAR(132),
+	through BIGINT NOT NULL,
+	byte_count BIGINT NOT NULL,
+	expires_at BIGINT NOT NULL,
+	cleaned_seq BIGINT,
+	CONSTRAINT pk_t_thinking_segment PRIMARY KEY (id),
+	CONSTRAINT ck_t_thinking_segment_deleted CHECK (is_deleted IN (0,1)),
+	CONSTRAINT uk_thinking_segment_block UNIQUE (run_id, reply_id, block_index),
+	FOREIGN KEY(run_id) REFERENCES agent_app.t_run (id)
+);
+
+CREATE INDEX idx_thinking_session ON agent_app.t_thinking_segment (session_id, start_seq);
+
+CREATE INDEX idx_thinking_expiry ON agent_app.t_thinking_segment (expires_at, id) WHERE cleaned_seq IS NULL;
+
+COMMENT ON TABLE agent_app.t_thinking_segment IS '获准原生推理段及保留期限';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.id IS '内部行标识';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.created_at IS '创建时间';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.updated_at IS '最后修改时间';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.created_by IS '创建应用';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.updated_by IS '修改应用';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.is_deleted IS '逻辑删除标志';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.session_id IS '所属会话';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.run_id IS '所属运行';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.reply_id IS '回复';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.block_index IS '分段编号';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.start_seq IS '开始序号';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.end_seq IS '正常结束序号';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.duration_ms IS '有效耗时';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.proof IS '本次核验请求指纹和策略版本';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.through IS '最后提交的批号';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.byte_count IS '正文总字节';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.expires_at IS '到期 UTC 毫秒';
+
+COMMENT ON COLUMN agent_app.t_thinking_segment.cleaned_seq IS '已清理的最大事件序号';
+
+CREATE TABLE agent_app.t_thinking_part (
+	id BIGSERIAL NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	created_by VARCHAR(64) NOT NULL,
+	updated_by VARCHAR(64) NOT NULL,
+	is_deleted SMALLINT DEFAULT '0' NOT NULL,
+	session_id BIGINT NOT NULL,
+	segment_id BIGINT NOT NULL,
+	n BIGINT NOT NULL,
+	seq BIGINT NOT NULL,
+	text TEXT NOT NULL,
+	byte_count INTEGER NOT NULL,
+	CONSTRAINT pk_t_thinking_part PRIMARY KEY (id),
+	CONSTRAINT ck_t_thinking_part_deleted CHECK (is_deleted IN (0,1)),
+	CONSTRAINT uk_thinking_segment_part UNIQUE (segment_id, n),
+	CONSTRAINT uk_thinking_session_seq UNIQUE (session_id, seq),
+	FOREIGN KEY(segment_id) REFERENCES agent_app.t_thinking_segment (id) ON DELETE CASCADE
+);
+
+COMMENT ON TABLE agent_app.t_thinking_part IS '可单独清理的思考正文批次';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.id IS '内部行标识';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.created_at IS '创建时间';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.updated_at IS '最后修改时间';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.created_by IS '创建应用';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.updated_by IS '修改应用';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.is_deleted IS '逻辑删除标志';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.session_id IS '所属会话';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.segment_id IS '思考段';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.n IS '连续批号';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.seq IS '会话事件序号';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.text IS '限时正文';
+
+COMMENT ON COLUMN agent_app.t_thinking_part.byte_count IS 'UTF-8 字节数';
+
+CREATE INDEX idx_session_projection ON agent_app.log_session_event (session_id, seq) WHERE event_type NOT IN ('thinking.part.v1', 'thinking.delta');
+
+UPDATE agent_app.log_session_event SET payload =
+        payload || jsonb_build_object('restricted_delivery', true, 'requires_reuse', true)
+        WHERE event_type='run.accepted' AND run_id IN
+        (SELECT run_id FROM agent_app.log_session_event WHERE event_type='thinking.delta'
+        AND payload->>'restricted_delivery'='true');
+
+UPDATE agent_app.alembic_version SET version_num='0011_native_thinking' WHERE agent_app.alembic_version.version_num = '0010_embedded_mcp_service';
+
+-- Grants from empty to 0011_native_thinking
 
 GRANT USAGE ON SCHEMA "agent_app" TO "review_runtime";
 
@@ -1230,6 +1355,10 @@ GRANT USAGE ON SEQUENCE "agent_app"."t_run_id_seq" TO "review_runtime";
 GRANT USAGE ON SEQUENCE "agent_app"."t_run_observation_id_seq" TO "review_runtime";
 
 GRANT USAGE ON SEQUENCE "agent_app"."t_session_id_seq" TO "review_runtime";
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_part_id_seq" TO "review_runtime";
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_segment_id_seq" TO "review_runtime";
 
 GRANT USAGE ON SEQUENCE "agent_app"."t_tool_confirmation_id_seq" TO "review_runtime";
 
@@ -1255,13 +1384,35 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_run_observation" TO
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_session" TO "review_runtime";
 
+GRANT DELETE, INSERT, SELECT ON TABLE "agent_app"."t_thinking_part" TO "review_runtime";
+
+GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_thinking_segment" TO "review_runtime";
+
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_tool_confirmation" TO "review_runtime";
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_write_operation" TO "review_runtime";
 
--- Grants from 0009_tool_confirmation to 0010_embedded_mcp_service
+-- Grants from 0009_tool_confirmation to 0011_native_thinking
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_part_id_seq" TO "review_runtime";
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_segment_id_seq" TO "review_runtime";
 
 GRANT DELETE, INSERT, SELECT ON TABLE "agent_app"."t_mcp_confirmation_jti" TO "review_runtime";
+
+GRANT DELETE, INSERT, SELECT ON TABLE "agent_app"."t_thinking_part" TO "review_runtime";
+
+GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_thinking_segment" TO "review_runtime";
+
+-- Grants from 0010_embedded_mcp_service to 0011_native_thinking
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_part_id_seq" TO "review_runtime";
+
+GRANT USAGE ON SEQUENCE "agent_app"."t_thinking_segment_id_seq" TO "review_runtime";
+
+GRANT DELETE, INSERT, SELECT ON TABLE "agent_app"."t_thinking_part" TO "review_runtime";
+
+GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE "agent_app"."t_thinking_segment" TO "review_runtime";
 
 -- Domain light_app
 

@@ -2,7 +2,7 @@
 from collections.abc import Callable
 from contextlib import aclosing
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from agentscope.message import TextBlock, ToolCallBlock, ToolResultState
@@ -23,7 +23,7 @@ class ToolingClient(Protocol):
 
 _DENIED = "无权查询在用工装。"
 _UNAVAILABLE = "暂时无法查询在用工装，请稍后重试。"
-_active: ContextVar["_Ledger"] = ContextVar("ledger_call")
+_active: ContextVar["LedgerDispatch"] = ContextVar("ledger_call")
 
 
 def _model_result(run: Run, names: tuple[str, ...]) -> dict:
@@ -56,17 +56,14 @@ async def list_in_use_tooling() -> tuple[str, ...]:
     return tuple(item["name"] for item in items)
 
 
-class _Ledger(MiddlewareBase):
+class LedgerDispatch(MiddlewareBase):
+    """Only supplies the client during tool dispatch. No model or prompt hooks."""
+    list_question = False
+
     def __init__(self, run: Run, client: ToolingClient):
         self.client = client
         self.run_id = run.run_id
-        self.list_question = run.input.strip().rstrip("?？").rstrip() == "目前有哪些工装正在使用"
         self.answer = _UNAVAILABLE
-        if self.list_question:
-            run.update_prompt(requirements=(
-                "请先发现并调用一次 list_in_use_tooling 查询当前在用工装。"
-                "名单由系统根据本次结果生成，不要引用历史名单或猜测。"
-            ))
 
     async def on_acting(self, agent, input_kwargs, next_handler):
         if input_kwargs["tool_call"].name != list_in_use_tooling.__name__:
@@ -82,10 +79,19 @@ class _Ledger(MiddlewareBase):
         finally:
             _active.reset(token)
 
+
+class _LedgerList(LedgerDispatch):
+    list_question = True
+
+    def __init__(self, run: Run, client: ToolingClient):
+        super().__init__(run, client)
+        run.update_prompt(requirements=(
+            "请先发现并调用一次 list_in_use_tooling 查询当前在用工装。"
+            "名单由系统根据本次结果生成，不要引用历史名单或猜测。"
+        ))
+
     async def on_model_call(self, agent, input_kwargs, next_handler):
         stream = await next_handler()
-        if not self.list_question:
-            return stream
         # AgentScope emits preview from deltas and saves the complete response separately.
         # Return only the complete, filtered response so both use the same content.
         async with aclosing(stream):
@@ -98,9 +104,16 @@ class _Ledger(MiddlewareBase):
         raise RuntimeError("Incomplete ledger response")
 
 
+@dataclass(frozen=True, slots=True)
+class LedgerBinding:
+    client: ToolingClient
+
+    def __call__(self, run: Run) -> RunHooks:
+        listing = run.input.strip().rstrip("?？").rstrip() == "目前有哪些工装正在使用"
+        middleware = _LedgerList if listing else LedgerDispatch
+        return RunHooks(middlewares=(middleware(run, self.client),))
+
+
 def bind_tooling(client: ToolingClient) -> Callable[[Run], RunHooks]:
     """Register alongside local_tools=(list_in_use_tooling,) for each enabled app."""
-    def bind(run: Run) -> RunHooks:
-        return RunHooks(middlewares=(_Ledger(run, client),))
-
-    return bind
+    return LedgerBinding(client)

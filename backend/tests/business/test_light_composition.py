@@ -359,6 +359,92 @@ def local(monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("mode", ["unbound", "light", "bridge"])
+def test_ordinary_thinking_with_ledger(local, monkeypatch, mode):
+    import asyncio
+    import httpx
+    import httpx2
+    from support.runs import model_stream
+    from . import test_foundation_composition as bridge
+
+    peer = bridge.ApplicationPeer(bridge.API)
+    if mode == "bridge":
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
+        business, env, headers, prefix = bridge.entry(), bridge.ENV, bridge.API, "/api"
+    elif mode == "light":
+        with patch.dict(os.environ, ENV):
+            business = agent.build_application()
+        env, headers, prefix = ENV, API, PREFIX
+    else:
+        business, env, headers, prefix = agent.application, {}, {}, "/api"
+
+    requests = []
+
+    class GatedStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield model_stream({"reasoning_content": "part-"}, None).content
+            await asyncio.wait_for(received.wait(), 3)
+            yield model_stream({"reasoning_content": "two"}, None).content
+            yield model_stream({"content": "answer"}, "stop").content
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=GatedStream())
+
+    def receive(frame):
+        if frame["type"] == "thinking.delta" and frame["text"] == "part-":
+            received.set()
+
+    with with_model(respond, business=business, **env, MODEL_THINKING_PARAM="chat_template_kwargs.enable_thinking",
+                    MODEL_GENERATION_PARAMS='{"reasoning_effort":"medium"}') as client:
+        client.headers.update(headers)
+        cursor = None
+        body = {}
+        for question in ("first", "follow up", "again", None):
+            received = asyncio.Event()
+            if question:
+                body["input"] = question
+                response = client.post(prefix + "/runs", json=body)
+            else:
+                response = client.post(f"{prefix}/runs/{rid}/retry")
+            assert response.status_code == 202, response.text
+            sid, rid = response.json()["session_id"], response.json()["run_id"]
+            body["session_id"] = sid
+            frames = replay(client, sid, headers=headers, prefix=prefix, live=True, after=cursor, on_frame=receive)
+            assert [f["text"] for f in frames if f["type"] == "thinking.delta"] == ["part-", "two"]
+            assert wait_run(client, rid, prefix=prefix)["answer"] == "answer"
+            snapshot = client.get(f"{prefix}/sessions/{sid}").json()
+            cursor = snapshot["cursor"]
+            block, = next(r for r in snapshot["runs"] if r["run_id"] == rid)["thinking"]
+            assert block["body_status"] == "available"
+            page = client.get(f"{prefix}/runs/{rid}/thinking/{block['reply_id']}/0?through={block['through']}").json()
+            assert "".join(part["text"] for part in page["parts"]) == "part-two"
+        assert len(requests) == 4
+        assert all(r["chat_template_kwargs"]["enable_thinking"] and r["reasoning_effort"] == "medium"
+                   for r in requests)
+        assert not peer.queries and not local.calls
+
+
+@pytest.mark.parametrize("question", [QUESTION, "查询台账"])
+def test_ledger_projection_is_never_native(local, question):
+    from support.runs import streamed_reply
+
+    def respond(request):
+        body = json.loads(request.content)
+        if body["messages"][-1].get("tool_call_id") == "lookup":
+            return streamed_reply({"reasoning": "private-test-marker"}, {"content": "ok"})
+        return deterministic_model(request)
+
+    with with_model(respond, **ENV, MODEL_THINKING_PARAM="chat_template_kwargs.enable_thinking") as client:
+        client.headers.update(API)
+        ids = client.post(PREFIX + "/runs", json={"input": question}).json()
+        run = wait_run(client, ids["run_id"], prefix=PREFIX)
+        assert run["status"] == "completed" and len(local.calls) == 1
+        assert run["thinking"][-1]["body_status"] == "status_only"
+        assert "through" not in run["thinking"][-1]
+        assert "private-test-marker" not in str(replay(client, ids["session_id"], prefix=PREFIX, headers=API))
+
+
 def test_invalid_selection_is_rejected():
     with patch.dict(os.environ, ENV):
         for change in (dict(AGENT_LIGHT_ENABLED="typo"), dict(AGENT_BRIDGE_ENABLED="true"),

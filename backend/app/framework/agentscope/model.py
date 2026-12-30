@@ -64,8 +64,12 @@ async def start_request(request):
             raise
     budget.visible = (budget.expected is not None
                       and verified_request(json.loads(request.content), budget.expected))
-    if budget.visible:
-        budget.proof = "v1:" + sha256(request.content).hexdigest()
+    if attempt.publish_thinking and attempt.access is not None:
+        budget.proof = attempt.access.begin_thinking(
+            attempt.reply_ids[-1] if attempt.reply_ids else "", request.content if budget.visible else None)
+    if budget.batch is None and not budget.visible:
+        # History can be reused after a deployment turns thinking back on.
+        attempt.private_reply = True
     if attempt.debug_requests:
         show_request(request, attempt)
     request.extensions["trace"] = budget.trace
@@ -120,6 +124,8 @@ class ModelBudget:
         self.observation = attempt.observation
         self.call = call
         self.visible = False
+        self.access = attempt.access
+        self.proof = None
         self.expected = None
         self.batch = summary_calls.get()
         self.timeouts = attempt.timeouts
@@ -129,6 +135,8 @@ class ModelBudget:
         self.deadline = asyncio.timeout(None)
 
     async def settle(self, status):
+        if self.proof:
+            self.access.end_thinking(self.proof)
         if self.call is not None:
             await self.call.close(status, reason=None if status == "success" else self.stage)
 
@@ -240,13 +248,13 @@ class NativeSegment:
             self.key = reply, len(indices)
             indices[object()] = self.key[1]
             self.started = monotonic_ns()
-            self.authorized = self.budget.visible and not attempt.access.restricted
+            self.authorized = self.budget.visible and attempt.access.allows_thinking(reply, self.budget.proof)
             if not self.authorized:
                 await attempt.sink("thinking.started", dict(reply_id=reply, block_index=self.key[1]))
         if self.authorized:
             await attempt.access.recheck()
             attempt.check_active()
-            if attempt.access.restricted:
+            if not attempt.access.allows_thinking(self.key[0], self.budget.proof):
                 raise IncompleteModelReply("Thinking authorization changed")
             await attempt.publish_thinking(*self.key, text, self.budget.proof)
 
@@ -334,7 +342,7 @@ async def completed_chunks(stream, attempt, budget):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
                 fragment = getattr(call.function, "arguments", None)
-                if budget.batch is None and attempt.requires_model_arguments(tool_name):
+                if budget.batch is None and (budget.visible or attempt.requires_model_arguments(tool_name)):
                     # Capture the wire arguments before the SDK exposes mutable reply blocks.
                     key = attempt.reply_ids[-1], sdk_id, tool_name
                     arguments.setdefault(key, []).append(fragment or "")
@@ -348,6 +356,9 @@ async def completed_chunks(stream, attempt, budget):
         raise IncompleteModelReply("Model returned no answer or tool call")
     if budget.batch is None and attempt.knowledge:
         attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
+    if budget.visible:
+        for key, parts in arguments.items():
+            attempt.public_arguments[key] = sha256("".join(parts).encode()).digest()
 
 
 class EnvironmentModel(OpenAIChatModel):
@@ -426,7 +437,7 @@ class EnvironmentModel(OpenAIChatModel):
             message_id, numbers = self.attempt.knowledge_message
             if any(msg.id == message_id for msg in messages):
                 budget.knowledge_numbers = numbers
-        if self.attempt.publish_thinking and budget.batch is None:
+        if budget.batch is None and self.attempt.access is not None:
             if await public_messages(self.attempt, messages, tools):
                 functions, choice = self._format_tools(tools, tool_choice)
                 expected = dict(model=model_name, stream=True, stream_options={"include_usage": True},

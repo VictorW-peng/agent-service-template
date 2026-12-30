@@ -1,5 +1,35 @@
 # PR #43 思考流评审交接
 
+## 第 4 轮 · 代码评审通过，验收待完成
+
+2026-12-30，用户授权追加第 4 轮（常规 3/3 轮已用完）。[上轮复审意见](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6552979073) 只要求修复 R16、R17；本轮只复核这两项、修复差异和受影响回归；上轮复审已说明前轮其他讨论项暂不作为本 PR 的合入条件。比较基准为 `6d013a2` 加已合入的 `main@4e9e579`（共同祖先 `4fe19e5`），合并与修复均未提交。按上轮同一算法重算 `git diff --binary --no-ext-diff 6d013a2 -- backend frontend-module test-host | LC_ALL=C shasum -a 256` 为 `ad8b9321eaf43ad1cd9581e7792b2fbb1c2ae1d03f1043547cff41fcaf8191c4`，与实施方记录一致；`git diff HEAD --check` 通过，未解决冲突为零。无未解决阻塞项。代码评审通过，验收待完成：仅 A29 缺目标链路证据。下一步在目标 LiteLLM → vLLM → DeepSeek 链路补齐该证据后请求最终确认，无需再改代码。尚未向 GitHub 发起复审。
+
+### R16、R17 本地修复待复验
+
+### R16 · P0 · 已通过
+
+- [x] A27。冲突涉及 API 的 app、runs，前端 core/api.ts 和两份现行文档。已逐项合并，Git 未解决项为零。先复现 `Unapproved migration head`，按 [protocol_v1](../../backend/app/framework/db/protocol_v1/README.md) 在一次性 PostgreSQL 17.12 空库事务内重放并回滚。0010 的 126 个对象保留，0011 实测 147 个对象。同步结构、[启动路径](../../backend/startup.json)和[审阅 SQL](../../backend/app/framework/db/protocol_v1/review.sql)。[清单测试](../../backend/tests/framework/test_store_migrations.py)覆盖框架、轻量组合和未审批头拒绝。
+- [x] 实库共 10 个不同用例通过。[启动测试](../../backend/tests/framework/test_startup_postgres.py)对空库、已登记 0009 和 0010 分别执行迁移、重复迁移、运行身份校验、两次应用启动和探活。两个升级起点均复核历史问题。另测未登记对象、只读复核、角色分离、生产运行准入、并发恢复与结构漂移、扩展兼容。[存储测试](../../backend/tests/framework/test_store_postgres.py)在从 0010 升级的库验证思考段写入、重连分页、过期与清理。缺序列权限或多授正文 UPDATE 均拒绝。
+
+本轮复验：复核 0011 的结构清单、`startup.json` 的 empty／0009／0010 → 0011 路径和 `review.sql` 增量授权，并重跑 `test_store_migrations` 的清单与未审批头拒绝用例。另用一次性 PostgreSQL 16.15（127.0.0.1 独占库）：在逐例重建的空库上重跑 9 项——`test_thinking_startup_paths` 的 empty、0009、0010 三个起点，未登记对象、只读复核、角色分离、生产运行准入、并发恢复、扩展兼容；再从 0010 升级到 0011 的库上重跑 `test_store_postgres` 的思考段写入／分页／过期清理和迁移后约束两项。合计 11 项通过。记录中 PostgreSQL 17.12 的 10 项仍属实施方证据；两个环境分开列。
+
+### R17 · P1 · 已通过（模拟验证）
+
+- [x] A28 模拟上游。修复前普通问答在两种台账组合下均失败。修复后[三组对照](../../backend/tests/business/test_light_composition.py)均通过首问、两次追问和重新生成。每次等待 SSE 首片到达后才放行上游后续内容，核对会话快照与正文分页，无额外台账查询。模拟服务端声明开关路径并配置 `reasoning_effort=medium`，请求端无调参。
+- [x] [工具续接](../../backend/tests/framework/test_public_outline.py)在无绑定及挂载台账分派器时，分别验证两次公开工具前后的三段首片、进度顺序、恢复及追问。工具实参被改写后仅保留已获准的前段。台账专用要求、模型投影、隐藏结果、私有知识、未知绑定、系统提示或工具定义改写、最终请求不符时不交付相应正文。
+- [x] [授权与历史](../../backend/tests/framework/test_native_stream.py)覆盖跨调用证明失效、关思考时生成的私有历史、相关材料与派生内容退出后重新核验、跨用户拒读、策略收紧与过期。浏览器用例覆盖旧缓存和分页跨期。
+- [ ] 目标 LiteLLM → vLLM → DeepSeek 未实测。本机配置指向直连，本轮也未调用直连模型。默认开启、均衡档位实际生效和独立推理字段仍缺目标链路证据。此项是 R17 的验收范围（A29）。
+
+本轮复验：重跑上列 5 个文件 119 项、27 个子用例，通过；`cd test-host && npm run build`（含类型检查）通过；`npx playwright test --config playwright.contract.config.ts tests/framework/contract.spec.ts --grep thinking` 19 项通过。复核 `reviewed_dispatch` 的源码版本绑定、`public_messages` 的系统提示／工具定义／工具实参比对、每次模型调用证明的替换与回收，以及 `native_withheld` 与 `private_sources_in_input` 的受限材料判断；未发现新的阻塞问题。仅 A29（目标 LiteLLM → vLLM → DeepSeek 的默认开启、均衡强度和独立推理字段实测）仍待补证据。前轮已通过项不重开。
+
+### 实施方本轮回归范围
+
+- 后端关联测试通过 119 项、27 个子用例。覆盖 test_store_migrations、test_native_stream、test_public_outline、test_light_composition、test_committed_stream。仓库模板测试 7 项通过。
+- 前端类型检查及构建通过。浏览器合同首轮 112 项通过，2 项因模拟应用信息缺少 #44 要求的 `model_configured` 而禁用按钮。补齐测试数据后，定向复测这 2 项均通过。
+- macOS 完整离线后端测试首轮 1964 项通过、51 项跳过、10 项失败、7 个错误。并发预算用例的 hang 分支首轮未读到 token 数，单独重跑该组 3 项通过。其余 9 项失败和 7 个错误来自 test_service.py，脚本要求 Linux 和 flock。未在支持平台验证全套通过。
+
+## 前轮评审记录
+
 [GitHub 评审原文](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6539031388) · VictorW-peng · 2026-12-29T02:07:49Z · `bfd8faf9c147eb2ef2ca190c32f243035c4e9486` · CHANGES_REQUESTED
 
 ## 第 3 轮 · 代码评审通过，验收待完成

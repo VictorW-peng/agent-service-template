@@ -63,6 +63,7 @@ class RunOutput:
         self.invalidated = False
         self.on_invalidate = None
         self.numbers = {}
+        self.thinking_proofs = {}
         self.lock = asyncio.Lock()
         self.started = False
         self.queue_item_id = None
@@ -99,14 +100,14 @@ class RunOutput:
     async def _persist(self, rid, kind, payload, source):
         # Each retry may follow a long storage outage. Review outside the
         # transaction, then fence the commit against concurrent revocation.
-        if payload.get("restricted_delivery"):
+        if payload.get("restricted_delivery") or kind == "thinking.delta":
             await self.review_delivery()
         guarded = kind.startswith(("tool.", "thinking.")) or payload.get("restricted_delivery")
         return await self.store.append(rid, kind, payload, boot_id=self.boot_id, source_entry_id=source,
                                        check_active=self.check_thinking if kind.startswith("thinking.") else self.check_access if guarded else None)
 
     async def append(self, kind, payload, source):
-        if self.restricted:
+        if self.restricted and kind != "thinking.delta":
             # Preserve the writer's approval marker while adding access metadata.
             payload_type = type(payload) if isinstance(payload, (ApprovedBatch, ApprovedProgress)) else dict
             payload = payload_type(payload, restricted_delivery=True, requires_reuse=self.access.requires_reuse)
@@ -263,10 +264,15 @@ class RunOutput:
         """Private run-bound channel. Generic events cannot supply or claim a description."""
         async with self.lock:
             await self.ready()
-            if self.invalidated or self.restricted or not self.started:
+            if self.invalidated or not self.started:
                 raise AgentStopped()
             key = reply_id, block_index
+            if self.access is not None and not self.access.allows_thinking(reply_id, proof):
+                raise AgentStopped()
+            if key in self.active_blocks and self.thinking_proofs.get(key) != proof:
+                raise AgentStopped()
             if key not in self.numbers:
+                self.thinking_proofs[key] = proof
                 self.numbers[key] = 0
                 self.active_blocks.add(key)
             if key not in self.active_blocks:
@@ -284,6 +290,7 @@ class RunOutput:
                 block["kind"] = "outline"
         elif kind == "thinking.finished" and key in self.active_blocks:
             self.active_blocks.remove(key)
+            self.thinking_proofs.pop(key, None)
             duration = data.get("duration_ms")
             if type(duration) is int and 0 < duration < 2**53:
                 block["duration_ms"] = duration

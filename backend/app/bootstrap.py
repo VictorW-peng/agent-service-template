@@ -92,6 +92,27 @@ async def prepare_administrator(engine, business, *, write, collect):
     return await execute(partial(bootstrap_admin.create, settings=selected, profile=profile))
 
 
+def reviewed_dispatch(binding):
+    """Pin the shipped dispatch-only branch. Custom compositions need a separate review."""
+    if type(binding).__module__ != "app.business.tooling":
+        return None
+    from hashlib import sha256
+    from inspect import getsource
+    from .business import tooling
+    from .framework.agentscope.outline import ReviewedDispatch
+
+    dispatch = getattr(tooling, "LedgerDispatch", None)
+    if type(binding) is not getattr(tooling, "LedgerBinding", None) or not isinstance(dispatch, type):
+        return None
+    try:
+        version = sha256((getsource(type(binding)) + getsource(dispatch)).encode()).hexdigest()
+    except (OSError, TypeError):
+        return None
+    if version != "0a47aeb3bf046c2b262daed2b98e3b15a4bd6f31e5c4b482d20479cac6c21e57":
+        return None
+    return ReviewedDispatch(dispatch, version)
+
+
 def validate_business(business: BusinessApp) -> None:
     if not isinstance(business, BusinessApp):
         raise ValueError("app.business.application must be a BusinessApp")
@@ -452,9 +473,10 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
                     app.state.access_policy = business.access
                     app.state.timeouts = runtime.timeouts
                     from .framework.agentscope.outline import policy_stamp
+                    service.reviewed_dispatch = reviewed_dispatch(business.bind)
                     store = Store(engine, service.agent_id, thinking_policy=policy_stamp(
                         business, prompts, (PROJECT["version"], TEMPLATE_VERSION), app.state.thinking_field,
-                        tool_rules=tool_results))
+                        tool_rules=tool_results, dispatch=service.reviewed_dispatch))
                     runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                                 token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
                                                 confirmation_timeout=runtime.timeouts.confirmation,

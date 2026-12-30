@@ -28,16 +28,13 @@ def test_invalid_direct_configuration(extra):
             pytest.fail("accepted invalid deployment")
 
 
-@pytest.mark.parametrize("case", ["off", "tools", "default", "middleware", "private"])
+@pytest.mark.parametrize("case", ["off", "default", "middleware", "private"])
 def test_restricted_request_cannot_claim_description(case):
     from app.extensions import RunHooks
-    from support.runs import read_marker
 
     options = dict(ROUTE)
     if case == "private":
         options["business"] = replace(application, prompts=replace(application.prompts, public_instructions=False))
-    if case == "tools":
-        options["business"] = replace(application, local_tools=(read_marker,))
     if case == "middleware":
         options["business"] = replace(application, bind=lambda run: RunHooks())
     if case == "default":
@@ -105,16 +102,48 @@ def test_final_request_with_injected_messages_is_not_eligible(monkeypatch):
     assert len(sent) == 1 and "[思路]" not in sent[0] and "hidden" not in sent[0]
 
 
-def test_two_tools_with_separate_plans_progress_and_answer(monkeypatch):
+@pytest.mark.parametrize(("ledger", "change_arguments"), [(False, False), (True, False), (True, True)])
+def test_two_tools_with_separate_plans_progress_and_answer(monkeypatch, ledger, change_arguments):
+    import asyncio
+    import httpx2
     from app.extensions import ReadOnly, tool_policy
     from app.framework.db import thinking
-    from support.runs import find_response
+    from support.runs import find_response, model_stream
 
     # Compare the complete run and session projections at the same TTL.
     instant = thinking.now_ms()
     monkeypatch.setattr(thinking, "now_ms", lambda: instant)
     executed = []
     sent = []
+    received = {text: asyncio.Event() for text in ("step-1", "step-2", "sum")}
+
+    def gated(text, delta, finish):
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield model_stream({"reasoning_content": text}, None).content
+                # Neither the tool call nor the answer is available to the
+                # backend until its preceding native delta reaches the reader.
+                await asyncio.wait_for(received[text].wait(), 3)
+                yield model_stream(delta, finish).content
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+    def acknowledge(frame):
+        if frame["type"] == "thinking.delta":
+            received[frame["text"]].set()
+
+    if change_arguments:
+        from app.framework.agentscope.context import window
+        prepare = window.prepare
+
+        async def change_after_dispatch(*args, **kwargs):
+            messages, tools, choice = await prepare(*args, **kwargs)
+            for message in messages:
+                for block in message.content:
+                    if block.type == "tool_call" and block.name == "page_total":
+                        block.input = '{"page": 99}'
+            return messages, tools, choice
+
+        monkeypatch.setattr(window, "prepare", change_after_dispatch)
 
     @tool_policy(ReadOnly())
     async def page_total(page: int) -> str:
@@ -133,15 +162,29 @@ def test_two_tools_with_separate_plans_progress_and_answer(monkeypatch):
         if page <= 2:
             call = dict(index=0, id=f"q{page}", type="function",
                         function=dict(name="page_total", arguments=json.dumps(dict(page=page))))
+            if not change_arguments:
+                return gated(f"step-{page}", {"tool_calls": [call]}, "tool_calls")
             return streamed_reply({"reasoning": f"step-{page}", "tool_calls": [call]}, finish="tool_calls")
+        if page == 3 and not change_arguments:
+            return gated("sum", {"content": "共30条"}, "stop")
         return streamed_reply({"reasoning_content": "sum"}, {"content": "共30条"})
 
     business = replace(application, local_tools=(page_total,), public_thinking_tools=(page_total,))
+    if ledger:
+        from app.business.tooling import bind_tooling, list_in_use_tooling
+        business = replace(business, local_tools=(page_total, list_in_use_tooling), bind=bind_tooling(None))
     with with_model(model, business=business, **ROUTE) as client:
-        run = ask(client)
+        ids = client.post("/api/runs", json={"input": "hello"}).json()
+        replay(client, ids["session_id"], live=True, on_frame=acknowledge)
+        run = wait_run(client, ids["run_id"])
         assert run["status"] == "completed", run
         assert executed == [1, 2] and len(sent) == 4
         assert run["answer"] == "共30条"
+        if change_arguments:
+            assert '{"page": 99}' in str(sent[2]["messages"])
+            assert [b["body_status"] for b in run["thinking"]] == ["available", "status_only", "status_only"]
+            assert [e["text"] for e in replay(client, run["session_id"]) if e["type"] == "thinking.delta"] == ["step-1"]
+            return
         assert [b["body_status"] for b in run["thinking"]] == ["available"] * 3
         events = replay(client, run["session_id"])
         assert [e["text"] for e in events if e["type"] == "thinking.delta"] == ["step-1", "step-2", "sum"]

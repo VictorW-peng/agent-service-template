@@ -143,6 +143,54 @@ def migration_input(monkeypatch, record):
     monkeypatch.setenv("DATABASE_MIGRATION_CREDENTIAL_FILE", "fixture-control")
 
 
+@pytest.mark.parametrize("origin", ["empty", "0009_tool_confirmation", "0010_embedded_mcp_service"])
+def test_thinking_startup_paths(fixture_db, monkeypatch, capsys, tmp_path, origin):
+    from dataclasses import replace
+    from fastapi.testclient import TestClient
+    from app.bootstrap import create_app
+    from app.framework.agentscope.schema import sdk_schema
+    from app.framework.db.inspection import plans
+    from app.framework.db.store import Store
+    from app.framework.db.upgrade import migrate
+    from app.framework.runtime.sessions import Sessions
+    from support.store_fixture import development_store
+
+    target = approve(fixture_db, light=False)
+    url = url_for(fixture_db, "runtime")
+    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url.render_as_string(hide_password=False))
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("DATABASE_MIGRATION_MODE", "validate")
+
+    async def establish():
+        sdk = sdk_schema()
+        selected = {p.schema: p for p in plans(sdk, None)}
+        plan = selected["agent_app"]
+        selected["agent_app"] = replace(plan, head=origin, structure=plan.at(origin))
+        engine = create_engine(url)
+        try:
+            await migrate(engine, sdk, None, selected, json.loads(target.read_text()))
+            owner = development_store(Store(engine, "upgrade-history"))
+            ids = await owner.accept("preserved question")
+            await owner.finish(ids["run_id"], "interrupted")
+            return ids["run_id"]
+        finally:
+            await engine.dispose()
+
+    with monkeypatch.context() as control:
+        migration_input(control, fixture_db)
+        rid = asyncio.run(establish()) if origin != "empty" else None
+        code, result = command(capsys, "db-migrate")
+        assert code == 0 and result["databaseState"] == "migrated", result
+        assert command(capsys, "db-migrate")[1]["databaseState"] == "validated"
+    assert command(capsys, "db-validate")[1]["databaseState"] == "validated"
+    for _ in range(2):
+        with TestClient(create_app()) as client:
+            assert client.get("/api/health").json()["status"] == "ok"
+            if rid:
+                store = development_store(Store(client.app.state.runs.store.engine, "upgrade-history"))
+                assert client.portal.call(Sessions(store).run, rid)["input"] == "preserved question"
+
+
 def test_production_separate_roles(fixture_db, monkeypatch, capsys):
     light_env(monkeypatch)
     record = fixture_db
@@ -175,6 +223,27 @@ def test_production_separate_roles(fixture_db, monkeypatch, capsys):
         finally:
             await engine.dispose()
     asyncio.run(verify_privileges())
+
+    async def change_grant(statement):
+        engine = create_engine(url_for(record, "migration"))
+        try:
+            role = engine.dialect.identifier_preparer.quote_identifier(record["runtime"]["username"])
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(f"{statement} {role}")
+        finally:
+            await engine.dispose()
+
+    for remove, restore in [
+        ("REVOKE USAGE ON SEQUENCE agent_app.t_thinking_part_id_seq FROM",
+         "GRANT USAGE ON SEQUENCE agent_app.t_thinking_part_id_seq TO"),
+        ("GRANT UPDATE ON agent_app.t_thinking_part TO", "REVOKE UPDATE ON agent_app.t_thinking_part FROM"),
+    ]:
+        asyncio.run(change_grant(remove))
+        try:
+            assert command(capsys, "db-validate", "production")[0] == 1
+        finally:
+            asyncio.run(change_grant(restore))
+        assert command(capsys, "db-validate", "production")[0] == 0
 
 
 def test_route_proof_with_peer_and_loopback_alias(fixture_db):
@@ -308,7 +377,7 @@ def upgrade():
     metadata = MetaData(schema="reports")
     Table("daily", metadata, Column("quantity", Integer, nullable=False))
     reports = BusinessSchema("reports", metadata, versions, {"daily": TableGrant(("SELECT", "INSERT"))},
-                             ("0010_embedded_mcp_service",))
+                             ("0011_native_thinking",))
     history = [
         ["constraint", "alembic_version", "alembic_version_pkc", ["PRIMARY KEY (version_num)", True]],
         ["index", "", "alembic_version_pkc", [
@@ -789,7 +858,7 @@ def upgrade():
             async with engine.connect() as conn:
                 assert await conn.scalar(text("SELECT quantity FROM reports.daily")) == 42
                 assert await conn.scalar(text("SELECT version_num FROM reports.alembic_version")) == "reports_02"
-                assert await conn.scalar(text("SELECT version_num FROM agent_app.alembic_version")) == "0010_embedded_mcp_service"
+                assert await conn.scalar(text("SELECT version_num FROM agent_app.alembic_version")) == "0011_native_thinking"
         finally:
             await engine.dispose()
 

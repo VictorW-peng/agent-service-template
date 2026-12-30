@@ -2,13 +2,15 @@
 
 Status: ready-for-agent
 
-2026-12-29 · [PR #43 要求修改](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6539031388)，基线 `bfd8faf`。本版替换原规格。按用户要求已在本地工作区实施，尚未提交。旧版批准和测试结果不自动沿用。当前结果见[复验记录](review.md#复验记录)，未勾选项仍有待验证的场景。
+2026-12-30 · [PR #43 最新复审](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6552979073)针对 `6d013a2`，本轮仅 R16、R17 阻塞合入。两项修订已在本地实施，待复验。此前的[评审记录](review.md#复验记录)及已勾选项保留原验证范围。
 
 [设计与取舍](design.md) · [验收清单](#验收清单) · [分段折叠原型](../../docs/prototype/thinking-live-preview.html) · [部署验收](issues/08-gateway-and-upgrade-verification.md)
 
 ## Problem Statement
 
-内网用户通过 LiteLLM → vLLM 使用 DeepSeek。用户需要在首问、追问、重新生成和工具返回后即时阅读本次获准的思考内容。切到另一页或网络中断后，用户应能接着读，不必重新提问或再次执行工具。现有本机预览、额外提示词和浏览器偏好无法满足这个目标。
+内网用户通过 LiteLLM → vLLM 使用 DeepSeek。用户需要在首问、追问、重新生成和工具返回后即时阅读本次获准的思考内容。切到另一页或网络中断后，用户应能接着读，不必重新提问或再次执行工具。
+
+当前有两个缺口。与 `main` 的 #44 启动流程集成后，新增的 `0011_native_thinking` 尚未获结构清单批准，PostgreSQL 启动被阻断。轻量应用或业务桥接启用台账后，即使普通问答未使用台账、上游已返回独立推理字段，页面也只显示状态。
 
 ## Solution
 
@@ -16,12 +18,24 @@ Status: ready-for-agent
 
 ## User Stories
 
+- 部署方能在获准的新库初始化服务，也能把已登记的 0010 库升级到 0011，保留原有会话并正常重启。
+- 用户在启用台账的轻量应用或业务桥接中进行普通问答，与未绑定台账时享有相同的思考展示和恢复行为，无须手动调参。
 - 用户可以在正式回答前看到连续文字，分别开合每段。工具进度、结果与操作确认可以单独查看。复制回答只复制正式回答。
 - 会话本人刷新、重连或从另一入口打开对话时，可在当前权限和保留期内继续阅读。到期可看到“思考正文已过期”和原步骤。撤权后旧页也不能再打开缓存内容。
 - 业务团队可允许模型使用受限材料，原有工具与确认权限不扩大。追问重新核验实际带入的历史。调试输出不暴露私有输入。
 - 部署方可核对每条路由的实际生效值、工具协议、保留期限、存储成本与回退结果。
 
 ## Implementation Decisions
+
+### R16　PostgreSQL 启动兼容
+
+保留现有 0011 迁移，按 [#44 启动协议](design.md#r16-postgresql-启动与迁移)同步结构审批、启动路径、审阅 SQL 和最小运行权限。空库、已登记的 0009 和 0010 均可按获准路径到达 0011。已登记的 0011 重启只复核。未登记的存量库、结构漂移或权限异常仍须阻断，不允许手工改版本绕过检查。
+
+### R17　启用台账后的展示资格
+
+仅注册台账工具、只提供已审核的公开发现入口，或已核验的台账中间件透传普通请求，均不单独阻止展示。每次业务调用以[实际发送的输入与来源](design.md#r17-台账绑定与实际输入)为准。公开工具前后分别判断，不能将台账工具整体设为公开。
+
+收到独立推理增量时，获准段为 `available`，首片即时可读，刷新后按权限恢复。实际输入含受限投影、隐藏结果、私有资料或无法核实的改写时为 `status_only`，只保留真实状态和可得耗时。相关材料及其派生内容退出输入后重新核验。撤权时停止交付并清理缓存。无推理信号不创建思考步骤。
 
 ### 范围与公开性
 
@@ -53,7 +67,13 @@ Status: ready-for-agent
 
 ### 验收清单
 
-以下均为修订版待验项。对应实现尚未提交，真实路由、主机、数据库与升级环境证据另见 08。各工单记录方法、版本、结果及未执行原因。勾选须覆盖该项全部环境。
+本轮复审按以下两组验收，具体方法见[测试设计](design.md#测试设计)。[本地修复记录](review.md#r16r17-本地修复待复验)区分数据库实测、模型模拟和内网验收。
+
+- [x] A27（R16）同步 `main` 并解决冲突，核对迁移头、结构清单和启动清单一致。真实 PostgreSQL 空库初始化及已登记 0010 升级至 0011 后均通过校验、正常启动。回归 0009 升级、重复启动、历史读写、到期清理和异常拒绝。
+- [x] A28（R17）模拟上游对照无绑定、轻量台账和业务桥接台账。首问、连续追问、重新生成及获准工具续接均实时展示、刷新可恢复。核对受限与未知输入只显示状态、材料退出后重新判断、撤权拒读及过期清除。
+- [ ] A29（R17）在目标 LiteLLM → vLLM → DeepSeek 链路核实后端默认开启、均衡强度、独立推理字段及 A28 的关键交互。实测与模拟分开记录，未实测不得标为通过。本机仅配置直连，本轮未执行内网实测。
+
+**原有验收记录**　A01–A26 沿用原编号与勾选状态。未覆盖场景见[工单 08](issues/08-gateway-and-upgrade-verification.md)，本轮不将其他讨论项新增为 PR 阻塞条件。
 
 - [ ] A01　用不同私有标记对照公共许可与 `Permit(scope_ref=...)`、临时数据及受限知识。查 SSE、补读、分页、数据库、SDK、标准输出、日志、复制和后续输入。R01、R02。
 - [ ] A02　运行中和断线时撤权，另一页下一轮分别活动和已结束。检查旧页、重连、缓存和迟到分页响应。R03。
@@ -86,7 +106,7 @@ Status: ready-for-agent
 
 [旧规格和实测记录](https://github.com/VictorW-peng/agent-service-template/blob/bfd8faf9c147eb2ef2ca190c32f243035c4e9486/.scratch/thinking-stream/spec.md)与 01–07 已完成工单仅说明旧版本。原 A03、A05、A10、A18、A19、A22、A23 未通过全部验收。评审方 Windows 离线 62 项通过，R11、R13 为静态发现，其余 11 项受控复现。作者在 macOS 全量测试有 9 项失败、7 项错误。以上均不构成本版通过证据。
 
-先做 [09 安全修复](issues/09-delivery-safety.md)，再做 [10 参数与历史](issues/10-server-policy.md)、[11 存储与恢复](issues/11-durable-stream.md)、[12 对话交互](issues/12-chat.md)。[08 联调与发布](issues/08-gateway-and-upgrade-verification.md)汇总实际证据。逐项复验见[评审交接](review.md)。
+`6d013a2` 已包含 [09 安全修复](issues/09-delivery-safety.md)、[10 参数与历史](issues/10-server-policy.md)、[11 存储与恢复](issues/11-durable-stream.md)、[12 对话交互](issues/12-chat.md) 的实现。本轮先处理 R16，再处理 R17。修复后按编号分别提交验证结果，再请求复审。
 
 本地验证仅使用测试夹具。A04、A12 由 `test_native_stream.py::test_live_each_segment_is_readable_before_upstream_answer` 逐片暂停，浏览器用例 `thinking native appends` 核对显示。A06 由 `test_committed_stream.py` 的跨段 1 MiB、双预算、丢回执及失败用例覆盖。其他项的部分结果和未执行场景见[交接表](review.md)和[工单 08](issues/08-gateway-and-upgrade-verification.md)。
 

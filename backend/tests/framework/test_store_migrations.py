@@ -15,6 +15,39 @@ from app.bootstrap import migrate, postgres_database
 from support.migrations import capture_ddl, history_for
 
 
+def test_approved_thinking_upgrade_paths():
+    import json
+    from pathlib import Path
+
+    from app.business.light import schema
+    from app.framework.db.inspection import plans
+
+    head = "0011_native_thinking"
+    for business in (None, schema):
+        selected = {p.schema: p for p in plans(sdk_schema(), business)}
+        assert ("light_app" in selected) == (business is not None)
+        framework = selected["agent_app"]
+        assert framework.head == head
+        for name in ("t_thinking_segment", "t_thinking_part"):
+            assert ("table", "", name) in framework.structure
+            assert ("sequence", "", name + "_id_seq") in framework.structure
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "startup.json").read_text("utf-8"))
+    assert {(item["from"], item["to"]) for item in manifest["database"]["revisions"]
+            if item["domain"] == "agent_app"} == {
+        ("empty", head), ("0009_tool_confirmation", head), ("0010_embedded_mcp_service", head),
+    }
+
+
+def test_unapproved_framework_head_still_fails(monkeypatch):
+    import pytest
+    from app.framework.db import inspection
+    from app.framework.db.errors import DatabaseStartupError
+
+    monkeypatch.setattr(inspection, "histories", lambda *_: [("agent_app", "0012_unreviewed")])
+    with pytest.raises(DatabaseStartupError, match="Unapproved migration head"):
+        list(inspection.plans(sdk_schema(), None))
+
+
 class StartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_unreadable_version_table_reports_schema_and_safe_sqlstate(self):
         engine = MagicMock()

@@ -64,8 +64,10 @@ class Attempt:
         self.publish_thinking = None
         self.public_permits = set()
         self.public_instructions = False
+        self.private_reply = False
         self.approved_tools = ()
         self.public_results = {}
+        self.public_arguments = {}
         self.visible_outputs = {}
         self.business_prompt_id = None
         self.completed_public_tool = False
@@ -108,6 +110,10 @@ class Attempt:
         if self.knowledge is None:
             return KnowledgeResult((Outcome(None, "disabled"),), ())
         return await self.knowledge.search(query, libraries=libraries, for_model=for_model)
+
+    def matches_public_call(self, reply, call):
+        return (isinstance(call.input, str) and
+                self.public_arguments.get((reply, call.id, call.name)) == sha256(call.input.encode()).digest())
 
     def requires_model_arguments(self, name):
         return self.knowledge is not None and (

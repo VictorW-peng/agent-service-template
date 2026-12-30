@@ -1040,7 +1040,7 @@
       {
         "domain": "agent_app",
         "from": "empty",
-        "to": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
         "requires": []
       },
       {
@@ -1058,7 +1058,13 @@
       {
         "domain": "agent_app",
         "from": "0009_tool_confirmation",
-        "to": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
+        "requires": []
+      },
+      {
+        "domain": "agent_app",
+        "from": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
         "requires": []
       },
       {
