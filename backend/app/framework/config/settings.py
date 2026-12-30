@@ -8,7 +8,7 @@ from decimal import Decimal
 from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
-from .startup_contract import ENVIRONMENTS, valid_value
+from .startup_contract import valid_value
 from .environment import (
     INPUTS, TimeoutSettings, declarations_for, load_environment, resolve_api_prefix, resolve_server_listener,
     resolve_shutdown_timeout, run_token_limit, timeout_seconds, valid_token_limit,
@@ -33,7 +33,6 @@ class _Binding:
     injected: dict[str, str]
     after: dict[str, str]
     defaults: set[str]
-    specific: set[str]
 
 
 _binding: _Binding | None = None
@@ -55,15 +54,10 @@ def _inherited_values(current):
     best = 0
     for binding in reversed(_binding_history):
         matching = {k for k, v in values.items() if binding.after.get(k) == v}
-        # Normally all declared defaults are present. If a field was removed,
-        # require an intact common or environment-specific group AND evidence
-        # from the other group. A lone equal input in a clear mapping never
-        # authorises stripping an explicit override.
-        if not binding.defaults <= values.keys():
-            common = binding.defaults - binding.specific
-            if not ((common <= matching and binding.specific & matching)
-                    or (binding.specific and binding.specific <= matching and common & matching)):
-                continue
+        # A restore may remove and override defaults at the same time. Require
+        # at least half of the baseline to distinguish it from sparse fresh input.
+        if len(binding.defaults & matching) * 2 < len(binding.defaults):
+            continue
         if len(matching) > best:
             source, best = binding, len(matching)
     return source.injected if source else {}
@@ -95,8 +89,7 @@ def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROO
             environ.update(updates)
             after = {k: environ[k] for k in managed & environ.keys()}
             defaults = {key for key, item in declarations.items() if name in item["defaults"]}
-            specific = {k for k in defaults if not set(ENVIRONMENTS) <= declarations[k]["defaults"].keys()}
-            _binding = _Binding(selector, updates, after, defaults, specific)
+            _binding = _Binding(selector, updates, after, defaults)
             if _binding in _binding_history:
                 _binding_history.remove(_binding)
             _binding_history.append(_binding)

@@ -183,6 +183,8 @@ def write_local(root, values):
     ("AGENT_BRIDGE_BASE_URL", "http://fixture.invalid"), ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:0"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:65536"),
     ("AGENT_BRIDGE_BASE_URL", "https://999.999.999.999"),
+    ("AGENT_BRIDGE_BASE_URL", "https://invalid..测试"),
+    ("AGENT_BRIDGE_BASE_URL", "https://xn--.invalid"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid/path"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid?bad-secret"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid#bad-secret"),
@@ -195,9 +197,11 @@ def test_bad_bridge_or_scalar_stops_wizard_and_listener(source, capsys, key, val
     original = write_local(source, values)
     for env in ("test", "production"):
         (source / f".env.{env}").touch()
-    with patch.object(setup.secrets, "token_urlsafe", return_value="random-secret"):
+    with (patch.object(setup.secrets, "token_urlsafe", return_value="random-secret"),
+          patch.object(setup, "save") as save):
         with pytest.raises(ValueError, match=key) as failure:
             setup.sync_environment(source, "launch")
+        save.assert_not_called()
     assert (source / ".env.local").read_bytes() == original
     assert not (source / ".env.test").read_bytes() and not (source / ".env.production").read_bytes()
     assert not (source / ".startup").exists()
@@ -254,3 +258,14 @@ def test_window_relation_uses_merged_process_and_file(source, monkeypatch):
     with patch.object(setup, "save") as save, pytest.raises(ValueError, match="MODEL_OUTPUT_RESERVE"):
         setup.sync_environment(source, "launch")
     save.assert_not_called()
+
+
+@pytest.mark.parametrize("origin", ["https://例え.테스트", "https://测试.internal"])
+def test_international_bridge_host_passes_wizard_and_listener(source, origin):
+    write_local(source, BRIDGE | {"AGENT_BRIDGE_BASE_URL": origin})
+    setup.sync_environment(source, "launch")
+    local = source / ".env.local"
+    assert setup.parse(local.read_bytes())["AGENT_BRIDGE_BASE_URL"] == origin
+    result = subprocess.run([sys.executable, "-B", "-S", "-m", "scripts.listener"],
+                            env=dict(os.environ, APP_ENV="local", APP_ENV_FILE=str(local)), capture_output=True)
+    assert result.returncode == 0, result.stderr

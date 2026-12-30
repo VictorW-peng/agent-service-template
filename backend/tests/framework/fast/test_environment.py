@@ -534,6 +534,12 @@ def test_agent_only_control_is_rejected_outside_shared_contract(tmp_path):
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://localhost", "AGENT_CONTAINER": "1"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://[::1]invalid"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://999.999.999.999"}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://invalid..测试"}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://xn--.invalid"}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://.invalid"}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://invalid."}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://例え.테스트"}, None),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://测试.internal"}, None),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://bridge.invalid:"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"TOKEN_SECRET": "private-token"}, "AGENT_BRIDGE_TOKEN"),
     ("test", {"AGENT_MCP_DELEGATION_SECRET": "private-token"}, "AGENT_BRIDGE_TOKEN"),
@@ -600,3 +606,20 @@ def test_bridge_client_uses_selected_environment_without_overriding_explicit_map
     os.environ["AGENT_BRIDGE_COOKIE_NAME"] = "app_session_tools_local"
     with pytest.raises(ValueError, match="AGENT_BRIDGE_COOKIE_NAME"):
         build_client(transport=object())
+
+
+def test_production_file_replaces_injections_after_deletion_and_override(isolated_binding, tmp_path):
+    (tmp_path / ".env.local").write_text("DATABASE_PASSWORD=local-password\nOPENAI_API_KEY=local-key\n")
+    (tmp_path / "prod.env").write_text("DATABASE_PASSWORD=prod-password\nOPENAI_API_KEY=prod-key\n"
+                                       "OPENAI_MODEL=file-model\n")
+    settings.bind_environment(root=tmp_path)
+    for _ in range(2):
+        with patch.dict(os.environ, APP_ENV="production", APP_ENV_FILE="prod.env",
+                        AGENT_AUTH_MODE="required", OPENAI_MODEL="process-model"):
+            del os.environ["SERVER_PORT"]
+            assert settings.bind_environment(root=tmp_path, action="check") == "production"
+            assert os.environ["DATABASE_PASSWORD"] == "prod-password"
+            assert os.environ["OPENAI_API_KEY"] == "prod-key"
+            assert os.environ["DATABASE_MIGRATION_MODE"] == "validate"
+            assert os.environ["DATABASE_TARGET_FILE"] == ".startup/targets/production.json"
+            assert os.environ["OPENAI_MODEL"] == "process-model"

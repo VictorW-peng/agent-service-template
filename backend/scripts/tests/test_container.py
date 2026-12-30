@@ -1,4 +1,9 @@
+import json
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import yaml
 
@@ -76,3 +81,36 @@ def test_job_mounts_are_scoped():
         assert "FIRST_ADMIN_FILE" not in app["environment"]
         assert app["environment"]["DATABASE_MIGRATION_MODE"] is None
         assert not any("CREDENTIAL" in key for key in app["environment"])
+
+
+def test_local_compose_healthcheck_uses_mounted_prefix(tmp_path):
+    from app.framework.config.settings import PROJECT
+
+    app = yaml.safe_load((ROOT / "compose.yaml").read_text("utf-8"))["services"]["app"]
+    probe = app["healthcheck"]["test"]
+    assert probe == ["CMD", ".venv/bin/python", "-m", "app.framework.config.health",
+                     "--host", "127.0.0.1", "--port", "8000"]
+    private = tmp_path / "local.env"
+    private.write_text("AGENT_API_PREFIX=/api/agent\nRUN_TIMEOUT_SECONDS=invalid\n")
+    env = dict(isolated_compose_env(), APP_ENV=app["environment"]["APP_ENV"], APP_ENV_FILE=str(private))
+    paths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(status="ok", app=PROJECT["name"], version=PROJECT["version"],
+                                             model_configured=False)).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            # Run the declared module with an ephemeral port instead of claiming port 8000.
+            subprocess.run([sys.executable, "-B", "-S", *probe[2:-1], str(server.server_port)],
+                           cwd=ROOT, env=env, check=True, timeout=15)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert paths == ["/api/agent/health"]

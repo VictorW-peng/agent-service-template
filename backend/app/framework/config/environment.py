@@ -216,8 +216,18 @@ def validate_bridge(name, environ):
     try:
         url = urlsplit(base)
         host, port = url.hostname, url.port
-        if host and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
-            IPv4Address(host)
+        if host and ":" not in host:
+            encoded = host.encode("idna")
+            ascii_host = encoded.decode("ascii")
+            # ASCII input bypasses the encoder's Punycode validation.
+            encoded.decode("idna")
+            if len(ascii_host) > 253 or not all(
+                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                for label in ascii_host.split(".")
+            ):
+                raise ValueError
+            if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", ascii_host):
+                IPv4Address(ascii_host)
     except ValueError:
         raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
     loopback = host in ("localhost", "127.0.0.1", "::1")

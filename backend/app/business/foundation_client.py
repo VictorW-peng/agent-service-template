@@ -46,13 +46,19 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     base = env.get("AGENT_BRIDGE_BASE_URL", "")
     try:
         url = httpx.URL(base)
-    except httpx.InvalidURL:
+        host = url.host  # HTTPX decodes international hostnames on access.
+    except (httpx.InvalidURL, UnicodeError):
         raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
-    loopback = url.host in ("localhost", "127.0.0.1", "::1")
+    if ":" not in host and (len(url.raw_host) > 253 or not all(
+        re.fullmatch(rb"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+        for label in url.raw_host.split(b".")
+    )):
+        raise ValueError("Invalid AGENT_BRIDGE_BASE_URL")
+    loopback = host in ("localhost", "127.0.0.1", "::1")
     if env.get("AGENT_CONTAINER") == "1" and (loopback or url.scheme != "https"):
         raise ValueError("AGENT_BRIDGE_BASE_URL requires trusted container HTTPS or native loopback")
     local = environment != "production" and loopback
-    if (not url.host or url.userinfo
+    if (not host or url.userinfo
             or not re.fullmatch(r"https?://(?:\[[0-9a-fA-F:.]+\]|[^:/?#@\s\\\[\]]+)(?::[0-9]+)?/?", base)
             or (url.port is not None and not 1 <= url.port <= 65535) or (url.scheme != "https" and not local)):
         raise ValueError("AGENT_BRIDGE_BASE_URL must be a trusted HTTPS origin or local loopback")
