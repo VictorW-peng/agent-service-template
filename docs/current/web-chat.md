@@ -35,7 +35,7 @@
 
 ### 研发测试宿主
 
-模板开发时按[启动开发服务](../../README.md#启动开发服务)分别启动后端和 `test-host/`。[测试入口](../../test-host/src/main.tsx)直接加载 `frontend-module/`，可用以下路径与查询参数检查四类入口及宿主联动效果。
+在模板仓根目录运行 `.\dev.ps1 start` 或 `bash dev.sh start`，一起启动后端和 `test-host/`。默认从 `http://127.0.0.1:15001/` 访问，测试宿主将 `/api/agent/*` 代理至后端的 `/api/*`。也可按[启动开发服务](../../README.md#启动开发服务)分别启动。[测试入口](../../test-host/src/main.tsx)直接加载 `frontend-module/`，可用以下路径与查询参数检查四类入口及宿主联动效果。
 
 | 页面路径 | 检查内容 |
 | --- | --- |

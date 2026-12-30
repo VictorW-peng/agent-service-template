@@ -15,7 +15,7 @@
 | 外部知识检索与长期记忆 | [检索与引用](agent-service.md#外部知识检索与引用)、[接入配置](../business-agent.md#接入外部知识库)、[记忆中间件](../business-agent.md#注册长期记忆中间件)、[WeKnora 联调清单](../../.scratch/knowledge-retrieval/issues/10-weknora-joint-verification.md) | `backend/app/framework/knowledge/` `backend/app/framework/api/knowledge.py` `backend/app/framework/extensions.py` `backend/app/framework/agentscope/` `backend/app/framework/runtime/` | 检索与记忆分别启用，默认关闭。按当前权限检索外部资料，核验必查库和引用，打开原文时重新鉴权。 |
 | Nacos MCP 工具 | [环境绑定配置](../../README.md#为业务-agent-准备-nacos-mcp-配置)、[按本次访问授权](../business-agent.md#按本次访问授权)、[SDK 规格](../../.scratch/nacos-mcp-tools/spec.md)、[集成验收](../../.scratch/nacos-mcp-tools/issues/08-validation.md) | `backend/app/framework/tools/` `backend/app/framework/config/settings.py` `backend/tests/` | 配置监听、精确版本订阅、应用绑定与用户授权、契约校验及断连恢复。 |
 | 对话页面与流式响应 | [网页对话](web-chat.md)、[接入宿主](../business-agent.md#开发业务前端)、[身份变化与权限提示](web-chat.md#身份变化与权限提示)、[完整页原型](../prototype/web-app.html)、[嵌入与悬浮原型](../prototype/chat-entries.html) | `frontend-module/` | 独立完整页、右下角悬浮窗（含 AI 悬浮球）、右侧栏与内嵌面板的账号切换、会话绑定、富媒体流式回答、重试分支、折叠工具步骤、知识引用、结构化终稿、就地操作确认与断线恢复。普通请求和 SSE 共用鉴权配置。 |
-| 研发测试宿主 | [入口与代理](web-chat.md#研发测试宿主)、[浏览器回归](../../README.md#专项验收)、[复测流式输出](../../README.md#复测流式输出) | `test-host/` `backend/tests/browser_service.py` | 模板仓内的 Vite 代理、导入边界检查、契约和浏览器回归。业务挂载不包含测试宿主。 |
+| 研发测试宿主 | [本机启动](../../README.md#本机启动)、[入口与代理](web-chat.md#研发测试宿主)、[浏览器回归](../../README.md#专项验收)、[复测流式输出](../../README.md#复测流式输出) | `dev.ps1` `dev.sh` `scripts/template_dev.py` `test-host/` `backend/tests/browser_service.py` | 模板仓内的 Vite 代理、导入边界检查、契约和浏览器回归。业务挂载不包含测试宿主。 |
 | 本地 Python 测试 | [日常选例](../../README.md#日常验证)、[完整离线测试](../../README.md#完整离线测试)、[专项验收](../../README.md#专项验收)、[PR 验证范围](../contributing.md#验证范围) | `backend/pyproject.toml` `backend/uv.lock` `backend/tests/` `backend/scripts/tests/` `scripts/tests/` | 用 pytest 统一收集并执行 unittest 用例和函数式测试。日常验证关联改动，向 `main` 创建非纯文档 PR 前验证框架、已有业务测试和模板脚本。 |
 | 发布与部署 | [选择存储](../../README.md#选择存储)、[首次部署准备](../first-deployment.md)、[登录与历史升级](../first-deployment.md#登录与历史升级)、[Compose 部署与检查](../../README.md#compose-部署与检查)、[流式输出部署与回退](../../README.md#流式输出部署与回退)、[模板与业务应用发布](../releases/README.md) | `scripts/release_template.py` `backend/scripts/` `backend/deploy/` `backend/compose.yaml` `backend/Dockerfile` `backend/app/serve.py` `backend/app/framework/db/` | PostgreSQL 归属、独立迁移与运行权限校验、SQLite 工作区、模板基线、服务源码包、单后端镜像及宿主代理。 |
 
@@ -58,7 +58,7 @@
 | 0029 | [应用内建受控外部资源与系统集成运行时底座](../adr/0029-system-integration-runtime.md) | 任务 11 已实现。修订 0011，补充 0016、0021、0024。见[规格](../../.scratch/system-integration-runtime/spec.md)、[设计](../../.scratch/system-integration-runtime/design.md)与[评审记录](../../.scratch/system-integration-runtime/review.md) |
 | 0030 | [Agent 模板内置对内 MCP Service 暴露端与同仓协议统一](../adr/0030-embedded-mcp-service.md) | 任务 12 已实现。补充 0002、0003、0010、0024、0025、0026、0029。见[规格](../../.scratch/embedded-mcp-service/spec.md)、[设计](../../.scratch/embedded-mcp-service/design.md)与[评审记录](../../.scratch/embedded-mcp-service/review.md) |
 | 0031 | [Agent 数据库归属、启动迁移与轻量身份升级](../adr/0031-project-startup.md) | 已接受，实施与验收进度见[项目启动规格](../../.scratch/project-startup/spec.md)。部分取代 0004、0009、0021，补充 0022。新项目迁移身份与启动方式由 0032 修订 |
-| 0032 | [项目环境与单账号数据库](../adr/0032-project-environment.md) | 设计已确认，验证进度见[项目环境规格](../../.scratch/project-environment/spec.md) |
+| 0032 | [项目环境与单账号数据库](../adr/0032-project-environment.md) | 已实现。新项目默认 PostgreSQL，按应用和环境共用一个账号，范围见[项目环境规格](../../.scratch/project-environment/spec.md) |
 
 ## 模块文档模板
 

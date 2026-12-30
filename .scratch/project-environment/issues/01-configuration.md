@@ -1,6 +1,6 @@
 # 01　声明、样例和离线检查
 
-Status: ready-for-agent
+Status: done
 
 负责人：Agent 模板仓
 

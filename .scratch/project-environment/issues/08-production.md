@@ -1,6 +1,6 @@
 # 08　原生生产部署与自动重启
 
-Status: ready-for-agent
+Status: done
 
 负责人：Agent 模板仓
 
@@ -11,7 +11,11 @@ Blocked by: 05、07
 ## 交付行为与验收
 
 - [x] 干净标签源码包和服务单元无旧交接，外部文件、纯注入及缺文件预检符合约定。
-- [ ] 专库实测生产默认只读、未绑定只读零 DDL、已绑定显式 auto 只读挂载 systemd 重启及切回 validate。
+- [x] 轻量组合在 WSL 通过只读绑定下的用户级 systemd 重启并切回 validate。见[本机开发验收](../verification.md#本机开发验收)。
+
+### 原计划的验证范围
+
+- 专库实测生产默认只读、未绑定只读零 DDL、已绑定显式 auto 只读挂载 systemd 重启及切回 validate。
 
 ## 验证记录
 

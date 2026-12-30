@@ -22,7 +22,7 @@ Status: done
 
 ## Testing Decisions
 
-验证范围见[评审及模拟签发验收](review.md)和[平台组合验收](../../../docs/planning/application-foundation.md#第六批提交版联验)。首跳使用临时签发材料，真实公司芯境和 Oracle 按用户决定免测。
+验证范围见[评审及模拟签发验收](review.md)和[平台组合验收](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。首跳使用临时签发材料，真实公司芯境和 Oracle 按用户决定免测。
 
 - [x] **X1–X3**　01 验证唯一登记、人工开通或关联、冲突回滚、再进入、撤权和到期。02 验证同端口登录后访问台账与本人对话。
 - [x] **X4**　01 验证获准前保留旧登录、获准后仅撤旧次、签发失败不复活。02 交接根路径和子路径的失败隔离、成功复核与跨标签清理。

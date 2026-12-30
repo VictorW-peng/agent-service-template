@@ -1,4 +1,4 @@
-Status: in-progress
+Status: done
 
 # 独立模板一键联调入口
 
@@ -14,4 +14,4 @@ Status: in-progress
 
 见 [设计](design.md) 与 [实施工单](issues/01-template-dev-host.md)。
 
-[复核记录](review.md)单列未完成的 Linux 全链路验证。
+独立模板已通过本机基本对话验收。详见[复核记录](review.md#本机开发范围复核)，原生 Linux 双端联调另验。

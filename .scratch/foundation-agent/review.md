@@ -28,7 +28,7 @@ Antigravity 复验 R05、R06、R07 通过。直挂 6 个浏览器场景已验证
 
 ## 第六批运行层和组合验收
 
-[运行层工单](issues/06-runtime-acceptance.md)的双重取消修正经独立复核，9 种顺序均通过。真实登录、受信 HTTPS 桥接、台账问答和两权分撤在 Java 与 Python 新建及追加项目均通过，见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+[运行层工单](issues/06-runtime-acceptance.md)的双重取消修正经独立复核，9 种顺序均通过。真实登录、受信 HTTPS 桥接、台账问答和两权分撤在 Java 与 Python 新建及追加项目均通过，见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。
 
 Windows 短临时目录三进程回归 1,807 项通过、23 项跳过、1 项超时。未调整时限，单独复跑流式模块 13 项通过。专用 PostgreSQL 库中用 unittest 显式执行共 15 项，观测与迁移 7 项、业务域与存储 8 项通过。Linux 在带进程回收的测试容器中补验安装、生命周期、部署与链接共 7 项通过，另有硬链接对照通过。Docker 本机镜像交付、导出和重载通过，未上传镜像。
 

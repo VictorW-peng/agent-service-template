@@ -40,4 +40,4 @@
 
 使用指定 PostgreSQL 17 实例上的独立空库，执行正式迁移。agentscope、agent_app、light_app 共 15、12、8 张表。初始化首管一次成功，重复执行被拒。以同一登录完成提问后重建服务容器，原登录和对话仍可读取。经授权仅用真实模型提问一次，四次流式请求，回答与在用工装匹配。重启和真实模型验收早于运行层取消审计与宿主聚焦修订。
 
-最终提交版通过 Nginx、Chromium、实际 Agent 和 PostgreSQL，使用受控模型复验提问、补读、分别撤权、换人和退出。测试库已删除。R06 仍以唯一授权的第四轮复审与 12 项交错复验为准。本节只补运行证据，见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+最终提交版通过 Nginx、Chromium、实际 Agent 和 PostgreSQL，使用受控模型复验提问、补读、分别撤权、换人和退出。测试库已删除。R06 仍以唯一授权的第四轮复审与 12 项交错复验为准。本节只补运行证据，见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。

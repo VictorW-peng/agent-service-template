@@ -8,7 +8,7 @@ Status: done
 
 ## Solution
 
-按[第二批交接](../../../docs/planning/application-foundation.md)、[应用身份](../../../docs/platform/contracts/application-identity.md)和[宿主装配](../../../docs/platform/contracts/application-composition.md)，在新建或追加 Agent 的应用中复用 Java 登录、现有对话模块和只读本地工具。先跑通台账侧栏，再复验其他入口及仅 API 组合。
+按[第二批交接](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md)、[应用身份](../../../docs/platform/contracts/application-identity.md)和[宿主装配](../../../docs/platform/contracts/application-composition.md)，在新建或追加 Agent 的应用中复用 Java 登录、现有对话模块和只读本地工具。先跑通台账侧栏，再复验其他入口及仅 API 组合。
 
 ## User Stories
 
@@ -22,7 +22,7 @@ Status: done
 
 ## Testing Decisions
 
-通过[评审与复验](review.md)及[平台组合验收](../../../docs/planning/application-foundation.md#第六批提交版联验)。离线验证使用模拟应用后端、受控时钟、可暂停的工具和确定性模型。真实组合分别验证 Java 和 Python 的新建与追加。
+通过[评审与复验](review.md)及[平台组合验收](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。离线验证使用模拟应用后端、受控时钟、可暂停的工具和确定性模型。真实组合分别验证 Java 和 Python 的新建与追加。
 
 - [x] **A1** [01 身份](issues/01-access.md) 同一成员的 Cookie、API Bearer 各自通过认证和两项准入。混用、缺凭据、无权、无法核验和网页写保护失败均无副作用。
 - [x] **A2** [02 台账](issues/02-ledger.md) 首问及再次取数随授权结果变化。空集、拒绝、故障有别。拒绝管理代办和业务写入，工具调用能关联审计。
