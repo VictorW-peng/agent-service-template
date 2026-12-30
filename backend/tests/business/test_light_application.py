@@ -36,7 +36,11 @@ REUSE = dict(kind="reuse", source=("tool", *SOURCE), initiator="model", run_id="
 
 @pytest.fixture
 def site(request):
-    settings = load_settings({**ENV, **getattr(request, "param", {})})
+    from app.business.light_extensions import query
+
+    options = dict(getattr(request, "param", {}))
+    selected = replace(query, **options.pop("extension", {}))
+    settings = load_settings({**ENV, **options}, query=selected)
     engine = create_async_engine("sqlite+aiosqlite://", execution_options={"schema_translate_map": {"light_app": None}})
     app = FastAPI()
     app.state.business_transaction = engine.begin
@@ -506,3 +510,40 @@ def test_store_failure(site):
     assert site.get(ME, headers=api).json()["error"]["code"] == "internal_error"
     with pytest.raises(RuntimeError, match="^Application unavailable$"):
         site.call(LocalClient(site.settings, fail).decide, **ref, target=TOOL)
+
+
+def test_extension_cannot_override_management():
+    from app.business.light_extensions import query
+
+    for field, value in (("name", "login"), ("name", "../admin"), ("name", "members"),
+                         ("permission", AGENT), ("permission", "system:user:edit"), ("permission", "*:*:*")):
+        with pytest.raises(ValueError):
+            build_router(replace(load_settings(ENV), query=replace(query, **{field: value})))
+
+
+def test_application_without_example_retains_identity():
+    settings = replace(load_settings(ENV), query=None)
+    app = FastAPI()
+    app.include_router(build_router(settings), prefix="/api")
+    paths = app.openapi()["paths"]
+    assert LOGIN in paths and MEMBERS in paths and EXAMPLE not in paths
+
+
+@pytest.mark.parametrize("site", [{"extension": {"name": "reports", "permission": "business:reports:read",
+                                                 "read": lambda: {"items": []}}}], indirect=True)
+def test_replacement_uses_same_auth_and_audit(site):
+    root = login(site)
+    endpoint = "/api/business/reports"
+    assert site.get(EXAMPLE, headers=root).status_code == 404
+    assert site.get(endpoint).status_code == 401
+    make_role(site, root, [QUERY], status=400)
+    role = make_role(site, root, [AGENT])
+    make_user(site, root, "worker", [role])
+    user = login(site, "worker")
+    assert site.get(endpoint, headers=user).status_code == 403
+    assert audits(site)[-1].action == "reports" and audits(site)[-1].status == 403
+    assert site.put(f"{ROLES}/{role}/permissions", headers=root,
+                    json={"permissions": ["business:reports:read"]}).is_success
+    assert site.get(endpoint, headers=user).json()["data"] == {"items": []}
+    assert audits(site)[-1].action == "reports" and audits(site)[-1].status == 200
+    assert site.get(MEMBERS, headers=user).status_code == 403

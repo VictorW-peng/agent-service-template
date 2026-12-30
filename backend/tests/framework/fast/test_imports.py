@@ -41,7 +41,7 @@ class ImportPolicy(unittest.TestCase):
             ("tests/business/test_agent.py", "from app.main import app, create_app"),
             ("tests/business/test_agent.py", "from support.runs import replay"),
             ("tests/business/fast/test_agent.py", "from support.runs import replay"),
-            ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
+            ("app/framework/db/alembic/versions/0003_run_context.py", "from app.framework.db.errors import DatabaseStartupError"),
         ]:
             with self.subTest(file=file):
                 self.assertEqual(violations(file, text), [])
@@ -104,6 +104,7 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/extensions.py", "from .agentscope.context import prompt"),
             ("app/framework/extensions.py", "from .config import paths"),
             ("app/framework/db/store.py", "from app.db.errors import DatabaseStartupError"),
+            ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
             ("app/business/agent.py", "from app.main import create_app"),
             ("app/serve.py", "from .business import application"),
@@ -271,16 +272,16 @@ def allowed(file, target):
 
     if file.startswith(("app/business/", "tests/business/")):
         return under(target, "app.extensions", "app.business")
+    if file == "app/startup.py":
+        return under(target, "app.bootstrap", "app.framework.config", "app.framework.db")
     if file == "app/bootstrap.py":
         return under(target, "app.framework", "app.business")
-    if file in ("app/main.py", "app/migrate.py", "app/serve.py"):
+    if file in ("app/migrate.py", "app/bootstrap_admin.py"):
+        return under(target, "app.startup")
+    if file in ("app/main.py", "app/serve.py"):
         return under(target, "app.bootstrap")
     if file == "app/extensions.py":
         return under(target, "app.framework.extensions")
-    if file == "app/db/errors.py":
-        return under(target, "app.framework.db.errors")
-    if file == "app/framework/db/alembic/versions/0003_run_context.py" and target == "app.db.errors.DatabaseStartupError":
-        return True
     if not file.startswith("app/framework/") or not target.startswith("app.framework."):
         return False
     layer = file.split("/")[2].removesuffix(".py")

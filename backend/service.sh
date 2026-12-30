@@ -5,7 +5,7 @@ if [ "$#" -eq 0 ]; then
 Usage: bash service.sh <action> [arguments]
   install [--refresh-lock]               Install development dependencies in .venv
   install production [--wheels DIR]      Install locked runtime dependencies only
-  check production                       Validate production settings without starting
+  check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test|production> [--json]  Validate settings or prepare before startup
   run [local|test|production]            Run in foreground (Ctrl+C stops the service)
   start | restart [local|test|production] Start or restart in background
     Append --show-model-requests to run, start or restart for local debugging only
@@ -27,6 +27,10 @@ usage_error() {
 }
 
 action=$1
+if [[ $action =~ ^(install|run|start|restart)$ && ( -v DATABASE_MIGRATION_CREDENTIAL_FILE || -v FIRST_ADMIN_FILE || -v AGENT_MIGRATION_INPUT ) ]]; then
+  echo "Remove task inputs before installation or service startup." >&2
+  exit 1
+fi
 shift
 case "$action" in
   run|start|restart)
@@ -38,13 +42,18 @@ case "$action" in
       stop_service
     fi
     start_service ;;
-  check)
-    [[ $# == 1 && $1 == production ]] || usage_error
+  check|prepare|db-inspect|db-validate|db-migrate|db-prepare|admin-init)
+    [[ $# -ge 1 && $# -le 2 && "$1" =~ ^(local|test|production)$ && ( $# == 1 || "$2" == --json ) ]] || usage_error
     cd "$SERVICE_ROOT"
-    require_python
-    export APP_ENV=production
-    check_production
-    echo "Production checks passed." ;;
+    if [[ ! -x "$VENV_PYTHON" || -L .venv ]]; then
+      if [[ $# == 2 ]]; then
+        printf '{"protocol":1,"service":"agent","phase":"%s","environment":"%s","status":"blocked","code":"dependency","missing":[{"key":"python","reason":"missing","source":"venv","remedy":"install"}],"next":"install","databaseState":"unverified","adminState":"unknown","verified":[]}\n' "$action" "$1"
+      else
+        echo "Run bash service.sh install first." >&2
+      fi
+      exit 1
+    fi
+    exec "$VENV_PYTHON" -E -B -X utf8 -m app.startup "$action" "$@" ;;
   stop)
     [ "$#" -eq 0 ] || usage_error
     [ "$(uname -s)" = Linux ] || { echo "Lifecycle scripts require Linux." >&2; exit 1; }

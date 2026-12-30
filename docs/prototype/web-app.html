@@ -1344,7 +1344,21 @@
       50% { opacity: 1; transform: scale(1.1); }
     }
 
+    #modelNotice {
+      margin: 0 0 8px;
+      padding: 6px 10px;
+      color: var(--ag-text-primary);
+      background: color-mix(in srgb, var(--ag-brand) 9%, transparent);
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    #modelState { color: var(--ag-text-primary); background: var(--ag-bg-base); max-width: 126px; }
+    #deniedDemo { text-align: center; margin: 25vh auto; }
     @media (max-width: 860px) {
+      .topbar { padding: 0 10px; gap: 6px; }
+      .topbar > div:first-child, .topbar-right a { display: none; }
+      .topbar-right { flex-shrink: 0; }
       .sider { position: fixed; left: 0; top: 0; bottom: 0; box-shadow: var(--ag-shadow-float); }
       .sources-panel { position: fixed; right: 0; top: 0; bottom: 0; box-shadow: var(--ag-shadow-float); }
       .reading-rail { display: none; }
@@ -1419,6 +1433,11 @@
           <div style="width:96px"></div>
           <strong class="topbar-title" id="topTitle">新对话</strong>
           <div class="topbar-right">
+            <select id="modelState" aria-label="模型状态模拟" class="host-select">
+              <option value="ready">模型已配置</option>
+              <option value="missing">模型未配置</option>
+              <option value="denied">无助手准入</option>
+            </select>
             <span class="debug-pill" id="debugBadge" hidden>DEBUG 模式</span>
             <button class="icon-btn" id="btnShare" aria-label="复制会话深链接" title="复制会话深链接">
               <svg class="ic" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -1453,6 +1472,7 @@
         <!-- Bottom Composer Dock -->
         <div class="composer-dock" id="bottomComposerMount">
           <form class="composer-box" id="composerForm">
+            <p role="status" id="modelNotice" hidden>模型尚未配置，暂时无法发送</p>
             <textarea
               class="composer-textarea"
               id="composerInput"
@@ -1493,6 +1513,11 @@
       </aside>
     </div>
   </div>
+
+  <section id="deniedDemo" hidden>
+    <p role="alert">无权使用助手，请联系管理员。</p>
+    <button type="button" class="lab-btn" id="btnRecoverAccess">恢复准入并重新打开助手</button>
+  </section>
 
   <!-- Floating Citation HoverCard -->
   <div class="hover-card" id="hoverCard" hidden></div>
@@ -1743,7 +1768,8 @@
       user: "alice",
       sid: "s_a08_flagship",
       themeChoice: localStorage.getItem("ag-proto-theme") || "light",
-      siderCollapsed: false,
+      siderCollapsed: window.innerWidth <= 860,
+      modelReady: true,
       debug: new URLSearchParams(location.search).get("debug") === "1",
       customRenderer: false,
       selectedFormat: "",
@@ -2175,7 +2201,32 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
       $("#sessionList").innerHTML = html;
     }
 
+    $("#modelState").onchange = (event) => {
+      const denied = event.target.value === "denied";
+      if (!denied) state.modelReady = event.target.value === "ready";
+      $("#app").hidden = denied;
+      $("#deniedDemo").hidden = !denied;
+      if (denied) {
+        $("#composerInput").value = "";
+        state.sourcesRunId = null;
+        $("#hoverCard").hidden = $("#popoverMenu").hidden = $("#modalBackdrop").hidden = true;
+        $("#btnRecoverAccess").focus();
+      } else renderStage();
+    };
+    $("#btnRecoverAccess").onclick = () => {
+      $("#modelState").value = state.modelReady ? "ready" : "missing";
+      $("#modelState").dispatchEvent(new Event("change"));
+      $("#modelState").focus();
+    };
+
     function renderStage() {
+      $("#modelNotice").hidden = state.modelReady;
+      if (state.modelReady) $("#composerInput").removeAttribute("aria-describedby");
+      else $("#composerInput").setAttribute("aria-describedby", "modelNotice");
+      $("#btnSend").disabled = !state.modelReady;
+      $("#composerInput").placeholder = state.modelReady
+        ? "输入设备编号、报警代码或排查指令…（Enter 发送，Shift + Enter 换行）"
+        : "可以先写下问题，模型配置后再发送";
       $("#debugBadge").hidden = !state.debug;
       const fmt = OUTPUT_TYPES.find((o) => o.name === state.selectedFormat) || OUTPUT_TYPES[0];
       $("#formatLabel").textContent = "回答格式：" + fmt.label;
@@ -2208,7 +2259,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
         $("#btnStop").hidden = true;
         $("#btnSend").hidden = false;
         $("#suggestionList").innerHTML = SUGGESTIONS.map(
-          (q) => `<button type="button" class="suggestion-chip" data-suggest="${escapeHtml(q)}">${escapeHtml(q)}</button>`
+          (q) => `<button type="button" class="suggestion-chip" ${state.modelReady ? "" : "disabled"} data-suggest="${escapeHtml(q)}">${escapeHtml(q)}</button>`
         ).join("");
         $("#sourcesPanel").hidden = true;
         return;
@@ -2277,7 +2328,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
                 ${branchHtml}
                 ${streaming ? `<span>执行中，结果尚未最终确认</span>` : ""}
                 ${copyPayload ? `<button type="button" class="action-btn" data-copy="${escapeHtml(copyPayload)}">复制</button>` : ""}
-                ${!streaming ? `<button type="button" class="action-btn" data-retry-run="${escapeHtml(run.run_id)}" ${activeRun || state.revokedPaused ? "disabled" : ""}>${run.status === "completed" ? "重新生成" : "重试"}</button>` : ""}
+                ${!streaming ? `<button type="button" class="action-btn" data-retry-run="${escapeHtml(run.run_id)}" ${activeRun || state.revokedPaused || !state.modelReady ? "disabled" : ""}>${run.status === "completed" ? "重新生成" : "重试"}</button>` : ""}
                 ${state.debug ? `<button type="button" class="action-btn" style="color:var(--ag-warn)" data-debug-run="${escapeHtml(run.run_id)}">调试信息</button>` : ""}
               </div>
             </div>
@@ -2407,6 +2458,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
 
     /* Send New Turn or Retry */
     function submitPrompt(text) {
+      if (!state.modelReady || $("#app").hidden) return;
       const input = text.trim();
       if (!input) return;
       let session = currentSession();
@@ -2495,6 +2547,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
     }
 
     function retryRun(targetRunId) {
+      if (!state.modelReady || $("#app").hidden) return;
       const session = currentSession();
       const target = session?.runs.find((r) => r.run_id === targetRunId);
       if (!session || !target) return;
@@ -2773,6 +2826,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
           navigateSession("s_a08_flagship");
           showToast(state.customRenderer ? "已启用业务自定义 OutputRenderer 卡片" : "已切换为默认通用分组字段卡片");
         } else if (act === "switch-user") {
+          $("#composerInput").value = "";
           state.user = state.user === "alice" ? "bob" : "alice";
           state.sid = currentSessions()[0]?.session_id || null;
           showToast(`已切换账号为 ${state.user === "alice" ? "张三" : "李四"}，旧账号状态已清空`);
@@ -2810,6 +2864,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
           renderStage();
         } else if (act === "reset-demo") {
           state.db = makeInitialData();
+          $("#composerInput").value = "";
           state.user = "alice";
           state.branchSelection = {};
           navigateSession("s_a08_flagship");

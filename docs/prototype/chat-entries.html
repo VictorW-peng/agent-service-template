@@ -1097,6 +1097,24 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
     }
 
+    #modelNotice {
+      margin: 0 0 8px;
+      padding: 6px 10px;
+      color: var(--ag-text-primary);
+      background: color-mix(in srgb, var(--ag-brand) 9%, transparent);
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    @media (max-width: 600px) {
+      .host-topbar { padding: 8px; gap: 5px; }
+      .host-topbar .host-brand { display: none; }
+      #selBindingPreset, #selHostTheme { max-width: 48%; }
+      .ctrl-group { max-width: 100%; }
+      .ctrl-group button { font-size: 11px; white-space: normal; }
+      .host-select { max-width: 52%; }
+      .mount-floating { right: 14px; }
+    }
     @media (max-width: 980px) {
       body[data-entry-mode="drawer"][data-assistant-open="true"] .host-layout { padding-right: 24px; }
       .host-layout { flex-direction: column; padding: 16px; }
@@ -1134,6 +1152,11 @@
       <option value="device-none">绑定：按机台会话 · 普通回答</option>
       <option value="device-risk">绑定：按机台 · 预设「风险评估」</option>
       <option value="global-none">绑定：跨机台共用全局会话</option>
+    </select>
+
+    <select id="modelState" aria-label="模型状态模拟" class="host-select">
+      <option value="ready">模型已配置</option>
+      <option value="missing">模型未配置</option>
     </select>
 
     <select class="host-select" id="selAccessSim" aria-label="权限与异常模拟">
@@ -1412,6 +1435,7 @@
       selectedFormat: "",
       sidByDevice: { A08: "s_emb_a08", B09: "s_emb_b09", global: "s_emb_a08" },
       accessMode: "normal",
+      modelReady: true,
       branchIdx: {},
       openSteps: {},
       openSources: {}
@@ -1710,6 +1734,12 @@
     function renderAssistant() {
       const root = $("#chatRoot");
       const session = currentSession();
+      const draftOwner = JSON.stringify([state.user, activeKey(), session?.session_id]);
+      const draft = root.dataset.owner === draftOwner ? $("#embInput")?.value || "" : "";
+      root.dataset.owner = draftOwner;
+      document.querySelectorAll("[data-quick-ask],[data-quick-struct],[data-quick-confirm]").forEach((button) => {
+        button.disabled = !state.modelReady || state.accessMode === "denied";
+      });
       const canMinimize = state.mode === "floating" || state.mode === "drawer";
       const canToggleDock = state.mode === "floating" || state.mode === "drawer";
 
@@ -1751,6 +1781,8 @@
       `;
 
       if (state.accessMode === "denied") {
+        state.historyOpen = false;
+        $("#floatHover").hidden = $("#floatMenu").hidden = true;
         root.innerHTML = `
           ${headerHtml}
           <div class="access-gate">
@@ -1931,6 +1963,7 @@
       const composerHtml = state.accessMode === "revoked" ? "" : `
         <div class="emb-composer-dock">
           <form class="emb-composer" id="embForm">
+            <p role="status" id="modelNotice" hidden>模型尚未配置，暂时无法发送</p>
             <textarea id="embInput" rows="2" placeholder="向 AI 助手提问…（Enter 发送，Shift + Enter 换行）" aria-label="本轮问题"></textarea>
             <div class="emb-composer-foot">
               <div class="composer-pills">
@@ -2006,6 +2039,13 @@
         };
       }
       if ($("#embForm")) {
+        $("#embInput").value = draft;
+        $("#modelNotice").hidden = state.modelReady;
+        if (!state.modelReady) {
+          $("#embInput").setAttribute("aria-describedby", "modelNotice");
+          $("#embInput").placeholder = "可以先写下问题，模型配置后再发送";
+          root.querySelectorAll(".send-btn,[data-emb-sug],[data-emb-retry]").forEach((b) => b.disabled = true);
+        }
         $("#embForm").onsubmit = (e) => {
           e.preventDefault();
           sendEmbedded($("#embInput").value);
@@ -2056,6 +2096,7 @@
     }
 
     function sendEmbedded(rawText, forcedFormat, forceConfirm) {
+      if (!state.modelReady || state.accessMode === "denied") return;
       const text = rawText.trim();
       if (!text) return;
       ensureAssistantVisible();
@@ -2124,6 +2165,7 @@
               : `已按通用问答（未携带页面对象）处理完毕，相关通用标准参见维护规程 [1]。`))
       };
       session.runs.push(run);
+      if ($("#embInput")) $("#embInput").value = "";
       syncMountAndLauncher();
       renderAssistant();
       const feed = $("#embFeed");
@@ -2296,6 +2338,7 @@
 
       const retryBtn = e.target.closest("[data-emb-retry]");
       if (retryBtn) {
+        if (!state.modelReady || state.accessMode === "denied") return;
         const s = currentSession();
         const r = s?.runs.find((x) => x.run_id === retryBtn.dataset.embRetry);
         if (!s || !r) return;
@@ -2337,6 +2380,11 @@
     });
 
     $("#launcherFab").onclick = expandFromFab;
+
+    $("#modelState").onchange = (event) => {
+      state.modelReady = event.target.value === "ready";
+      renderAssistant();
+    };
 
     $("#selHostTheme").onchange = (e) => {
       state.hostTheme = e.target.value;

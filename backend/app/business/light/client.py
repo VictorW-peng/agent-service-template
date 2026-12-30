@@ -4,11 +4,7 @@ import re
 from fastapi import HTTPException
 from starlette.datastructures import Headers
 
-from ..foundation_client import TOOLING_SCOPE
-from . import ledger
-from .service import AGENT, QUERY, Access, Denied, rejected, remaining, require, transaction
-
-SOURCE = ("local", "app.business.tooling", "list_in_use_tooling")
+from .service import AGENT, Access, Denied, rejected, remaining, require, transaction
 
 
 def _correlation(value, reference):
@@ -23,18 +19,17 @@ def _decide(user, target, access, reference):
     require(user, AGENT)
     if target == {"kind": "agent"}:
         return
-    require(user, QUERY)
-    if not isinstance(target, dict):
+    query = access.settings.query
+    if not query or not isinstance(target, dict) or target.get("kind") not in ("tool", "reuse"):
         raise Denied(403)
-    run = access.run_id = _correlation(target.get("run_id"), reference)
+    require(user, query.permission)
+    access.run_id = _correlation(target.get("run_id"), reference)
     source = target.get("source")
     if isinstance(source, list):
         target = {**target, "source": tuple(source)}
-    if target == dict(kind="tool", source=SOURCE, initiator="model", arguments={}, run_id=run):
-        return
-    origin = _correlation(target.get("origin_run_id"), reference)
-    if target != dict(kind="reuse", source=("tool", *SOURCE), initiator="model",
-                      scope_ref=TOOLING_SCOPE, run_id=run, origin_run_id=origin):
+    if target["kind"] == "reuse":
+        _correlation(target.get("origin_run_id"), reference)
+    if query.allows(target) is not True:
         raise Denied(403)
 
 
@@ -88,8 +83,11 @@ class LocalClient:
             row = access.lookup(conn, reference=session_ref, user_id=user_id)
             access.run_id = _correlation(run_id, session_ref)
             access.invocation_id = _correlation(invocation_id, session_ref)
-            require(access.reference_profile(conn, row, session_ref), AGENT, QUERY)
-            items = [{"id": t.id, "name": t.name} for t in ledger.ledger() if t.status == "在用"]
+            query = self.settings.query
+            if not query:
+                raise Denied(403)
+            require(access.reference_profile(conn, row, session_ref), AGENT, query.permission)
+            items = query.tool_result()
             access.record(conn)
             remaining(row.expires_at)
             return items

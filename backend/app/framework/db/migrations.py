@@ -7,6 +7,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
+from .declarations import domains as business_domains
 from .errors import DatabaseStartupError, database_stage
 from .permissions import verify_runtime_privileges
 from .schema import metadata
@@ -23,8 +24,8 @@ def migration_config(schema, sdk, business=None):
     config.set_main_option("script_location", str(MIGRATIONS))
     if schema == "agentscope":
         config.set_main_option("version_locations", str(sdk.versions).replace("%", "%%"))
-    elif business and schema == business.name:
-        config.set_main_option("version_locations", str(business.versions.resolve()).replace("%", "%%"))
+    elif domain := next((d for d in business_domains(business) if d.name == schema), None):
+        config.set_main_option("version_locations", str(domain.versions.resolve()).replace("%", "%%"))
     elif schema != "agent_app":
         raise ValueError("Unknown schema")
     config.attributes["schema"] = schema
@@ -45,13 +46,19 @@ async def check_server(conn):
 
 
 def histories(sdk, business=None):
-    schemas = (*SCHEMAS, business.name) if business else SCHEMAS
+    schemas = (*SCHEMAS, *(d.name for d in business_domains(business)))
+    framework = None
     for schema in schemas:
         with database_stage(f"{schema} migration head validation"):
             config = migration_config(schema, sdk, business)
             heads = ScriptDirectory.from_config(config).get_heads()
             if len(heads) != 1:
                 raise DatabaseStartupError(f"PostgreSQL {schema} migration requires exactly one head")
+        if schema == "agent_app":
+            framework = heads[0]
+        for domain in business_domains(business):
+            if domain.name == schema and domain.requires_framework and framework not in domain.requires_framework:
+                raise DatabaseStartupError("Incompatible agent_app revision for business extension")
         yield schema, heads[0]
 
 
@@ -75,8 +82,7 @@ async def verify(engine, sdk, business=None):
                 ("agentscope", sdk.metadata.tables.values()),
                 ("agent_app", metadata.tables.values()),
             ]
-            if business:
-                domains.append((business.name, business.metadata.tables.values()))
+            domains.extend((d.name, d.metadata.tables.values()) for d in business_domains(business))
             for schema, tables in domains:
                 with database_stage(f"runtime verification for {schema} tables"):
                     present = set(inspector.get_table_names(schema=schema))
@@ -88,31 +94,6 @@ async def verify(engine, sdk, business=None):
 
         await conn.run_sync(check_tables)
         await verify_runtime_privileges(conn, business)
-
-
-async def upgrade(engine, sdk, *, business=None):
-    async with engine.begin() as conn:
-        with database_stage("migration lock"):
-            await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
-        await check_server(conn)
-        plans = list(histories(sdk, business))
-        if business:
-            with database_stage(f"{business.name} migration schema preflight"):
-                ready = await conn.scalar(text("""
-                    SELECT has_schema_privilege(oid, 'USAGE') AND has_schema_privilege(oid, 'CREATE')
-                    FROM pg_namespace WHERE nspname = :schema
-                """), {"schema": business.name})
-                if not ready:
-                    raise DatabaseStartupError(
-                        f"PostgreSQL migration requires pre-created schema {business.name} with USAGE and CREATE"
-                    )
-        for schema, head in plans:
-            with database_stage(f"{schema} migration to {head}"):
-                if schema in SCHEMAS and not await conn.scalar(
-                    text("SELECT to_regnamespace(:name) IS NOT NULL"), {"name": schema}
-                ):
-                    await conn.execute(text(f"CREATE SCHEMA {schema}"))
-                await conn.run_sync(upgrade_schema, schema, sdk, business)
 
 
 def upgrade_schema(connection, schema, sdk, business=None):

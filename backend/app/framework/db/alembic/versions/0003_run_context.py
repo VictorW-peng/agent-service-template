@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-from app.db.errors import DatabaseStartupError
+from app.framework.db.errors import DatabaseStartupError
 
 revision = "0003_run_context"
 down_revision = "0002_audit_defaults"

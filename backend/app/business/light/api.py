@@ -199,9 +199,15 @@ def build_router(settings):
     if settings.xinjing is not None:
         router.include_router(build_xinjing_router(settings))
 
-    @router.get("/business/example", tags=["business"], operation_id="example", responses=errors)
-    async def example(request: Request) -> s.ExampleResponse:
-        return await _perform(request)
+    if query := settings.query:
+        if query.name in management.PERMISSION or query.name in {
+                "login", "logout", "me", "changePassword", "linkXinjingIdentity", "xinjingEntry"}:
+            raise ValueError("Reserved business operation")
+
+        @router.get("/business/" + query.name, tags=["business"], operation_id=query.name,
+                    response_model=query.response, responses=errors)
+        async def business_query(request: Request):
+            return await _perform(request)
 
     return router
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowUp, Check, ChevronDown, FileJson, Square } from "lucide-react";
 import type { OutputTypeInfo } from "../core";
@@ -7,6 +7,7 @@ import { getAnchorTheme } from "./ui/theme";
 
 export interface ComposerProps {
   draft: string;
+  modelNotice?: string;
   setDraft: (value: string) => void;
   send: (input: string) => void;
   pending: boolean;
@@ -24,6 +25,7 @@ const MAX_HEIGHT = 160;
 
 export function Composer({
   draft,
+  modelNotice,
   setDraft,
   send,
   pending,
@@ -36,6 +38,7 @@ export function Composer({
   onOutputTypeChange,
   placeholder = "输入你的问题…",
 }: ComposerProps) {
+  const noticeId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formatBtnRef = useRef<HTMLButtonElement>(null);
   const [formatOpen, setFormatOpen] = useState(false);
@@ -68,13 +71,15 @@ export function Composer({
       className="composer composer-box wrap"
       onSubmit={(e) => {
         e.preventDefault();
-        void send(draft);
+        if (!modelNotice) void send(draft);
       }}
     >
+      {modelNotice && <div id={noticeId} className="model-notice" role="status">{modelNotice}</div>}
       <textarea
         ref={textareaRef}
         className="composer-textarea"
         aria-label="本轮问题"
+        aria-describedby={modelNotice ? noticeId : undefined}
         placeholder={placeholder}
         rows={2}
         maxLength={16000}
@@ -83,7 +88,7 @@ export function Composer({
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            void send(draft);
+            if (!modelNotice) void send(draft);
           }
         }}
       />
@@ -160,7 +165,7 @@ export function Composer({
             </>
           )}
           {toolbarSlot}
-          <small className="composer-hint">Enter 发送 · Shift + Enter 换行</small>
+          {!modelNotice && <small className="composer-hint">Enter 发送 · Shift + Enter 换行</small>}
         </div>
         {active ? (
           <button
@@ -176,7 +181,7 @@ export function Composer({
           <button
             type="submit"
             className="primary send-circle"
-            disabled={!draft.trim() || pending}
+            disabled={!!modelNotice || !draft.trim() || pending}
           >
             <ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />
             <span className="sr-only">发送</span>

@@ -111,7 +111,8 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
                "AGENT_STATIC_MCP_FILE": "", "NACOS_MCP_POLICY_DATA_ID": data_id, **environment}
         transport = nullcontext() if loopback else patch(
             "app.framework.agentscope.model.DefaultAsyncHttpxClient", test_client)
-        with patch.dict(os.environ, env), transport:
+        selected = patch("app.framework.config.settings.APP_ENV", env["APP_ENV"]) if "APP_ENV" in env else nullcontext()
+        with patch.dict(os.environ, env), transport, selected:
             if default_storage:
                 os.environ.pop("POSTGRESQL_DATABASE_URL", None)
                 yield None

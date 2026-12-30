@@ -1,9 +1,9 @@
-"""Run the same database initialization as FastAPI: python -m app.migrate."""
+"""Run the explicit deployment migration without starting the web service."""
+import os
+import sys
 
-import asyncio
-
-from .bootstrap import migrate
+from .startup import main
 
 
 if __name__ == "__main__":
-    asyncio.run(migrate())
+    sys.exit(main(["db-migrate", os.environ.get("APP_ENV", "local"), *sys.argv[1:]]))

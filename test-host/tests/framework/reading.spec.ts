@@ -19,7 +19,7 @@ declare global {
 }
 
 async function open(page: Page, entry = "page") {
-  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S", r => r.fulfill({ json: snapshot }));
   // Replay the public, committed stream one event at a time between controlled browser frames.

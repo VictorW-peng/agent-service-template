@@ -1,5 +1,6 @@
 import asyncio
 import os
+import tempfile
 from dataclasses import replace
 from unittest import TestCase
 from unittest.mock import patch
@@ -14,6 +15,56 @@ from support.runs import model_stream, wait_run, with_model
 
 
 class AccessTests(TestCase):
+    def test_no_model_still_checks_ownership_and_context(self):
+        from app.extensions import ContextPolicy
+        from pydantic import BaseModel
+
+        class Context(BaseModel, frozen=True, strict=True, extra="forbid"):
+            allowed: bool
+
+        async def authorize(request, context):
+            if context and not context.allowed:
+                raise PermissionError
+
+        auth = TestAccess()
+        failing = False
+
+        async def decide(login, target):
+            if target.kind == "object" and failing:
+                raise TimeoutError()
+            return await auth.decide(login, target)
+
+        app = replace(application, access=replace(auth.policy, decide=decide), context=ContextPolicy(Context, authorize))
+        with tempfile.TemporaryDirectory() as folder:
+            opts = dict(business=app, default_storage=True, AGENT_WORKSPACE_DIR=folder, AGENT_AUTH_MODE="required")
+            with with_model(lambda _: model_stream({"content": "visible"}, "stop"), **opts) as client:
+                client.headers.update(auth.headers("alice"))
+                ids = client.post("/api/runs", json={"input": "saved", "context": {"allowed": True}}).json()
+                self.assertEqual(wait_run(client, ids["run_id"])["status"], "completed")
+            with with_model(None, **opts, OPENAI_MODEL="") as client:
+                for identity in (auth.headers("alice"), {"Cookie": "session=web-alice"}):
+                    snapshot = client.get("/api/sessions/" + ids["session_id"], headers=identity).json()
+                    for status, code in ((403, "object_denied"), (503, "access_unavailable"),
+                                         (503, "model_not_configured")):
+                        failing = code == "access_unavailable"
+                        auth.denied = {("alice", "object")} if status == 403 else set()
+                        for path, data in (("/api/runs", {"input": "new", "context": {"allowed": True}}),
+                                           ("/api/runs/" + ids["run_id"] + "/retry", None)):
+                            response = client.post(path, headers=identity, json=data)
+                            self.assertEqual((response.status_code, response.json()["code"]), (status, code))
+                    self.assertEqual(client.get("/api/sessions/" + ids["session_id"], headers=identity).json(), snapshot)
+                for identity in (auth.headers("bob"), {"Cookie": "session=web-bob"}):
+                    for path in ("/api/sessions/" + ids["session_id"], "/api/runs/" + ids["run_id"]):
+                        self.assertEqual(client.get(path, headers=identity).status_code, 404)
+                    response = client.post("/api/runs", headers=identity,
+                                           json={"session_id": ids["session_id"], "input": "follow"})
+                    self.assertEqual(response.status_code, 404)
+                    response = client.post("/api/runs/" + ids["run_id"] + "/retry", headers=identity)
+                    self.assertEqual(response.status_code, 404)
+                    response = client.post("/api/runs", headers=identity,
+                                           json={"input": "new", "context": {"allowed": False}})
+                    self.assertEqual(response.status_code, 403)
+
     def test_startup_requires_identity_before_opening_storage(self):
         def no_database():
             self.fail("opened storage before checking identity")

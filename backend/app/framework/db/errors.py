@@ -3,14 +3,23 @@ from contextlib import contextmanager
 
 
 class DatabaseStartupError(RuntimeError):
-    """A database startup message safe to report to the operator."""
+    """Keep private driver details out of public command reports."""
+
+    def __init__(self, message, *, code="history", diagnostic=None):
+        super().__init__(message)
+        self.code = code
+        self.diagnostic = diagnostic
 
 
 @contextmanager
-def database_stage(name):
+def database_stage(name, *, code="history"):
+    # Stage labels use code-owned identifiers and approved revision IDs only.
+    label = name if re.fullmatch(r"[A-Za-z0-9_. -]{1,160}", name) else "database"
     try:
         yield
-    except DatabaseStartupError:
+    except DatabaseStartupError as error:
+        if error.diagnostic is None:
+            error.diagnostic = label
         raise
     except Exception as error:
         # Driver messages can contain usernames, URLs and passwords, including in chained errors.
@@ -18,4 +27,8 @@ def database_stage(name):
         detail = type(error).__name__
         if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
             detail += f", SQLSTATE {sqlstate}"
-        raise DatabaseStartupError(f"PostgreSQL {name} failed ({detail})") from None
+        if isinstance(error, (ConnectionError, TimeoutError)) or isinstance(sqlstate, str) and sqlstate.startswith("08"):
+            code = "target"
+        if sqlstate in ("42501", "28000", "28P01") or isinstance(error, PermissionError):
+            code = "permission"
+        raise DatabaseStartupError(f"PostgreSQL {label} failed ({detail})", code=code, diagnostic=label) from None

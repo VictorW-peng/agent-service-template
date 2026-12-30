@@ -1,12 +1,64 @@
 import { test, expect, type Page, type Request as BrowserRequest, type Route } from "@playwright/test";
 import path from "node:path";
 
+const modelNotice = "模型尚未配置，暂时无法发送";
+const refocus = (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+
+for (const entry of ["page", "panel", "drawer", "widget"]) {
+  test(entry + " checks model availability before sending and preserves drafts", async ({ page }) => {
+    let configured: unknown = false;
+    let revoked = false;
+    let posts = 0;
+    await page.setViewportSize({ width: 390, height: 860 });
+    await page.route("**/api/agent/**", r => {
+      if (r.request().url().endsWith("/app")) {
+        if (revoked) return r.fulfill({ status: 403, json: { code: "access_denied", detail: "权限已撤销" } });
+        return r.fulfill({ json: { viewer_key: "one", model_configured: configured, name: "助手", suggestions: ["推荐提问"], tools: [] } });
+      }
+      if (r.request().method() === "POST") {
+        posts++;
+        return r.fulfill({ status: 503, json: { code: "model_not_configured", detail: modelNotice } });
+      }
+      return r.fulfill({ json: [] });
+    });
+    await page.goto(entry === "page" ? "/chat" : "/embedded?" + entry);
+    if (entry === "drawer" || entry === "widget") {
+      await page.getByRole("button", { name: entry === "drawer" ? "Open" : /展开 AI 助手/ }).click();
+    }
+    const box = page.getByRole("textbox", { name: "本轮问题" });
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    await box.fill("暂存草稿");
+    await expect(box).toHaveAccessibleDescription(modelNotice);
+    await expect(send).toBeDisabled();
+    await expect(page.getByRole("button", { name: "推荐提问" })).toBeDisabled();
+    await box.press("Enter");
+    await page.locator(".composer").evaluate(form => (form as HTMLFormElement).requestSubmit());
+    configured = "true";
+    await refocus(page);
+    await expect(box).toHaveAccessibleDescription(/未核实/);
+    await expect(send).toBeDisabled();
+    expect(posts).toBe(0);
+    configured = true;
+    await refocus(page);
+    await expect(send).toBeEnabled();
+    await expect(box).toHaveAccessibleDescription("");
+    await box.press("Enter");
+    await expect(box).toHaveAccessibleDescription(modelNotice);
+    await expect(send).toBeDisabled();
+    await expect(box).toHaveValue("暂存草稿");
+    expect(posts).toBe(1);
+    revoked = true;
+    await refocus(page);
+    await expect(box).toHaveCount(0);
+  });
+}
+
 test("welcome uses application configuration and only creates history on submit", async ({ page }) => {
   let posted: unknown;
   let viewer: string | undefined;
   await page.route("**/api/agent/app", (route) =>
     route.fulfill({
-      json: { viewer_key: "one", name: "业务助手", welcome: "今天想讨论什么？", suggestions: ["上线清单"], tools: [] },
+      json: { model_configured: true, viewer_key: "one", name: "业务助手", welcome: "今天想讨论什么？", suggestions: ["上线清单"], tools: [] },
     }),
   );
   await page.route("**/api/agent/sessions", (route) => route.fulfill({ json: [] }));
@@ -48,7 +100,7 @@ const run = {
 const snapshot = { ...summary, runs: [run], cursor: "S1:3", context_head_run_id: "R1" };
 
 test.describe("foundation", () => {
-  const app = { viewer_key: "alice-1", name: "台账助手", welcome: "请提问", suggestions: [], tools: [] };
+  const app = { model_configured: true, viewer_key: "alice-1", name: "台账助手", welcome: "请提问", suggestions: [], tools: [] };
   const expired = { status: 401, json: { code: "unauthenticated", detail: "请重新登录。" } };
   const changed = { status: 409, json: { code: "viewer_changed" } };
   const input = (page: Page) => page.getByRole("textbox", { name: "本轮问题" });
@@ -540,7 +592,7 @@ async function controlledStream(page: Page) {
       return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
     };
   });
-  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
   return async (type: string, fields: object, seq?: number, index = 0) => {
     await page.waitForFunction(i => !!window.sources[i], index);
@@ -631,7 +683,7 @@ for (const changed of [true, false]) {
       await emit("answer.preview", { run_id: "R1", n: 3, text: "迟到" });
       await expect(page.locator("body")).not.toContainText(/甲|后台|等待|迟到|第一段会话/);
     } else {
-      await check.fulfill({ json: { viewer_key: "one" } });
+      await check.fulfill({ json: { model_configured: true, viewer_key: "one" } });
       await expect(page.locator(".answer")).toHaveText("甲后台等待");
       await expect(page.locator(".history-row")).toHaveText(summary.title);
       await emit("answer.delta", { run_id: "R1", first: 1, through: 2, text: "后台等待" }, 5);
@@ -657,11 +709,11 @@ test("only the latest focus check can release a submission after a network inter
     await expect.poll(() => checks.length).toBe(count);
   }
   await submission.fulfill({ status: 202, json: { session_id: "S1", run_id: "R1" } });
-  await checks[0].fulfill({ json: { viewer_key: "one" } });
+  await checks[0].fulfill({ json: { model_configured: true, viewer_key: "one" } });
   await checks[1].abort();
   await expect.poll(() => checks.length).toBe(3);
   await expect(page).toHaveURL(/\/$/);
-  await checks[2].fulfill({ json: { viewer_key: "one" } });
+  await checks[2].fulfill({ json: { model_configured: true, viewer_key: "one" } });
   await expect(page).toHaveURL(/\/chat\/S1$/);
 });
 
@@ -669,7 +721,7 @@ test("viewer changes discard queued previews and reopen deep links as the new vi
   const emit = await controlledStream(page);
   let viewer = "one";
   await page.route("**/api/agent/app", route =>
-    route.fulfill({ json: { viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
+    route.fulfill({ json: { model_configured: true, viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", route =>
     route.fulfill({ json: viewer === "one" ? [summary] : [] }));
   await page.route("**/api/agent/sessions/S1", route => route.request().headers()["x-chat-viewer"] === "two"
@@ -733,7 +785,7 @@ test("a pending reconnect and late snapshot cannot restore another viewer's conv
   let late!: Route;
   let reads = 0;
   await page.route("**/api/agent/app", r =>
-    r.fulfill({ json: { viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
+    r.fulfill({ json: { model_configured: true, viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [] }));
   await page.route("**/api/agent/sessions/S1", r => {
     reads++;
@@ -760,7 +812,7 @@ test("a previous viewer's outstanding submission and list cannot navigate or pop
   let post!: Route;
   let list!: Route;
   await page.route("**/api/agent/app", r =>
-    r.fulfill({ json: { viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
+    r.fulfill({ json: { model_configured: true, viewer_key: viewer, name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => {
     if (viewer === "one") list = r;
     else return r.fulfill({ json: [] });
@@ -824,7 +876,7 @@ test("missing close frame rechecks the viewer then reads a terminal snapshot wit
   const calls: string[] = [];
   await page.route("**/api/agent/app", r => {
     calls.push("app");
-    return r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } });
+    return r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } });
   });
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", r => {
@@ -950,7 +1002,7 @@ for (const reason of ["disconnect", "reset", "access_revoked", "session.deleted"
     }
     const expected = reason === "session.deleted" ? [] : [reason === "access_revoked" ? "A" : "AB"];
     await expect(answer).toHaveText(expected);
-    await check.fulfill({ json: { viewer_key: "one" } });
+    await check.fulfill({ json: { model_configured: true, viewer_key: "one" } });
     if (reason !== "disconnect") await emit("answer.preview", { run_id: "R1", n: 5, text: "迟到" });
     if (reason === "disconnect" || reason === "reset") {
       await expect(page.getByText("读取会话失败，正在重新连接。")).toBeVisible();
@@ -989,7 +1041,7 @@ test("live preview survives inherited SSE IDs, committed batches and repeated te
         { headers: result.headers });
     };
   });
-  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", r => r.fulfill({
     json: { ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "已保存" }] },
@@ -1026,7 +1078,7 @@ test("consecutive 11-second session list reads publish each result and coalesce 
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   const reads: Route[] = [];
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => { reads.push(r); });
   await page.goto("/");
@@ -1052,7 +1104,7 @@ test("consecutive 11-second session list reads publish each result and coalesce 
 test("a deep link restores Markdown and accepts a follow-up using its session ID", async ({ page }) => {
   let submitted: unknown;
   await page.route("**/api/agent/app", (route) =>
-    route.fulfill({ json: { viewer_key: "one", name: "业务助手", welcome: "你好", suggestions: [], tools: [] } }),
+    route.fulfill({ json: { model_configured: true, viewer_key: "one", name: "业务助手", welcome: "你好", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (route) => route.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (route) => route.fulfill({ json: snapshot }));
@@ -1079,7 +1131,7 @@ test("resumes at the saved cursor, ignores duplicate deltas and rebuilds after d
   let reads = 0;
   const cursors: string[] = [];
   await page.route("**/api/agent/app", (route) =>
-    route.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    route.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (route) => route.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (route) =>
@@ -1122,7 +1174,7 @@ for (const width of [1280, 390]) {
       { ...run, run_id: "R2", input: "继续", retry_of_run_id: "R1" },
     ];
     await page.route("**/api/agent/app", (route) =>
-      route.fulfill({ json: { viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+      route.fulfill({ json: { model_configured: true, viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
     const more = Array.from({ length: 50 }, (_, i) => ({ ...summary, session_id: "extra-" + i, title: "历史 " + i }));
     await page.route("**/api/agent/sessions", (route) => route.fulfill({ json: [summary, ...more] }));
@@ -1187,10 +1239,11 @@ for (const width of [1280, 390]) {
 }
 
 test("failed run retries explicitly and stopping targets only the new attempt", async ({ page }) => {
+  let configured = false;
   let state = "failed";
   const commands: string[] = [];
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: configured, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (r) =>
@@ -1218,8 +1271,15 @@ test("failed run retries explicitly and stopping targets only the new attempt", 
   });
   await page.goto("/chat/S1");
   await expect(page.getByRole("alert")).toHaveText("模型流截断");
-  await page.getByRole("button", { name: "重试", exact: true }).click();
+  const retry = page.getByRole("button", { name: "重试", exact: true });
+  await expect(retry).toBeDisabled();
+  configured = true;
+  await refocus(page);
+  await retry.click();
   await expect(page.locator("article")).toHaveCount(2);
+  configured = false;
+  await refocus(page);
+  await expect(page.getByText(modelNotice)).toBeVisible();
   await page.getByRole("button", { name: "停止本轮" }).click();
   await expect(page.locator("article").last()).toContainText("正在停止");
   expect(commands).toEqual(["POST retry R1", "POST stop R2"]);
@@ -1231,7 +1291,7 @@ test("deleting personal history requires confirmation and keeps deleted links re
 }) => {
   let deletions = 0;
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: deletions ? [] : [summary] }));
   await page.route("**/api/agent/sessions/S1", (r) => {
@@ -1264,7 +1324,7 @@ for (const width of [1280, 390]) {
     const bSummary = { ...summary, session_id: "S2", title: "第二段会话" };
     const bRun = { ...run, session_id: "S2", run_id: "RB", input: "另一个问题", answer: "独立回答" };
     await page.route("**/api/agent/app", (r) =>
-      r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+      r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
     await page.route("**/api/agent/sessions", (r) =>
       r.fulfill({ json: bCreated ? [bSummary, summary] : [summary] }),
@@ -1311,7 +1371,7 @@ test("interleaved same-name calls keep separate outputs and failures on their or
     ["tool.finished", { tool_call_id: "C1", status: "succeeded", output: { value: "C1 result" } }],
   ] as const;
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (r) =>
@@ -1364,7 +1424,7 @@ test("reused tool IDs retain both replies live, after reconnect and after refres
   let allowReconnect!: () => void;
   const ready = new Promise<void>((resolve) => { allowReconnect = resolve; });
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", async (r) => {
@@ -1457,7 +1517,7 @@ test("touch outline jumps to the selected question and a live delta preserves it
       status: i === 5 ? "running" : "completed",
     }));
     await page.route("**/api/agent/app", (r) =>
-      r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+      r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
     await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
     await page.route("**/api/agent/sessions/S1", (r) =>
@@ -1500,7 +1560,7 @@ test("touch outline jumps to the selected question and a live delta preserves it
 
 test("Bearer SSE resumes from the viewer snapshot under a nested page route", async ({ page }) => {
   const headers: Record<string, string>[] = [];
-  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", r => {
     headers.push(r.request().headers());
@@ -1566,7 +1626,7 @@ test("sidebar groups sessions by local day, refreshes across midnight, and block
     { session_id: "S-week", title: "本周会话", updated_at: new Date(2026, 11, 20, 9, 0, 0).toISOString(), active_run_id: null },
     { session_id: "S-old", title: "更早会话", updated_at: new Date(2026, 10, 1, 9, 0, 0).toISOString(), active_run_id: null },
   ];
-  await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }));
+  await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }));
   await page.route("**/api/agent/sessions", r => r.fulfill({ json: sessions }));
   await page.goto("/");
 
@@ -1667,7 +1727,7 @@ test("waiting indicator renders while accepted or running with no output yet and
 for (const status of [401, 403, 409]) {
   test("SSE HTTP " + status + " closes the viewer without retry", async ({ page }) => {
     await page.clock.install();
-    await page.route("**/api/agent/app", r => r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
+    await page.route("**/api/agent/app", r => r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }));
     await page.route("**/api/agent/sessions", r => r.fulfill({ json: [summary] }));
     await page.route("**/api/agent/sessions/S1", r => r.fulfill({ json: snapshot }));
     let attempts = 0;
@@ -1979,7 +2039,7 @@ for (const mode of ["1", "prop"]) {
       ],
     };
     await page.route("**/api/agent/app", (r) =>
-      r.fulfill({ json: { viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+      r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "业务助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
     await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
     await page.route("**/api/agent/sessions/S1", (r) =>
@@ -2107,7 +2167,7 @@ test("UI07: citations render only verified AST badges, show hover/focus preview 
     citations,
   };
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (r) =>
@@ -2313,7 +2373,7 @@ test("UI07: openCitationOriginal fetches live without caching, isolates 404/403/
         json: { code: "access_denied", detail: "助手准入已撤销。" },
       });
     }
-    return r.fulfill({ json: { viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } });
+    return r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", welcome: "欢迎", suggestions: [], tools: [] } });
   });
   await page.route("**/api/agent/sessions/S1", (r) =>
     r.fulfill({ json: { ...snapshot, runs: [citedRun] } }),
@@ -2445,7 +2505,7 @@ test("UI07: touch tap opens citation preview card and viewer_key change during 4
       ],
     };
     await page.route("**/api/agent/app", (r) =>
-      r.fulfill({ json: { viewer_key: viewerKey, name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
+      r.fulfill({ json: { model_configured: true, viewer_key: viewerKey, name: "助手", welcome: "欢迎", suggestions: [], tools: [] } }),
     );
     await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
     await page.route("**/api/agent/sessions/S1", (r) =>
@@ -2896,7 +2956,7 @@ test("UI06: format capsule hides when empty, selects output_type, honors binding
   await page.route("**/api/agent/app", (r) =>
     r.fulfill({
       json: {
-        viewer_key: viewerKey,
+        model_configured: true, viewer_key: viewerKey,
         name: "助手",
         welcome: "欢迎",
         suggestions: [],
@@ -3148,7 +3208,7 @@ test("UI06 + UI07: StructuredCard renders authoritative outputs, RFC 6901 field 
   await page.route("**/api/agent/app", (r) =>
     r.fulfill({
       json: {
-        viewer_key: "v1",
+        model_configured: true, viewer_key: "v1",
         name: "助手",
         welcome: "欢迎",
         suggestions: [],
@@ -3333,7 +3393,7 @@ test("target output_type badge appears immediately during active follow-up turns
   await page.route("**/api/agent/app", (r) =>
     r.fulfill({
       json: {
-        viewer_key: "one",
+        model_configured: true, viewer_key: "one",
         name: "助手",
         suggestions: [],
         tools: [],
@@ -3516,7 +3576,7 @@ test("standalone side SourcesPanel tracks retry branch switches and closes when 
   ];
 
   await page.route("**/api/agent/app", (r) =>
-    r.fulfill({ json: { viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
   );
   await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
   await page.route("**/api/agent/sessions/S1", (r) => r.fulfill({ json: { ...snapshot, runs } }));

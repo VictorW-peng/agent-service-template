@@ -25,6 +25,7 @@ function isSafeOriginalUrl(value: unknown): value is string {
 
 export interface AppInfo {
   viewer_key: string;
+  model_configured: boolean;
   name: string;
   welcome: string;
   suggestions: string[];
@@ -48,6 +49,17 @@ const sessionUrl = (id: string) => "sessions/" + encodeURIComponent(id);
 const runUrl = (id: string) => "runs/" + encodeURIComponent(id);
 
 export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal, reset: (reason: string, error?: ApiError) => void) {
+  const listeners = new Set<() => void>();
+  let model = app.model_configured;
+  function updateModel(next: boolean) {
+    if (next === model) return;
+    model = next;
+    listeners.forEach(notify => notify());
+  }
+  function modelNotice() {
+    if (model === true) return "";
+    return model === false ? "模型尚未配置，暂时无法发送" : "模型配置状态未核实，暂时无法发送";
+  }
   // All requests and painters for this viewer share one pause across overlapping checks.
   let pending: Promise<void> | undefined;
   let release: () => void;
@@ -81,6 +93,7 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
       // A superseded check or disconnected session cannot invalidate the active viewer.
       requestSignal.throwIfAborted();
       if (e instanceof ApiError && isAccessError(e)) denied(e);
+      if (e instanceof ApiError && e.status === 503 && e.code === "model_not_configured") updateModel(false);
       throw e;
     }
   }
@@ -100,6 +113,7 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     checkSignal?.throwIfAborted();
     if (next.viewer_key !== app.viewer_key) close("身份已变更，请重新打开助手。");
     signal.throwIfAborted();
+    updateModel(next.model_configured);
   }
 
   async function openCitationOriginal(rid: string, citationNumber: number): Promise<string> {
@@ -143,7 +157,11 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
   }
 
   return {
-    app, signal, verify, close, pause, resume,
+    app, signal, verify, close, pause, resume, modelNotice,
+    subscribeModel(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
     get pending() { return pending; },
     subscribe(sid: string, cursor: string, handlers: Pick<Subscription, "signal" | "onEvent" | "onError">) {
       transport.subscribe(sessionUrl(sid) + "/events?after=" + encodeURIComponent(cursor) + "&live=1", {
@@ -154,7 +172,8 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
         onAuthError: denied,
       });
     },
-    async startRun(input: string, session_id?: string, context?: object, output_type?: string) {
+    startRun(input: string, session_id?: string, context?: object, output_type?: string) {
+      if (modelNotice()) return Promise.reject(new Error(modelNotice()));
       const payload: Record<string, unknown> = { input };
       if (session_id !== undefined) payload.session_id = session_id;
       if (context !== undefined) payload.context = context;
@@ -171,7 +190,8 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
     deleteSession: (sid: string) => send<void>(sessionUrl(sid), { method: "DELETE" }),
     getSession: (sid: string, signal: AbortSignal) => send<Session>(sessionUrl(sid), { signal }),
     getRun: (rid: string, signal: AbortSignal) => send<Run>(runUrl(rid), { signal }),
-    async controlRun(rid: string, action: "retry" | "stop") {
+    controlRun(rid: string, action: "retry" | "stop") {
+      if (action === "retry" && modelNotice()) return Promise.reject(new Error(modelNotice()));
       return send<{ run_id: string }>(runUrl(rid) + "/" + action, { method: "POST" });
     },
     openCitationOriginal,

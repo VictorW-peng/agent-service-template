@@ -1,6 +1,6 @@
 """Validated inputs for the co-located application only."""
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +23,24 @@ class XinjingSettings:
 
 
 @dataclass(frozen=True)
+class BusinessQuery:
+    name: str
+    permission: str
+    label: str
+    response: type
+    read: Callable
+    tool_result: Callable
+    allows: Callable[[dict], bool]
+
+    def __post_init__(self):
+        if (not re.fullmatch("[a-z][a-zA-Z0-9]{0,48}", self.name)
+                or not re.fullmatch("business:[a-z0-9-]+:[a-z0-9-]+", self.permission)
+                or self.permission == "business:agent:use" or not self.label.strip()
+                or not all(callable(f) for f in (self.read, self.tool_result, self.allows))):
+            raise ValueError("Invalid business query declaration")
+
+
+@dataclass(frozen=True)
 class Settings:
     app_id: str
     environment: str
@@ -31,6 +49,7 @@ class Settings:
     cookie_persistent: bool
     expire_minutes: int
     xinjing: XinjingSettings | None = None
+    query: BusinessQuery | None = None
 
     @property
     def cookie_name(self):
@@ -104,7 +123,7 @@ def _xinjing(environ: Mapping[str, str]) -> XinjingSettings | None:
     return XinjingSettings(True, public, kid, audience, resource, policy, role, members)
 
 
-def load_settings(environ: Mapping[str, str]) -> Settings:
+def load_settings(environ: Mapping[str, str], *, query: BusinessQuery | None = None) -> Settings:
     app_id = environ.get("AGENT_ID", "")
     environment = environ.get("APP_ENV", "local")
     if environ.get("AGENT_LIGHT_ENABLED") != "true":
@@ -131,4 +150,4 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         raise ValueError("AUTH__COOKIE_PERSISTENT is invalid")
     if not re.fullmatch("[0-9]{1,10}", minutes) or not 0 < int(minutes) <= 2147483647:
         raise ValueError("AUTH__EXPIRE_MINUTES is invalid")
-    return Settings(app_id, environment, origins, path, persistent == "true", int(minutes), _xinjing(environ))
+    return Settings(app_id, environment, origins, path, persistent == "true", int(minutes), _xinjing(environ), query)

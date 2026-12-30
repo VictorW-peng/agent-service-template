@@ -262,6 +262,8 @@ def test_configuration_is_explicit_and_fixed():
                       dict(AGENT_BRIDGE_BASE_URL="https://host.invalid:99999"),
                       dict(MCP_SERVICE_AUTH_VALUE=ENV["AGENT_BRIDGE_TOKEN"]),
                       dict(AGENT_BRIDGE_BASE_URL="http://host.invalid"),
+                      dict(AGENT_BRIDGE_BASE_URL="http://127.0.0.1:8080", AGENT_CONTAINER="1"),
+                      dict(AGENT_BRIDGE_BASE_URL="https://localhost", AGENT_CONTAINER="1"),
                       dict(AGENT_BRIDGE_BASE_URL="http://127.0.0.1:8080", APP_ENV="production")):
         with pytest.raises(ValueError) as caught:
             build_client({**ENV, **overrides})

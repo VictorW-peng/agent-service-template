@@ -1,6 +1,5 @@
 """Exercise the upgrade path and deployment checks entirely in memory."""
 import asyncio
-import re
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +17,8 @@ def test_identity_upgrade():
     assert schema.grants["xinjing_identity"].privileges == ("SELECT", "INSERT", "UPDATE")
     assert schema.grants["xinjing_identity"].sequences == ("id",)
     directory = ScriptDirectory(str(schema.versions.parent))
-    assert directory.get_heads() == ["light_0002"]
+    assert directory.get_heads() == ["light_0003"]
+    assert directory.get_revision("light_0003").down_revision == "light_0002"
     head = directory.get_revision("light_0002")
     assert head.down_revision == "light_0001"
     assert identities.key not in v1.metadata.tables
@@ -42,21 +42,22 @@ def test_identity_upgrade():
         engine.dispose()
 
 
-def test_administrator_script_bounds():
-    sql = (schema.versions.parent / "link_admin.sql").read_text("utf-8")
-    assert "octet_length(:'admin_subject') BETWEEN 1 AND 1024" in sql
-    assert """AND :'admin_subject' COLLATE "C" = btrim(:'admin_subject',""" in sql
-    whitespace = {int(code, 16) for code in re.findall(r"\\([A-F0-9]{4})", sql)}
-    assert whitespace == {cp for cp in range(0x110000) if chr(cp).isspace()}
-    assert "SELECT 'xinjing', :'admin_subject'," in sql
+def test_administrator_subject_bounds():
+    from app.business.light.bootstrap_admin import validate
+
+    settings = SimpleNamespace(environment="production", xinjing=SimpleNamespace(
+        entry_enabled=True, local_member_ids=set()))
+    data = dict(username="admin", display_name="管理员", password="fixture-only")
+    approved = "中" * 341 + "a"
+    assert validate({**data, "xinjing_subject": approved}, settings)["xinjing_subject"] == approved
+    for value in ["", "a\0b", approved + "b", " a", "a\u3000", "\u00a0a", "a\n"]:
+        with pytest.raises(ValueError):
+            validate({**data, "xinjing_subject": value}, settings)
+    with pytest.raises(ValueError):
+        validate(data, settings)
 
 
 def test_administrator_channels():
-    sql = (schema.versions.parent / "link_admin.sql").read_text("utf-8")
-    assert "ON_ERROR_STOP on" in sql and "LOCK TABLE" in sql and "\\gset" in sql
-    assert "m.id = 1 AND m.enabled" in sql and "ON CONFLICT" not in sql
-    assert "application_audit" in sql and "admin_subject" not in sql.split("application_audit")[1]
-
     async def exercise():
         config = SimpleNamespace(entry_enabled=True, local_member_ids=set())
         settings = SimpleNamespace(environment="production", xinjing=config)

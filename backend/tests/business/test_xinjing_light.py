@@ -37,7 +37,9 @@ def key():
 def site(key, request):
     config = SimpleNamespace(entry_enabled=True, public_key=key.public_key(), kid="workshop", audience="workshop",
                              resource_code="line", first_visit="pending", base_role_key=None, local_member_ids={1})
-    settings = load_settings({**ENV, **getattr(request, "param", {})})
+    from app.business.light_extensions import query
+
+    settings = load_settings({**ENV, **getattr(request, "param", {})}, query=query)
     settings = SimpleNamespace(**{**vars(settings), "xinjing": config, "cookie_name": settings.cookie_name})
     engine = create_async_engine("sqlite+aiosqlite://", execution_options={"schema_translate_map": {"light_app": None}})
     app = FastAPI()
@@ -366,7 +368,8 @@ def test_optional_schemas_and_unselected_routes(site):
         for choice, other in ((first, second), (second, first)):
             assert {r["required"][0] for r in choice["not"]["anyOf"]} == set(other["required"])
     plain = FastAPI()
-    plain.include_router(build_router(load_settings(ENV)), prefix="/api")
+    from app.business.light_extensions import query
+    plain.include_router(build_router(load_settings(ENV, query=query)), prefix="/api")
     paths = plain.openapi()["paths"]
     assert ENTRY not in paths and IDENTITIES not in paths and len(paths) == 12
     assert sum(map(len, paths.values())) == 14

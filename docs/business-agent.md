@@ -93,7 +93,6 @@ backend/
 │   ├── bootstrap.py                  加载 application，校验声明，装配与释放资源
 │   ├── migrate.py                    python -m app.migrate
 │   ├── extensions.py                 业务扩展的公开入口
-│   ├── db/errors.py                  历史修订需要的异常导出
 │   ├── business/                     受保护，初始只提供通用聊天助手
 │   │   ├── __init__.py               导出 application
 │   │   ├── agent.py                  AgentData、BusinessPrompts、BusinessApp、展示配置
@@ -265,7 +264,7 @@ backend/
 
 - **目录保护**覆盖后端 `app/business/`、`tests/business/` 和前端模块 `renderers/`，包括其中未跟踪和被忽略的文件。业务团队按差异提示决定是否采用样板变化。
 - **挂载根目录的文件保护**包括 `application.json`、后端的 `.env` 和除 `.env.example` 外的 `.env.*`，以及前端模块的 `.env.private` 和 `.env.*.local`。[升级脚本](../backend/scripts/template.py)不递归扫描挂载根下的虚拟环境或 `node_modules/`。若上游基线或目标子树的任意层级包含对应的私有环境文件，脚本会在写入前中止并提示手工迁移。后端实际只加载[所选环境](releases/README.md#三环境配置)对应的一个私有文件。
-- **参与三方合并**的文件包括后端框架、依赖和部署文件、`.env.example`、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。`app.db.errors` 供历史修订使用。
+- **参与三方合并**的文件包括后端框架、依赖和部署文件、`.env.example`、前端核心、组件及样式。业务可直接修改源码，升级自动保留无冲突修改。业务代码从公开入口使用框架能力，框架不导入业务实现。
 
 <details>
 <summary>展开测试目录与用例分工</summary>

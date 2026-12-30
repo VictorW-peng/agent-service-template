@@ -12,14 +12,14 @@
 
 `0006_context_fragments` 合并两条迁移路径。已经运行过 `0005_context_fragments` 的库只补会话归属和授权清单，保留已有片段。已经运行过 `0005_session_access` 的库只补片段表。两者都从 `0004_run_results` 分出，升级时由 Alembic 选择缺失的迁移。不要手工改写版本号。
 
-从 `0006_context_fragments` 继续升级到 `0007_run_observation` 前，同样要停旧写者并备份。生产预检不迁移数据库。实际启动会在 `agent_app` 中给 `t_run` 增加可空的 `internal_reason`，并创建下列三张表。旧运行的原因留空，不回填用量。应用账号需要三张表的 `id` 序列的 `USAGE` 或 `UPDATE` 权限，并具备下表的读写权限。
+从 `0006_context_fragments` 继续升级到 `0007_run_observation` 前，同样要停旧写者并备份。生产预检不迁移数据库。执行这项修订时会在 `agent_app` 中给 `t_run` 增加可空的 `internal_reason`，并创建下列三张表。旧运行的原因留空，不回填用量。应用账号需要三张表的 `id` 序列的 `USAGE` 或 `UPDATE` 权限，并具备下表的读写权限。
 
 | 表 | 应用权限 | 恢复与保留 |
 | --- | --- | --- |
 | `t_run_observation`、`log_run_step` | SELECT、INSERT、UPDATE、DELETE | 汇总和步骤随会话删除。恢复按已提交的运行状态收尾，未知的用量和耗时留空。 |
 | `log_tool_audit` | SELECT、INSERT、UPDATE | 会话删除后仍按 `created_by` 和 `run_no` 核查。未确认的调用需向源端核实，恢复不会自动重放。 |
 
-启动完成迁移、权限检查和恢复后，按[启动与核对](#启动与核对)确认就绪再放流量。运行和审计写入会增加短事务。审计含受限身份信息，部署方应限制查阅权限、预留长期存储并管理保留期限，模板不会自动过期。若需回退，先隔离入口并停写，另行保全升级后的审计，再成套恢复数据库、工作区、源码包或镜像及配置。
+完成迁移、权限检查和恢复后，按[启动与核对](#启动与核对)确认就绪再放流量。运行和审计写入会增加短事务。审计含受限身份信息，部署方应限制查阅权限、预留长期存储并管理保留期限，模板不会自动过期。若需回退，先隔离入口并停写，另行保全升级后的审计，再成套恢复数据库、工作区、源码包或镜像及配置。
 
 `0008_knowledge_delivery` 在 `agent_app.t_run` 增加可空的 `knowledge_delivery`，保存核验后的正文、引用和访问原文所需的私有来源标识。旧行保留空值。升级前停写并备份。回退前先关闭检索并停服。只要存在一条知识交付记录，即使引用为空，迁移也会拒绝撤列。此时须保留新版读取逻辑，或成套恢复升级前的备份，避免旧代码读取未核验的候选正文。
 
@@ -31,24 +31,14 @@
 
 本机 SQLite 使用格式 10。先停服并备份完整 `.storage` 目录。启动时在同一事务中升级格式 9 并校验结构。格式 8 及更早的旧文件会原样保留并拒绝启动，即使未启用检索、写入工具或内置 `/mcp` 也需要处理。停服后备份完整 `.storage` 目录，另选空工作区启动。切换数据库不搬迁历史。
 
-## 一个数据库、一个应用账号
-
-每个环境只配置 `POSTGRESQL_DATABASE_URL`。部署到不同环境时换成对应的数据库地址和凭据。服务启动、独立迁移命令和日常读写使用同一个账号。迁移会创建或修改表、索引和序列，因此该账号需要具备这些操作所需的权限。无需将数据库管理员的凭据交给应用。
+## 数据库与运行身份
 
 ### 新建应用库
 
-默认助手只需手动创建应用账号和数据库，并将应用账号指定为库的所有者。用管理员账号连接维护库（通常为 `postgres`），替换示例中的账号、密码和库名后，依次执行以下两条 SQL。`CREATE DATABASE` 必须在事务块外执行。
+由环境提供方分配 UTF8 专库，核准项目、环境、实例、库名和域。按[目标文件约定](../backend/app/framework/db/protocol_v1/README.md#目标)配置 `PROJECT_ID` 和私有 `DATABASE_TARGET_FILE`。未登记的非空库需单独核查，禁止手工补写版本。首次绑定后运行进程只读目标文件。
 
-```sql
-CREATE ROLE app_agent WITH LOGIN PASSWORD '请替换为实际密码';
-
-CREATE DATABASE ai_agent_prod
-    OWNER app_agent
-    ENCODING 'UTF8'
-    TEMPLATE template0;
-```
-
-仅当应用通过 `BusinessApp.database` 声明了业务表时，才需要连接新库，预建对应的业务 schema，例如 `CREATE SCHEMA equipment AUTHORIZATION app_agent;`。
+- **本机开发**　专库可用一个具备迁移权限的开发账号。使用派生项目根目录向导，或在服务根目录执行 `.\service.ps1 prepare local` 或 `bash service.sh prepare local`。确认目标并启用 `auto` 后可建立域并迁移。[轻量应用](../backend/app/business/light/README.md)按提示一次性开通首管。
+- **测试与生产**　默认 `validate`。生产使用不同的运行与迁移身份。`POSTGRESQL_DATABASE_URL` 只提供运行连接。迁移身份负责受管域及对象变更，按[权限声明](../backend/app/framework/db/protocol_v1/README.md#迁移和授权顺序)向运行身份授予必要权限。独立迁移时只向本次短任务提供 `DATABASE_MIGRATION_CREDENTIAL_FILE`，完成后撤除。
 
 按下表提供私有配置，限制文件读取权限。将以下模型参数、数据库和账号替换为现场值，密码中的保留字符需做 URL 编码。环境文件内不要设置 `APP_ENV`，详见[三环境配置](releases/README.md#三环境配置)。
 
@@ -64,32 +54,35 @@ AGENT_AUTH_MODE=required
 OPENAI_BASE_URL=https://model.example.test/v1
 OPENAI_MODEL=your-model-name
 OPENAI_API_KEY=your-api-key
+PROJECT_ID=quality-agent
+DATABASE_TARGET_FILE=.startup/production.json
+DATABASE_MIGRATION_MODE=validate
 POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
 ```
 
 Linux 源码部署还需在上述配置中追加 `AGENT_WORKSPACE_DIR=/var/lib/quality-agent/workspace`，按实际持久目录调整，并提前授予运行账号读写权限。生产 Compose 使用编排文件挂载的卷。
 
-首次连接空库时，后端自动创建 `agentscope` 和 `agent_app` 两个 schema，并通过迁移创建表、索引和序列，无需手动执行迁移命令。切换连接不会将旧库的数据复制到新库。
+获准的首次迁移按组合创建 `agentscope`、`agent_app` 和已声明的业务域。切换连接不会将旧库的数据复制到新库。
 
 正式部署显式设置 `?ssl=require` 或 `?ssl=verify-full`，后者需配置可信证书并校验主机名。省略参数时应用默认使用 `prefer`。仅在已获准的非 TLS 测试环境使用 `?ssl=disable`。应用会话时区为 `Asia/Shanghai`。
 
 ### 已有环境升级
 
-已使用一个账号的环境保留原连接。此前分开配置迁移和运行的环境，请从部署配置中移除旧的迁移连接。模板只读取 `POSTGRESQL_DATABASE_URL`，不会自动切换账号或转移对象所有权。
-
-升级前按现场流程备份。请管理员核对所选账号对各应用 schema 的 `USAGE`、`CREATE`，以及对已有表、序列和索引执行后续修订所需的所有权或等效权限。只有日常读写权限的账号可能无法升级已有对象。先在测试库验证迁移和应用读写，再更新对应环境的连接。无需重建已有数据库或重置迁移版本。
+先停写并验证备份可恢复。核对库内归属、修订起点、对象属主、运行权限和批准的连接路由。旧库缺少归属登记或不在[支持升级的起点](../backend/app/framework/db/protocol_v1/README.md#迁移和授权顺序)内时，保留原库并由 DBA 评估接管。克隆、恢复或切换地址后重新核准目标。
 
 ## 启动与核对
 
-按[现场上线](releases/README.md#现场上线)选择运行方式。Linux 源码用 `bash service.sh install production` 安装依赖，`bash service.sh check production` 预检。直接后台运行用 `bash service.sh start production`，由 systemd 或平台托管时改用前台命令 `bash service.sh run production`。
+以下常规入口适用于默认 `validate`。按[现场上线](releases/README.md#现场上线)选定入口，在数据库与首管步骤通过后再启动或激活。Linux 源码用 `bash service.sh install production` 安装依赖，`bash service.sh check production` 预检。直接后台运行用 `bash service.sh start production`，由 systemd 或平台托管时改用前台命令 `bash service.sh run production`。
 
-生产 Compose 先用 `bash deploy.sh prepare --pull` 拉取镜像，离线时改用 `bash deploy.sh prepare --load <镜像文件>`。再依次执行 `bash deploy.sh check` 和 `bash deploy.sh activate`。
+生产 Compose 先用 `bash deploy.sh prepare --pull` 拉取镜像，离线时改用 `bash deploy.sh prepare --load <镜像文件>`。执行 `bash deploy.sh check`，完成下方数据库与首管步骤后再执行 `bash deploy.sh activate`。
 
 预检以目标环境验证应用身份、访问策略、模型必填项、数据库连接配置和工作区读写。它不监听端口、不执行迁移、不调用模型。数据库能否连接、模型能否回答，仍须在启动后核实。
 
-服务取得迁移锁，按 SDK、模板、已声明业务域的顺序升级 Alembic 修订，提交后校验版本、表和所需读写权限，再恢复会话。需要单独执行迁移时，在后端服务根目录（模板仓 `backend/`，业务单仓默认 `agent/`）以同一套生产配置和 PostgreSQL 连接运行 `APP_ENV=production .venv/bin/python -m app.migrate`。
+1. **独立迁移**　在服务目录安装、预检完成后，首次部署或有待执行修订时，以受控任务执行 `bash service.sh db-migrate production`。确认迁移成功及运行连接复验通过后撤出迁移凭据。容器任务按[容器交付](../backend/app/framework/db/protocol_v1/README.md#容器交付)挂载。
+2. **首次开通与校验**　轻量应用如需开通首管，用运行身份执行 `bash service.sh admin-init production`，输入仅供本次使用。执行 `bash service.sh db-validate production`，通过后才启动常驻服务。
+**可选启动迁移**　部署方显式选择 `auto` 前须验证双身份隔离。Linux 源码按[隔离启动器](../backend/app/framework/db/protocol_v1/README.md#linux-源码部署)托管，生产 Compose 用 `bash deploy.sh auto`。每次启动都重新执行短任务并交接，不能直接重启旧容器。切回 `validate` 时卸载并撤销迁移凭据。
 
-如需核对初始化结果，可在启动成功后使用应用账号连接目标库，检查身份和版本。下面两个 schema 应都有 `USAGE`、`CREATE` 权限，版本表分别返回一条当前修订。启用了业务表时，同时核对业务 schema 和版本表。
+用生产运行账号检查以下两个域。`can_use` 应为真，`can_create` 应为假，版本表各返回一条当前修订。启用业务表时同时核对业务域和版本表。
 
 ```sql
 SELECT current_database(), current_user;
@@ -106,4 +99,4 @@ SELECT version_num FROM agent_app.alembic_version;
 2. 按 [HTTP API](../README.md#http-api) 验证未登录访问会话返回 401、无准入权限返回 403。员工甲用有效登录发起带标记的首问，确认 202、流式回答和最终结果。重启服务，用同一 `session_id` 追问该标记，核对历史。
 3. 用同样具有应用准入权限的员工乙查看列表，确认看不到甲的会话。直接访问甲的会话详情、订阅和运行应返回 404。升级或[回退](releases/README.md#升级与回退)后复核。
 
-启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移遇到 `42501` 时核对目标库、schema 和已有对象的所有者。若提交后校验失败，按提示核对具体版本表、应用表及序列的权限。模板不会自动补授或撤销权限。修正配置或权限后用原命令重启，数据库错误不会触发 SQLite 兜底。
+启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移遇到 `42501` 时核对目标库、schema 和已有对象的所有者。若提交后校验失败，按提示核对具体版本表、应用表及序列的权限。运行进程不会修改授权。修正配置或权限后用原命令重启，数据库错误不会触发 SQLite 兜底。
