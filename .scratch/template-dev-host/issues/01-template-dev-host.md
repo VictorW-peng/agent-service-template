@@ -16,7 +16,8 @@ Blocked by: None
 - [x] A3　`test-host/.env.example`、缺省自动生成、已有 `.env.local` 原样保留、Git 护栏与后端凭据零泄漏验证通过。
 - [x] A4　`status` 只读退出码（0/3/1）、安全停止不触碰无关进程、端口占用拒启、陈旧与归属不匹配保护验证通过。
 - [x] A5　`scripts/tests/test_release_template.py` 与 `test-host` 导入/TypeScript/Vite 回环与代理配置校验通过，业务派生目录未改动。
-- [ ] 实机整合启停（与协调者 `backend` 改动联调）、Linux Python 3.13 实机 `dev.sh` 运行态与 PR 全量离线回归（留交协调者执行）。
+- [x] Windows 后端与测试宿主实机联调启停、PR 前完整离线回归，见[验证记录](../review.md)。
+- [ ] Linux Python 3.13 与原生 Node 完整运行 `dev.sh`，当前 WSL 已覆盖帮助、进程组和脚本委托。
 
 ## Comments
 

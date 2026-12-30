@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: in-progress
 
 # 独立模板一键联调入口
 
@@ -6,10 +6,12 @@ Status: ready-for-agent
 
 ## 验收标准
 
-- [ ] A1　仓根 `dev.ps1`（Windows）与 `dev.sh`（Linux）提供 `update`、`start`、`status`、`stop`、`restart` 及无参只读帮助，仅限独立模板仓本机 `local`（可选 `local` 及 `start`/`restart` 的 `--show-model-requests`），拒绝非 `local`、`APP_ENV_FILE`、短任务凭据与已装配项目。
-- [ ] A2　`dev start` 委托 `backend/service.* start local` 并在后台托管 `test-host`（仅监听 `127.0.0.1`），首次或锁文件变更时按 `test-host/package-lock.json` 执行 `npm ci`，重复执行复用已就绪受管实例，配置端口/前缀变更时提示 `restart`。`dev update` 映射 `backend/service.* update local` 并按锁补齐 `test-host` 依赖与默认端口配置，绝不启动服务。
-- [ ] A3　`test-host/.env.example` 提供本机端口与前缀示例；缺省 `test-host/.env.local` 在通过 Git 忽略/未跟踪校验后自动按默认 `15001`/`15002`（或当前受管本机后端端口与前缀）生成；已有 `test-host/.env.local` 保留原值不改写，不复制也不向 `npm`/`vite` 传递任何后端凭据。
-- [ ] A4　`dev status` 只读返回两端状态（均就绪 0、均停止 3、部分/异常/陈旧/不匹配 1）；`dev stop` 核验进程归属后安全停止受管 `test-host` 与 `backend`，不终止其他服务，归属不匹配或超时保留记录；单跑 `backend/service.* start local` 仍不受影响。
-- [ ] A5　业务派生无侵入（仅挂载 `backend/` 与 `frontend-module/`），模板发布检查放行公开 `test-host/.env.example` 并继续拒绝 `test-host/.env.local` 等私有文件。
+- [x] A1　仓根 `dev.ps1`（Windows）与 `dev.sh`（Linux）提供 `update`、`start`、`status`、`stop`、`restart` 及无参只读帮助，仅限独立模板仓本机 `local`（可选 `local` 及 `start`/`restart` 的 `--show-model-requests`），拒绝非 `local`、`APP_ENV_FILE`、短任务凭据与已装配项目。
+- [x] A2　`dev start` 委托 `backend/service.* start local` 并在后台托管 `test-host`（仅监听 `127.0.0.1`），首次或锁文件变更时按 `test-host/package-lock.json` 执行 `npm ci`，重复执行复用已就绪受管实例，配置端口/前缀变更时提示 `restart`。`dev update` 映射 `backend/service.* update local` 并按锁补齐 `test-host` 依赖与默认端口配置，绝不启动服务。
+- [x] A3　`test-host/.env.example` 提供本机端口与前缀示例；缺省 `test-host/.env.local` 在通过 Git 忽略/未跟踪校验后自动按默认 `15001`/`15002`（或当前受管本机后端端口与前缀）生成；已有 `test-host/.env.local` 保留原值不改写，不复制也不向 `npm`/`vite` 传递任何后端凭据。
+- [x] A4　`dev status` 只读返回两端状态（均就绪 0、均停止 3、部分/异常/陈旧/不匹配 1）；`dev stop` 核验进程归属后安全停止受管 `test-host` 与 `backend`，不终止其他服务，归属不匹配或超时保留记录；单跑 `backend/service.* start local` 仍不受影响。
+- [x] A5　业务派生无侵入（仅挂载 `backend/` 与 `frontend-module/`），模板发布检查放行公开 `test-host/.env.example` 并继续拒绝 `test-host/.env.local` 等私有文件。
 
 见 [设计](design.md) 与 [实施工单](issues/01-template-dev-host.md)。
+
+[复核记录](review.md)单列未完成的 Linux 全链路验证。
