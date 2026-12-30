@@ -26,13 +26,15 @@ def isolated_git_config(monkeypatch):
 def test_template_checkout_has_separate_delivery_roots():
     files = set(git("-C", str(CLI.parents[1]), "ls-files", "-z").split("\0"))
     assert {
+        "dev.ps1", "dev.sh", "scripts/template_dev.py",
         "backend/template.json", "backend/.env.example", "backend/tests/business/__init__.py",
         "frontend-module/index.ts", "frontend-module/renderers/index.ts",
-        "test-host/package.json", "test-host/vite.config.ts",
+        "test-host/package.json", "test-host/vite.config.ts", "test-host/.env.example",
     } <= files
     assert any(path.startswith("backend/app/business/db/versions/") for path in files)
     assert not any(path.startswith("frontend/") for path in files)
     assert {path for path in files if path.startswith("backend/.env")} == {"backend/.env.example"}
+    assert {path for path in files if path.startswith("test-host/.env")} == {"test-host/.env.example"}
     assert files.isdisjoint({
         ".env", ".env.example", "template.json", "scripts/dev.py",
         "backend/app/framework/api/site.py", "test-host/.env.local",
@@ -65,8 +67,8 @@ def origin(tmp_path, monkeypatch):
     return source
 
 
-def commit():
-    git("add", "backend", "docs")
+def commit(*paths):
+    git("add", *(paths or ("backend", "docs")))
     git("commit", "-m", "release")
     git("push", "origin", "main")
     return git("rev-parse", "HEAD")
@@ -141,12 +143,39 @@ def test_release_version_must_advance_stable(origin):
     assert git("ls-remote", "origin", "stable").startswith(selected)
 
 
-@pytest.mark.parametrize("name", [".env.local", "app/.ENV.test", ".startup/targets/local.json", "app/test.key"])
+@pytest.mark.parametrize("name", [
+    "backend/.env.local",
+    "backend/app/.ENV.test",
+    "backend/.startup/targets/local.json",
+    "backend/app/test.key",
+    "test-host/.env.local",
+])
 def test_refuse_private_tag_before_publication(origin, name):
-    path = Path("backend") / name
+    path = Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("private-test-marker")
-    revision = commit()
+    revision = commit("backend", "docs", path.parts[0])
     with pytest.raises(ValueError, match="Private configuration"):
         runpy.run_path(str(CLI))["template_release"]("v0.1.0", revision)
     assert not git("ls-remote", "--tags", "origin")
+
+
+def test_allow_public_test_host_env_example_in_release(origin):
+    Path("test-host").mkdir(exist_ok=True)
+    Path("test-host/.env.example").write_text("BROWSER_HOST_PORT=15001\nBROWSER_PORT=15002\n")
+    selected = commit("backend", "docs", "test-host")
+    real_run = subprocess.run
+
+    def fake_gh(args, **kwargs):
+        if args[0] != "gh":
+            return real_run(args, **kwargs)
+        command = tuple(args[1:3])
+        if command == ("release", "view"):
+            return subprocess.CompletedProcess(args, 1, "", "release not found")
+        if command == ("release", "create"):
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, "stable\n", "")
+
+    with patch("subprocess.run", side_effect=fake_gh):
+        publish("v0.1.0", selected)
+    assert git("ls-remote", "origin", "v0.1.0").startswith(selected)

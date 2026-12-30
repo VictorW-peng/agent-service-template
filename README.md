@@ -22,17 +22,22 @@
 
 | 目标 | Windows PowerShell | Linux |
 | --- | --- | --- |
-| 准备 IDE 配置和依赖，不连接数据库、不启动服务 | `.\service.ps1 setup local` | `bash service.sh setup local` |
-| 首次配置并前台运行 | `.\service.ps1 run local` | `bash service.sh run local` |
-| 首次配置并后台启动 | `.\service.ps1 start local` | `bash service.sh start local` |
+| 模板仓一键联调（补齐默认本机配置、按锁安装并后台启动后端与测试宿主） | `.\dev.ps1 start` | `bash dev.sh start` |
+| 模板仓更新本地配置与依赖（不启动服务） | `.\dev.ps1 update` | `bash dev.sh update` |
+| 查看模板仓联调状态 / 重启 / 停止 | `.\dev.ps1 status` / `restart` / `stop` | `bash dev.sh status` / `restart` / `stop` |
+| 仅在 `backend/` 准备 IDE 配置和依赖，不连接数据库、不启动服务 | `.\service.ps1 setup local` / `update local` | `bash service.sh setup local` / `update local` |
+| 仅在 `backend/` 首次配置并前台运行 | `.\service.ps1 run local` | `bash service.sh run local` |
+| 仅在 `backend/` 首次配置并后台启动 | `.\service.ps1 start local` | `bash service.sh start local` |
 
-`setup` 可省略 `local`。按提示补齐本地缺项，默认 PostgreSQL 需要应用登录和密码。向导按 `startup.json` 生成私有的 `.env.local`、`.env.test`、`.env.production`，保留手工配置，不把进程值写回文件。测试和生产配置须另行核对。重复执行前请确认私有文件已被 Git 忽略且未纳入索引。不要传入 `APP_ENV_FILE`、首管文件或迁移凭据。
+仅模板仓根目录提供 `dev.ps1` 和 `dev.sh`（不随业务挂载交付），仅限本机 `local` 回环联调，拒绝 `APP_ENV_FILE` 及非 `local` 环境。`dev start` 依次委托 `backend/service.* start local` 与托管的 `test-host`（首次或锁文件变更时按 `package-lock.json` 执行 `npm ci`），重复执行会复用已就绪的受管实例，配置端口或代理前缀变更后用 `dev restart` 生效。`dev stop` 核验进程归属后安全停止受管实例，不触碰其他服务。`dev update` 映射为 `backend/service.* update local` 并按锁补齐 `test-host` 依赖与默认端口配置，绝不启动服务。后端私钥和模型凭据留在 `backend/.env.local`，不会复制或传递给前端 `npm`/`vite` 进程。
 
-独立检出中缺少任一环境文件或存在 `.startup/setup-local.pending` 时，`run local` 和 `start local` 在启动前自动接入向导，按需执行 `prepare local`。准备失败时先核对提示，再重复原命令。数据库目标批准和首管仍通过受控入口完成。三套文件齐全且无待办时沿用原启动流程，需要单独准备数据库时见[启动开发服务](#启动开发服务)。
+`setup`、`update` 可省略 `local`。按提示补齐本地缺项，独立模板 `local` 默认 PostgreSQL 需要应用登录和密码；仅在本机单进程调试且显式配置 `DATABASE_TYPE=sqlite` 时无需外部数据库。向导按 `startup.json` 生成私有的 `.env.local`、`.env.test`、`.env.production`，保留手工配置，不把进程值写回文件。测试和生产配置须另行核对。重复执行前请确认私有文件已被 Git 忽略且未纳入索引。不要传入 `APP_ENV_FILE`、首管文件或迁移凭据。
+
+独立检出中缺少任一环境文件或存在 `.startup/setup-local.pending` 时，`run local` 和 `start local`（含仓根 `dev start` 委托后端时）在启动前自动接入向导，按需执行 `prepare local`。准备失败时先核对提示，再重复原命令。数据库目标批准和首管仍通过受控入口完成。三套文件齐全且无待办时沿用原启动流程，直接进入 `backend/` 执行 `service.ps1 start local` 或 `bash service.sh start local` 仍完全允许。需要单独准备数据库时见[启动开发服务](#启动开发服务)。
 
 自动接入要求服务脚本旁有 `scripts/setup_local.py`，服务目录或其父目录有 `.git`，且服务目录向上三层（含自身）均无 `project-manifest.json`。已装配项目使用项目根入口。外部配置文件模式、test、production、`restart` 和离线检查不自动初始化。旧版用户先按[迁移说明](docs/releases/README.md#迁移旧配置)处理。
 
-仅在本机单进程调试默认助手时，可预先在 `.env.local` 中设置 `DATABASE_TYPE=sqlite`，保留 `AGENT_AUTH_MODE=development`。需要对话时再按 [.env.example](backend/.env.example) 填写模型配置。已有键直接编辑，每个键只写一次。
+仅在本机单进程调试默认助手且不想配置外部数据库时，可预先在 `backend/.env.local` 中显式设置 `DATABASE_TYPE=sqlite`，保留 `AGENT_AUTH_MODE=development`。需要对话时再按 [.env.example](backend/.env.example) 填写模型配置。已有键直接编辑，每个键只写一次。
 
 ```dotenv
 OPENAI_BASE_URL=http://127.0.0.1:8001/v1
@@ -71,7 +76,7 @@ DATABASE_TYPE=sqlite
 
 本机调试和调试容器按环境变量选择存储。生产环境必须配置 PostgreSQL。两种存储的历史各自保留，切换时不会搬迁数据。切回原配置时保持应用身份和工作区不变。
 
-- **SQLite** 仅限本机单进程独立开发，显式选择 `DATABASE_TYPE=sqlite`。首次启动创建工作区内的 `.storage/agent.sqlite3`。工作区默认 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定。
+- **SQLite** 仅限本机单进程独立开发，显式选择 `DATABASE_TYPE=sqlite` 时无需外部数据库。首次启动创建工作区内的 `.storage/agent.sqlite3`。工作区默认 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定。
 - **PostgreSQL** 选择 `DATABASE_TYPE=postgresql`，按[首次部署准备](docs/first-deployment.md)填写分字段。测试、生产、轻量、桥接和业务表均要求 PostgreSQL。每项目每环境一个 UTF8 专库、一个应用登录。开发先运行 `prepare local`，核对实际地址及库并确认专用目标。测试和生产默认只读校验，明确运行 `db-migrate` 才变更。配置、目标、迁移或权限失败都阻断启动。
 
 SQLite 只保证模板自动生成且未经人工修改的表结构。同版本重启可继续使用原有会话。手工改表、修改索引或约束后不保证能继续使用，暂不支持跨版本自动迁移。当前格式为 9，旧文件保留且拒绝启动。升级前请查阅 [SQLite 备份和 PostgreSQL 回退条件](docs/first-deployment.md#登录与历史升级)。
@@ -176,6 +181,7 @@ services:
 | --- | --- | --- |
 | 查看帮助 | `.\service.ps1` | `bash service.sh` |
 | 独立模板本机初始化 | `.\service.ps1 setup` | `bash service.sh setup` |
+| 独立模板补齐配置与依赖（不启服） | `.\service.ps1 update` | `bash service.sh update` |
 | 安装 | `.\service.ps1 install` | `bash service.sh install` |
 | 前台运行 | `.\service.ps1 run` | `bash service.sh run` |
 | 后台启动 | `.\service.ps1 start` | `bash service.sh start` |
@@ -196,7 +202,7 @@ Linux 支持[直接运行生产源码](docs/releases/README.md#部署正式源�
 
 重启后可查看已保存内容，未完成的运行标为 `interrupted`。
 
-模板维护者在另一个终端从仓库根目录启动[研发测试宿主](docs/current/web-chat.md#研发测试宿主)。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
+模板维护者可在仓库根目录用 `.\dev.ps1 start` / `bash dev.sh start` 一键后台联调后端与[研发测试宿主](docs/current/web-chat.md#研发测试宿主)（用 `status` / `restart` / `stop` / `update` 统一管理），也可按需在另一个终端手动启动 `test-host/`。业务项目使用自己的[宿主前端](docs/business-agent.md#开发业务前端)。
 
 ```sh
 cd test-host
@@ -204,7 +210,7 @@ npm ci
 npm run dev
 ```
 
-本机端口写在 `test-host/.env.local`，`BROWSER_HOST_PORT` 指定页面端口（默认 15001），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需在测试宿主中复制凭据。
+测试宿主参考示例位于 [test-host/.env.example](test-host/.env.example)。本机端口写在 `test-host/.env.local`（首次执行 `dev start` 或 `dev update` 且该文件缺失时自动按默认本机端口生成，已有文件保留原值），`BROWSER_HOST_PORT` 指定页面端口（默认 15001，仅监听 `127.0.0.1`），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需也不会在测试宿主中复制凭据。
 
 [Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。调用工具或请求操作确认时，回答上方自动展示可折叠步骤条与就地确认卡片，重试同一问题可通过 `< m / n >` 原地切换版本；研发排查可访问 `?debug=1` 查看并复制会话 ID、运行 ID、上下文起点与调用号。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 

@@ -38,7 +38,7 @@ def template_release(tag, revision):
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
     git("merge-base", "--is-ancestor", commit, main)
     for path in git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"):
-        if path == "backend/.env.example":
+        if path in {"backend/.env.example", "test-host/.env.example"}:
             continue
         parts = PurePosixPath(path.casefold()).parts
         if any(p.startswith(".env") or p in {".runtime", ".startup", "build.env", "first-admin.json"}
