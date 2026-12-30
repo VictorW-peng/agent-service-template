@@ -10,6 +10,8 @@
 
 后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按命令或进程 `APP_ENV` 选择环境，进程同名值优先。生产只在指定 `APP_ENV_FILE` 时读取私有文件。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
 
+首次用 `prepare` 核准专库或执行 `db-inspect` 时，可核对[连接入口与 PostgreSQL 服务端](../first-deployment.md#新建应用库)。轻量应用[开通首位管理员](../../backend/app/business/light/README.md#首次迁移与首管初始化)时，终端先提示密码要求，输入不回显。密码无效时保留已填字段，只重问密码。使用一次性文件或 JSON 命令时不会转入密码交互。
+
 每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
 
 共享停机排空预算由 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 控制（默认 10 秒，范围 1 至 60 秒），应用级默认系统集成策略由 `AGENT_INTEGRATION_*` 环境变量配置（详见 [`.env.example`](../../backend/.env.example)），均在应用启动、`scripts/listener.py` 预检和 Linux `check production` 阶段按硬上限统一校验。Windows（`service.json` 的 `shutdownSeconds` 与 Job 停止窗口）和 Linux（`.runtime/<项目名>.wait-seconds` 动态等待记录）的启停脚本据此计算外层停机等待窗口，覆盖最长 60 秒排空预算。

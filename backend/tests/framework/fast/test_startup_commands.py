@@ -1,10 +1,14 @@
 """Public short-action protocol. No live database or user configuration."""
+import io
 import json
 import os
 import ssl
+from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -143,6 +147,136 @@ def test_light_check_needs_no_live_target():
 def test_first_admin_input_requires_light():
     status, report = invoke("prepare", "local", FIRST_ADMIN_FILE=PRIVATE)
     assert status == 1 and report["missing"][0]["key"] == "FIRST_ADMIN_FILE"
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.delenv("FIRST_ADMIN_FILE", raising=False)
+    monkeypatch.setattr(sys, "stdin", Terminal("yes\n"))
+    monkeypatch.setattr(sys, "__stderr__", Terminal())
+    return sys.__stderr__
+
+
+@pytest.mark.parametrize("password", ["密" * 24, " abcdef "])
+def test_first_admin_retries_only_password(terminal, monkeypatch, password):
+    from app.startup import collect_admin
+
+    fields = dict(username="owner", display_name="管理员甲", xinjing_subject=PRIVATE)
+    invalid = ["        ", "short", "密" * 25, "Change_Me", "REPLACE_WITH_fixture", "secret\0a", "secret-\ud800"]
+    read = Mock(side_effect=[*fields.values(), *invalid, password])
+    monkeypatch.setattr("getpass.getpass", read)
+    assert collect_admin(True) == dict(fields, password=password)
+    prompts = [call.args[0] for call in read.call_args_list]
+    assert all(call.kwargs["stream"] is terminal for call in read.call_args_list)
+    assert all(word in prompts[3] for word in ("8 个字符", "UTF-8", "72 字节", "空白", "占位", "NUL"))
+    assert all("不回显" in prompt for prompt in prompts[3:])
+    for reason, prompt in zip(("空白", "太短", "太长", "占位", "占位", "NUL", "编码"), prompts[4:], strict=True):
+        assert reason in prompt and "重新输入密码" in prompt
+    output = "".join(prompts) + terminal.getvalue()
+    assert all(value not in output for value in (*fields.values(), *invalid, password))
+
+
+@pytest.mark.parametrize("stop", [EOFError, KeyboardInterrupt])
+def test_first_admin_cancel_after_invalid_password(terminal, monkeypatch, stop):
+    from app.startup import Blocked, collect_admin
+
+    read = Mock(side_effect=["owner", "管理员甲", "short", stop])
+    monkeypatch.setattr("getpass.getpass", read)
+    with pytest.raises(Blocked) as caught:
+        collect_admin(False)
+    assert caught.value.code == "admin" and "取消" in caught.value.item["reason"]
+    assert "short" not in str(caught.value.item) + terminal.getvalue()
+    assert read.call_count == 4
+
+
+@pytest.fixture
+def inspected_database(monkeypatch):
+    from app import bootstrap, startup
+    from app.framework.db import startup as database, target
+    from app.framework.db.inspection import Inspection
+
+    route = dict(host="db.invalid", port=5442, server_addr="172.18.0.2", server_port=5432, database_oid=123)
+    server = SimpleNamespace(**route, database_name="fixture", login=PRIVATE)
+    result = Inspection(server, route, "bound", {}, "validated")
+
+    @asynccontextmanager
+    async def inspected(*args):
+        yield None, result
+
+    monkeypatch.setenv("PROJECT_ID", "sample")
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setattr(startup, "installation", lambda: None)
+    monkeypatch.setattr(startup, "configuration", lambda *_: (True, True, False))
+    monkeypatch.setattr(bootstrap, "check_application", lambda **kw: bootstrap.application)
+    monkeypatch.setattr(bootstrap, "sdk_schema", lambda: None)
+    monkeypatch.setattr(database, "managed_database", inspected)
+    monkeypatch.setattr(target, "read_target", lambda _: {"database_id": result.database_id})
+    return result
+
+
+def test_admin_file_and_machine_never_prompt(inspected_database, terminal, monkeypatch, tmp_path, capsys):
+    from unittest.mock import AsyncMock
+    from app import startup
+    from app.framework.db import startup as database
+
+    monkeypatch.setattr(database, "administrator_transaction", AsyncMock(return_value="pending"))
+    monkeypatch.setattr("app.business.light.load_settings", lambda _: SimpleNamespace(xinjing=None))
+    monkeypatch.setattr("getpass.getpass", lambda *a, **kw: pytest.fail("unexpected prompt"))
+    args = ["admin-init", "local"]
+    assert startup.main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["adminState"] == "pending"
+    with monkeypatch.context() as no_tty:
+        no_tty.setattr(sys, "stdin", io.StringIO())
+        assert startup.main(args) == 1
+        assert "admin-init" in capsys.readouterr().err
+    path = tmp_path / "one-time.json"
+    path.write_text(json.dumps(dict(username="owner", display_name=PRIVATE, password="short")), "utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv("FIRST_ADMIN_FILE", str(path))
+    assert startup.main(args) == 1
+    human = capsys.readouterr().err
+    assert "太短" in human and "admin-init" in human
+    assert startup.main([*args, "--json"]) == 1
+    machine = capsys.readouterr()
+    report = json.loads(machine.out)
+    assert report["code"] == "admin" and report["adminState"] == "blocked"
+    assert not machine.err and not terminal.getvalue()
+    assert all(value not in human + machine.out for value in (PRIVATE, "short", path.name))
+
+
+def test_bound_db_inspect_shows_effective_route_only_in_human_output(inspected_database, terminal, capsys):
+    from app.startup import main
+
+    assert main(["db-inspect", "local", "--json"]) == 0
+    machine = capsys.readouterr()
+    assert json.loads(machine.out)["databaseState"] == "validated"
+    assert not machine.err and not terminal.getvalue() and "db.invalid" not in machine.out
+    assert main(["db-inspect", "local"]) == 0
+    assert "连接入口 db.invalid:5442，PostgreSQL 服务端 172.18.0.2:5432" in terminal.getvalue()
+    assert PRIVATE not in terminal.getvalue()
+
+
+@pytest.mark.parametrize(("host", "port", "server", "expected"), [
+    ("127.0.0.1", 5442, "127.0.0.1", "连接入口 127.0.0.1:5442，PostgreSQL 服务端 127.0.0.1:5432"),
+    ("::1", 5432, "::1", "连接入口 [::1]:5432"),
+    ("gateway.invalid", 5432, "2001:db8::1", "连接入口 gateway.invalid:5432，PostgreSQL 服务端 [2001:db8::1]:5432"),
+])
+def test_confirm_target_shows_both_ends_without_changing_binding(terminal, monkeypatch, host, port, server, expected):
+    from app.framework.db.target import confirm_target
+
+    monkeypatch.setenv("PROJECT_ID", "sample")
+    monkeypatch.setenv("APP_ENV", "local")
+    route = dict(host=host, port=port, server_addr=server, server_port=5432, database_oid=123)
+    row = SimpleNamespace(**route, database_name="fixture", login=PRIVATE)
+    binding = confirm_target(SimpleNamespace(server=row, route=route.copy(), instance_id=None), ["agent_app"])
+    lines = terminal.getvalue().splitlines()
+    assert expected in lines and all(word in terminal.getvalue() for word in ("sample", "local", "fixture", "123", "yes"))
+    assert PRIVATE not in terminal.getvalue()
+    assert binding["approved_routes"] == [route] and binding["instance_id"] == f"{server}:5432"
 
 
 @pytest.mark.parametrize("action", ["db-inspect", "db-validate", "db-prepare", "db-migrate", "admin-init"])

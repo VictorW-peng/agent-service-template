@@ -202,12 +202,24 @@ def _write_target(target, binding):
             stage.unlink(missing_ok=True)
 
 
+def _address(host, port):
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{host}:{port}"
+
+
 def describe_target(result):
     import sys
     row = result.server
-    if sys.__stderr__ and sys.__stderr__.isatty() and _identifier(row.database_name):
-        print("实例", row.server_addr, row.server_port, "数据库 OID", row.database_oid, "数据库", row.database_name,
-              "项目", os.environ["PROJECT_ID"], "环境", os.environ["APP_ENV"], file=sys.__stderr__)
+    if sys.__stderr__ and _identifier(row.database_name):
+        entry = _address(result.route["host"], result.route["port"])
+        server = _address(row.server_addr, row.server_port)
+        route = f"连接入口 {entry}"
+        if entry != server:
+            route += f"，PostgreSQL 服务端 {server}"
+        print(route, file=sys.__stderr__)
+        print("数据库", row.database_name, "OID", row.database_oid, "项目", os.environ["PROJECT_ID"],
+              "环境", os.environ["APP_ENV"], file=sys.__stderr__)
 
 
 def confirm_target(result, selected):

@@ -368,7 +368,7 @@ def test_actual_login_and_history_without_model(fixture_db, monkeypatch, tmp_pat
     monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
     password = secrets.token_urlsafe(16)
     with monkeypatch.context() as control:
-        control.setattr("app.startup.collect_admin", lambda _: {
+        control.setattr("app.startup.collect_admin", lambda _, *, interactive: {
             "username": "owner", "display_name": "管理员", "password": password})
         assert command(capsys, "prepare")[0] == 0
     with TestClient(create_app(), base_url="https://fixture.invalid") as client:
@@ -470,7 +470,7 @@ def test_production_runtime_admission(fixture_db, monkeypatch, capsys):
     assert command(capsys, "db-migrate", "production")[0] == 0
     assert command(capsys, "db-validate", "production")[1]["adminState"] == "pending"
     with monkeypatch.context() as control:
-        control.setattr("app.startup.collect_admin", lambda _: {
+        control.setattr("app.startup.collect_admin", lambda _, *, interactive: {
             "username": "owner", "display_name": "项目首管", "password": secrets.token_urlsafe(24)})
         code, state = command(capsys, "admin-init", "production")
         assert code == 0 and state["adminState"] == "ready", state
