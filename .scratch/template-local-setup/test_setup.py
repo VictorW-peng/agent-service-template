@@ -26,7 +26,7 @@ class SetupTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "HOME", "TEMP", "TMP")
                     if k in os.environ}
-        self.env.update(DATABASE_PASSWORD="private-from-process", DATABASE_USERNAME="private-user")
+        self.env.update(DATABASE_TYPE="postgresql", DATABASE_PASSWORD="private-from-process", DATABASE_USERNAME="private-user")
         guard = patch.dict(os.environ, self.env, clear=True)
         guard.start()
         self.addCleanup(guard.stop)

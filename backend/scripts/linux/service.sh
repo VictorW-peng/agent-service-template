@@ -225,9 +225,7 @@ needs_local_setup() {
   [[ -f "$SERVICE_ROOT/scripts/setup_local.py" &&
      ( -e "$SERVICE_ROOT/.git" || -e "$SERVICE_ROOT/../.git" ) &&
      ! -e "$SERVICE_ROOT/project-manifest.json" && ! -e "$SERVICE_ROOT/../project-manifest.json" &&
-     ! -e "$SERVICE_ROOT/../../project-manifest.json" &&
-     ( ! -f "$SERVICE_ROOT/.env.local" || ! -f "$SERVICE_ROOT/.env.test" ||
-       ! -f "$SERVICE_ROOT/.env.production" || -e "$SERVICE_ROOT/.startup/setup-local.pending" ) ]]
+     ! -e "$SERVICE_ROOT/../../project-manifest.json" ]]
 }
 
 run_local_setup() (

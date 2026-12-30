@@ -9,10 +9,6 @@ function Invoke-LocalSetup([string]$Mode) {
         foreach ($level in @('.', '..', '../..')) {
             if (Test-Path -LiteralPath (Join-Path $script:Root "$level/project-manifest.json")) { return }
         }
-        if (!(Test-Path -LiteralPath (Join-Path $script:Root '.startup/setup-local.pending')) -and
-            (Test-Path -LiteralPath (Join-Path $script:Root '.env.local') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $script:Root '.env.test') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $script:Root '.env.production') -PathType Leaf)) { return }
     }
     if ('FIRST_ADMIN_PASSWORD' -in [Environment]::GetEnvironmentVariables().Keys) {
         throw 'Remove task inputs before local setup.'

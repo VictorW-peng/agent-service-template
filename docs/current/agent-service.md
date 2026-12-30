@@ -188,7 +188,7 @@ MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocati
 
 ### 存储选择与会话历史
 
-按[选库决策](../adr/0032-project-environment.md)和[环境声明](../../backend/startup.json)配置。进程覆盖所选私有文件，重启时重新加载。`DATABASE_TYPE=sqlite` 仅用于独立本地单进程且未声明模板业务表的场景。`DATABASE_TYPE=postgresql` 需要完整的[连接与批准](../first-deployment.md#数据库与运行身份)。显式空值、连接或迁移失败阻止启动。
+按[选库决策](../adr/0032-project-environment.md)和[环境声明](../../backend/startup.json)配置。进程覆盖所选私有文件，重启时重新加载。独立模板可用 `service.ps1 update local` 或 `bash service.sh update local` 同步缺项。独立本机单进程默认使用 `DATABASE_TYPE=sqlite`，声明模板业务表、启用轻量或桥接时必须选 PostgreSQL。`DATABASE_TYPE=postgresql` 需要完整的[连接与批准](../first-deployment.md#数据库与运行身份)。显式空值、连接或迁移失败阻止启动。
 
 **本机调试**时，SQLite 仅用于单机单进程开发。从 `backend/` 启动时默认工作区为 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定其他目录。版本、工作区和应用身份不变时，重启后本人可查历史、补读事件并继续追问。
 

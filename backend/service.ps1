@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 if (!$args.Count) {
     @'
 Usage: .\service.ps1 <action> [arguments]
+  update [local]                 Sync missing configuration keys without starting the service
   setup [local]                  Configure an independent template checkout and install dependencies (no database)
   check | prepare | db-inspect | db-validate | db-migrate | db-prepare | admin-init <local|test> [-json]  Validate settings or prepare before startup
   install [--refresh-lock]        Install locked dependencies in .venv
@@ -14,14 +15,14 @@ Usage: .\service.ps1 <action> [arguments]
   test <pytest selectors>         Run selected tests without stopping
   verify | clean                  Run all tests or clear test and analysis caches while stopped
 Configuration: .env.local (default) or .env.test. APP_ENV_FILE selects one external file.
-In a standalone Git checkout, first run/start local also prepares the service.
+Standalone checkouts sync local files on run/start local and prepare on first use.
 '@
     exit 0
 }
 $action = $args[0]
 # Windows PowerShell 5.1's Env: provider can hide inherited empty values.
 $processKeys = [Environment]::GetEnvironmentVariables().Keys
-if ($action -in @('setup','install','run','start','restart') -and
+if ($action -in @('setup','update','install','run','start','restart') -and
     ('FIRST_ADMIN_FILE' -in $processKeys -or 'DATABASE_MIGRATION_CREDENTIAL_FILE' -in $processKeys -or 'AGENT_MIGRATION_INPUT' -in $processKeys)) {
     [Console]::Error.WriteLine('Remove task inputs before installation or service startup.')
     exit 1
@@ -36,12 +37,12 @@ function Stop-InvalidArguments {
 }
 
 switch -CaseSensitive ($action) {
-    'setup' {
+    { $_ -cin @('setup', 'update') } {
         if ($arguments.Count -gt 1 -or ($arguments.Count -and $arguments[0] -cne 'local') -or
             ('APP_ENV' -in $processKeys -and $env:APP_ENV -cne 'local') -or 'APP_ENV_FILE' -in $processKeys) {
             Stop-InvalidArguments
         }
-        Invoke-LocalSetup setup
+        Invoke-LocalSetup $action
         exit 0
     }
     { $_ -cin @('check', 'prepare', 'db-inspect', 'db-validate', 'db-migrate', 'db-prepare', 'admin-init') } {

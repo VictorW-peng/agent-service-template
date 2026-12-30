@@ -74,12 +74,20 @@ sys.exit(int(os.environ.get("SETUP_EXIT", "0")))
             self.check(["setup"], 1, **{key: ""})
             self.check(["start"], 1, **{key: "task-only"})
 
+    def test_update_only_for_standalone_local(self):
+        self.check(["update"], 0, "update")
+        self.check(["update", "local"], 17, "update", SETUP_EXIT="17")
+        self.check(["update", "production"], 2)
+        self.check(["update", "test"], 2)
+        self.check(["update"], 2, APP_ENV_FILE="external.env")
+        self.check(["update"], 1, FIRST_ADMIN_FILE="private")
+
     def test_launch_before_lock_and_resume(self):
         self.check(["run", "--show-model-requests"], 17, "launch", SETUP_EXIT="17")
         self.check(["start", "local"], 33, "launch")
         for name in ("local", "test", "production"):
             (self.root / f".env.{name}").touch()
-        self.check(["start"], 33)
+        self.check(["start"], 33, "launch")
         for name in ("local", "test", "production"):
             path = self.root / f".env.{name}"
             path.unlink()

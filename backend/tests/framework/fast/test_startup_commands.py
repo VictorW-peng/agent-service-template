@@ -69,6 +69,23 @@ def test_private_environment_rejects_unsafe_values(tmp_path, line):
         load_environment(tmp_path, {})
 
 
+def test_local_storage_defaults_and_explicit_overrides(tmp_path):
+    local = {}
+    load_environment(tmp_path, local)
+    assert local["DATABASE_TYPE"] == "sqlite" and local["AGENT_AUTH_MODE"] == "development"
+    for name in ("test", "production"):
+        selected = {"APP_ENV": name}
+        load_environment(tmp_path, selected)
+        assert selected["DATABASE_TYPE"] == "postgresql"
+    (tmp_path / ".env.local").write_text("DATABASE_TYPE=postgresql\n")
+    selected = {}
+    load_environment(tmp_path, selected)
+    assert selected["DATABASE_TYPE"] == "postgresql" and not selected.get("DATABASE_PASSWORD")
+    selected = {"DATABASE_TYPE": "sqlite"}
+    load_environment(tmp_path, selected)
+    assert selected["DATABASE_TYPE"] == "sqlite"
+
+
 def test_startup_manifest():
     manifest = json.loads((ROOT / "startup.json").read_text("utf-8"))
     assert manifest["template"] == manifest["profile"] == "agent"
