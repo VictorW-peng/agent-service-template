@@ -1,5 +1,6 @@
 """Public business extension API."""
 
+from .framework.config.settings import selected_environment
 from .framework.extensions import (
     read_request_extensions, write_request_extensions,
     Changed, Denied, OperationContext, OperationNotExecuted, Proceed, Unnecessary, WriteEvidence,
@@ -23,6 +24,7 @@ from .framework.extensions import (
 )
 
 __all__ = [
+    "selected_environment",
     "read_request_extensions", "write_request_extensions",
     "Changed", "Denied", "OperationContext", "OperationNotExecuted", "Proceed", "Unnecessary", "WriteEvidence",
     "OperationKey", "Preview", "ReadOnly", "RequireConfirmation", "WriteOperation", "read_only_tools", "tool_policy",

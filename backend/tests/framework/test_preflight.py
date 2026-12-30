@@ -5,6 +5,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Thread
 
 import pytest
@@ -314,3 +315,48 @@ assert bootstrap.create_app().state.business.access is None
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
     subprocess.run([sys.executable, "-B", "-c", script.replace("BUSINESS_FIRST", str(business_first))],
                    env=dict(env, APP_ENV_FILE=str(private)), check=True, timeout=90)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_health_reads_only_listener_values_without_binding(listener, monkeypatch, tmp_path, explicit):
+    private = tmp_path / ("compose.env" if explicit else ".env.test")
+    private.write_text(f"SERVER_HOST=127.0.0.1\nSERVER_PORT={listener.server_port}\n"
+                       "AGENT_API_PREFIX=/api/agent\nRUN_TIMEOUT_SECONDS=bad-secret\n")
+    for key in ("SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX", "RUN_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(key, raising=False)
+    if explicit:
+        monkeypatch.setenv("APP_ENV_FILE", str(private))
+    else:
+        monkeypatch.setattr(settings, "APP_ENV", "test")
+        monkeypatch.setattr(settings, "ROOT", tmp_path)
+        monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    before = os.environ.copy()
+    command(monkeypatch, "--check-health")
+    assert os.environ == before
+    monkeypatch.setenv("AGENT_API_PREFIX", "/from/process")
+    command(monkeypatch, "--check-health")
+    assert listener.paths == ["/api/agent/health", "/from/process/health"]
+
+
+def test_default_assembly_preserves_project_export(monkeypatch):
+    from types import ModuleType
+    from app import business
+    from app.business import agent
+
+    monkeypatch.delitem(vars(bootstrap), "application", raising=False)
+    for key, value in dict(AGENT_BRIDGE_ENABLED="true", AGENT_AUTH_MODE="required", DATABASE_TYPE="postgresql",
+                           AGENT_ID="tools", AGENT_BRIDGE_TOKEN="bridge-only",
+                           AGENT_BRIDGE_COOKIE_NAME="app_session_tools_local",
+                           AGENT_BRIDGE_BASE_URL="https://fixture.invalid").items():
+        monkeypatch.setenv(key, value)
+    # Simulate a project editing just the public assignment in its copy of agent.py.
+    project = ModuleType(agent.__name__)
+    source = Path(agent.__file__).read_text("utf-8")
+    lines = ["application = build_application(include_tooling=False)" if line.startswith("application = ") else line
+             for line in source.splitlines()]
+    exec(compile("\n".join(lines), agent.__file__, "exec"), vars(project))
+    monkeypatch.setattr(business, "agent", project)
+    monkeypatch.setattr(business, "application", project.application)
+    assert project.application.access and not project.application.local_tools
+    assert bootstrap.create_app().state.business is project.application
+    assert bootstrap.check_application() is project.application

@@ -6,6 +6,7 @@ import re
 from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
 from decimal import Decimal, InvalidOperation
+from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -85,10 +86,7 @@ def declarations_for(root):
     return inputs(root)
 
 
-def resolve_environment(
-    root: Path, environ: Mapping[str, str] = os.environ, *, action="start",
-) -> tuple[str, dict[str, str]]:
-    name = environ.get("APP_ENV", "local")
+def read_environment_file(root, name, environ):
     if name not in ENVIRONMENTS:
         raise ValueError("APP_ENV must be local, test or production")
     explicit = "APP_ENV_FILE" in environ
@@ -105,6 +103,14 @@ def resolve_environment(
                 raise ValueError("AGENT_MIGRATION_INPUT")
         except (OSError, ValueError):
             raise ValueError(f"{source}: invalid or unreadable environment file, check APP_ENV") from None
+    return values
+
+
+def resolve_environment(
+    root: Path, environ: Mapping[str, str] = os.environ, *, action="start",
+) -> tuple[str, dict[str, str]]:
+    name = environ.get("APP_ENV", "local")
+    values = read_environment_file(root, name, environ)
     declarations = declarations_for(root)
     if not declarations:
         raise ValueError("Invalid startup.json v2")
@@ -132,7 +138,7 @@ def resolve_values(name, declarations, process, stored):
     return resolved
 
 
-def validate_fields(name, declarations, values):
+def validate_fields(name, declarations, values, *, partial=False):
     for key, item in declarations.items():
         if key not in values:
             continue
@@ -140,10 +146,10 @@ def validate_fields(name, declarations, values):
         deferred_empty = item["required"] == "deferred" and name != "production" and value == ""
         if not deferred_empty and not valid_value(item, value):
             raise ValueError(f"{key} is invalid")
-    validate_runtime_values(values)
+    validate_runtime_values(values, partial=partial)
 
 
-def validate_runtime_values(values):
+def validate_runtime_values(values, *, partial=False):
     resolve_api_prefix(values)
     resolve_server_listener(values)
     TimeoutSettings(values)
@@ -152,7 +158,7 @@ def validate_runtime_values(values):
     run_token_limit(values.get("AGENT_RUN_TOKEN_LIMIT"))
     resolve_shutdown_timeout(values)
     resolve_integration_settings(values)
-    resolve_window_values(values)
+    resolve_window_values(values, check_size=not partial)
     resolve_mcp_limits(values)
 
 
@@ -210,6 +216,8 @@ def validate_bridge(name, environ):
     try:
         url = urlsplit(base)
         host, port = url.hostname, url.port
+        if host and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+            IPv4Address(host)
     except ValueError:
         raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
     loopback = host in ("localhost", "127.0.0.1", "::1")
@@ -420,7 +428,7 @@ def resolve_integration_settings(environ: Mapping[str, str]) -> dict[str, int | 
     }
 
 
-def resolve_window_values(environ, *, maximum=0, default_ratio=0.8):
+def resolve_window_values(environ, *, maximum=0, default_ratio=0.8, check_size=True):
     def positive_integer(name, default):
         raw = environ.get(name, "").strip()
         if name not in environ or (name == "MODEL_OUTPUT_RESERVE" and not raw):
@@ -434,7 +442,7 @@ def resolve_window_values(environ, *, maximum=0, default_ratio=0.8):
 
     size = positive_integer("MODEL_CONTEXT_WINDOW", 1_000_000)
     reserve = positive_integer("MODEL_OUTPUT_RESERVE", max(maximum, min(8192, max(1, size // 8))))
-    if reserve >= size:
+    if check_size and reserve >= size:
         raise ValueError("MODEL_OUTPUT_RESERVE must be less than MODEL_CONTEXT_WINDOW")
     raw = environ.get("MODEL_COMPRESSION_TRIGGER_RATIO", "").strip()
     try:

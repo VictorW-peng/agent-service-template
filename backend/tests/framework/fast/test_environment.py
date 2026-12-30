@@ -380,7 +380,7 @@ def test_invalid_runtime_settings_fail_during_resolution(tmp_path, overrides, ke
 def isolated_binding(monkeypatch):
     with patch.dict(os.environ, {}, clear=True):
         monkeypatch.setattr(settings, "_binding", None)
-        monkeypatch.setattr(settings, "_previous_binding", None)
+        monkeypatch.setattr(settings, "_binding_history", [])
         monkeypatch.setattr(settings, "_published_env", "local")
         monkeypatch.setattr(settings, "APP_ENV", "local")
         yield
@@ -533,6 +533,7 @@ def test_agent_only_control_is_rejected_outside_shared_contract(tmp_path):
     ("production", {"AGENT_BRIDGE_BASE_URL": "http://localhost"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://localhost", "AGENT_CONTAINER": "1"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://[::1]invalid"}, "AGENT_BRIDGE_BASE_URL"),
+    ("test", {"AGENT_BRIDGE_BASE_URL": "https://999.999.999.999"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"AGENT_BRIDGE_BASE_URL": "https://bridge.invalid:"}, "AGENT_BRIDGE_BASE_URL"),
     ("test", {"TOKEN_SECRET": "private-token"}, "AGENT_BRIDGE_TOKEN"),
     ("test", {"AGENT_MCP_DELEGATION_SECRET": "private-token"}, "AGENT_BRIDGE_TOKEN"),
@@ -551,3 +552,51 @@ def test_bridge_checks_match_client(tmp_path, name, overrides, key):
             with pytest.raises(ValueError, match=key) as failure:
                 validate()
             assert "private-token" not in str(failure.value)
+
+
+@pytest.mark.parametrize("change", ["none", "override", "OPENAI_API_KEY", "SERVER_PORT", "PROJECT_ID"])
+def test_consecutive_production_patches_without_local_rebind(isolated_binding, tmp_path, change):
+    (tmp_path / ".env.local").write_text(
+        "AGENT_AUTH_MODE=required\nDATABASE_PASSWORD=local-only\nOPENAI_API_KEY=local-key\n"
+    )
+    settings.bind_environment(root=tmp_path)
+    if change not in ("none", "override"):
+        del os.environ[change]
+    if change == "override":
+        with patch.dict(os.environ, DATABASE_PASSWORD="temporary"):
+            settings.bind_environment(root=tmp_path)
+            assert os.environ["DATABASE_PASSWORD"] == "temporary"
+    for _ in range(2):
+        assert os.environ["DATABASE_PASSWORD"] == "local-only"
+        with patch.dict(os.environ, APP_ENV="production"):
+            assert settings.bind_environment(root=tmp_path) == "production"
+            assert {"DATABASE_PASSWORD", "OPENAI_API_KEY"}.isdisjoint(os.environ)
+            assert os.environ["DATABASE_MIGRATION_MODE"] == "validate"
+            assert os.environ["DATABASE_TARGET_FILE"] == ".startup/targets/production.json"
+
+
+@pytest.mark.parametrize("keys", [(), ("SERVER_HOST", "SERVER_PORT", "AGENT_API_PREFIX"),
+                                  ("PROJECT_ID", "APP_NAME", "DATABASE_TARGET_FILE")])
+def test_fresh_process_keeps_explicit_values_equal_to_previous_defaults(isolated_binding, tmp_path, keys):
+    settings.bind_environment(root=tmp_path)
+    assert os.environ["AGENT_AUTH_MODE"] == "development"
+    explicit = {key: os.environ[key] for key in keys}
+    with patch.dict(os.environ, explicit, APP_ENV="production", AGENT_AUTH_MODE="development", clear=True):
+        with pytest.raises(ValueError, match="AGENT_AUTH_MODE"):
+            settings.bind_environment(root=tmp_path)
+        assert os.environ["AGENT_AUTH_MODE"] == "development"
+
+
+def test_bridge_client_uses_selected_environment_without_overriding_explicit_mapping(isolated_binding, monkeypatch):
+    from app.business.foundation_client import build_client
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    os.environ.update(AGENT_ID="tools", AGENT_BRIDGE_ENABLED="true", AGENT_BRIDGE_TOKEN="bridge-only",
+                      AGENT_BRIDGE_BASE_URL="https://fixture.invalid",
+                      AGENT_BRIDGE_COOKIE_NAME="app_session_tools_production")
+    assert build_client(transport=object()).cookie_name == "app_session_tools_production"
+    with pytest.raises(ValueError, match="AGENT_BRIDGE_COOKIE_NAME"):
+        build_client(dict(os.environ), transport=object())
+    os.environ["AGENT_BRIDGE_COOKIE_NAME"] = "app_session_tools_local"
+    with pytest.raises(ValueError, match="AGENT_BRIDGE_COOKIE_NAME"):
+        build_client(transport=object())

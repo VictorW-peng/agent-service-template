@@ -182,6 +182,7 @@ def write_local(root, values):
     ("AGENT_BRIDGE_BASE_URL", "https://name@fixture.invalid"),
     ("AGENT_BRIDGE_BASE_URL", "http://fixture.invalid"), ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:0"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:65536"),
+    ("AGENT_BRIDGE_BASE_URL", "https://999.999.999.999"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid/path"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid?bad-secret"),
     ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid#bad-secret"),
@@ -240,3 +241,16 @@ def test_agent_control_and_quoted_assignment_follow_shared_syntax():
     with pytest.raises(ValueError, match="第 2 行.*AGENT_MIGRATION_INPUT") as failure:
         setup.parse(b"# comment\nAGENT_MIGRATION_INPUT=bad-secret")
     assert "bad-secret" not in str(failure.value)
+
+
+def test_window_relation_uses_merged_process_and_file(source, monkeypatch):
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "2000000")
+    original = write_local(source, dict(DATABASE_TYPE="sqlite", MODEL_OUTPUT_RESERVE="1200000"))
+    _, resolved = setup.environment.resolve_environment(source, {"MODEL_CONTEXT_WINDOW": "2000000"})
+    assert resolved["MODEL_OUTPUT_RESERVE"] == "1200000"
+    setup.sync_environment(source, "launch")
+    assert (source / ".env.local").read_bytes().startswith(original)
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "1200000")
+    with patch.object(setup, "save") as save, pytest.raises(ValueError, match="MODEL_OUTPUT_RESERVE"):
+        setup.sync_environment(source, "launch")
+    save.assert_not_called()

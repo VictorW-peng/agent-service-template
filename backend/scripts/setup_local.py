@@ -274,7 +274,7 @@ def sync_environment(root, mode="setup"):
         # Check explicit entries even if process overrides would mask them.
         try:
             explicit = {k: v for k, v in stored_env.items() if k in declared}
-            environment.validate_fields(env, declared, explicit)
+            environment.validate_fields(env, declared, explicit, partial=True)
         except ValueError as error:
             key = environment.error_key(error, explicit)
             location = f" 第 {lines[env][key]} 行" if key else ""

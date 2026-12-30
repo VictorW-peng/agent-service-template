@@ -42,7 +42,10 @@ def enabled(key, tmp_path):
                 XJ_RESOURCE_CODE="line", XJ_PUBLIC_KEY_FILE=write_public(tmp_path / "test.pem", key.public_key()))
 
 
+# Start each deployment with explicit inputs, even where its cookie and login
+# settings equal the defaults injected during local test collection.
 @pytest.mark.parametrize("environment", ["local", "test", "production"])
+@patch.dict(os.environ, PYTHON_DOTENV_DISABLED="1", clear=True)
 def test_opt_in(environment):
     env = dict(ENV, APP_ENV=environment, AUTH_LOGIN_MODE="local", XJ_PUBLIC_KEY_FILE="unreadable")
     assert light.load_settings(env).xinjing is None
@@ -214,6 +217,7 @@ def application(env, model=deterministic_model):
             yield client
 
 
+@patch.dict(os.environ, PYTHON_DOTENV_DISABLED="1", clear=True)
 def test_closed_entry_preserves_local_restrictions(key):
     with pytest.raises(RuntimeError, match="administrator"), application(dict(CLOSED, APP_ENV="test")):
         pytest.fail("Closing the entry must not reopen local login")

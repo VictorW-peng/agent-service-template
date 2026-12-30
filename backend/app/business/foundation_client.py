@@ -10,6 +10,8 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 
+from app.extensions import selected_environment
+
 
 TOOLING_SCOPE = "tooling:in-use:v1"
 
@@ -26,7 +28,7 @@ def build_client(environ: Mapping[str, str] | None = None, *,
         raise ValueError("AGENT_API_PREFIX conflicts with bridge mode")
     if env.get("AGENT_AUTH_MODE", "required") != "required":
         raise ValueError("AGENT_AUTH_MODE must be required for bridge mode")
-    environment = env.get("APP_ENV", "local")
+    environment = selected_environment() if environ is None else env.get("APP_ENV", "local")
     if environment not in ("local", "test", "production"):
         raise ValueError("Invalid APP_ENV")
     app_id = env.get("AGENT_ID", "")

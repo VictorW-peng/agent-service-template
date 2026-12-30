@@ -89,5 +89,5 @@ def bind_application(business: BusinessApp, begin, prefix: str):
 
 
 # Keep light settings validation inside create_app so production checks can identify the invalid key.
-application = _declaration(include_tooling=True)
-_template_application = application
+_template_application = _declaration(include_tooling=True)
+application = _template_application

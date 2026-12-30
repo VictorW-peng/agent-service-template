@@ -35,9 +35,8 @@ if __name__ == "__main__":
     if args.check_health:
         # Status must probe the recorded endpoint even when the current configuration changed.
         url = urlsplit(args.check_health)
-        os.environ["AGENT_API_PREFIX"] = url.path.removesuffix("/health")
         try:
-            check_health(url.hostname, str(url.port), None, None)
+            check_health(url.hostname, str(url.port), None, None, prefix=url.path.removesuffix("/health"))
         except CheckError:
             raise SystemExit(1)
         raise SystemExit(0)

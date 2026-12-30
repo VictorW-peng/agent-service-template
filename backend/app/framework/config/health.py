@@ -1,6 +1,8 @@
 """Check the service identity and readiness without loading the business application."""
 import argparse
 import json
+import os
+from collections import ChainMap
 from http.client import HTTPConnection, HTTPException
 
 
@@ -16,15 +18,33 @@ def check_identity(expected_name, expected_version):
             raise CheckError(f"application.json {field} mismatch")
 
 
-def check_health(host, port, expected_name, expected_version):
-    from .settings import PROJECT, api_prefix, selected_environment, server_listener
+def _listener(host, port, prefix):
+    from . import settings
+    from .environment import (INPUTS, read_environment_file, resolve_api_prefix,
+                              resolve_server_listener, resolve_values)
+
+    name = settings.selected_environment()
+    overrides = {"SERVER_HOST": host, "SERVER_PORT": port, "AGENT_API_PREFIX": prefix}
+    process = ChainMap({key: value for key, value in overrides.items() if value is not None}, os.environ)
+    # A recorded URL is authoritative even if the launch file has disappeared.
+    if overrides.keys() <= process.keys():
+        values = process
+    else:
+        stored = read_environment_file(settings.ROOT, name, process)
+        fields = {key: INPUTS[key] for key in overrides}
+        values = resolve_values(name, fields, process, stored)
+    return name, *resolve_server_listener(values), resolve_api_prefix(values)
+
+
+def check_health(host, port, expected_name, expected_version, *, prefix=None):
+    from .settings import PROJECT
 
     check_identity(expected_name, expected_version)
-    host, port = server_listener(host, port)
+    name, host, port, prefix = _listener(host, port, prefix)
     target = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     connection = HTTPConnection(target, port, timeout=3)
     try:
-        connection.request("GET", api_prefix() + "/health")
+        connection.request("GET", prefix + "/health")
         response = connection.getresponse()
         if response.status != 200:
             raise CheckError(f"health returned HTTP {response.status}")
@@ -43,7 +63,7 @@ def check_health(host, port, expected_name, expected_version):
             raise CheckError(f"health {key} mismatch")
     if not isinstance(body.get("model_configured"), bool):
         raise CheckError("health requires a boolean model_configured")
-    if selected_environment() == "production" and not body["model_configured"]:
+    if name == "production" and not body["model_configured"]:
         raise CheckError("health requires model_configured=true")
 
 

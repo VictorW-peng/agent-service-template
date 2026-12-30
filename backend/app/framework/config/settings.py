@@ -8,7 +8,7 @@ from decimal import Decimal
 from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
-from .startup_contract import valid_value
+from .startup_contract import ENVIRONMENTS, valid_value
 from .environment import (
     INPUTS, TimeoutSettings, declarations_for, load_environment, resolve_api_prefix, resolve_server_listener,
     resolve_shutdown_timeout, run_token_limit, timeout_seconds, valid_token_limit,
@@ -31,11 +31,14 @@ _binding_lock = RLock()
 class _Binding:
     selector: tuple
     injected: dict[str, str]
-    keys: set[str]
+    after: dict[str, str]
+    defaults: set[str]
+    specific: set[str]
 
 
 _binding: _Binding | None = None
-_previous_binding: _Binding | None = None
+_binding_history: list[_Binding] = []
+_SELECTORS = {"APP_ENV", "APP_ENV_FILE", "PYTHON_DOTENV_DISABLED", "AGENT_CONTAINER"}
 
 
 def selected_environment() -> str:
@@ -43,9 +46,32 @@ def selected_environment() -> str:
     return APP_ENV if APP_ENV != _published_env else os.environ.get("APP_ENV", "local")
 
 
+def _inherited_values(current):
+    # patch.dict can restore an older binding just before the caller changes
+    # APP_ENV again. Match the non-selector profile, including overrides, rather
+    # than treating a single equal value in a fresh process as inherited.
+    values = {k: v for k, v in current.items() if k not in _SELECTORS}
+    source = None
+    best = 0
+    for binding in reversed(_binding_history):
+        matching = {k for k, v in values.items() if binding.after.get(k) == v}
+        # Normally all declared defaults are present. If a field was removed,
+        # require an intact common or environment-specific group AND evidence
+        # from the other group. A lone equal input in a clear mapping never
+        # authorises stripping an explicit override.
+        if not binding.defaults <= values.keys():
+            common = binding.defaults - binding.specific
+            if not ((common <= matching and binding.specific & matching)
+                    or (binding.specific and binding.specific <= matching and common & matching)):
+                continue
+        if len(matching) > best:
+            source, best = binding, len(matching)
+    return source.injected if source else {}
+
+
 def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROOT, action="start") -> str:
     """Publish only a fully validated selection. Explicit mappings stay isolated."""
-    global APP_ENV, _published_env, _binding, _previous_binding
+    global APP_ENV, _published_env, _binding
     if environ is not os.environ:
         return load_environment(root, environ, action=action)
     with _binding_lock:
@@ -53,17 +79,12 @@ def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROO
         selector = (root, name, environ.get("APP_ENV_FILE"), environ.get("PYTHON_DOTENV_DISABLED"),
                     environ.get("AGENT_CONTAINER"))
         declarations = declarations_for(root)
-        if _binding and _binding.selector == selector and _binding.keys <= environ.keys():
+        managed = declarations.keys() | _SELECTORS
+        current = {k: environ[k] for k in managed & environ.keys()}
+        if _binding and _binding.selector == selector and _binding.after == current:
             validate_environment(name, declarations, environ, action=action, process=environ)
         else:
-            # Unchanged values from a previous file or default are not process overrides.
-            injected = _binding.injected if _binding else {}
-            # patch.dict restores the entire previous environment on exit. Recognise
-            # one such restoration without keeping a history of every selection.
-            previous = _previous_binding
-            if (previous and previous.selector == selector and previous.keys == declarations.keys() & environ.keys()
-                    and previous.injected.items() <= environ.items()):
-                injected = previous.injected
+            injected = _inherited_values(current)
             process = {k: v for k, v in environ.items() if injected.get(k) != v}
             process["APP_ENV"] = name
             supplied = set(process)
@@ -72,8 +93,13 @@ def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROO
             for key in injected.keys() - process.keys():
                 environ.pop(key, None)
             environ.update(updates)
-            _previous_binding = _binding
-            _binding = _Binding(selector, updates, declarations.keys() & process.keys())
+            after = {k: environ[k] for k in managed & environ.keys()}
+            defaults = {key for key, item in declarations.items() if name in item["defaults"]}
+            specific = {k for k in defaults if not set(ENVIRONMENTS) <= declarations[k]["defaults"].keys()}
+            _binding = _Binding(selector, updates, after, defaults, specific)
+            if _binding in _binding_history:
+                _binding_history.remove(_binding)
+            _binding_history.append(_binding)
         if APP_ENV == _published_env:
             APP_ENV = _published_env = name
         return name
