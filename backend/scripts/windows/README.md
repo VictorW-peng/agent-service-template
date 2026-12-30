@@ -9,6 +9,8 @@
 .\service.ps1 setup local
 ```
 
+拉取代码后可用 `.\service.ps1 update local` 补齐三套配置的缺项，保留已有值。依赖已按锁安装时跳过重装，需要更换依赖时先停止服务。日常 `start local` 和 `run local` 也会补齐缺项。
+
 独立 Git 检出可用 `setup`（默认 `local`）生成三套私有环境文件并安装依赖，供 IDE 使用。确保 `python` 指向 3.13，按提示填写本地缺项。此命令不连接数据库，不启动服务。仅安装依赖时用 `.\service.ps1 install`。后续命令直接调用 `.venv\Scripts\python.exe`，无需手动激活。
 
 也可直接执行 `run` 或 `start`。缺少任一环境文件或上次初始化待继续时，会先初始化并按需运行 `prepare local`。失败后修正配置，再执行原命令。已装配项目使用项目根入口。指定 `APP_ENV_FILE` 时不使用 `setup`。不要把首管或迁移凭据传给启动命令。

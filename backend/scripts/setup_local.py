@@ -244,6 +244,9 @@ def collect(items, stored, renames=None):
         "first_visit": effective.get("XJ_FIRST_VISIT", "pending"),
         "migration_mode": effective.get("DATABASE_MIGRATION_MODE", "validate"),
     }
+    context["role"] = "agent"
+    context["session_owner"] = ("agent" if context["light"] == "true" else
+                                "backend" if context["bridge"] == "true" else "none")
     edits, missing, blank = {}, [], []
     interactive = sys.stdin.isatty()
     ask_database = (
@@ -393,9 +396,27 @@ def service(root, *args):
                 env.pop(old_key, None)
     if os.name == "nt":
         env.pop("PSModulePath", None)
+    if args[0] == "status":
+        result = subprocess.run(command + list(args), cwd=root, env=env, capture_output=True)
+        if result.returncode != 3:
+            raise ValueError("依赖需要更新，请先停止本机服务并确认 status 为已停止，再运行 update local")
+        return
     result = subprocess.run(command + list(args), cwd=root, env=env)
     if result.returncode:
         raise SystemExit(result.returncode)
+
+
+def dependencies_current(root):
+    venv = root / ".venv"
+    if venv.is_symlink() or venv.is_junction():
+        raise ValueError("本机 .venv 不能使用链接")
+    if not (venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).is_file():
+        return False
+    # Match the all-groups install without resolving, downloading or modifying the environment.
+    check = ["uv", "sync", "--locked", "--check", "--offline", "--no-python-downloads",
+             "--all-groups", "--no-install-project"]
+    return subprocess.run(check, cwd=root, env=dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv)),
+                          capture_output=True).returncode == 0
 
 
 def main():
@@ -414,6 +435,9 @@ def main():
         raise ValueError("已装配的项目请使用项目根目录的 dev start")
     warnings.simplefilter("error", getpass.GetPassWarning)
 
+    install_update = phase_arg == "update" and not dependencies_current(root)
+    if install_update:
+        service(root, "status")
     data, ready = sync_environment(root, phase_arg)
     actions = data["actions"]
     marker = root / PENDING
@@ -421,10 +445,10 @@ def main():
 
     if phase_arg == "launch" and ready:
         return 0
-    if phase_arg != "launch" or phase != b"installed\n":
+    if phase_arg == "setup" or install_update or (phase_arg == "launch" and phase != b"installed\n"):
         service(root, "install")
-        if phase is not None:
-            save(root, PENDING, phase, b"installed\n")
+    if phase is not None:
+        save(root, PENDING, phase, b"installed\n")
     if phase_arg != "launch":
         print("本地配置和依赖已同步。下一步执行 start local。")
         return 0

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -61,3 +62,44 @@ def test_standalone_rejects_legacy_url_and_defaults_to_postgres(source):
     with pytest.raises(ValueError, match="DATABASE_PASSWORD"):
         setup.sync_environment(source, "update")
     assert setup.parse(local.read_bytes())["DATABASE_TYPE"] == "postgresql"
+
+
+def test_update_skips_current_install_and_stops_before_changes(source, monkeypatch):
+    monkeypatch.setattr(setup, "__file__", str(source / "scripts/setup_local.py"))
+    monkeypatch.setattr(sys, "argv", ["setup_local.py", "update"])
+    (source / ".env.local").write_text("DATABASE_TYPE=sqlite\n")
+    with patch.object(setup, "dependencies_current", return_value=False), \
+            patch.object(setup, "service", side_effect=ValueError("running")) as service:
+        with pytest.raises(ValueError, match="running"):
+            setup.main()
+        service.assert_called_once_with(source, "status")
+        assert not (source / ".env.test").exists()
+    with patch.object(setup, "dependencies_current", return_value=True), \
+            patch.object(setup, "service") as service:
+        assert setup.main() == 0
+        service.assert_not_called()
+        assert (source / setup.PENDING).read_bytes() == b"installed\n"
+        monkeypatch.setattr(sys, "argv", ["setup_local.py", "launch"])
+        assert setup.main() == 0
+        service.assert_called_once_with(source, "prepare", "local")
+        assert not (source / setup.PENDING).exists()
+
+
+def test_renamed_secret_and_explicit_blank_are_not_replaced(source, capsys):
+    path = source / "startup.json"
+    schema = json.loads(path.read_text("utf8"))
+    key = next(i for i in schema["inputs"] if i["key"] == "OPENAI_API_KEY")
+    key["renamed_from"] = "OLD_KEY"
+    path.write_text(json.dumps(schema), encoding="utf8")
+    local = source / ".env.local"
+    local.write_bytes(b"DATABASE_TYPE=sqlite\nOLD_KEY=unprinted\n")
+    setup.sync_environment(source, "launch")
+    out = capsys.readouterr().out
+    assert "OLD_KEY" in out and "unprinted" not in out
+    saved = local.read_bytes()
+    for extra in (b"OPENAI_API_KEY=second\n", b"DATABASE_TYPE=\n"):
+        data = saved + extra if extra.startswith(b"OPENAI") else saved.replace(b"DATABASE_TYPE=sqlite\n", extra)
+        local.write_bytes(data)
+        with pytest.raises(ValueError):
+            setup.sync_environment(source, "launch")
+        assert data == local.read_bytes()
