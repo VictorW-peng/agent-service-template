@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
@@ -10,9 +11,16 @@ from .paths import ROOT
 from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
 
 
-def inputs(root):
+def load_declaration(root):
     schema = json.loads(Path(__file__).with_name("startup.schema.json").read_text("utf-8"))
-    data = load(root, "agent", schema)
+    return load(root, "agent", schema)
+
+
+def inputs(root):
+    return declared_inputs(load_declaration(root))
+
+
+def declared_inputs(data):
     entries = {i["key"]: i for i in data["inputs"] if i["scope"] != "first_admin"}
     entries.update({i["key"]: dict(i, business=True) for i in data["business_inputs"]})
     return entries
@@ -26,10 +34,16 @@ except (OSError, ValueError):
 CONFIG_KEYS = INPUTS.keys()
 
 
-def input_context(name, values):
+def error_key(error, keys):
+    # Only known field names may cross a diagnostic boundary.
+    tokens = re.findall(r"(?<![a-zA-Z0-9_])[A-Z][A-Z0-9_]*(?![a-zA-Z0-9_])", str(error))
+    return next((token for token in tokens if token in keys), None)
+
+
+def input_context(name, values, *, action="start"):
     light = values.get("AGENT_LIGHT_ENABLED", "false")
     bridge = values.get("AGENT_BRIDGE_ENABLED", "false")
-    return dict(environment=name, role="agent", light=light, bridge=bridge,
+    return dict(environment=name, action=action, role="agent", light=light, bridge=bridge,
                 target="container" if values.get("AGENT_CONTAINER") == "1" else "native",
                 session_owner="agent" if light == "true" else "backend" if bridge == "true" else "none",
                 login_mode=values.get("AUTH_LOGIN_MODE", "local"), storage=values.get("DATABASE_TYPE", "postgresql"),
@@ -59,7 +73,15 @@ def read_example(root: Path) -> dict[str, str]:
     return dict.fromkeys(pending, "") | values
 
 
-def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ) -> str:
+def declarations_for(root):
+    if root == ROOT or not (root / "startup.json").exists():
+        return INPUTS
+    return inputs(root)
+
+
+def resolve_environment(
+    root: Path, environ: Mapping[str, str] = os.environ, *, action="start",
+) -> tuple[str, dict[str, str]]:
     name = environ.get("APP_ENV", "local")
     if name not in ENVIRONMENTS:
         raise ValueError("APP_ENV must be local, test or production")
@@ -75,31 +97,87 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
             values = parse_env(path.read_bytes().decode("utf-8"))
         except (OSError, ValueError):
             raise ValueError(f"{source}: invalid or unreadable environment file, check APP_ENV") from None
-    declarations = INPUTS if root == ROOT else inputs(root) if (root / "startup.json").exists() else INPUTS
+    declarations = declarations_for(root)
     if not declarations:
         raise ValueError("Invalid startup.json v2")
-    # The updater retains obsolete keys. Only declared inputs can enter the process.
-    values = {k: v for k, v in values.items() if k in declarations}
     if (environ.get("AGENT_CONTAINER") == "1" and name == "local" and "DATABASE_HOST" not in environ
             and values.get("DATABASE_HOST") in {"127.0.0.1", "localhost", "::1"}):
         values["DATABASE_HOST"] = "host.docker.internal"
+    resolved = resolve_values(name, declarations, environ, values)
+    validate_environment(name, declarations, resolved, action=action, container=environ.get("AGENT_CONTAINER"))
+    return name, resolved
+
+
+def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ, *, action="start") -> str:
+    name, resolved = resolve_environment(root, environ, action=action)
+    environ.update(resolved)
+    return name
+
+
+def resolve_values(name, declarations, process, stored):
+    # The updater retains obsolete keys. Only declared inputs can enter the process.
     resolved = {}
     for key, item in declarations.items():
-        value = environ.get(key, values.get(key, item["defaults"].get(name)))
-        if value is None:
+        value = process.get(key, stored.get(key, item["defaults"].get(name)))
+        if value is not None:
+            resolved[key] = value
+    return resolved
+
+
+def validate_fields(name, declarations, values):
+    for key, item in declarations.items():
+        if key not in values:
             continue
+        value = values[key]
         deferred_empty = item["required"] == "deferred" and name != "production" and value == ""
         if not deferred_empty and not valid_value(item, value):
             raise ValueError(f"{key} is invalid")
-        resolved[key] = value
-    context = input_context(name, {**resolved, "AGENT_CONTAINER": environ.get("AGENT_CONTAINER")})
+    validate_runtime_values(values)
+
+
+def validate_runtime_values(values):
+    resolve_api_prefix(values)
+    resolve_server_listener(values)
+    TimeoutSettings(values)
+    timeout_seconds("NACOS_QUERY_TIMEOUT_SECONDS", 5, values)
+    timeout_seconds("MCP_DISCOVERY_TIMEOUT_SECONDS", 15, values)
+    run_token_limit(values.get("AGENT_RUN_TOKEN_LIMIT"))
+    resolve_shutdown_timeout(values)
+    resolve_integration_settings(values)
+
+
+def validate_environment(name, declarations, values, *, action, container):
+    validate_fields(name, declarations, values)
+    validate_composition(values)
+    if name != "local" and values.get("AGENT_AUTH_MODE", "required") != "required":
+        raise ValueError(f"AGENT_AUTH_MODE must be required in {name}")
+    validate_business_inputs(name, declarations, values, action=action, container=container)
+
+
+def validate_business_inputs(name, declarations, values, *, action, container):
+    context = input_context(name, ChainMap({"AGENT_CONTAINER": container}, values), action=action)
     for key, item in declarations.items():
         required = item["required"] == "blocking" or (name == "production" and item["required"] == "deferred")
-        if (item.get("business") and required and not resolved.get(key)
-                and all(context.get(k, "start") in choices for k, choices in item["when"].items())):
+        if (item.get("business") and required and not values.get(key)
+                and all(context[k] in choices for k, choices in item["when"].items())):
             raise ValueError(f"{key} is required")
-    environ.update(resolved)
-    return name
+
+
+def validate_composition(environ: Mapping[str, str], *, prefix: str | None = None) -> None:
+    for switch in ("AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED"):
+        if environ.get(switch, "false") not in {"true", "false"}:
+            raise ValueError(f"{switch} must be true or false")
+    light = environ.get("AGENT_LIGHT_ENABLED") == "true"
+    bridge = environ.get("AGENT_BRIDGE_ENABLED") == "true"
+    if bridge or light:
+        configured = environ.get("AGENT_API_PREFIX", "/api")
+        if bridge:
+            configured = configured.strip()
+        expected = "/api" if bridge else "/api/agent"
+        if (bridge and light) or configured != expected or (prefix is not None and prefix != expected):
+            raise ValueError("AGENT_API_PREFIX conflicts with bridge or light mode")
+        if environ.get("AGENT_AUTH_MODE", "required") != "required":
+            raise ValueError("AGENT_AUTH_MODE must be required for bridge or light mode")
 
 
 def resolve_server_listener(environ: Mapping[str, str]) -> tuple[str, int]:
@@ -258,3 +336,42 @@ def resolve_integration_settings(environ: Mapping[str, str]) -> dict[str, int | 
             maximum=INTEGRATION_MAX_HTTP_RESPONSE_BYTES,
         ),
     }
+
+
+def valid_token_limit(value: int) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+def run_token_limit(value: str | None) -> int | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    digits = raw.lstrip("0")
+    if digits.isascii() and digits.isdecimal() and len(digits) <= 19 and valid_token_limit(limit := int(digits)):
+        return limit
+    raise ValueError("AGENT_RUN_TOKEN_LIMIT must be a positive decimal integer in signed int64 range")
+
+
+def timeout_seconds(name: str, default: float, environ: Mapping[str, str] | None = None) -> float:
+    value = (os.environ if environ is None else environ).get(name, "").strip()
+    try:
+        seconds = float(value) if value else default
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    except ValueError:
+        pass
+    raise ValueError(f"{name} must be a positive finite number of seconds")
+
+
+class TimeoutSettings:
+    """Read once at startup. Each model call owns its own countdowns."""
+
+    def __init__(self, environ: Mapping[str, str] | None = None):
+        self.connect = timeout_seconds("MODEL_CONNECT_TIMEOUT_SECONDS", 10, environ)
+        self.first_response = timeout_seconds("MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS", 60, environ)
+        self.stream_idle = timeout_seconds("MODEL_STREAM_IDLE_TIMEOUT_SECONDS", 60, environ)
+        self.mcp_call = timeout_seconds("MCP_CALL_TIMEOUT_SECONDS", 20, environ)
+        self.access = timeout_seconds("AGENT_ACCESS_TIMEOUT_SECONDS", 5, environ)
+        self.access_recheck = timeout_seconds("AGENT_ACCESS_RECHECK_SECONDS", 15, environ)
+        self.confirmation = timeout_seconds("AGENT_CONFIRMATION_TIMEOUT_SECONDS", 120, environ)
+        self.run = timeout_seconds("RUN_TIMEOUT_SECONDS", 600, environ)

@@ -10,9 +10,15 @@ import sys
 import tempfile
 import warnings
 
-ENVIRONMENTS = ("local", "test", "production")
+# The launchers run this script with -I before installing dependencies.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.framework.config import environment
+from app.framework.config.startup_contract import ENVIRONMENTS, FORBIDDEN, assignment, parse_assignment
+
 PENDING = ".startup/setup-local.pending"
-KEY_PATTERN = re.compile(r"[A-Z][A-Z0-9_]*")
 COMMENT_SLOT = re.compile(r"^#[ \t]*([A-Z][A-Z0-9_]*)[ \t]*=")
 ONE_TIME_ENV = (
     "AGENT_MIGRATION_INPUT",
@@ -22,7 +28,7 @@ ONE_TIME_ENV = (
 )
 SELECTOR_KEYS = {"APP_ENV", "APP_ENV_FILE"}
 DATABASE_URL_KEYS = {"DATABASE_URL", "DATABASE__URL", "POSTGRESQL_DATABASE_URL"}
-RESERVED = SELECTOR_KEYS | set(ONE_TIME_ENV) | DATABASE_URL_KEYS
+RESERVED = FORBIDDEN | {"FIRST_ADMIN_FILE"}
 
 
 def forbidden_guidance(name, index, key):
@@ -44,7 +50,7 @@ def forbidden_guidance(name, index, key):
     )
 
 
-def inspect_env(raw, name=".env.local"):
+def inspect_env(raw, name=".env.local", *, lines=None):
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -65,34 +71,19 @@ def inspect_env(raw, name=".env.local"):
             if slot:
                 commented.add(slot.group(1))
             continue
-        key, sep, value = stripped.partition("=")
-        key, value = key.strip(" \t"), value.strip(" \t")
-        if not sep or not KEY_PATTERN.fullmatch(key):
-            raise ValueError(
-                f"{name} 第 {index} 行语法无效：请使用 KEY=VALUE 字面量赋值并移除 shell 语法后重试"
-            )
+        key, value = parse_assignment(stripped, index, name)
         if key in RESERVED:
             raise ValueError(forbidden_guidance(name, index, key))
         if key in values:
             raise ValueError(f"{name} 第 {index} 行存在重复键 {key}：请保留唯一生效项并删除多余定义后重试")
-        if value.startswith(("'", '"')):
-            if len(value) < 2 or value[-1] != value[0]:
-                raise ValueError(f"{name} 第 {index} 行键 {key} 的引号未闭合：请补齐配对引号后重试")
-            value = value[1:-1]
         values[key] = value
+        if lines is not None:
+            lines[key] = index
     return values, commented
 
 
 def parse(raw, name=".env.local"):
     return inspect_env(raw, name)[0]
-
-
-def assignment(key, value):
-    if any(c in value for c in "\0\r\n"):
-        raise ValueError(f"请检查 {key} 的换行：值中不能包含回车、换行或空字符")
-    if value != value.strip(" \t") or value.startswith(("'", '"')):
-        value = '"' + value + '"'
-    return key + "=" + value
 
 
 def comment_line(purpose):
@@ -191,62 +182,17 @@ def save(root, name, old, data):
 
 
 def load_declaration(root):
-    data = json.loads((root / "startup.json").read_text(encoding="utf-8-sig"))
-    if data.get("schema_version") != 2:
-        raise ValueError("需要 startup.json v2")
-    raw_inputs = data.get("inputs")
-    raw_business = data.get("business_inputs")
-    if not isinstance(raw_inputs, list) or not isinstance(raw_business, list):
-        raise ValueError("startup.json 格式无效：inputs 与 business_inputs 必须是数组")
-    all_items = raw_inputs + raw_business
-    declared_keys = set()
-    items = []
-    for item in all_items:
-        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
-            raise ValueError("startup.json 声明项缺少有效的 key")
-        key = item["key"]
-        if not KEY_PATTERN.fullmatch(key) or key in declared_keys:
-            raise ValueError(f"startup.json 存在非法或重复的声明键 {key}；请修正后重试")
-        declared_keys.add(key)
-        if item.get("scope") == "first_admin":
-            continue
-        if key in RESERVED:
-            raise ValueError(f"startup.json 不能声明禁止键 {key}；请修正后重试")
-        items.append(item)
-    renames = {}
-    for item in items:
-        old_key = item.get("renamed_from")
-        if old_key is None:
-            continue
-        if (not isinstance(old_key, str) or not KEY_PATTERN.fullmatch(old_key)
-                or old_key in RESERVED or old_key in declared_keys or old_key in renames):
-            raise ValueError(f"startup.json 中 {item['key']} 的 renamed_from 声明冲突或无效；请修正后重试")
-        renames[old_key] = item["key"]
+    data = environment.load_declaration(root)
+    items = list(environment.declared_inputs(data).values())
+    renames = {i["renamed_from"]: i["key"] for i in items if "renamed_from" in i}
     return data, items, renames
 
 
 def collect(items, stored, renames=None):
     old_for_new = {new: old for old, new in (renames or {}).items()}
-    effective = {
-        i["key"]: os.environ.get(
-            i["key"],
-            stored.get(i["key"], None if i.get("sensitive") else i.get("defaults", {}).get("local")),
-        )
-        for i in items
-    }
-    context = {
-        "action": "start", "target": "native", "environment": "local",
-        "storage": effective.get("DATABASE_TYPE", "none"),
-        "login_mode": effective.get("AUTH_LOGIN_MODE", "local"),
-        "bridge": effective.get("AGENT_BRIDGE_ENABLED", "false"),
-        "light": effective.get("AGENT_LIGHT_ENABLED", "false"),
-        "cache": effective.get("CACHE_TYPE", "database"),
-        "first_visit": effective.get("XJ_FIRST_VISIT", "pending"),
-        "migration_mode": effective.get("DATABASE_MIGRATION_MODE", "validate"),
-    }
-    context["role"] = "agent"
-    context["session_owner"] = ("agent" if context["light"] == "true" else
-                                "backend" if context["bridge"] == "true" else "none")
+    declarations = {i["key"]: i for i in items}
+    effective = environment.resolve_values("local", declarations, os.environ, stored)
+    context = environment.input_context("local", {**effective, "AGENT_CONTAINER": os.getenv("AGENT_CONTAINER")})
     edits, missing, blank = {}, [], []
     interactive = sys.stdin.isatty()
     ask_database = (
@@ -258,9 +204,9 @@ def collect(items, stored, renames=None):
         if not all(context.get(k) in choices for k, choices in item.get("when", {}).items()):
             continue
         key = item["key"]
-        value = effective[key]
+        value = effective.get(key)
         has_legacy = old_for_new.get(key) in stored and key not in stored
-        if value is None and item.get("generate") == "token":
+        if value is None and item.get("generate") in {"token", "bridge"}:
             if has_legacy:
                 missing.append(key)
             else:
@@ -269,7 +215,7 @@ def collect(items, stored, renames=None):
         if item.get("required") != "blocking":
             continue
         if value is not None:
-            if not value and not item.get("empty_allowed"):
+            if not value and (item.get("business") or not item.get("empty_allowed")):
                 blank.append(key)
             elif (ask_database and key in ("DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME")
                   and key not in stored and key not in os.environ and not has_legacy):
@@ -287,6 +233,10 @@ def collect(items, stored, renames=None):
                 edits[key] = answer
                 continue
         missing.append(key)
+    if not blank:
+        values = effective | edits
+        environment.validate_fields("local", declarations, values)
+        environment.validate_composition(values)
     return edits, missing, blank
 
 
@@ -301,17 +251,26 @@ def sync_environment(root, mode="setup"):
     ready = all(raw is not None for raw in originals.values()) and pending is None
 
     parsed, commented = {}, {}
+    lines = {env: {} for env in ENVIRONMENTS}
     for env, raw in originals.items():
         if raw is None:
             parsed[env], commented[env] = {}, set()
         else:
-            parsed[env], commented[env] = inspect_env(raw, f".env.{env}")
+            parsed[env], commented[env] = inspect_env(raw, f".env.{env}", lines=lines[env])
 
-    declared = {i["key"] for i in items}
+    declared = {i["key"]: i for i in items}
     notices = []
     blocked_by_env = {env: set() for env in ENVIRONMENTS}
     for env in ENVIRONMENTS:
         stored_env = parsed[env]
+        # Check explicit entries even if process overrides would mask them.
+        try:
+            explicit = {k: v for k, v in stored_env.items() if k in declared}
+            environment.validate_fields(env, declared, explicit)
+        except ValueError as error:
+            key = environment.error_key(error, explicit)
+            location = f" 第 {lines[env][key]} 行" if key else ""
+            raise ValueError(f".env.{env}{location} 配置无效：{error}") from None
         obsolete = sorted(stored_env.keys() - declared - renames.keys())
         if obsolete:
             print(f"提示：.env.{env} 保留未声明的配置项：" + ", ".join(obsolete))

@@ -523,3 +523,47 @@ def test_test_environment_requires_explicit_light_login(tmp_path, key):
     run = subprocess.run([sys.executable, "-E", "-B", "-m", "app.startup", "check", "test", "--json"],
                          env=env | values, cwd=ROOT, capture_output=True, timeout=90)
     assert run.returncode == 1 and json.loads(run.stdout)["missing"][0]["key"] == key
+
+
+@pytest.mark.parametrize("value", ["0.25", "0", "-1", "abc"])
+def test_check_validates_recheck_seconds(value):
+    status, report = invoke("check", "local", AGENT_ACCESS_RECHECK_SECONDS=value)
+    if value == "0.25":
+        assert status == 0 and report["status"] == "ok"
+    else:
+        assert status == 1 and report["missing"][0]["key"] == "AGENT_ACCESS_RECHECK_SECONDS"
+        assert all(value not in text for text in report["missing"][0].values())
+
+
+def test_bridge_prefix_is_rejected_across_entry_points(monkeypatch):
+    from app import bootstrap
+
+    values = dict(AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="true", AGENT_API_PREFIX="/custom")
+    status, report = invoke("check", "local", **values)
+    assert status == 1 and report["missing"][0]["key"] == "AGENT_API_PREFIX"
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    for entry in (bootstrap.check_application, bootstrap.create_app):
+        with pytest.raises(ValueError, match="AGENT_API_PREFIX"):
+            entry()
+    listener = subprocess.run([sys.executable, "-B", "-S", "-m", "scripts.listener"], capture_output=True)
+    assert listener.returncode and b"AGENT_API_PREFIX" in listener.stderr and b"/custom" not in listener.stderr
+
+
+def test_short_actions_keep_their_scope_during_web_composition(monkeypatch, capsys):
+    from app import bootstrap, startup
+    from app.framework.config.environment import INPUTS
+
+    monkeypatch.setattr(startup, "installation", lambda: None)
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("DATABASE_TYPE", "sqlite")
+    for action, key in (("start", "START_ONLY"), ("db-migrate", "MIGRATION_ONLY")):
+        monkeypatch.setitem(INPUTS, key, dict(INPUTS["PROJECT_ID"], key=key, business=True, defaults={},
+                                             when={"action": [action]}))
+    for action in ("check", "db-inspect"):
+        assert startup.main([action, "local", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "ok"
+    assert startup.main(["db-migrate", "local", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["missing"][0]["key"] == "MIGRATION_ONLY"
+    with pytest.raises(ValueError, match="START_ONLY"):
+        bootstrap.create_app()

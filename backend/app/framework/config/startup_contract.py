@@ -144,7 +144,7 @@ DB_KEYS = ("DATABASE_TYPE", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
            "DATABASE_USERNAME", "DATABASE_PASSWORD", "DATABASE_SSL_MODE")
 SSL_MODES = {"disable", "prefer", "require", "verify-ca", "verify-full"}
 FORBIDDEN = {"APP_ENV", "APP_ENV_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE", "DATABASE__URL",
-             "POSTGRESQL_DATABASE_URL", "DATABASE_URL", "FIRST_ADMIN_PASSWORD"}
+             "POSTGRESQL_DATABASE_URL", "DATABASE_URL", "FIRST_ADMIN_PASSWORD", "AGENT_MIGRATION_INPUT"}
 
 
 def valid_value(item, value):
@@ -239,6 +239,18 @@ def effective(key, process, values, default=None):
     return process.get(key, values.get(key, default))
 
 
+def parse_assignment(line, number, name="环境文件"):
+    key, sep, value = line.partition("=")
+    key, value = key.strip(" \t"), value.strip(" \t")
+    if not sep or not re.fullmatch("[A-Z][A-Z0-9_]*", key):
+        raise ValueError(f"{name} 第 {number} 行语法无效：请使用 KEY=VALUE 字面量赋值并移除 shell 语法后重试")
+    if value.startswith(("'", '"')):
+        if len(value) < 2 or value[-1] != value[0]:
+            raise ValueError(f"{name} 第 {number} 行键 {key} 的引号未闭合：请补齐配对引号后重试")
+        value = value[1:-1]
+    return key, value
+
+
 def parse_env(text):
     text = text.replace("\r\n", "\n")
     if "\0" in text or "\r" in text or text.startswith("\ufeff"):
@@ -248,15 +260,9 @@ def parse_env(text):
         line = line.strip(" \t")
         if not line or line.startswith("#"):
             continue
-        key, sep, value = line.partition("=")
-        key, value = key.strip(" \t"), value.strip(" \t")
-        if (not sep or not re.fullmatch("[A-Z][A-Z0-9_]*", key) or key in result
-                or key in FORBIDDEN | {"FIRST_ADMIN_FILE"}):
+        key, value = parse_assignment(line, number)
+        if key in result or key in FORBIDDEN | {"FIRST_ADMIN_FILE"}:
             raise ValueError(f"环境文件第 {number} 行格式错误、重复或键不允许")
-        if value.startswith(("'", '"')):
-            if len(value) < 2 or value[-1] != value[0]:
-                raise ValueError(f"环境文件第 {number} 行引号不匹配")
-            value = value[1:-1]
         result[key] = value
     return result
 

@@ -591,7 +591,7 @@
     },
     {
       "key": "AGENT_ACCESS_RECHECK_SECONDS",
-      "kind": "integer",
+      "kind": "string",
       "scope": "runtime",
       "when": {},
       "required": "optional",
@@ -3008,7 +3008,7 @@
     },
     {
       "key": "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS",
-      "kind": "string",
+      "kind": "integer",
       "scope": "runtime",
       "when": {},
       "required": "optional",

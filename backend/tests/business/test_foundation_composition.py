@@ -52,6 +52,12 @@ def test_bridge_is_opt_in_and_never_falls_back():
             entry(**bad)
 
 
+@pytest.mark.parametrize("bad", [{"AGENT_API_PREFIX": "/custom"}, {"AGENT_LIGHT_ENABLED": "invalid"}])
+def test_bridge_entry_rejects_conflicting_routes(bad):
+    with pytest.raises(ValueError, match="AGENT_API_PREFIX"):
+        entry(**bad)
+
+
 def deterministic_model(request):
     """OpenAI test responder reusable with a real application peer via support.runs.with_model."""
     last = json.loads(request.content)["messages"][-1]

@@ -289,3 +289,87 @@ def test_non_development_container_keeps_private_loopback(tmp_path, name):
     env = {"APP_ENV": name, "APP_ENV_FILE": str(path), "AGENT_CONTAINER": "1"}
     load_environment(tmp_path, env)
     assert env["DATABASE_HOST"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "nan", "inf"])
+def test_invalid_recheck_is_rejected_before_binding(tmp_path, value):
+    env = {"AGENT_ACCESS_RECHECK_SECONDS": value}
+    for parse in (lambda: load_environment(tmp_path, env), lambda: settings.TimeoutSettings(env)):
+        with pytest.raises(ValueError, match="AGENT_ACCESS_RECHECK_SECONDS") as failure:
+            parse()
+        assert value not in str(failure.value)
+    assert env == {"AGENT_ACCESS_RECHECK_SECONDS": value}
+
+
+def test_settings_can_parse_an_isolated_mapping(tmp_path):
+    env = {"APP_ENV": "test", "AGENT_ACCESS_RECHECK_SECONDS": "0.25", "NACOS_USERNAME": "isolated",
+           "AGENT_PRINCIPAL_ID": "identity"}
+    before = os.environ.copy()
+    assert settings.bind_environment(env, root=tmp_path) == "test"
+    assert settings.TimeoutSettings(env).access_recheck == 0.25
+    assert settings.NacosSettings(env).username == "isolated"
+    assert settings.auth_mode(env) == "required"
+    assert settings.service_identity(env)[0] == "identity"
+    assert settings.missing_settings(env) == list(settings.MODEL_ENV)
+    assert os.environ == before
+
+
+def test_settings_import_leaves_private_environment_unbound(tmp_path):
+    private = tmp_path / ".env.local"
+    private.write_text("broken")
+    script = """
+import os
+from pathlib import Path
+
+before = os.environ.copy()
+from app.framework.config import settings
+from app.framework.config.settings import timeout_seconds, run_token_limit
+
+assert timeout_seconds("TIMEOUT", 10, {"TIMEOUT": "0.25"}) == 0.25
+assert run_token_limit("5") == 5
+assert "APP_ENV" not in vars(settings) and os.environ == before
+try:
+    settings.bind_environment()
+except ValueError as error:
+    assert "APP_ENV_FILE" in str(error)
+else:
+    raise AssertionError("expected invalid file")
+assert "APP_ENV" not in vars(settings) and os.environ == before
+Path(os.environ["APP_ENV_FILE"]).write_text("SERVER_PORT=15003")
+assert settings.APP_ENV == "local" and os.environ["SERVER_PORT"] == "15003"
+Path(os.environ["APP_ENV_FILE"]).write_text("broken")
+assert settings.bind_environment() == "local"
+"""
+    env = {k: v for k, v in os.environ.items() if k not in CONFIG_KEYS | {"APP_ENV"}}
+    subprocess.run([sys.executable, "-S", "-B", "-c", script], cwd=paths.ROOT,
+                   env=dict(env, APP_ENV_FILE=str(private)), check=True)
+
+
+def test_required_business_input_is_action_specific(tmp_path):
+    data = json.loads((paths.ROOT / "startup.json").read_bytes())
+    field = dict(data["inputs"][0], key="MIGRATION_CODE", defaults={}, when={"action": ["db-migrate"]})
+    field.pop("derive")
+    data["business_inputs"] = [field]
+    (tmp_path / "startup.json").write_text(json.dumps(data))
+    for action in ("check", "db-inspect", "start"):
+        load_environment(tmp_path, {}, action=action)
+    with pytest.raises(ValueError, match="MIGRATION_CODE"):
+        load_environment(tmp_path, {}, action="db-migrate")
+    load_environment(tmp_path, {"MIGRATION_CODE": "fixture"}, action="db-migrate")
+
+
+@pytest.mark.parametrize(("overrides", "key"), [
+    ({"AGENT_BRIDGE_ENABLED": "true", "AGENT_LIGHT_ENABLED": "true"}, "AGENT_API_PREFIX"),
+    ({"AGENT_LIGHT_ENABLED": "true"}, "AGENT_API_PREFIX"),
+    ({"AGENT_LIGHT_ENABLED": "true", "AGENT_API_PREFIX": " /api/agent "}, "AGENT_API_PREFIX"),
+    ({"AGENT_BRIDGE_ENABLED": "true"}, "AGENT_AUTH_MODE"),
+    ({"AGENT_LIGHT_ENABLED": "true", "AGENT_API_PREFIX": "/api/agent"}, "AGENT_AUTH_MODE"),
+    ({"SERVER_HOST": "bad address"}, "SERVER_HOST"),
+    ({"AGENT_INTEGRATION_QUEUE_TIMEOUT_MS": "1.5"}, "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS"),
+    ({"AGENT_INTEGRATION_QUEUE_TIMEOUT_MS": "-1"}, "AGENT_INTEGRATION_QUEUE_TIMEOUT_MS"),
+    ({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "61"}, "AGENT_SHUTDOWN_TIMEOUT_SECONDS"),
+    ({"MCP_CALL_TIMEOUT_SECONDS": "nan"}, "MCP_CALL_TIMEOUT_SECONDS"),
+])
+def test_invalid_runtime_settings_fail_during_resolution(tmp_path, overrides, key):
+    with pytest.raises(ValueError, match=key):
+        load_environment(tmp_path, overrides.copy())

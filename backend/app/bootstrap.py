@@ -15,11 +15,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .framework.config.settings import (
     api_prefix as configured_api_prefix,
-    PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, missing_settings, resolve_window, server_listener,
+    PROJECT, TEMPLATE_VERSION, TimeoutSettings, auth_mode, bind_environment, missing_settings,
+    resolve_window, server_listener,
 )
 from .framework.config import health, settings
 from .framework.config.health import CheckError
-from .framework.config.environment import CONFIG_KEYS, resolve_shutdown_timeout
+from .framework.config.environment import resolve_shutdown_timeout, validate_composition, validate_runtime_values
 from .framework.config.paths import skills_directory, static_mcp_file, workspace_directory
 from .framework.integrations import (
     AppResources,
@@ -29,10 +30,9 @@ from .framework.integrations import (
     load_execution_policy,
 )
 from .framework.db.target import database_inputs
-from .framework.config.startup import Blocked
+from .framework.config.startup import Blocked, config_error
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
-from .business import application
 from .framework.extensions import (
     AccessPolicy, Branding, BusinessApp, BusinessPrompts, BusinessSchema, ContextPolicy,
     OutputType, knowledge_plan,
@@ -55,6 +55,25 @@ from .framework.agentscope.results import compile_tool_results
 from .framework.agentscope.policies import compile_policies
 
 
+_DEFAULT_BUSINESS = object()
+
+
+def load_application() -> BusinessApp:
+    # Importing the business entry constructs its access policy immediately.
+    # Bind before that import, preserving any action selected by the caller.
+    global application
+    if "application" not in globals():
+        settings.ensure_environment()
+        from .business import application
+    return application
+
+
+def __getattr__(name):
+    if name == "application":
+        return load_application()
+    raise AttributeError(name)
+
+
 def postgres_database(business=None):
     return open_database(sdk_schema(), business)
 
@@ -72,7 +91,7 @@ def database_domains(business):
 
 
 async def migrate():
-    async with postgres_database(database_domains(application) or None):
+    async with postgres_database(database_domains(load_application()) or None):
         pass
 
 
@@ -220,6 +239,7 @@ def _runtime_settings(
 
     if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ or "FIRST_ADMIN_FILE" in os.environ:
         raise CheckError("Controlled inputs are forbidden in a web process")
+    validate_composition(os.environ, prefix=getattr(app.state, "api_prefix", None))
     token_limit = settings.run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
     mode = auth_mode(debug_model_requests=debug_model_requests)
     if mode == "required" and business.access is None:
@@ -290,9 +310,9 @@ def _runtime_settings(
                             compiled_mcp_tools=compiled_mcp_tools)
 
 
-def check_application(*, require_model=True):
+def check_application(*, require_model=True, action="check"):
     """Resolve startup declarations without entering lifespan or opening resources."""
-    app = create_app(business=application)
+    app = create_app(action=action)
     _runtime_settings(app, app.state.business, False, None, require_model=require_model)
     return app.state.business
 
@@ -305,10 +325,11 @@ def check_production(
     server_port: int | None = None,
 ):
     health.check_identity(expected_name, expected_version)
-    if settings.APP_ENV != "production":
-        raise CheckError("APP_ENV must be production")
     try:
-        app = create_app(business=application, server_host=server_host, server_port=server_port)
+        settings.ensure_environment(action="check")
+        if settings.APP_ENV != "production":
+            raise CheckError("APP_ENV must be production")
+        app = create_app(action="check", server_host=server_host, server_port=server_port)
         _runtime_settings(
             app,
             app.state.business,
@@ -321,9 +342,10 @@ def check_production(
         raise
     except Exception as error:
         # Business validators and parsing errors can contain untrusted input.
-        key = str(error).split(" ", 1)[0].split(".", 1)[0].rstrip(":")
-        field = key if key in CONFIG_KEYS else "app.business.application or runtime settings"
-        raise CheckError(f"invalid {field}") from None
+        key = config_error(error).item["key"]
+        if key != "agent":
+            raise CheckError(f"invalid {key}") from None
+        raise CheckError("invalid app.business.application or runtime settings") from None
     try:
         database_inputs(required=True)
     except Blocked as error:
@@ -338,8 +360,8 @@ def check_production(
         raise CheckError("AGENT_WORKSPACE_DIR must be a writable directory") from None
 
 
-def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
-               debug_model_requests=False, api_prefix: str | None = None,
+def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, catalog_factory=None,
+               action="start", debug_model_requests=False, api_prefix: str | None = None,
                server_host: str | None = None, server_port: int | None = None):
     from .framework.agentscope.service import open_agent_service
     from .framework.api.app import build_app
@@ -351,7 +373,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
     from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
 
+    settings.ensure_environment(action=action)
+    validate_runtime_values(os.environ)
     prefix = configured_api_prefix(api_prefix)
+    validate_composition(os.environ, prefix=prefix)
+    if business is _DEFAULT_BUSINESS:
+        business = load_application()
     application_router = verify_admin = None
     if os.getenv("AGENT_LIGHT_ENABLED", "false") != "false":
         from .business.agent import bind_application

@@ -146,7 +146,7 @@ def execute(action, environment, report, interactive=False):
         try:
             from .bootstrap import check_application, database_domains
             independent = action in {"db-inspect", "db-validate", "db-migrate", "admin-init"}
-            business = check_application(require_model=not independent)
+            business = check_application(action=action, require_model=not independent)
             if action == "check" and postgres:
                 from .framework.db.target import read_target
                 read_target(["agentscope", "agent_app", *(d.name for d in database_domains(business))])

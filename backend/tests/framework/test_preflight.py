@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -219,3 +220,33 @@ def test_direct_production_startup_requires_explicit_workspace(production, monke
         bootstrap.check_production("fixture", "1.2.3")
     with pytest.raises(bootstrap.CheckError, match="AGENT_WORKSPACE_DIR"):
         bootstrap._runtime_settings(bootstrap.create_app(business=production), production, False, None)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("AGENT_BRIDGE_COOKIE_NAME", "bad-secret"),
+    ("AGENT_API_PREFIX", "/custom"),
+])
+def test_production_bridge_import_errors_are_redacted(key, value):
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
+    env.update(APP_ENV="production", AGENT_AUTH_MODE="required", AGENT_ID="agent", AGENT_BRIDGE_ENABLED="true",
+               AGENT_BRIDGE_BASE_URL="https://fixture.invalid", AGENT_BRIDGE_COOKIE_NAME="app_session_agent_production",
+               AGENT_BRIDGE_TOKEN="sensitive-fixture-only")
+    env[key] = value
+    result = subprocess.run([sys.executable, "-B", "-m", "app.serve", "--check"], env=env, capture_output=True)
+    assert result.returncode == 2 and result.stderr.rstrip().endswith(f"invalid {key}".encode())
+    assert value.encode() not in result.stdout + result.stderr
+    assert b"sensitive-fixture-only" not in result.stdout + result.stderr and b"Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(("message", "expected"), [
+    ("Invalid AGENT_BRIDGE_TOKEN: bad-secret", "invalid AGENT_BRIDGE_TOKEN"),
+    ("Invalid UNKNOWN_FIELD: bad-secret", "invalid app.business.application or runtime settings"),
+])
+def test_production_check_sanitises_validator_messages(production, monkeypatch, message, expected):
+    def fail(**kwargs):
+        raise ValueError(message)
+
+    monkeypatch.setattr(bootstrap, "create_app", fail)
+    with pytest.raises(bootstrap.CheckError) as error:
+        bootstrap.check_production(None, None)
+    assert str(error.value) == expected

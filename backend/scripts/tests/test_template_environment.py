@@ -103,3 +103,62 @@ def test_renamed_secret_and_explicit_blank_are_not_replaced(source, capsys):
         with pytest.raises(ValueError):
             setup.sync_environment(source, "launch")
         assert data == local.read_bytes()
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("SERVER_PORT", "70000"), ("AGENT_ACCESS_RECHECK_SECONDS", "abc"),
+    ("AGENT_INTEGRATION_QUEUE_TIMEOUT_MS", "0.5"), ("RUN_TIMEOUT_SECONDS", "-1"),
+])
+def test_invalid_value_stops_before_writes(source, key, value):
+    local = source / ".env.local"
+    raw = f"DATABASE_TYPE=sqlite\n{key}={value}\n".encode()
+    local.write_bytes(raw)
+    with pytest.raises(ValueError, match=key) as failure:
+        setup.sync_environment(source, "launch")
+    assert "第 2 行" in str(failure.value) and value not in str(failure.value)
+    assert local.read_bytes() == raw and not (source / setup.PENDING).exists()
+
+
+def test_bridge_token_is_generated_once_in_isolated_launcher(source):
+    root = Path(setup.__file__).resolve().parents[1]
+    for name in ("scripts/setup_local.py", "app/framework/config/environment.py", "app/framework/config/paths.py",
+                 "app/framework/config/startup_contract.py", "app/framework/config/startup.schema.json"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, source / name)
+    local = source / ".env.local"
+    local.write_text("AGENT_BRIDGE_ENABLED=true\nAGENT_AUTH_MODE=required\nAGENT_BRIDGE_COOKIE_NAME=app_session_agent_local\n"
+                     "AGENT_BRIDGE_BASE_URL=https://fixture.invalid\nDATABASE_USERNAME=runner\nDATABASE_PASSWORD=fixture\n"
+                     "OPENAI_BASE_URL=\nAGENT_ACCESS_RECHECK_SECONDS=0.25\n")
+    for name in ("test", "production"):
+        (source / f".env.{name}").touch()
+    env = {k: v for k, v in os.environ.items() if k not in {"APP_ENV", "APP_ENV_FILE"}}
+    command = [sys.executable, "-I", "-B", "-X", "utf8", "-S", "scripts/setup_local.py", "launch"]
+    first = subprocess.run(command, cwd=source, env=env, capture_output=True, check=True)
+    token = setup.parse(local.read_bytes())["AGENT_BRIDGE_TOKEN"]
+    assert token and token.encode() not in first.stdout + first.stderr
+    subprocess.run(command, cwd=source, env=env, capture_output=True, check=True)
+    assert setup.parse(local.read_bytes())["AGENT_BRIDGE_TOKEN"] == token
+    assert all(token.encode() not in (source / f".env.{env}").read_bytes() for env in ("test", "production"))
+
+
+def test_composition_uses_process_overrides_on_every_sync(source, monkeypatch):
+    local = source / ".env.local"
+    local.write_text("AGENT_LIGHT_ENABLED=true\nAUTH_WEB_ORIGINS=https://fixture.invalid\n"
+                     "DATABASE_USERNAME=runner\nDATABASE_PASSWORD=fixture\n")
+    monkeypatch.setenv("AGENT_API_PREFIX", "/api/agent")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
+    for _ in range(2):
+        setup.sync_environment(source, "update")
+    assert setup.parse(local.read_bytes())["AGENT_LIGHT_ENABLED"] == "true"
+
+
+def test_business_required_value_cannot_be_explicitly_blank(source):
+    path = source / "startup.json"
+    data = json.loads(path.read_bytes())
+    field = dict(data["inputs"][0], key="LOCAL_CODE", defaults={}, empty_allowed=True, when={"action": ["start"]})
+    field.pop("derive")
+    data["business_inputs"] = [field]
+    path.write_text(json.dumps(data))
+    (source / ".env.local").write_text("DATABASE_TYPE=sqlite\nLOCAL_CODE=\n")
+    with pytest.raises(ValueError, match="LOCAL_CODE"):
+        setup.sync_environment(source, "launch")

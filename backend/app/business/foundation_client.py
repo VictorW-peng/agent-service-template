@@ -20,8 +20,12 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     enabled = env.get("AGENT_BRIDGE_ENABLED", "false")
     if enabled == "false":
         return None
-    if enabled != "true" or env.get("AGENT_AUTH_MODE", "required") != "required":
-        raise ValueError("AGENT_BRIDGE_ENABLED requires formal authentication")
+    if enabled != "true":
+        raise ValueError("Invalid AGENT_BRIDGE_ENABLED")
+    if env.get("AGENT_LIGHT_ENABLED", "false") != "false" or env.get("AGENT_API_PREFIX", "/api").strip() != "/api":
+        raise ValueError("AGENT_API_PREFIX conflicts with bridge mode")
+    if env.get("AGENT_AUTH_MODE", "required") != "required":
+        raise ValueError("AGENT_AUTH_MODE must be required for bridge mode")
     environment = env.get("APP_ENV", "local")
     if environment not in ("local", "test", "production"):
         raise ValueError("Invalid APP_ENV")
