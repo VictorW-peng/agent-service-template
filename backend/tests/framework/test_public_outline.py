@@ -55,8 +55,11 @@ def test_restricted_request_cannot_claim_description(case):
 def test_private_instruction_change_requires_explicit_approval():
     from app.framework.agentscope.outline import public_role
     from app.framework.agentscope.service import compile_business_prompts
+    from app.framework.prompts.bundle import replace_snapshot_resource
 
-    changed = replace(compile_business_prompts(application), instructions="Private business rules")
+    compiled = compile_business_prompts(application)
+    changed = replace(compiled, snapshot=replace_snapshot_resource(
+        compiled.snapshot, "business.definition", "Private business rules"))
     assert not public_role(application.prompts, changed)
     assert public_role(replace(application.prompts, public_instructions=True), changed)
 

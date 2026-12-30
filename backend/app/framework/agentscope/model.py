@@ -19,7 +19,12 @@ from openai import (
 from ..runtime.errors import (
     BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
 )
-from .context.prompt import assemble_system_message, with_business_data
+from .context.prompt import (
+    assemble_system_message,
+    prompt_segment_details,
+    prompt_source_versions,
+    with_business_data,
+)
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
 from .outline import public_messages, verified_request
@@ -97,13 +102,31 @@ def model_call(attempt, model_name, messages, tools):
     if prompt is not None:
         if prompt.skill_candidates:
             meta["skill_candidates"] = list(prompt.skill_candidates)
-        sources = dict(common=obs.template_version, agent=obs.app_version,
-                       environment=obs.template_version, capabilities=obs.template_version)
+        sources: dict[str, str] = {}
+        if prompt.snapshot is not None and prompt.base is not None:
+            sources.update(prompt_source_versions(prompt.snapshot, prompt.base))
+        sources.update(environment=obs.template_version, capabilities=obs.template_version)
         if prompt.has_requirements:
             sources["requirements"] = obs.app_version
         if prompt.has_knowledge:
             sources["knowledge"] = obs.template_version
         meta.update(prompt_sources=sources, prompt_revision=prompt.revision)
+        if prompt.snapshot is not None and prompt.base is not None:
+            snapshot = prompt.snapshot
+            meta["prompt_bundle"] = {
+                "key": snapshot.bundle_key,
+                "version": snapshot.bundle_version,
+                "app_id": snapshot.app_id,
+                "environment": snapshot.environment,
+                "release_seq": snapshot.release_seq,
+            }
+            meta["prompt_segments"] = prompt_segment_details(snapshot, prompt.base)
+            meta["prompt_tokens"] = prompt.base.token_count
+            meta["prompt_budget"] = {
+                "warn_tokens": snapshot.budget_warn_tokens,
+                "limit_tokens": snapshot.budget_limit_tokens,
+                "warn_exceeded": prompt.base.warn_exceeded,
+            }
     supplied = [tool["function"]["name"] for tool in tools or ()
                 if tool["function"]["name"] in (attempt.sent_tools or ())]
     purpose = "inference"

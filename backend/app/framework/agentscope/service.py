@@ -226,7 +226,7 @@ class AgentService(SessionStorage):
         await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
-        data.system_prompt = self.prompts.instructions
+        data.system_prompt = self.prompts.preview().text
         config = data.chat_config.context_config
         if self.prompts.compression is not None:
             config.compression_prompt = self.prompts.compression
@@ -246,13 +246,19 @@ class AgentService(SessionStorage):
                           observation=accepted.observation, operations=accepted.operations,
                           resources=self.resources, execution_policy=self.execution_policy)
         business = self.business
+        # Bind one immutable snapshot to this run. Later file or manifest changes
+        # cannot alter this run's base prompt; the next run reads a fresh candidate.
+        attempt.prompt_snapshot, attempt.prompt_result = self.prompts.build_for_run(run_id)
         attempt.publish_progress = accepted.publish_progress
         if thinking_default(attempt.generation, self.thinking_field) is True:
             attempt.publish_thinking = accepted.publish_thinking
         attempt.public_instructions = bool(
-            public_role(business.prompts, self.prompts) and business.agent_cls is Agent
+            public_role(business.prompts, self.prompts, attempt.prompt_snapshot)
+            and business.agent_cls is Agent
             and business.memory is None and accepted.context is None
             and accepted.output_type is None and not business.generation_extensions)
+        if attempt.public_instructions:
+            attempt.public_base = attempt.prompt_result.text
         attempt.approved_tools = business.public_thinking_tools
         attempt.approved_versions = business.local_tool_versions
         attempt.read_delivered = accepted.read_delivered
@@ -549,7 +555,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=template_agent(business.agent_cls, prompts.instructions))
+                     custom_agent_cls=template_agent(business.agent_cls, prompts.preview().text))
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service

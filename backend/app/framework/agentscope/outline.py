@@ -13,7 +13,7 @@ from .results import compile_tool_results
 from .tool_access import local_source
 
 # Only the reviewed stock instructions qualify implicitly, even if agent.md is replaced.
-STOCK_INSTRUCTIONS_SHA256 = "0a7b2ba9aa1ff8730f53d8352b17f2e8f6cfd13f8e49f4699f7c693db8c38124"
+STOCK_BUNDLE_SHA256 = "25a42f1a5391823a27085c76b0921ae9ec4ae95fba3600ce25bf5742b9a188e7"
 
 
 @dataclass(frozen=True)
@@ -29,12 +29,13 @@ class ReviewedDispatch:
             "reply", "reasoning", "check_permission", "model_call", "system_prompt", "compress_context"))
 
 
-def public_role(declaration, compiled):
+def public_role(declaration, compiled, snapshot=None):
     if declaration is None or compiled is None:
         return False
     if declaration.public_instructions is not None:
         return declaration.public_instructions
-    return sha256(compiled.instructions.encode()).hexdigest() == STOCK_INSTRUCTIONS_SHA256
+    candidate = compiled.snapshot if snapshot is None else snapshot
+    return candidate.fingerprint() == STOCK_BUNDLE_SHA256
 
 
 def policy_stamp(business, prompts, version, field, *, tool_rules=None, dispatch=None):
@@ -43,7 +44,7 @@ def policy_stamp(business, prompts, version, field, *, tool_rules=None, dispatch
         tool_rules = compile_tool_results(business)
     tools = sorted((fn.__module__, fn.__qualname__, business.local_tool_versions.get(fn),
                     fn.__doc__ or "") for fn in business.public_thinking_tools)
-    policy = [version, field, public_role(business.prompts, prompts), prompts.instructions, tools,
+    policy = [version, field, public_role(business.prompts, prompts), prompts.fingerprint(), tools,
               business.bind is None, business.memory is None, business.agent_cls.__qualname__]
     # As in approved_tool, any result projection excludes the tool from native
     # disclosure. Preserve the existing stamp when all reviewed tools are unfiltered.

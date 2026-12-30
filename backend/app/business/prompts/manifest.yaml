@@ -1,0 +1,74 @@
+version: 1
+bundle: assistant
+bundle_version: "1.0.0"
+app_id: agent-service-template-backend
+environment: default
+release_seq: 1
+budget:
+  warn_tokens: 2400
+  limit_tokens: 3200
+resources:
+  - key: platform.contract
+    priority: 5
+    contributor: ProtectedExecutionContractContributor
+    file: platform/EXECUTION_CONTRACT.md
+    version: "1.0.0"
+    digest: sha256:ee0f8d568a15491cf73ff753ea0c27dc5f5b9a481f96857db90dfcec613e18b5
+    required: true
+    enabled: true
+  - key: agent.profile
+    priority: 10
+    contributor: AgentPromptContributor
+    file: agent/PROFILE.md
+    version: "1.0.0"
+    digest: sha256:1870795a7e22a8004ae97cfceefd56ee491a067d3750e8f799b7c640594e0551
+    required: true
+    enabled: true
+  - key: agent.soul
+    priority: 10
+    contributor: AgentPromptContributor
+    file: agent/SOUL.md
+    version: "1.0.0"
+    digest: sha256:68210b7aecb323d9e9334197e726bf9ecaf09e383cf3459d89a191a3116c0f2d
+    required: true
+    enabled: true
+  - key: agent.agents
+    priority: 10
+    contributor: AgentPromptContributor
+    file: agent/AGENTS.md
+    version: "1.0.0"
+    digest: sha256:4c86f98df75f524c22c175a805c41ef5c973d5e66db5f0852582df7407d5fdf5
+    required: true
+    enabled: true
+  - key: business.definition
+    priority: 30
+    contributor: BusinessPromptContributor
+    file: BUSINESS.md
+    version: "1.0.0"
+    digest: sha256:59c129bc6df4697b90867c1ce80c3d3420ff7366121438e4b127bc1f338af627
+    required: true
+    enabled: true
+  - key: business.workflow
+    priority: 30
+    contributor: BusinessPromptContributor
+    file: WORKFLOW.md
+    version: "1.0.0"
+    digest: sha256:6b8b72e82595fc6548ac168a90ce650c6c8b4011673284342128f0bd990dcd1f
+    required: true
+    enabled: true
+  - key: business.output
+    priority: 30
+    contributor: BusinessPromptContributor
+    file: OUTPUT.md
+    version: "1.0.0"
+    digest: sha256:95e35fd5780fe579473fa1ca88d1b153ebd5bde563dcebca6af5d6b3ea5ed3ec
+    required: true
+    enabled: true
+  - key: task.context
+    priority: 90
+    contributor: TaskContextContributor
+    file: runtime/TASK_CONTEXT.md
+    version: "1.0.0"
+    digest: sha256:bafd5f936761c706c9cce38e8e107330596a6c115f3b9e6ba856fce60c71746e
+    required: false
+    enabled: true

@@ -332,7 +332,9 @@ class RunTests(unittest.TestCase):
             run = client.post("/api/runs", json={"input": "hello"}).json()
             self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
         prompt, = [m["content"][0]["text"] for m in requests[0]["messages"] if m["role"] == "system"]
-        default_agent = (BUSINESS_PROMPTS_ROOT / "agent.md").read_text(encoding="utf-8").strip()
+        default_agent = "\n\n".join(
+            (BUSINESS_PROMPTS_ROOT / name).read_text(encoding="utf-8").strip()
+            for name in ("BUSINESS.md", "WORKFLOW.md", "OUTPUT.md"))
         self.assertIn("事实", prompt)
         self.assertIn(default_agent, prompt)
         self.assertIn("无可用工具", prompt)

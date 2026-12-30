@@ -98,6 +98,8 @@ class Attempt:
         self.requirements = ""
         self.prompt_revision = 0
         self.prompt_versions = {}
+        self.prompt_snapshot = None
+        self.prompt_result = None
         self.custom_compression = False
         self.data_json = ""
 

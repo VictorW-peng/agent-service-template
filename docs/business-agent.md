@@ -98,7 +98,10 @@ backend/
 │   │   ├── agent.py                  AgentData、BusinessPrompts、BusinessApp、展示配置
 │   │   ├── prompts/
 │   │   │   ├── README.md             业务提示词目录约定
-│   │   │   └── agent.md              Agent 专属指令
+│   │   │   ├── manifest.yaml         提示词清单（文件、版本、摘要、预算）
+│   │   │   ├── BUSINESS.md           业务定义
+│   │   │   ├── WORKFLOW.md           办理流程
+│   │   │   └── OUTPUT.md             交付规范
 │   │   └── db/versions/.gitkeep      为业务数据库修订保留目录
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
@@ -128,9 +131,14 @@ backend/
 │       ├── prompts/                  平台提示词资产、声明、渲染与段落构建（零 SDK 依赖）
 │       │   ├── declarations.py       BusinessPrompts 声明
 │       │   ├── template.py           {{key}} 严格渲染与路径安全读取
-│       │   ├── loader.py             框架模板校验与业务提示词编译
-│       │   ├── sections.py           六段系统提示词纯文本构建与运行期文案格式化
-│       │   ├── system/               框架系统提示词 .md 模板
+│       │   ├── bundle.py             提示词清单校验、不可变快照与预算核算
+│       │   ├── manager.py            四个贡献器与 PromptManager
+│       │   ├── task_context.py       平台登记的可信任务上下文变量
+│       │   ├── loader.py             框架模板校验、业务提示词编译与候选刷新
+│       │   ├── sections.py           动态段落纯文本构建与运行期文案格式化
+│       │   ├── platform/             05 平台执行契约 .md
+│       │   ├── agent/                10 助手通用基线 .md（PROFILE/SOUL/AGENTS）
+│       │   ├── system/               运行期动态段落 .md 模板
 │       │   └── runtime/              框架运行期辅助文案 .md 模板
 │       ├── config/
 │       │   ├── environment.py        校验示例配置，按 APP_ENV 加载单份私有配置
@@ -369,7 +377,7 @@ sequenceDiagram
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
 | 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
-| 改角色、欢迎语或推荐问题 | `prompts/agent.md`、`agent.py` | [BusinessPrompts 与 Branding](#定义助手) |
+| 改角色、欢迎语或推荐问题 | `prompts/BUSINESS.md`、`prompts/WORKFLOW.md`、`prompts/OUTPUT.md`、`prompts/manifest.yaml`、`agent.py` | [BusinessPrompts 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
 | 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
@@ -435,7 +443,7 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 ### 定义助手
 
-只改回答风格时，编辑 [prompts/agent.md](../backend/app/business/prompts/agent.md) 并重启后端。目录规范见 [prompts/README.md](../backend/app/business/prompts/README.md)。需要定制展示、多文件拆分指令、注册动态要求模板或自定义历史压缩提示词时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
+业务提示词由 [prompts/manifest.yaml](../backend/app/business/prompts/manifest.yaml) 显式声明：`BUSINESS.md` 写业务定义，`WORKFLOW.md` 写办理流程，`OUTPUT.md` 写交付规范。清单记录文件顺序、版本、内容摘要、必需性和启用状态；三份文件作为一组校验，任一缺失或为空即整组不通过。只改业务文本时，直接编辑这三份文件并按需更新清单摘要与版本，重启后端。目录规范见 [prompts/README.md](../backend/app/business/prompts/README.md)。需要定制展示、注册动态要求模板或自定义历史压缩提示词时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
 
 ```python
 from agentscope.app.storage import AgentData
@@ -443,16 +451,16 @@ from app.extensions import Branding, BusinessApp, BusinessPrompts
 
 application = BusinessApp(
     agent=AgentData(name="assistant"),
-    prompts=BusinessPrompts(instructions=("agent.md",)),
+    prompts=BusinessPrompts(bundle="manifest.yaml"),
     branding=Branding(welcome="有什么可以帮你？", suggestions=("帮我整理一份提纲",)),
 )
 ```
 
-`BusinessPrompts` 声明业务维护的 `Agent 专属指令`（`instructions`，支持单文件或多文件按序组合）、可选命名 `要求模板`（`requirements`）与可选压缩提示词（`compression`），框架会自动加载平台段落并完成启动校验。未声明 `prompts` 时仍兼容直接传入 `AgentData(system_prompt=...)`。`Branding` 控制页面展示，`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
+`BusinessPrompts(bundle=...)` 声明业务提示词清单（相对 `app/business/prompts/`）；可选命名 `要求模板`（`requirements`）与可选压缩提示词（`compression`）仍由同一对象声明。框架按 05 平台执行契约 → 10 助手通用基线 → 30 业务三文件 → 90 任务上下文组装基础正文，再追加本次业务要求、运行环境、知识检索与引用和可用能力。启动与生产预检会校验清单、文件、摘要与渲染预算。未声明 `prompts` 时仍兼容直接传入 `AgentData(system_prompt=...)`，该文本作为 30 业务段进入同一四层结构。`Branding` 控制页面展示，`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
 
 ### 提供本次要求和业务数据
 
-角色写在 `prompts/agent.md`（或 `BusinessPrompts.instructions` 声明的多个文件）。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、知识检索与引用（启用时）、可用能力的顺序组成一条系统提示词。运行期如需复用模板，可在 `BusinessPrompts.requirements` 注册后通过 `run.render_prompt(name, **params)` 渲染，再交给 `run.update_prompt(requirements=..., data=...)` 生效。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
+业务规则写在 `prompts/BUSINESS.md`、`WORKFLOW.md`、`OUTPUT.md`，由 `manifest.yaml` 按 BUSINESS → WORKFLOW → OUTPUT 顺序列出。框架在每次推理前按 05 平台执行契约、10 助手通用基线（PROFILE → SOUL → AGENTS）、30 业务三文件、90 任务上下文（日期、时区）、本次业务要求、运行环境、知识检索与引用（启用时）、可用能力的顺序组成一条系统提示词。一次运行在开始时绑定一份通过校验的不可变快照，运行中修改清单或文件不会改变本次请求，下一次运行才读取新的候选；候选无效时保留上一有效版本。运行期如需复用模板，可在 `BusinessPrompts.requirements` 注册后通过 `run.render_prompt(name, **params)` 渲染，再交给 `run.update_prompt(requirements=..., data=...)` 生效。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
 
 `discover_capabilities` 和 `search_knowledge` 是模板保留名称。升级前请为同名本地工具或静态 MCP 模型工具改名，关闭检索也会检查重名。业务中间件按名称过滤原生工具列表时，如需自动发现，请保留该入口和允许检索的目标。`ToolChoice(mode="auto", tools=...)` 限定候选范围。`none` 禁止发现，指定工具与 `required` 沿用强制选择语义。脚本和业务工具仍须在执行时通过权限检查。
 
@@ -542,7 +550,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 - `usage_state` 区分未发出模型请求（`none`）、已发出但用量全缺（`unknown`）、部分缺报（`partial`）和全部已知（`complete`）。另查 `details_complete` 判断步骤记录是否有缺口。用量完整时，步骤仍可能缺失。
 - 对照发现步骤的 `skill_matches`、模型请求的 `skill_candidates` 与 `skill_pages`，分别核对检索命中、列给模型的候选和实际送入该次请求的页面。成功读取主说明才算使用 Skill。脚本执行另查工具审计。
-- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
+- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。四层基础正文的键是 `contract`、`agent`、`business`、`task_context`，动态段保留 `requirements`、`environment`、`knowledge`、`capabilities`；`prompt_bundle` 记录快照键、版本、应用、环境和发布序号，`prompt_segments` 记录逐段来源、版本、摘要与 token 估算，`prompt_tokens` / `prompt_budget` 记录基础正文用量与预警阈值。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
 
 观测写入异常时，必要交付仍可继续。强退后只恢复已保存的事实，缺失的耗时或用量不能按零计算。删除会话会一并清理汇总、步骤和资源信息。独立保留的 [工具审计](#核对工具调用和业务回执) 仍可按应用、`run_no` 和 `invocation_id` 核对。运行计量与受限审计均不返回给对话页面。
 

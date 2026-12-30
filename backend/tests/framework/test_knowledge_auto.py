@@ -1,4 +1,6 @@
 """Automatic retrieval through the real SDK, observing the two HTTP boundaries."""
+
+import pytest
 import json
 from dataclasses import replace
 
@@ -418,3 +420,11 @@ def test_combined_plan_narrows_queries_without_reopening_a_disabled_run(deployme
     assert len(queries) == 1 and queries[0]["query"] == "A08 check"
     assert queries[0]["knowledge_base_ids"] == ["kb-1"]
     assert "A08 停机" in str(requests[0]) and "A08 停机" not in str(requests[1])
+
+from support.prompts import calibrate_small_prompt
+
+
+@pytest.fixture(autouse=True)
+def _calibrated_small_prompt(monkeypatch, tmp_path_factory):
+    from .test_context_window import SMALL
+    calibrate_small_prompt(monkeypatch, tmp_path_factory, SMALL)

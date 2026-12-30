@@ -1,17 +1,9 @@
-"""Pure-text builders for the six system prompt sections and runtime auxiliary prompts."""
+"""Pure-text builders for the dynamic system prompt sections and runtime auxiliary prompts."""
 from collections.abc import Sequence
 
 from ..runtime.contracts import canonical_json
 from .loader import framework_templates
 from .template import render_template
-
-
-def build_base_sections(instructions: str) -> str:
-    """Build sections 1 (common constraints) and 2 (Agent-specific instructions)."""
-    assets = framework_templates()
-    common = assets["system/common.md"]
-    agent = render_template(assets["system/agent.md"], {"instructions": instructions.strip()})
-    return f"{common}\n\n{agent}"
 
 
 def build_requirements_section(requirements: str) -> str | None:

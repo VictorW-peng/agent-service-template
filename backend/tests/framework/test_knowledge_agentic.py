@@ -486,3 +486,11 @@ def test_disabled_search_returns_safe_outcome_to_business(deployment, weknora):
         assert ask(client)["status"] == "completed"
     assert not queries and not names(requests[0])
     assert not results[0].items and results[0].outcomes[0].status == "disabled"
+
+from support.prompts import calibrate_small_prompt
+
+
+@pytest.fixture(autouse=True)
+def _calibrated_small_prompt(monkeypatch, tmp_path_factory):
+    from .test_context_window import SMALL
+    calibrate_small_prompt(monkeypatch, tmp_path_factory, SMALL)

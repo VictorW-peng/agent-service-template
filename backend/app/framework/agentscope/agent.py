@@ -141,7 +141,6 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             # Pin trusted inputs before installing business middleware. Window
             # assembly and the HTTP adapter must independently match these.
             if attempt.public_instructions:
-                attempt.public_base = base.text
                 attempt.public_schemas = binding.toolkit.public_schemas()
             kwargs["toolkit"] = binding.toolkit
             attempt.offloader.backend = kwargs["offloader"]
