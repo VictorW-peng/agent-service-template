@@ -3,13 +3,19 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", ["AGENT_PROXY_PREFIX", "AGENT_API_PREFIX", "BROWSER_PORT", "BROWSER_HOST_PORT"]);
-  const port = Number(env.BROWSER_HOST_PORT ?? "15001");
+  const rawHostPort = env.BROWSER_HOST_PORT ?? "15001";
+  const port = /^[1-9][0-9]*$/.test(rawHostPort) ? Number(rawHostPort) : NaN;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("BROWSER_HOST_PORT must be an integer between 1 and 65535");
   }
+  const rawBackendPort = env.BROWSER_PORT ?? "15002";
+  const backendPort = /^[1-9][0-9]*$/.test(rawBackendPort) ? Number(rawBackendPort) : NaN;
+  if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535) {
+    throw new Error("BROWSER_PORT must be an integer between 1 and 65535");
+  }
   const proxy = env.AGENT_PROXY_PREFIX ?? "/api/agent";
   const api = env.AGENT_API_PREFIX ?? "/api";
-  const target = "http://127.0.0.1:" + (env.BROWSER_PORT ?? "15002");
+  const target = "http://127.0.0.1:" + backendPort;
   return {
     plugins: [react()],
     define: { "import.meta.env.AGENT_PROXY_PREFIX": JSON.stringify(proxy) },
@@ -31,6 +37,7 @@ export default defineConfig(({ mode }) => {
       ],
     },
     server: {
+      host: "127.0.0.1",
       fs: { allow: [".", "../frontend-module"] },
       port,
       strictPort: true,

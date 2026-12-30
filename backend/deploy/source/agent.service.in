@@ -1,4 +1,4 @@
-# Default validate only. For isolated auto use agent-auto.service.in.
+# Defaults to validate. Enable auto explicitly in the deployment configuration.
 # Copy to /etc/systemd/system/agent-quality-agent.service and adjust the account and paths.
 [Unit]
 Description=Quality agent backend
@@ -9,9 +9,10 @@ Wants=network-online.target
 Type=exec
 User=agent
 WorkingDirectory=/opt/quality-agent/current
-EnvironmentFile=/etc/quality-agent/production.env
-ExecStart=/usr/bin/env PYTHON_DOTENV_DISABLED=1 /bin/bash service.sh run production
-ExecStartPost=/usr/bin/env APP_ENV=production PYTHON_DOTENV_DISABLED=1 /bin/bash -c 'until .venv/bin/python -m app.framework.config.health 2>/dev/null; do sleep 1; done'
+# For process-only injection omit the following line.
+Environment=APP_ENV_FILE=/etc/quality-agent/production.env
+ExecStart=/usr/bin/env /bin/bash service.sh run production
+ExecStartPost=/usr/bin/env APP_ENV=production /bin/bash -c 'until .venv/bin/python -m app.framework.config.health 2>/dev/null; do sleep 1; done'
 TimeoutStartSec=90
 Restart=on-failure
 RestartSec=5

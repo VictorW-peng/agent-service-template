@@ -1,5 +1,4 @@
-.env
-.env.*
+.env*
 !.env.example
 /knowledge.*.json
 .venv/
@@ -14,3 +13,6 @@ dist/
 **/.storage/agent.sqlite3
 **/.storage/agent.sqlite3-*
 **/.startup/
+**/first-admin.json
+**/*.key
+**/*.pem

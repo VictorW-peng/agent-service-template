@@ -56,7 +56,7 @@ def test_settings(enabled, key):
     assert light.load_settings(ENV).xinjing is None
     assert light.load_settings(dict(ENV, XJ_CUSTOM="unrelated")).xinjing is None
     with pytest.raises(ValueError, match="^AUTH_LOGIN_MODE "):
-        light.load_settings(dict(ENV, XJ_ENTRY_ENABLED="false"))
+        light.load_settings({k: v for k, v in ENV.items() if k != "AUTH_LOGIN_MODE"})
     with pytest.raises(ValueError, match="^XJ_ENTRY_ENABLED "):
         light.load_settings(dict(enabled, AUTH_LOGIN_MODE="local"))
     closed = light.load_settings(dict(CLOSED, XJ_PUBLIC_KEY_FILE="unused", XJ_LOCAL_MEMBER_IDS="")).xinjing
@@ -134,10 +134,12 @@ def test_startup_verifies_both_channels(monkeypatch):
         assert calls == [app.state.business_transaction] * 2
 
 
-def test_export_scopes(tmp_path):
+def test_export_scopes(tmp_path, monkeypatch):
     from scripts.export_application import main
 
     # Compare the actual CLI in a partially configured deployment to isolated offline generation.
+    # Match the CLI's unconfigured ID even when another test imported the template defaults.
+    monkeypatch.delenv("AGENT_ID", raising=False)
     target = tmp_path / "contract.json"
     dirty = dict(CLOSED, XJ_ENTRY_ENABLED="true", XJ_PUBLIC_KEY_FILE="private-missing.pem",
                  AGENT_ID="", AGENT_BRIDGE_ENABLED="true")
@@ -152,6 +154,7 @@ def test_export_scopes(tmp_path):
             main(args)
             assert target.read_bytes() == cli
         doc = json.loads(cli)
+        assert doc["components"]["securitySchemes"]["Cookie"]["name"] == "app_session_agent_local"
         assert doc["servers"] == [{"url": "/api"}]
         paths = doc["paths"]
         if not scope:
@@ -317,7 +320,7 @@ def sized_ticket(key, length):
 @pytest.mark.parametrize("base", ["/", "/tools/"])
 def test_navigation_bounds(enabled, key, base):
     # The reverse proxy strips only the site prefix. Cookie Path and the fixed return route retain it.
-    with application(dict(enabled, AUTH__COOKIE_PATH=base + "api")) as site:
+    with application(dict(enabled, AUTH_COOKIE_PATH=base + "api")) as site:
         headers = {"Cookie": "app_session_tools_local=expired", "Sec-Fetch-Dest": "document",
                    "Sec-Fetch-Mode": "navigate", "User-Agent": "offline navigation"}
         for length, code in ((8192, "pending"), (8193, "error")):

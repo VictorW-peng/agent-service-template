@@ -72,24 +72,21 @@ python agent/scripts/template.py add-frontend --frontend-dir frontend/src/module
 
 ### 三环境配置
 
-后端只在 Git 中维护一份带注释的 [.env.example](../../backend/.env.example)，供本机开发复制。运行时只从进程变量 `APP_ENV` 选环境，未设置时选择 `local`。不要在环境文件里填写 `APP_ENV`。
+`startup.json` v2 是项目化声明，[.env.example](../../backend/.env.example) 只提供公开默认值和待填项。进程与参数 `APP_ENV` 选择 local、test 或 production，默认 local。冲突、空值、未知环境均拒绝。文件不能声明选择器和一次性输入。
 
-| `APP_ENV` | 服务根目录的可选私有文件 | 身份认证 |
+| 环境 | 配置文件 | 身份认证 |
 | --- | --- | --- |
-| `local` | `.env.local` | 示例预设 `AGENT_AUTH_MODE=development`，只供本机单人调试 |
-| `test` | `.env.test` | 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），接入正式认证 |
-| `production` | `.env.production` | 仅允许 `AGENT_AUTH_MODE=required`（代码默认值），接入正式认证 |
+| local | 默认 `.env.local` | 独立调试可用 development |
+| test | 默认 `.env.test` | required |
+| production | 通过 `APP_ENV_FILE` 显式指定 | required |
 
-后端只读取选中的一个文件，同名进程变量优先。也可省略文件，全部由进程环境提供。三个私有文件都由 Git 忽略，不进入源码部署包或镜像。`test` 和 `production` 拒绝 `development`，业务应用须接入 [BusinessApp.access](../business-agent.md#接入已有登录和权限)。生产还需配置 [PostgreSQL](../first-deployment.md)。
+进程 `APP_ENV_FILE` 指向单一私有文件。指定后不可读即停止，不叠加其他文件。未指定时生产只用进程和声明默认值。解析 UTF-8 无 BOM、LF 或 CRLF，按首个等号分割。仅整行注释，去掉外围空格、制表符和一层配对外引号，保留内部字符，不插值、不执行。拒绝非法行、重复键、跨行值及未闭合引号。优先取进程值，再取文件值、当前环境默认值。显式空值按声明处理，未填写时保留注释。私有文件、目标目录、证书、一次性输入和同步记录均不交付。
 
 原生服务默认监听 `127.0.0.1:15002`，可通过 `SERVER_HOST`、`SERVER_PORT` 调整。容器内统一监听 `0.0.0.0:8000`。`AGENT_API_PREFIX` 默认 `/api`。与业务后端共用网关时可改成 `/api/agent`，宿主的 `baseUrl` 和探针随之调整。网关按原路径转发，保留鉴权头或 Cookie，关闭 SSE 缓冲。页面、静态资源和会话深链由宿主处理。
 
 ### 迁移旧配置
 
-1. 升级前将旧 `.env`、各环境的标准文件及同环境覆盖文件安全备份到仓库外。若旧基线已跟踪后端 `.env` 或除 `.env.example` 外的 `.env.*`，须手工迁移，不能直接运行旧版 `upgrade`。按[手工迁移指南](existing-app.md)用新版 `init` 初始化空目录，再迁入业务改动。
-2. 在仓库外按环境分别整理。旧 `.env` 按用途拆分。如果旧版分两层加载，将 `.env.<环境>.local` 中的值合并到同环境的 `.env.<环境>`，同名键以覆盖文件为准，移除文件内的 `APP_ENV`。核对认证模式、监听地址和工作区。新版本不再加载旧覆盖文件。
-3. 在新服务目录确认 `git ls-files -- .env.local .env.test .env.production` 没有输出，且 `git check-ignore .env.local .env.test .env.production` 列出全部三个路径。若仍有跟踪项，先从 Git 索引移除并核对忽略规则。
-4. 将整理好的值交由平台注入，或写入对应环境的私有文件。切勿提交合并后的私有配置。
+本版仅面向新项目，不自动合并旧文件、导入旧连接串或接管旧版登记。保留原工程和备份，按原版本评估独立迁移。新工程检查 `git ls-files -- .env.local .env.test .env.production .startup` 无输出，另用 `git check-ignore` 逐项核对。
 
 ### 源码部署包
 
@@ -139,7 +136,7 @@ bash service.sh install production
 
 ### 直接启动
 
-在服务根目录按[生产配置示例](../first-deployment.md#数据库与运行身份)准备 `.env.production`，或通过进程环境注入同名配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
+在服务根目录按[生产配置示例](../first-deployment.md#数据库与运行身份)通过进程变量 `APP_ENV_FILE` 指定可读文件，或由部署平台直接注入配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
 
 ```sh
 bash service.sh start production
@@ -163,14 +160,14 @@ python3.13 -m pip download --no-deps --only-binary :all: setuptools==80.9.0 -d w
 
 ### systemd 托管
 
-需要开机自启和故障恢复时，为服务安装[单元模板](../../backend/deploy/source/agent.service.in)。先在目标版本目录完成 `install production`。模板示例用 `agent` 账号和 `/opt/quality-agent/current` 工作目录，按实际路径和账号修改。确保 systemd 环境的 `PATH` 能找到 uv 和 Python 3.13。管理员在 `/etc/quality-agent/production.env` 按 `EnvironmentFile` 格式填写正式配置和 `AGENT_WORKSPACE_DIR`，限制读取权限。模板禁用应用自行加载的 `.env.production`。
+需要开机自启和故障恢复时，为服务安装[单元模板](../../backend/deploy/source/agent.service.in)。先在目标版本目录完成 `install production`。模板示例用 `agent` 账号和 `/opt/quality-agent/current` 工作目录，按实际路径和账号修改。确保 systemd 环境的 `PATH` 能找到 uv 和 Python 3.13。管理员在 `/etc/quality-agent/production.env` 按上述单文件格式填写正式配置和 `AGENT_WORKSPACE_DIR`，限制读取权限。单元只传递 `APP_ENV_FILE`。纯进程注入时移除该行。
 
 首次安装前检查同名服务，避免覆盖已有单元。以目标账号、实际版本目录和同一份配置预检，确认通过后停止原实例。将 `current` 指向目标版本，或直接将单元的 `WorkingDirectory` 设为目标版本目录。
 
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=agent \
-  --working-directory="$(pwd -P)" --property=EnvironmentFile=/etc/quality-agent/production.env \
-  /usr/bin/env PYTHON_DOTENV_DISABLED=1 /bin/bash service.sh check production
+  --working-directory="$(pwd -P)" --setenv=APP_ENV_FILE=/etc/quality-agent/production.env \
+  /bin/bash service.sh check production
 ```
 
 确认预检通过并完成目录切换后，首次安装单元并启用服务。
@@ -200,11 +197,10 @@ sudo systemctl enable --now agent-quality-agent.service
 
 现场需 Linux、Bash、Docker Engine 和支持 `--wait`、`--pull never` 的 Docker Compose。无需 Python、业务源码或构建工具。进入交付的 `quality-agent-1.0.0-compose/`。服务根的 [compose.yaml](../../backend/compose.yaml) 仅供调试。
 
-1. 核对 `release.env` 与发布记录。将私有配置放在编排目录的上一级 `.env.production`，或导出 `AGENT_ENV_FILE` 指向可读的绝对路径。该文件只读挂载到容器，不参与编排插值。生产编排固定 `APP_ENV=production`，将工作区卷挂到 `/service/workspace`。默认由宿主 `127.0.0.1:15002` 转发到容器 8000，调整时在部署终端导出 `BIND_ADDRESS`、`BACKEND_PORT`。
-2. 在线登录仓库后执行 `bash deploy.sh prepare --pull`。断网时改用 `bash deploy.sh prepare --load ../quality-agent-1.0.0.tar.gz`。两者都会核对镜像全名、后端角色、应用名、版本、提交和模板基线。
-3. 先执行 `bash deploy.sh check`，使用目标镜像和实际挂载运行一次性检查，不映射服务端口。通过后执行 `bash deploy.sh activate`。脚本按应用名固定项目，重建服务容器，不构建、不拉取。容器异常退出后自动重启，手动停止后保持停止。
-
-在当前版本编排目录中保留相同的部署变量，清除终端中同名的 `RELEASE_*` 覆盖。日常操作显式传入 `-p` 和实际应用名，避免 `COMPOSE_PROJECT_NAME` 指向其他项目。按需执行以下命令，切勿删除工作区卷。
+1. 核对 `release.env` 与发布记录。`AGENT_TARGET_DIR` 指向绝对路径的批准目录，默认编排目录上一级的 `.startup/targets/`。部署进程可注入声明字段，或设置 `APP_ENV_FILE` 为受控文件绝对路径。业务扩展通过文件或部署方补充的进程映射提供。证书通过 `AGENT_CERT_DIR` 只读挂到 `/run/certificates`，文件配置使用容器内路径。工作区卷挂到 `/service/workspace`。宿主默认 `127.0.0.1:15002`，可用 `BIND_ADDRESS`、`BACKEND_PORT` 调整。
+2. 执行 `bash deploy.sh prepare --pull`。断网改用 `bash deploy.sh prepare --load ../quality-agent-1.0.0.tar.gz`。这一步只导入并核对镜像。用 `bash deploy.sh check` 预检应用。
+3. 按[首次部署](../first-deployment.md)核准目标。默认 validate 时用 `bash deploy.sh db-migrate` 独立迁移。显式 auto 可先用 `bash deploy.sh db-prepare`。这两个前台任务使用可写目标目录。轻量应用还需单独向 `bash deploy.sh admin-init` 传递 `FIRST_ADMIN_FILE` 路径，任务完成后撤除该输入。
+4. 执行 `bash deploy.sh activate`。常驻容器只读挂载目标，重启直接执行已选策略。已绑定 auto 在开放请求前持锁检查增量，无额外启动器。停止写入并核对备份后再升级。直接调用 Compose 前导出与部署相同的 `AGENT_TARGET_DIR`，查看服务时按部署情况附加 `-f compose.file.yaml` 和 `-f compose.certificates.yaml`，保持相同项目名、绑定与变量。
 
 ```sh
 docker compose -p quality-agent --env-file release.env -f compose.yaml ps

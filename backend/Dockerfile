@@ -1,6 +1,6 @@
 FROM python:3.13-slim AS sources
 WORKDIR /sources
-COPY build.env* scripts/package_sources.py uv.toml ./
+COPY scripts/package_sources.py uv.toml ./
 ARG PIP_INDEX_URL
 RUN python package_sources.py
 

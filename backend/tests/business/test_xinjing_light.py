@@ -498,7 +498,7 @@ def test_password_admission(site, key, monkeypatch):
     assert site.put(PASSWORD, headers=WEB, json=change).status_code == (204 if allowed else 401)
 
 
-@pytest.mark.parametrize("site", [{"AUTH__COOKIE_PATH": "/tools/api"}], indirect=True)
+@pytest.mark.parametrize("site", [{"AUTH_COOKIE_PATH": "/tools/api"}], indirect=True)
 def test_navigation_and_claims(site, key, caplog):
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = int(service.now().timestamp())

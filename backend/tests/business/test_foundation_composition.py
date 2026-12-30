@@ -34,12 +34,12 @@ def entry(**overrides):
 
 
 def test_collection_isolates_only_template_settings():
-    settings = {**ENV, "AGENT_LIGHT_ENABLED": "true", "AUTH__WEB_ORIGINS": ORIGIN,
-                "AUTH__COOKIE_PATH": "/tools/", "AUTH__COOKIE_PERSISTENT": "false", "AUTH__EXPIRE_MINUTES": "1"}
-    with patch.dict(os.environ, {**settings, "AUTH__BUSINESS_SPECIFIC": "keep"}):
+    settings = {**ENV, "AGENT_LIGHT_ENABLED": "true", "AUTH_WEB_ORIGINS": ORIGIN,
+                "AUTH_COOKIE_PATH": "/tools/", "AUTH_COOKIE_PERSISTENT": "false", "AUTH_EXPIRE_MINUTES": "1"}
+    with patch.dict(os.environ, {**settings, "AUTH_BUSINESS_SPECIFIC": "keep"}):
         runpy.run_path(str(Path(__file__).parents[1] / "conftest.py"))
         assert settings.keys().isdisjoint(os.environ)
-        assert os.environ["AUTH__BUSINESS_SPECIFIC"] == "keep"
+        assert os.environ["AUTH_BUSINESS_SPECIFIC"] == "keep"
         assert agent.build_application().access is None
 
 

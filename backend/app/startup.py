@@ -6,8 +6,9 @@ import json
 import logging
 import os
 import sys
+from functools import partial
 
-from .framework.config.environment import ENVIRONMENTS
+from .framework.config.environment import CONFIG_KEYS, ENVIRONMENTS
 from .framework.config.startup import CONTROL_KEYS, Blocked, config_error, configuration, installation
 
 ACTIONS = {"check", "prepare", "db-inspect", "db-validate", "db-migrate", "db-prepare", "admin-init"}
@@ -22,27 +23,68 @@ def offline_guard(event, args):
         raise OSError("read-only check")
 
 
-def collect_admin(needs_subject):
+def _password_problem(password):
+    # Input feedback only. The light application still validates the complete profile and hashes the password.
+    if not isinstance(password, str) or not password.strip():
+        return "密码必须是非空字符串，不能全为空白。"
+    if "\0" in password:
+        return "密码不能包含空字符（NUL）。"
+    if password.lower() in {"placeholder", "change_me", "changeme"} or password.startswith("REPLACE_WITH_"):
+        return "密码不能使用模板占位值。"
+    if len(password) < 8:
+        return "密码太短，至少需要 8 个字符。"
+    try:
+        if len(password.encode("utf-8")) > 72:
+            return "密码太长，UTF-8 编码后最多 72 字节。"
+    except UnicodeEncodeError:
+        return "密码包含无法用 UTF-8 编码的字符。"
+    return None
+
+
+def collect_admin(needs_subject, *, interactive=True):
     from .framework.db.target import read_private
     if "FIRST_ADMIN_FILE" in os.environ:
-        return read_private(os.environ["FIRST_ADMIN_FILE"], secret=True)
-    if not sys.stdin.isatty() or not sys.__stderr__.isatty():
+        data = read_private(os.environ["FIRST_ADMIN_FILE"], secret=True)
+        if interactive and (problem := _password_problem(data.get("password"))):
+            raise Blocked("FIRST_ADMIN_FILE", problem, "修正一次性文件后运行 admin-init", code="admin")
+        return data
+    if not interactive or not sys.stdin.isatty() or not sys.__stderr__.isatty():
         raise Blocked("FIRST_ADMIN_FILE", "尚未开通首管", "通过终端或一次性文件运行 admin-init", code="admin")
     import getpass
+    import signal
     import warnings
-    data = {}
+
+    def read(label):
+        return getpass.getpass(f"{label}（输入不回显，Ctrl+C 取消）：", stream=sys.__stderr__)
+
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        for key, label in (("username", "用户名"), ("display_name", "显示名"),
-                           ("password", "口令"), ("xinjing_subject", "芯境主体")):
-            if key != "xinjing_subject" or needs_subject:
-                data[key] = getpass.getpass(f"首管{label}（隐藏输入） ", stream=sys.__stderr__)
-    return data
+        # asyncio.run defers SIGINT until the next await. Interrupt the blocking terminal read immediately.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            data = dict(username=read("首位管理员用户名"), display_name=read("显示名"))
+            if needs_subject:
+                data["xinjing_subject"] = read("已核准的芯境主体")
+            prompt = ("首位管理员密码至少 8 个字符，UTF-8 最多 72 字节。不能全为空白，不能包含空字符（NUL）"
+                      "或使用模板占位值。\n请输入密码")
+            while True:
+                password = read(prompt)
+                problem = _password_problem(password)
+                if not problem:
+                    return dict(data, password=password)
+                prompt = problem + "请重新输入密码"
+        except (EOFError, KeyboardInterrupt):
+            raise Blocked("FIRST_ADMIN_FILE", "已取消首位管理员输入", "运行 admin-init 继续", code="admin") from None
+        except getpass.GetPassWarning:
+            raise Blocked("FIRST_ADMIN_FILE", "终端无法隐藏输入", "换用安全终端或一次性文件运行 admin-init",
+                          code="admin") from None
+        finally:
+            signal.signal(signal.SIGINT, previous)
 
 
 async def database_action(action, report, interactive=False):
     from .bootstrap import application, database_domains, prepare_administrator, sdk_schema
-    from .framework.db.errors import DatabaseStartupError
+    from .framework.db.errors import DatabaseCertificateError, DatabaseStartupError
     from .framework.db.startup import managed_database
     from .framework.db.target import describe_target, read_target
 
@@ -56,14 +98,14 @@ async def database_action(action, report, interactive=False):
                 bound = bool(result.database_id and target and target.get("database_id") == result.database_id)
                 if not bound or result.state == "upgrade_required":
                     report.update(status="pending", next="prepare")
-                    if interactive:
-                        describe_target(result)
+                if interactive:
+                    describe_target(result)
             if bound and result.state in {"validated", "migrated"}:
                 report["verified"].append("database")
             if report["adminState"] != "not_applicable" and action not in {"db-migrate", "db-inspect"}:
                 try:
                     state = await prepare_administrator(engine, business, write=action in {"admin-init", "prepare"},
-                                                        collect=collect_admin)
+                                                        collect=partial(collect_admin, interactive=interactive))
                 except Blocked as error:
                     report["adminState"] = "pending" if error.code == "admin" else "blocked"
                     raise
@@ -82,7 +124,9 @@ async def database_action(action, report, interactive=False):
         report["databaseState"] = "blocked"
         remedy = {"target": "核对实际目标与项目归属，禁止自动接管",
                   "history": "核查登记、修订和依赖，确认备份后再运行 db-migrate",
-                  "permission": "核对迁移及运行角色的逐对象授权"}[error.code]
+                  "permission": "核对应用登录、域权限与对象属主"}[error.code]
+        if isinstance(error, DatabaseCertificateError):
+            remedy = "核对服务端证书链、主机名和 DATABASE_SSL_ROOT_CERT 指定的受信根证书"
         stage = error.diagnostic or "数据库预检"
         raise Blocked("database", f"agent {action} 失败，{stage}", remedy, code=error.code) from None
 
@@ -109,7 +153,7 @@ def execute(action, environment, report, interactive=False):
         finally:
             os.environ.update(controls)
         if business.database is not None and not postgres:
-            raise Blocked("POSTGRESQL_DATABASE_URL")
+            raise Blocked("DATABASE_TYPE")
     except Blocked:
         raise
     except Exception as error:
@@ -122,7 +166,7 @@ def execute(action, environment, report, interactive=False):
     if action == "admin-init" and not light:
         raise Blocked("AGENT_LIGHT_ENABLED", code="admin")
     if action == "db-migrate" and not postgres:
-        raise Blocked("POSTGRESQL_DATABASE_URL")
+        raise Blocked("DATABASE_TYPE")
     if action == "check":
         report["next"] = "prepare"
     elif postgres:
@@ -145,6 +189,8 @@ def main(args=None):
     # Keep dependency diagnostics off the service command channels.
     previous = logging.root.manager.disable
     try:
+        if not CONFIG_KEYS:
+            raise Blocked("startup.json", "启动声明不兼容", "核对 v2 声明和工具版本", code="protocol")
         logging.disable(logging.CRITICAL)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             missing_model = execute(action, environment, report, not machine)
@@ -156,7 +202,7 @@ def main(args=None):
     finally:
         logging.disable(previous)
     if machine:
-        print(json.dumps(report, ensure_ascii=False))
+        print(json.dumps(report))
     elif report["status"] == "pending":
         print("尚需处理，请运行", report["next"], environment)
     elif report["status"] == "ok":
@@ -167,6 +213,8 @@ def main(args=None):
         print("操作未完成。", report["code"], file=sys.stderr)
         for item in report["missing"]:
             print(item["key"], item["reason"], item["remedy"], file=sys.stderr)
+    if report["code"] == "protocol":
+        return 2
     return int(report["status"] not in {"ok", "pending"})
 
 

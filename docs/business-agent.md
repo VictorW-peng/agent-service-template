@@ -353,7 +353,7 @@ sequenceDiagram
 
 完整页、悬浮窗、侧栏和内嵌面板共用[实时订阅](current/agent-service.md#正文订阅与恢复)。自建客户端只需要已保存的内容时，使用默认订阅即可。若要提前展示正文，按[订阅与恢复](../README.md#订阅与恢复)处理 `live=1`，确保预览和确认不会重复追加。
 
-默认助手在本机使用 SQLite 保存 Agent 运行数据。仅调用外部系统或自行管理数据源时，业务连接不影响模板[选库](../README.md#选择存储)。通过 `BusinessApp.database` 声明业务表时，启动前必须填写 `POSTGRESQL_DATABASE_URL`。同一个 PostgreSQL 数据库按职责划分 schema，各自维护迁移历史。自动迁移、独立迁移命令和应用读写共用这一个账号。
+本机独立调试可显式选 SQLite。通过 `BusinessApp.database` 声明业务表时按[部署指南](first-deployment.md)配置 PostgreSQL，并把域名加入目标授权。`versions/` 的同级 `structure.json` 记录各批准起点和目标结构，格式参考[框架结构](../backend/app/framework/db/protocol_v2/structure.json)与[业务域夹具](../backend/tests/framework/test_startup_postgres.py)。业务域和流同名。框架依赖变更也要新增业务修订，禁止改写已发布版本。
 
 | schema | 保存内容 | 由谁维护 |
 | --- | --- | --- |
@@ -385,6 +385,9 @@ sequenceDiagram
 
 ### 初始化并跑通默认助手
 
+平台工程用 `biz-init` 创建、`biz-add` 追加模块、`biz-upgrade` 合并框架、`biz-update` 同步本机配置、`biz-doctor` 只读检查。新增业务配置时在 `startup.json` 的 `business_inputs` 追加独立声明，列明适用条件、来源、类型、空值和补救说明，更新项目化样例及验证用例。密钥禁止公开默认值。重命名用 `renamed_from` 显式记录，升级保留业务声明、业务修订和轻量定制冲突。私有值只交本机工具处理。
+
+
 在目标业务 Git 仓库根目录运行。假设相邻的 `../agent-service-template/` 是指定正式版的模板检出目录，示例标签 `v0.2.0` 须已发布。`--from` 要与该版本 `backend/template.json` 中的 `repository` 完全一致。挂载路径相对业务仓根目录，用正斜杠分隔，彼此不能重叠，目标必须为空或不存在。
 
 ```sh
@@ -398,7 +401,7 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 - **独立后端**在仅含 `.git` 的空仓中省略前端参数并增加 `--dir .`。脚本改从 `scripts/template.py` 调用。根目录挂载覆盖整个仓库范围，不能在其内部补挂前端。
 - **旧版整仓项目**按 [v0.2.0 手工迁移指引](releases/notes/v0.2.0.md)处理，不能直接跨结构升级。
 
-进入服务根目录，业务单仓默认是 `agent/`。将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)填写模型配置。默认助手无需工具或业务表。
+进入服务根目录，业务单仓默认是 `agent/`。将 `.env.example` 复制为 `.env.local`，按[本机启动](../README.md#本机启动)选择存储并填写模型配置。默认助手无需工具或业务表。
 
 | 操作 | Windows PowerShell | Linux |
 | --- | --- | --- |
@@ -532,7 +535,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 按[环境示例](../backend/.env.example)在服务目录内放置私有 JSON，通过服务端环境提供 `key_env` 指定的密钥。每个环境只连一个 WeKnora 实例。业务代码使用逻辑名，切换实际库或停用某个库时更新部署配置并重启。
 
-例如使用 `knowledge.production.json`，在 `.env.production` 中配置 `AGENT_KNOWLEDGE_CONFIG=knowledge.production.json`。容器部署还需将该文件只读挂载到 `/service/backend/knowledge.production.json`，默认 Compose 没有挂载知识配置。不要将配置打进镜像。目录缺项、超时或拒绝访问不会自动停用绑定，确认库已删除后将对应的 `enabled` 设为 `false` 并重启。
+例如使用 `knowledge.production.json`，在 `APP_ENV_FILE` 指定的私有文件中配置 `AGENT_KNOWLEDGE_CONFIG=knowledge.production.json`。容器部署还需将该文件只读挂载到 `/service/backend/knowledge.production.json`，默认 Compose 没有挂载知识配置。不要将配置打进镜像。目录缺项、超时或拒绝访问不会自动停用绑定，确认库已删除后将对应的 `enabled` 设为 `false` 并重启。
 
 在 [AccessPolicy](#接入已有登录和权限) 配置两个独立判断。
 
@@ -1078,7 +1081,7 @@ export const renderRiskCard: OutputRenderer = ({ output_type, output }) => {
 | --- | --- | --- |
 | 业务 Agent | 在 `backend/tests/business/` 加入 `test_*.py`，从 `backend/` 运行 `uv run --locked pytest -q tests/business` | 模板已提供 `__init__.py`，新用例自动进入全量。 |
 | 工具、运行规则 | 在 `backend/` [选择关联模块](../README.md#日常验证)，如 `uv run --locked pytest -q tests/framework/test_tool_boundary.py` | 按改动核对导入边界、工具结果、停止与重试。用网页和 API 对照同一 `run_id`。 |
-| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
+| 数据与恢复 | `backend/` 下 `uv run --locked python -m app.migrate`，`uv run --locked python tests/check_restart.py` | 独立迁移命令仅适用于 PostgreSQL。重启脚本默认验 SQLite，设置 `STORE_TEST_POSTGRESQL_URL` 和 `STORE_TEST_DATABASE_TARGET_FILE` 后验专用 PostgreSQL 测试库。在测试库核对修订与权限，另验旧数据升级与回退。重启后核对中断状态和追问起点。 |
 | 宿主接入 | 在业务前端运行宿主的类型检查和生产构建，如 `npm run typecheck`、`npm run build` | 验证代理、登录和 SSE。切换账号后旧内容应清空，退出后订阅应关闭。 |
 | 模板页面与嵌入 | `test-host/` 下 `npm ci`、`npm run build`、`npm run test:contract`、`npm run test:e2e` | 检查导入、类型与浏览器行为。验证收起再打开、切换对象、刷新续问和旧链接。 |
 

@@ -1,4 +1,5 @@
 import re
+import ssl
 from contextlib import contextmanager
 
 
@@ -9,6 +10,10 @@ class DatabaseStartupError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.diagnostic = diagnostic
+
+
+class DatabaseCertificateError(DatabaseStartupError):
+    """A failed server certificate check, distinct from other target mismatches."""
 
 
 @contextmanager
@@ -23,7 +28,11 @@ def database_stage(name, *, code="history"):
         raise
     except Exception as error:
         # Driver messages can contain usernames, URLs and passwords, including in chained errors.
-        sqlstate = getattr(getattr(error, "orig", error), "sqlstate", None)
+        original = getattr(error, "orig", error)
+        if isinstance(original, ssl.SSLCertVerificationError):
+            raise DatabaseCertificateError(f"PostgreSQL {label} failed (SSLCertVerificationError)",
+                                           code="target", diagnostic=label) from None
+        sqlstate = getattr(original, "sqlstate", None)
         detail = type(error).__name__
         if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
             detail += f", SQLSTATE {sqlstate}"

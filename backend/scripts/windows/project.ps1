@@ -1,5 +1,28 @@
 $script:Venv = Join-Path $script:Root '.venv'
 
+function Invoke-LocalSetup([string]$Mode) {
+    $engine = Join-Path $script:Root 'scripts/setup_local.py'
+    if ($Mode -eq 'launch') {
+        if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { return }
+        if (!(Test-Path -LiteralPath (Join-Path $script:Root '.git')) -and
+            !(Test-Path -LiteralPath (Join-Path $script:Root '../.git'))) { return }
+        foreach ($level in @('.', '..', '../..')) {
+            if (Test-Path -LiteralPath (Join-Path $script:Root "$level/project-manifest.json")) { return }
+        }
+    }
+    if ('FIRST_ADMIN_PASSWORD' -in [Environment]::GetEnvironmentVariables().Keys) {
+        throw 'Remove task inputs before local setup.'
+    }
+    $python = Require-Tool 'python.exe'
+    $engine = Assert-SafePath $engine
+    Push-Location -LiteralPath $script:Root
+    try {
+        & $python -I -B -X utf8 $engine $Mode
+        $code = $LASTEXITCODE
+    } finally { Pop-Location }
+    if ($code -ne 0) { exit $code }
+}
+
 function Get-PythonEnvironment {
     $script:Python = Assert-SafePath (Join-Path $script:Venv 'Scripts/python.exe')
     $env:UV_PROJECT_ENVIRONMENT = $script:Venv

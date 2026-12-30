@@ -1,10 +1,12 @@
 # 首次部署准备
 
-正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。`production` 缺少 `POSTGRESQL_DATABASE_URL` 会失败。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
+正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。生产须提供完整的数据库分字段和目标批准。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
 
 准备一个从应用主机或容器可达的 PostgreSQL 14+ 实例，以及支持流式 Chat Completions 的模型端点、模型名和 API Key。[生产编排](../backend/deploy/compose/compose.yaml)只启动后端服务，网页由宿主前端提供。使用已有数据库实例时，在其中为本项目和环境建立独立的 UTF8 数据库。若通过 Nacos 发现 MCP 工具，另备 Nacos 配置，见[本机启动](../README.md#本机启动)。
 
 ## 登录与历史升级
+
+以下旧修订记录用于核对历史。新项目仅接受 v2 登记及[已审阅区间](../backend/app/framework/db/protocol_v2/README.md)，历史 SQL 不用于新库部署。
 
 正式环境采用默认的 `AGENT_AUTH_MODE=required`。若从本地示例复制，请将 `development` 改为 `required`，在 [BusinessApp.access](business-agent.md#接入已有登录和权限) 装配身份解析与权限判定。模板默认助手未配置访问策略，直接部署无法通过预检。`test` 和 `production` 拒绝 `development` 模式。仅在本机单人调试时使用 `local` 开发示例中的共享身份。数据库账号和 AgentScope 服务主体均不能标识员工。上线前分别用两位员工验证会话列表、链接、订阅和操作隔离，核对网关不会记录凭据、查询参数或请求体。
 
@@ -33,63 +35,25 @@
 
 ### 新建应用库
 
-由环境提供方分配 UTF8 专库，核准项目、环境、实例、库名和域。按[目标文件约定](../backend/app/framework/db/protocol_v1/README.md#目标)配置 `PROJECT_ID` 和私有 `DATABASE_TARGET_FILE`。未登记的非空库需单独核查，禁止手工补写版本。首次绑定后运行进程只读目标文件。
+由 Infra 提供 PostgreSQL 14+ UTF8 专库。每项目每环境一个应用登录，迁移与常驻服务共用。禁止超级用户和跨库管理权限。需要 CONNECT，缺域时要库 CREATE，建表时需域 USAGE 和 CREATE。批准的预建应用域可归应用账号、当前库所有者或 `pg_database_owner`，对象、版本表和元数据仍核对应用属主。登录具有改表能力，锁和只读检查不能隔离同库权限。业务工具严禁开放任意 SQL。
 
-- **本机开发**　专库可用一个具备迁移权限的开发账号。使用派生项目根目录向导，或在服务根目录执行 `.\service.ps1 prepare local` 或 `bash service.sh prepare local`。确认目标并启用 `auto` 后可建立域并迁移。[轻量应用](../backend/app/business/light/README.md)按提示一次性开通首管。
-- **测试与生产**　默认 `validate`。生产使用不同的运行与迁移身份。`POSTGRESQL_DATABASE_URL` 只提供运行连接。迁移身份负责受管域及对象变更，按[权限声明](../backend/app/framework/db/protocol_v1/README.md#迁移和授权顺序)向运行身份授予必要权限。独立迁移时只向本次短任务提供 `DATABASE_MIGRATION_CREDENTIAL_FILE`，完成后撤除。
+1. 对照 [startup.json](../backend/startup.json) 与[配置约定](releases/README.md#三环境配置)，在进程或指定的单一私有文件设置 `PROJECT_ID`、`APP_NAME`、`AGENT_ID`，模型三项、认证策略、持久工作区和 `DATABASE_TYPE=postgresql`。逐项填写 `DATABASE_HOST`、`DATABASE_PORT`、`DATABASE_NAME`、`DATABASE_USERNAME`、`DATABASE_PASSWORD` 和 `DATABASE_SSL_MODE`。口令原样传递。TLS 支持 disable、prefer、require、verify-ca、verify-full。后两者须用 `DATABASE_SSL_ROOT_CERT` 指向服务可读的 CA 文件。
+2. `DATABASE_TARGET_FILE` 指向服务私有的 `.startup/targets/<环境>.json`。按[绑定样例](../backend/app/framework/db/protocol_v2/agent-target.example.json)由批准方核对项目、环境、专库、实例、实际库名、精确路由、服务器地址端口与 OID。初次省略 `database_id`。原生和容器分别核准。仅 local、test 交互式 `prepare` 可现场核准内网专库，核实后输入 `yes`。变更路由、克隆和恢复后重新核准。
+3. `domains` 仅列本方 `agentscope`、`agent_app`、按需的 `light_app` 与审定业务域。双方均预建时，按[预留样例](../backend/app/framework/db/protocol_v2/agent-reserved.example.json)显式列出空的对端域。仅预建对端域时由对端先登记。两端复用相同登录与库标识，各自管理授权域。轻量独占登录职责，桥接依赖后端授权。
+4. 初次准备须能原子写回目标目录。只读时先在受控可写挂载执行。数据库已提交而绑定写回中断时，保留原批准，核对登记和实测证据后重跑准备。已绑定启动及重启允许只读目标目录。
 
-按下表提供私有配置，限制文件读取权限。将以下模型参数、数据库和账号替换为现场值，密码中的保留字符需做 URL 编码。环境文件内不要设置 `APP_ENV`，详见[三环境配置](releases/README.md#三环境配置)。
-
-| 托管方式 | 配置位置 | 持久工作区 |
-| --- | --- | --- |
-| Linux 直接运行 | 服务目录的 `.env.production` 或进程环境变量 | `AGENT_WORKSPACE_DIR` 指向预建的外部持久目录，运行账号可读写 |
-| systemd | 单元的 `EnvironmentFile`，示例为 `/etc/quality-agent/production.env` | 在配置文件中指定 `AGENT_WORKSPACE_DIR`，例如 `/var/lib/quality-agent/workspace` |
-| 生产 Compose | 编排目录的上一级 `.env.production`，可用 `AGENT_ENV_FILE` 指定绝对路径 | 项目内的 `agent-workspace` 卷 |
-| 已有平台 | 平台注入正式配置，托管 `bash service.sh run production` | 用 `AGENT_WORKSPACE_DIR` 指定版本目录外的可写路径 |
-
-```dotenv
-AGENT_AUTH_MODE=required
-OPENAI_BASE_URL=https://model.example.test/v1
-OPENAI_MODEL=your-model-name
-OPENAI_API_KEY=your-api-key
-PROJECT_ID=quality-agent
-DATABASE_TARGET_FILE=.startup/production.json
-DATABASE_MIGRATION_MODE=validate
-POSTGRESQL_DATABASE_URL=postgresql+asyncpg://app_agent:ENCODED_PASSWORD@pg.example.test:5432/ai_agent_prod?ssl=require
-```
-
-Linux 源码部署还需在上述配置中追加 `AGENT_WORKSPACE_DIR=/var/lib/quality-agent/workspace`，按实际持久目录调整，并提前授予运行账号读写权限。生产 Compose 使用编排文件挂载的卷。
-
-获准的首次迁移按组合创建 `agentscope`、`agent_app` 和已声明的业务域。切换连接不会将旧库的数据复制到新库。
-
-正式部署显式设置 `?ssl=require` 或 `?ssl=verify-full`，后者需配置可信证书并校验主机名。省略参数时应用默认使用 `prefer`。仅在已获准的非 TLS 测试环境使用 `?ssl=disable`。应用会话时区为 `Asia/Shanghai`。
+首次核准和 `db-inspect` 的文本输出先显示生效的连接入口（`DATABASE_HOST` 和 `DATABASE_PORT`）。如果 PostgreSQL 实际接收连接的地址或端口不同，会另列服务端，例如“连接入口 db.example.org:5442，PostgreSQL 服务端 172.18.0.2:5432”。IPv6 地址用方括号标出，如 `[::1]:5432`。请按服务可访问的入口配置，向 Infra 核实映射关系后再确认。目标绑定仍记录两端地址和端口。
 
 ### 已有环境升级
 
-先停写并验证备份可恢复。核对库内归属、修订起点、对象属主、运行权限和批准的连接路由。旧库缺少归属登记或不在[支持升级的起点](../backend/app/framework/db/protocol_v1/README.md#迁移和授权顺序)内时，保留原库并由 DBA 评估接管。克隆、恢复或切换地址后重新核准目标。
+停写、备份并演练恢复。核对[数据库变更审阅材料](../backend/app/framework/db/protocol_v2/README.md)中的支持区间、锁、权限和业务依赖。拒绝旧版、未知对象、无归属业务库、历史漂移及缺权。禁止改历史、补授权、清库或降级。恢复时重新核准路由与归属。
 
 ## 启动与核对
 
-以下常规入口适用于默认 `validate`。按[现场上线](releases/README.md#现场上线)选定入口，在数据库与首管步骤通过后再启动或激活。Linux 源码用 `bash service.sh install production` 安装依赖，`bash service.sh check production` 预检。直接后台运行用 `bash service.sh start production`，由 systemd 或平台托管时改用前台命令 `bash service.sh run production`。
-
-生产 Compose 先用 `bash deploy.sh prepare --pull` 拉取镜像，离线时改用 `bash deploy.sh prepare --load <镜像文件>`。执行 `bash deploy.sh check`，完成下方数据库与首管步骤后再执行 `bash deploy.sh activate`。
-
-预检以目标环境验证应用身份、访问策略、模型必填项、数据库连接配置和工作区读写。它不监听端口、不执行迁移、不调用模型。数据库能否连接、模型能否回答，仍须在启动后核实。
-
-1. **独立迁移**　在服务目录安装、预检完成后，首次部署或有待执行修订时，以受控任务执行 `bash service.sh db-migrate production`。确认迁移成功及运行连接复验通过后撤出迁移凭据。容器任务按[容器交付](../backend/app/framework/db/protocol_v1/README.md#容器交付)挂载。
-2. **首次开通与校验**　轻量应用如需开通首管，用运行身份执行 `bash service.sh admin-init production`，输入仅供本次使用。执行 `bash service.sh db-validate production`，通过后才启动常驻服务。
-**可选启动迁移**　部署方显式选择 `auto` 前须验证双身份隔离。Linux 源码按[隔离启动器](../backend/app/framework/db/protocol_v1/README.md#linux-源码部署)托管，生产 Compose 用 `bash deploy.sh auto`。每次启动都重新执行短任务并交接，不能直接重启旧容器。切回 `validate` 时卸载并撤销迁移凭据。
-
-用生产运行账号检查以下两个域。`can_use` 应为真，`can_create` 应为假，版本表各返回一条当前修订。启用业务表时同时核对业务域和版本表。
-
-```sql
-SELECT current_database(), current_user;
-SELECT nspname, has_schema_privilege(current_user, oid, 'USAGE') AS can_use,
-       has_schema_privilege(current_user, oid, 'CREATE') AS can_create
-FROM pg_namespace WHERE nspname IN ('agentscope', 'agent_app');
-SELECT version_num FROM agentscope.alembic_version;
-SELECT version_num FROM agent_app.alembic_version;
-```
+- Linux 源码完成 `bash service.sh install production` 后运行 `bash service.sh check production`，再执行 `bash service.sh db-inspect production`。前者离线核查声明、安装和配置。后者只读核对数据库。模型响应须上线前另行实测。
+- 本机默认 auto，测试、生产默认 validate。空库或落后时阻断就绪。受控执行 `bash service.sh db-migrate production`，再用 `db-validate production` 校验。仅轻量应用另行执行 `admin-init production`，按[首管说明](../backend/app/business/light/README.md)使用隐藏输入或一次性文件，完成后撤除输入并复核。迁移本身不创建成员。
+- 显式 `DATABASE_MIGRATION_MODE=auto` 使已绑定服务在每次启动及托管重启时持锁复查、补修订并重验，随后开放请求。撤除后测试和生产恢复 validate。外管显式 disabled 跳过内置版本和迁移，仍核验绑定、归属、对象、访问及首管条件，标明版本未验。禁止外管执行内置迁移。
+- 生产 Compose 按[生产镜像步骤](releases/README.md#部署正式镜像)执行。两种部署均须验证生产模型、正式身份、芯境材料、数据库与工作区。
 
 两种部署逐项独立核对，记录平台、应用版本、验证结果与失败阶段。只保留脱敏诊断。
 

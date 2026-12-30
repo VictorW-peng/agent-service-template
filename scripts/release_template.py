@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import PurePosixPath
 
 
 def run(*args, **kwargs):
@@ -36,6 +37,13 @@ def template_release(tag, revision):
     main = git("rev-parse", "FETCH_HEAD")
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
     git("merge-base", "--is-ancestor", commit, main)
+    for path in git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"):
+        if path in {"backend/.env.example", "test-host/.env.example"}:
+            continue
+        parts = PurePosixPath(path.casefold()).parts
+        if any(p.startswith(".env") or p in {".runtime", ".startup", "build.env", "first-admin.json"}
+               or p.endswith((".key", ".pem")) for p in parts):
+            raise ValueError("Private configuration in selected tree")
     source = json.loads(git("show", commit + ":backend/template.json"))
     repo = source["repository"].removeprefix("https://github.com/").removesuffix(".git")
     origins = (f"https://github.com/{repo}", f"git@github.com:{repo}",

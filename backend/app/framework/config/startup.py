@@ -3,10 +3,10 @@ import os
 import re
 import sys
 
-from .environment import CONFIG_KEYS, load_environment, resolve_server_listener
+from .environment import CONFIG_KEYS, resolve_server_listener
 from .paths import ROOT
 
-CONTROL_KEYS = {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"}
+CONTROL_KEYS = {"FIRST_ADMIN_FILE"}
 
 
 class Blocked(Exception):
@@ -61,13 +61,14 @@ def database_mode():
 def configuration(environment, action, database_inputs):
     if os.environ.setdefault("APP_ENV", environment) != environment:
         raise Blocked("APP_ENV", "动作与进程环境冲突")
+    if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ:
+        raise Blocked("DATABASE_TYPE", remedy="移除旧迁移凭据")
     for key in CONTROL_KEYS:
         if key in os.environ and not (
-            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"} or
-            key == "DATABASE_MIGRATION_CREDENTIAL_FILE" and action == "db-migrate"
+            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"}
         ):
             raise Blocked(key, "不属于当前作用域", "仅传给独立受控动作")
-    load_environment(ROOT)
+    from .settings import PROJECT, missing_settings
     resolve_server_listener(os.environ)
     for switch in ("AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED"):
         if os.getenv(switch, "false") not in {"true", "false"}:
@@ -84,7 +85,6 @@ def configuration(environment, action, database_inputs):
         origin = os.getenv("AGENT_BRIDGE_BASE_URL", "")
         if not origin or os.getenv("AGENT_CONTAINER") == "1" and not origin.startswith("https://"):
             raise Blocked("AGENT_BRIDGE_BASE_URL", remedy="容器需提供受信 HTTPS 地址，或改用原生回环")
-    from .settings import PROJECT, missing_settings
     if environment == "production" and action in {"check", "prepare", "db-prepare"}:
         if missing_settings():
             raise Blocked(missing_settings()[0])
@@ -100,6 +100,6 @@ def configuration(environment, action, database_inputs):
 def config_error(error):
     # Never propagate values, exception messages, paths or user-defined names.
     for token in re.findall(r"[A-Z][A-Z0-9_]+", str(error)):
-        if token in CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV"}:
+        if token in CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV", "APP_ENV_FILE"}:
             return Blocked(token)
     return Blocked("agent", remedy="核对业务声明和环境文件")

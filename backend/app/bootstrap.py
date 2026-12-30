@@ -28,7 +28,8 @@ from .framework.integrations import (
     ResourceRegistry,
     load_execution_policy,
 )
-from .framework.db.connection import parse_database_url
+from .framework.db.target import database_inputs
+from .framework.config.startup import Blocked
 from .framework.agentscope.schema import sdk_schema
 from .framework.db.startup import postgres_database as open_database, runtime_database
 from .business import application
@@ -240,8 +241,11 @@ def _runtime_settings(
         registry.freeze()
     validate_tool_resources(business.local_tools, resources)
     app.state.missing = missing_settings()
-    if require_model and settings.APP_ENV == "production" and app.state.missing:
-        raise CheckError("missing " + ", ".join(app.state.missing))
+    if require_model and settings.APP_ENV == "production":
+        if app.state.missing:
+            raise CheckError("missing " + ", ".join(app.state.missing))
+        if not os.getenv("AGENT_WORKSPACE_DIR", "").strip():
+            raise CheckError("AGENT_WORKSPACE_DIR must be explicitly configured")
     branding = business.branding
     suggestions = os.getenv("AGENT_SUGGESTIONS")
     app.state.branding = {
@@ -321,11 +325,9 @@ def check_production(
         field = key if key in CONFIG_KEYS else "app.business.application or runtime settings"
         raise CheckError(f"invalid {field}") from None
     try:
-        parse_database_url(os.getenv("POSTGRESQL_DATABASE_URL", ""))
-    except (ValueError, SQLAlchemyError):
-        raise CheckError("invalid POSTGRESQL_DATABASE_URL") from None
-    if "AGENT_WORKSPACE_DIR" in os.environ and not os.environ["AGENT_WORKSPACE_DIR"].strip():
-        raise CheckError("AGENT_WORKSPACE_DIR must not be blank")
+        database_inputs(required=True)
+    except Blocked as error:
+        raise CheckError("invalid " + error.item["key"]) from None
     try:
         workspace = workspace_directory()
         if not os.access(workspace, os.R_OK | os.X_OK):
@@ -334,14 +336,6 @@ def check_production(
             probe.write(b"check")
     except OSError:
         raise CheckError("AGENT_WORKSPACE_DIR must be a writable directory") from None
-    if "AGENT_STARTUP_SOCKET" in os.environ:
-        from .framework.config.startup import installation
-        from .framework.db.handoff import exchange
-        from .framework.db.inspection import plans
-        from .framework.db.target import database_inputs
-        installation()
-        database_inputs(required=True)
-        exchange("check", {p.schema: p for p in plans(sdk_schema(), database_domains(application))})
 
 
 def create_app(*, business: BusinessApp = application, database=None, catalog_factory=None,
@@ -486,7 +480,12 @@ def create_app(*, business: BusinessApp = application, database=None, catalog_fa
             await supervisor.shutdown()
             await resources.close()
 
+    health_headers = {}
+    if settings.APP_ENV in {"local", "test"}:
+        health_headers = {"X-App-Project": os.environ["PROJECT_ID"], "X-App-Env": settings.APP_ENV,
+                          "X-App-Service": "agent"}
     app = build_app(name=PROJECT["name"], version=PROJECT["version"], template_version=TEMPLATE_VERSION,
+                     health_headers=health_headers,
                      lifespan=lifespan, business=business, api_prefix=prefix, mcp_enabled=mcp_enabled,
                      output_types=tuple({"name": item.name, "description": item.description}
                                         for item in output_types.values()),

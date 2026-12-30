@@ -83,12 +83,6 @@ def _public_key(filename: str) -> RSAPublicKey:
 
 def _xinjing(environ: Mapping[str, str]) -> XinjingSettings | None:
     mode = environ.get("AUTH_LOGIN_MODE")
-    if mode is None:
-        # Older templates have no mode. Do not silently unlock a partially configured deployment.
-        keys = ("XJ_ENTRY_ENABLED", "XJ_FIRST_VISIT", "XJ_LOCAL_MEMBER_IDS", "XJ_BASE_ROLE_KEY",
-                "XJ_PUBLIC_KEY_FILE", "XJ_KID", "XJ_AUDIENCE", "XJ_RESOURCE_CODE")
-        if not any(environ.get(key) for key in keys):
-            return None
     if mode == "local":
         if environ.get("XJ_ENTRY_ENABLED") not in (None, "", "false"):
             raise ValueError("XJ_ENTRY_ENABLED conflicts with local login")
@@ -138,16 +132,16 @@ def load_settings(environ: Mapping[str, str], *, query: BusinessQuery | None = N
         raise ValueError("AGENT_ID is missing or invalid")
     if environment not in ("local", "test", "production"):
         raise ValueError("APP_ENV is invalid")
-    origins = tuple(item.strip() for item in environ.get("AUTH__WEB_ORIGINS", "").split(","))
+    origins = tuple(item.strip() for item in environ.get("AUTH_WEB_ORIGINS", "").split(","))
     if not all(_valid_origin(origin, environment) for origin in origins):
-        raise ValueError("AUTH__WEB_ORIGINS requires exact origins")
-    path = environ.get("AUTH__COOKIE_PATH", "/api")
-    persistent = environ.get("AUTH__COOKIE_PERSISTENT", "true").lower()
-    minutes = environ.get("AUTH__EXPIRE_MINUTES", "4320")
+        raise ValueError("AUTH_WEB_ORIGINS requires exact origins")
+    path = environ.get("AUTH_COOKIE_PATH", "")
+    persistent = environ.get("AUTH_COOKIE_PERSISTENT", "true").lower()
+    minutes = environ.get("AUTH_EXPIRE_MINUTES", "4320")
     if not re.fullmatch(r"(/[A-Za-z0-9_-]+)*/api", path):
-        raise ValueError("AUTH__COOKIE_PATH is invalid")
+        raise ValueError("AUTH_COOKIE_PATH is invalid")
     if persistent not in ("true", "false"):
-        raise ValueError("AUTH__COOKIE_PERSISTENT is invalid")
+        raise ValueError("AUTH_COOKIE_PERSISTENT is invalid")
     if not re.fullmatch("[0-9]{1,10}", minutes) or not 0 < int(minutes) <= 2147483647:
-        raise ValueError("AUTH__EXPIRE_MINUTES is invalid")
+        raise ValueError("AUTH_EXPIRE_MINUTES is invalid")
     return Settings(app_id, environment, origins, path, persistent == "true", int(minutes), _xinjing(environ), query)

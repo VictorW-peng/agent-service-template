@@ -1,4 +1,7 @@
-.env
+.env*
+!.env.example
+.startup/
+.runtime/
 /build.env
 /skills/
 .idea/
@@ -13,3 +16,6 @@ test-results/
 *.tsbuildinfo
 **/.storage/agent.sqlite3
 **/.storage/agent.sqlite3-*
+**/first-admin.json
+**/*.key
+**/*.pem

@@ -30,10 +30,10 @@ class ComposeDeployment(unittest.TestCase):
         self.env = dict(isolated_compose_env(), PATH=f"{self.root}:{os.environ['PATH']}",
                         TRACE=str(self.root / "actions"), IMAGE=IMAGE, CHECK="pass",
                         LABELS=f"backend equipment-agent 1.0.0 {COMMIT} 0.2.0 {BASE}")
-        self.env.pop("AGENT_ENV_FILE", None)
+        self.env.pop("APP_ENV_FILE", None)
         self.env.update(RELEASE_IMAGE="wrong", RELEASE_NAME="wrong", COMPOSE_PROJECT_NAME="wrong")
         (deploy / ".env").write_text("RELEASE_IMAGE=wrong\nAPP_ENV=test\n")
-        (self.root / ".startup").mkdir()
+        (self.root / ".startup/targets").mkdir(parents=True)
         self.private = self.root / ".env.production"
         self.private.write_text("OPENAI_API_KEY=secret\nBACKEND_PORT=6666\n")
         docker = self.root / "docker"
@@ -54,7 +54,7 @@ case "$1 $2" in
                 if [[ $CHECK == read ]]; then cat >/dev/null; fi
                 if [[ $CHECK == fail ]]; then
                     echo secret >&2
-                    echo 'serve.py: error: invalid POSTGRESQL_DATABASE_URL' >&2
+                    echo 'serve.py: error: invalid DATABASE_PASSWORD' >&2
                     exit 1
                 fi
                 if [[ $CHECK == retag ]]; then touch "$TRACE.changed"; fi;;
@@ -110,14 +110,14 @@ esac
         self.env["CHECK"] = "fail"
         diagnostic = self.deploy("activate", ok=False)
         self.assertIn("activate", diagnostic)
-        self.assertIn("serve.py: error: invalid POSTGRESQL_DATABASE_URL", diagnostic)
+        self.assertIn("serve.py: error: invalid DATABASE_PASSWORD", diagnostic)
         self.assertNotIn("secret", diagnostic)
         self.assertFalse(active.exists())
         self.env["CHECK"] = "pass"
-        self.private.write_text("APP_ENV=production\n")
+        self.env["APP_ENV_FILE"] = str(self.root / "missing")
         self.deploy("activate", ok=False)
         self.assertFalse(active.exists())
-        self.private.write_text("OPENAI_API_KEY=secret\n")
+        self.env["APP_ENV_FILE"] = str(self.private)
         self.deploy("activate")
         self.assertTrue(active.exists())
         self.env["LABELS"] = self.env["LABELS"].replace("backend", "other")

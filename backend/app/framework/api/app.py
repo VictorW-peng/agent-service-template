@@ -24,7 +24,7 @@ class _MCPDispatchASGI:
 
 
 def build_app(*, name, version, template_version, lifespan, business, output_types=(), output_type_names=(),
-              api_prefix: str = "/api", mcp_enabled: bool = False):
+              api_prefix: str = "/api", mcp_enabled: bool = False, health_headers=None):
     app = FastAPI(title=name, version=version, lifespan=lifespan)
     app.add_middleware(RequestAccess, api_prefix=api_prefix)
     if mcp_enabled:
@@ -58,7 +58,7 @@ def build_app(*, name, version, template_version, lifespan, business, output_typ
             "resources": statuses,
             "mcp_service": mcp_health,
         }
-        return JSONResponse(payload, status_code=200 if ready else 503)
+        return JSONResponse(payload, status_code=200 if ready else 503, headers=health_headers)
 
     @app.get(f"{api_prefix}/app")
     async def application(request: Request):
