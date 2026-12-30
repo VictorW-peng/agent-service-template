@@ -1,6 +1,6 @@
 # 首次部署准备
 
-正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。生产须提供完整的数据库分字段和目标批准。独立助手本机单进程开发默认[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
+正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。生产须提供完整的数据库分字段和目标批准。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
 
 准备一个从应用主机或容器可达的 PostgreSQL 14+ 实例，以及支持流式 Chat Completions 的模型端点、模型名和 API Key。[生产编排](../backend/deploy/compose/compose.yaml)只启动后端服务，网页由宿主前端提供。使用已有数据库实例时，在其中为本项目和环境建立独立的 UTF8 数据库。若通过 Nacos 发现 MCP 工具，另备 Nacos 配置，见[本机启动](../README.md#本机启动)。
 

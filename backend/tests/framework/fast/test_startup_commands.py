@@ -72,7 +72,7 @@ def test_private_environment_rejects_unsafe_values(tmp_path, line):
 def test_local_storage_defaults_and_explicit_overrides(tmp_path):
     local = {}
     load_environment(tmp_path, local)
-    assert local["DATABASE_TYPE"] == "sqlite" and local["AGENT_AUTH_MODE"] == "development"
+    assert local["DATABASE_TYPE"] == "postgresql" and local["AGENT_AUTH_MODE"] == "development"
     for name in ("test", "production"):
         selected = {"APP_ENV": name}
         load_environment(tmp_path, selected)

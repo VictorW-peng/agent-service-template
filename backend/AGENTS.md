@@ -6,7 +6,7 @@
 
 `startup.json` v2 声明框架和业务输入，`.env.example` 只放已核对的公开默认值和注释。改动时同步更新声明、样例和测试。`APP_ENV` 由命令或进程选择，默认 local，禁止在文件里声明。开发和测试分别只读 `.env.local`、`.env.test`。生产只用进程及声明默认值。进程显式指定 `APP_ENV_FILE` 时只读该文件，不可读即停止。进程值优先，显式空值不回退。环境文件、目标、证书与同步状态均不交付。
 
-本机独立单进程调试默认使用 `DATABASE_TYPE=sqlite` 和开发认证。其余按[单账号规则](app/framework/db/protocol_v2/README.md)配置 PostgreSQL 分字段和目标。测试和生产必须正式认证，默认 validate。
+默认选用 PostgreSQL。本机独立单进程调试可显式选择 `DATABASE_TYPE=sqlite` 和开发认证。其余按[单账号规则](app/framework/db/protocol_v2/README.md)配置 PostgreSQL 分字段和目标。测试和生产必须正式认证，默认 validate。
 
 ## 验证与启停
 

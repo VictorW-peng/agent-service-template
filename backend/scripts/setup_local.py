@@ -329,11 +329,7 @@ def sync_environment(root, mode="setup"):
         if old_key in os.environ:
             notices.append(("进程环境", old_key, new_key))
 
-    local = parsed["local"]
-    if ("DATABASE_TYPE" not in local and "DATABASE_TYPE" not in os.environ
-            and any(k in local for k in ("DATABASE_USERNAME", "DATABASE_PASSWORD"))):
-        raise ValueError("已有数据库凭据，请先在 .env.local 明确 DATABASE_TYPE，再同步配置")
-    edits, missing, blank = collect(items, local, renames)
+    edits, missing, blank = collect(items, parsed["local"], renames)
     if blank:
         raise ValueError("必填项已显式留空，请核对进程或 .env.local 并补齐有效值后重试：" + ", ".join(blank))
 
