@@ -17,7 +17,7 @@ def check_identity(expected_name, expected_version):
 
 
 def check_health(host, port, expected_name, expected_version):
-    from .settings import APP_ENV, PROJECT, api_prefix, server_listener
+    from .settings import PROJECT, api_prefix, selected_environment, server_listener
 
     check_identity(expected_name, expected_version)
     host, port = server_listener(host, port)
@@ -43,7 +43,7 @@ def check_health(host, port, expected_name, expected_version):
             raise CheckError(f"health {key} mismatch")
     if not isinstance(body.get("model_configured"), bool):
         raise CheckError("health requires a boolean model_configured")
-    if APP_ENV == "production" and not body["model_configured"]:
+    if selected_environment() == "production" and not body["model_configured"]:
         raise CheckError("health requires model_configured=true")
 
 

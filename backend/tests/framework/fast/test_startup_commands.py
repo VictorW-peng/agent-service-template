@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -299,6 +299,7 @@ def test_confirm_target_shows_both_ends_without_changing_binding(terminal, monke
 @pytest.mark.parametrize("action", ["db-inspect", "db-validate", "db-prepare", "db-migrate", "admin-init"])
 def test_invalid_short_action_is_offline(action, tmp_path, monkeypatch, capsys):
     from app import startup
+    from app.framework.config.settings import bind_environment
 
     monkeypatch.setattr(startup, "installation", lambda: None)
     monkeypatch.setattr(startup, "database_action", lambda *_: pytest.fail("reached database"))
@@ -316,9 +317,10 @@ def test_invalid_short_action_is_offline(action, tmp_path, monkeypatch, capsys):
         ("local", dict(AUTH_WEB_ORIGINS="invalid"), "AUTH_WEB_ORIGINS"),
         ("local", dict(AUTH_LOGIN_MODE="xinjing", XJ_ENTRY_ENABLED="true", XJ_FIRST_VISIT="pending"), "XJ_KID"),
     ]:
-        with monkeypatch.context() as m:
-            for name, value in {**base, **invalid, "APP_ENV": environment}.items():
-                m.setenv(name, value)
+        # Apply overrides after selection, even when they equal another environment's defaults.
+        with patch.dict(os.environ, APP_ENV=environment, PYTHON_DOTENV_DISABLED="1", clear=True):
+            bind_environment(action=action)
+            os.environ.update(base | invalid)
             assert startup.main([action, environment, "--json"]) == 1
             report = json.loads(capsys.readouterr().out)
             assert report["code"] == "config" and report["missing"][0]["key"] == key

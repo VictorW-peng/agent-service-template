@@ -4,14 +4,15 @@ import math
 from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
 from .startup_contract import valid_value
 from .environment import (
     INPUTS, TimeoutSettings, declarations_for, load_environment, resolve_api_prefix, resolve_server_listener,
     resolve_shutdown_timeout, run_token_limit, timeout_seconds, valid_token_limit,
-    validate_business_inputs, validate_environment,
+    resolve_window_values, validate_environment,
 )
 from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
@@ -21,36 +22,65 @@ PROJECT = (json.loads(APPLICATION_FILE.read_text(encoding="utf-8")) if APPLICATI
 TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
-_bound_root = ROOT
+APP_ENV = os.environ.get("APP_ENV", "local")
+_published_env = APP_ENV
+_binding_lock = RLock()
+
+
+@dataclass(frozen=True, repr=False)
+class _Binding:
+    selector: tuple
+    injected: dict[str, str]
+    keys: set[str]
+
+
+_binding: _Binding | None = None
+_previous_binding: _Binding | None = None
+
+
+def selected_environment() -> str:
+    # A module override is independent of the last selector published by bind_environment.
+    return APP_ENV if APP_ENV != _published_env else os.environ.get("APP_ENV", "local")
 
 
 def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROOT, action="start") -> str:
-    """Bind process defaults once. A supplied mapping stays independent of the process."""
+    """Publish only a fully validated selection. Explicit mappings stay isolated."""
+    global APP_ENV, _published_env, _binding, _previous_binding
     if environ is not os.environ:
         return load_environment(root, environ, action=action)
-    global APP_ENV, _bound_root
-    if "APP_ENV" not in globals() or root != _bound_root:
-        APP_ENV = load_environment(root, environ, action=action)
-        _bound_root = root
-    else:
-        # Successive commands can have different action-scoped requirements.
-        validate_environment(environ.get("APP_ENV", APP_ENV), declarations_for(root), environ,
-                             action=action, container=environ.get("AGENT_CONTAINER"))
-    return APP_ENV
+    with _binding_lock:
+        name = selected_environment()
+        selector = (root, name, environ.get("APP_ENV_FILE"), environ.get("PYTHON_DOTENV_DISABLED"),
+                    environ.get("AGENT_CONTAINER"))
+        declarations = declarations_for(root)
+        if _binding and _binding.selector == selector and _binding.keys <= environ.keys():
+            validate_environment(name, declarations, environ, action=action, process=environ)
+        else:
+            # Unchanged values from a previous file or default are not process overrides.
+            injected = _binding.injected if _binding else {}
+            # patch.dict restores the entire previous environment on exit. Recognise
+            # one such restoration without keeping a history of every selection.
+            previous = _previous_binding
+            if (previous and previous.selector == selector and previous.keys == declarations.keys() & environ.keys()
+                    and previous.injected.items() <= environ.items()):
+                injected = previous.injected
+            process = {k: v for k, v in environ.items() if injected.get(k) != v}
+            process["APP_ENV"] = name
+            supplied = set(process)
+            load_environment(root, process, action=action)
+            updates = {k: process[k] for k in process.keys() - supplied}
+            for key in injected.keys() - process.keys():
+                environ.pop(key, None)
+            environ.update(updates)
+            _previous_binding = _binding
+            _binding = _Binding(selector, updates, declarations.keys() & process.keys())
+        if APP_ENV == _published_env:
+            APP_ENV = _published_env = name
+        return name
 
 
-def ensure_environment(*, action=None) -> None:
-    if "APP_ENV" not in globals():
-        bind_environment(action=action or "start")
-    elif action is not None:
-        validate_business_inputs(APP_ENV, declarations_for(_bound_root), os.environ,
-                                 action=action, container=os.getenv("AGENT_CONTAINER"))
-
-
-def __getattr__(name):
-    if name == "APP_ENV":
-        return bind_environment()
-    raise AttributeError(name)
+def ensure_environment(*, action="start") -> None:
+    bind_environment(action=action)
 
 
 def api_prefix(override: str | None = None) -> str:
@@ -80,9 +110,7 @@ def service_identity(environ: Mapping[str, str] | None = None) -> tuple[str, str
 
 def auth_mode(environ: Mapping[str, str] | None = None, *, debug_model_requests: bool = False) -> str:
     env = os.environ if environ is None else environ
-    name = env.get("APP_ENV", "local")
-    if environ is None:
-        name = globals().get("APP_ENV", name)
+    name = selected_environment() if environ is None else env.get("APP_ENV", "local")
     mode = env.get("AGENT_AUTH_MODE", "required")
     if mode not in ("required", "development"):
         raise ValueError("AGENT_AUTH_MODE must be required or development")
@@ -118,30 +146,11 @@ class Window:
 
 
 def resolve_window(environ, generation, context_config) -> Window:
-    def positive_integer(name, default):
-        raw = environ.get(name, "").strip()
-        if not raw:
-            return default
-        try:
-            if raw.isdecimal() and (value := int(raw)) > 0:
-                return value
-        except ValueError:
-            pass
-        raise ValueError(f"{name} must be a positive integer")
-
-    size = positive_integer("MODEL_CONTEXT_WINDOW", 1_000_000)
     field = "max_tokens" if "max_tokens" in generation else "max_completion_tokens"
     maximum = generation.get(field, 0)
-    reserve = positive_integer("MODEL_OUTPUT_RESERVE", max(maximum, min(8192, max(1, size // 8))))
-    if (field in generation and maximum <= 0) or maximum > reserve or reserve >= size:
+    size, reserve, ratio = resolve_window_values(environ, maximum=maximum, default_ratio=context_config.trigger_ratio)
+    if (field in generation and maximum <= 0) or maximum > reserve:
         raise ValueError(f"Expected positive {field} <= MODEL_OUTPUT_RESERVE < MODEL_CONTEXT_WINDOW")
-    raw = environ.get("MODEL_COMPRESSION_TRIGGER_RATIO", "").strip()
-    try:
-        ratio = Decimal(raw or str(context_config.trigger_ratio))
-    except InvalidOperation:
-        ratio = Decimal("NaN")
-    if not ratio.is_finite() or not 0 < ratio <= Decimal("0.9") or "_" in raw:
-        raise ValueError("MODEL_COMPRESSION_TRIGGER_RATIO (ContextConfig.trigger_ratio) must be in (0, 0.9]")
     conflicts = [f"ContextConfig.{name}" for name in ("reserve_ratio", "context_buffer_ratio")
                  if not getattr(context_config, name) < float(ratio)]
     if conflicts:

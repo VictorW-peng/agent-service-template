@@ -1,4 +1,5 @@
 """Bootstrap and safely sync one standalone template's local environment. Python 3.13, stdlib only."""
+from collections import ChainMap
 import getpass
 import json
 import os
@@ -16,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.framework.config import environment
-from app.framework.config.startup_contract import ENVIRONMENTS, FORBIDDEN, assignment, parse_assignment
+from app.framework.config.startup_contract import ENVIRONMENTS, FORBIDDEN, assignment, parse_env
 
 PENDING = ".startup/setup-local.pending"
 COMMENT_SLOT = re.compile(r"^#[ \t]*([A-Z][A-Z0-9_]*)[ \t]*=")
@@ -28,7 +29,7 @@ ONE_TIME_ENV = (
 )
 SELECTOR_KEYS = {"APP_ENV", "APP_ENV_FILE"}
 DATABASE_URL_KEYS = {"DATABASE_URL", "DATABASE__URL", "POSTGRESQL_DATABASE_URL"}
-RESERVED = FORBIDDEN | {"FIRST_ADMIN_FILE"}
+RESERVED = FORBIDDEN | set(ONE_TIME_ENV)
 
 
 def forbidden_guidance(name, index, key):
@@ -71,9 +72,13 @@ def inspect_env(raw, name=".env.local", *, lines=None):
             if slot:
                 commented.add(slot.group(1))
             continue
-        key, value = parse_assignment(stripped, index, name)
+        key = stripped.partition("=")[0].strip(" \t")
         if key in RESERVED:
             raise ValueError(forbidden_guidance(name, index, key))
+        try:
+            value = parse_env(stripped)[key]
+        except ValueError:
+            raise ValueError(f"{name} 第 {index} 行语法无效：请使用 KEY=VALUE 字面量赋值并核对引号") from None
         if key in values:
             raise ValueError(f"{name} 第 {index} 行存在重复键 {key}：请保留唯一生效项并删除多余定义后重试")
         values[key] = value
@@ -205,7 +210,9 @@ def collect(items, stored, renames=None):
             continue
         key = item["key"]
         value = effective.get(key)
-        has_legacy = old_for_new.get(key) in stored and key not in stored
+        old_key = old_for_new.get(key)
+        has_legacy = (old_key is not None and (old_key in stored or old_key in os.environ)
+                      and key not in stored and key not in os.environ)
         if value is None and item.get("generate") in {"token", "bridge"}:
             if has_legacy:
                 missing.append(key)
@@ -236,7 +243,8 @@ def collect(items, stored, renames=None):
     if not blank:
         values = effective | edits
         environment.validate_fields("local", declarations, values)
-        environment.validate_composition(values)
+        if "AGENT_BRIDGE_TOKEN" not in missing:
+            environment.validate_composition(ChainMap(values, os.environ), name="local")
     return edits, missing, blank
 
 
@@ -292,6 +300,9 @@ def sync_environment(root, mode="setup"):
             notices.append(("进程环境", old_key, new_key))
 
     edits, missing, blank = collect(items, parsed["local"], renames)
+    if "AGENT_BRIDGE_TOKEN" in missing:
+        old = next(old for old, new in renames.items() if new == "AGENT_BRIDGE_TOKEN")
+        raise ValueError(f"请手工迁移 {old} 为 AGENT_BRIDGE_TOKEN 并删除旧键后重试")
     if blank:
         raise ValueError("必填项已显式留空，请核对进程或 .env.local 并补齐有效值后重试：" + ", ".join(blank))
 

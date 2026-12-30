@@ -28,6 +28,10 @@ def production(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_MODEL", "fixture")
     monkeypatch.setenv("AGENT_AUTH_MODE", "required")
     monkeypatch.setenv("DATABASE_TYPE", "postgresql")
+    monkeypatch.setenv("DATABASE_HOST", "db.invalid")
+    monkeypatch.setenv("DATABASE_PORT", "5433")
+    monkeypatch.setenv("DATABASE_NAME", "fixture")
+    monkeypatch.setenv("DATABASE_SSL_MODE", "require")
     monkeypatch.setenv("DATABASE_USERNAME", "user")
     monkeypatch.setenv("DATABASE_PASSWORD", "test-secret")
     return business
@@ -203,6 +207,7 @@ def test_health_rejects_unready_or_incorrect_instance(listener, monkeypatch, cap
 def test_health_identifies_only_development_instances(monkeypatch, environment):
     monkeypatch.setattr(settings, "APP_ENV", environment)
     monkeypatch.setenv("PROJECT_ID", "quality-hub")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
     app = bootstrap.create_app(business=replace(bootstrap.application, access=TestAccess().policy))
     app.state.missing = []
     response = TestClient(app).get("/api/health")
@@ -250,3 +255,62 @@ def test_production_check_sanitises_validator_messages(production, monkeypatch, 
     with pytest.raises(bootstrap.CheckError) as error:
         bootstrap.check_production(None, None)
     assert str(error.value) == expected
+
+
+def test_health_ignores_broken_startup_configuration(listener, monkeypatch, capsys):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("RUN_TIMEOUT_SECONDS", "bad-secret")
+    monkeypatch.setenv("APP_ENV_FILE", "missing")
+    monkeypatch.setenv("AGENT_BRIDGE_ENABLED", "true")
+    listener.body.update(app=bootstrap.PROJECT["name"], version=bootstrap.PROJECT["version"])
+    monkeypatch.setattr(settings, "PROJECT", bootstrap.PROJECT)
+    url = f"http://127.0.0.1:{listener.server_port}/custom/prefix/health"
+    for healthy in (True, False):
+        listener.body["model_configured"] = healthy
+        if healthy:
+            command(monkeypatch, "--check-health")
+        else:
+            with pytest.raises(SystemExit):
+                command(monkeypatch, "--check-health")
+            assert "model_configured" in capsys.readouterr().err
+        result = subprocess.run([sys.executable, "-B", "-S", "-m", "scripts.listener", "--check-health", url],
+                                capture_output=True)
+        assert result.returncode == (0 if healthy else 1)
+        assert b"bad-secret" not in result.stderr and b"Traceback" not in result.stderr
+    assert listener.paths == ["/custom/prefix/health"] * 4
+
+
+@pytest.mark.parametrize("business_first", [True, False])
+def test_default_business_follows_bound_bridge_in_both_import_orders(tmp_path, business_first):
+    private = tmp_path / "bridge.env"
+    private.write_text("AGENT_BRIDGE_ENABLED=true\nAGENT_AUTH_MODE=required\nAGENT_ID=tools\n"
+                       "AGENT_BRIDGE_COOKIE_NAME=app_session_tools_local\nAGENT_BRIDGE_TOKEN=first-token\n"
+                       "AGENT_BRIDGE_BASE_URL=https://fixture.invalid\nDATABASE_TYPE=postgresql\n")
+    script = """
+import os
+from app import bootstrap
+from unittest.mock import patch
+
+if BUSINESS_FIRST:
+    from app.business import agent
+    assert agent.application.access is None
+first = bootstrap.check_application()
+assert first.access is not None
+os.environ["AGENT_BRIDGE_TOKEN"] = "second-token"
+assert bootstrap.create_app().state.business.access is not first.access
+for key, invalid in (("AGENT_BRIDGE_COOKIE_NAME", "bad-secret"), ("AGENT_BRIDGE_TOKEN", "bad secret"),
+                     ("AGENT_BRIDGE_BASE_URL", "http://bad-secret.invalid")):
+    with patch.dict(os.environ, {key: invalid}):
+        for entry in (bootstrap.create_app, bootstrap.check_application):
+            try:
+                entry()
+            except ValueError as exc:
+                assert key in str(exc) and invalid not in str(exc)
+            else:
+                raise AssertionError(key)
+os.environ.update(AGENT_BRIDGE_ENABLED="false", AGENT_AUTH_MODE="development")
+assert bootstrap.create_app().state.business.access is None
+"""
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
+    subprocess.run([sys.executable, "-B", "-c", script.replace("BUSINESS_FIRST", str(business_first))],
+                   env=dict(env, APP_ENV_FILE=str(private)), check=True, timeout=90)

@@ -50,7 +50,8 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     if env.get("AGENT_CONTAINER") == "1" and (loopback or url.scheme != "https"):
         raise ValueError("AGENT_BRIDGE_BASE_URL requires trusted container HTTPS or native loopback")
     local = environment != "production" and loopback
-    if (not url.host or url.userinfo or not re.fullmatch(r"https?://[^/?#@\s\\]+/?", base)
+    if (not url.host or url.userinfo
+            or not re.fullmatch(r"https?://(?:\[[0-9a-fA-F:.]+\]|[^:/?#@\s\\\[\]]+)(?::[0-9]+)?/?", base)
             or (url.port is not None and not 1 <= url.port <= 65535) or (url.scheme != "https" and not local)):
         raise ValueError("AGENT_BRIDGE_BASE_URL must be a trusted HTTPS origin or local loopback")
     # Load the CA bundle before the access deadline. Only the TLS context is shared.

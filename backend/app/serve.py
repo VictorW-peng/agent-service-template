@@ -60,15 +60,15 @@ def main():
     try:
         from .bootstrap import (
             CheckError, bind_environment, check_production, config_error, create_app, create_debug_app,
-            health, load_application, server_listener,
+            health, server_listener,
         )
     except Exception:
         if checking:
             parser.error("cannot load APP_ENV settings, application manifest or app.business.application")
         raise
     try:
-        bind_environment(action="check" if checking else "start")
-        load_application()
+        if not args.check_health:
+            bind_environment(action="check" if args.check else "start")
     except Exception as error:
         if checking:
             key = config_error(error).item["key"]

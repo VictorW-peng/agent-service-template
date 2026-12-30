@@ -19,6 +19,7 @@ from .test_structured_results import DEVICE
 
 
 @pytest.mark.parametrize(("environment", "fields"), [
+    ({"MODEL_CONTEXT_WINDOW": "  "}, ["MODEL_CONTEXT_WINDOW"]),
     ({"MODEL_CONTEXT_WINDOW": "0"}, ["MODEL_CONTEXT_WINDOW"]),
     ({"MODEL_OUTPUT_RESERVE": "-1"}, ["MODEL_OUTPUT_RESERVE"]),
     ({"MODEL_OUTPUT_RESERVE": "3.5"}, ["MODEL_OUTPUT_RESERVE"]),
@@ -58,7 +59,7 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
         return model_stream({"content": "ok"}, "stop")
 
     business = replace(application, agent_cls=InspectAgent, generation_defaults={"max_tokens": 950})
-    with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="  ") as client:
+    with with_model(respond, business=business) as client:
         assert ask(client, "default")["status"] == "completed"
     with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="2000",
                     MODEL_OUTPUT_RESERVE="900", MODEL_GENERATION_PARAMS='{"max_tokens":null}') as client:

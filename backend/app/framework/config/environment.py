@@ -5,7 +5,9 @@ import os
 import re
 from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .paths import ROOT
 from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
@@ -13,7 +15,11 @@ from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
 
 def load_declaration(root):
     schema = json.loads(Path(__file__).with_name("startup.schema.json").read_text("utf-8"))
-    return load(root, "agent", schema)
+    data = load(root, "agent", schema)
+    for item in data["inputs"] + data["business_inputs"]:
+        if "AGENT_MIGRATION_INPUT" in (item["key"], item.get("renamed_from")):
+            raise ValueError("startup.json cannot declare AGENT_MIGRATION_INPUT")
+    return data
 
 
 def inputs(root):
@@ -95,6 +101,8 @@ def resolve_environment(
             if path.is_symlink() or not path.is_file():
                 raise ValueError()
             values = parse_env(path.read_bytes().decode("utf-8"))
+            if "AGENT_MIGRATION_INPUT" in values:
+                raise ValueError("AGENT_MIGRATION_INPUT")
         except (OSError, ValueError):
             raise ValueError(f"{source}: invalid or unreadable environment file, check APP_ENV") from None
     declarations = declarations_for(root)
@@ -104,7 +112,7 @@ def resolve_environment(
             and values.get("DATABASE_HOST") in {"127.0.0.1", "localhost", "::1"}):
         values["DATABASE_HOST"] = "host.docker.internal"
     resolved = resolve_values(name, declarations, environ, values)
-    validate_environment(name, declarations, resolved, action=action, container=environ.get("AGENT_CONTAINER"))
+    validate_environment(name, declarations, resolved, action=action, process=environ)
     return name, resolved
 
 
@@ -144,14 +152,16 @@ def validate_runtime_values(values):
     run_token_limit(values.get("AGENT_RUN_TOKEN_LIMIT"))
     resolve_shutdown_timeout(values)
     resolve_integration_settings(values)
+    resolve_window_values(values)
+    resolve_mcp_limits(values)
 
 
-def validate_environment(name, declarations, values, *, action, container):
+def validate_environment(name, declarations, values, *, action, process):
     validate_fields(name, declarations, values)
-    validate_composition(values)
+    validate_composition(ChainMap(values, process), name=name)
     if name != "local" and values.get("AGENT_AUTH_MODE", "required") != "required":
         raise ValueError(f"AGENT_AUTH_MODE must be required in {name}")
-    validate_business_inputs(name, declarations, values, action=action, container=container)
+    validate_business_inputs(name, declarations, values, action=action, container=process.get("AGENT_CONTAINER"))
 
 
 def validate_business_inputs(name, declarations, values, *, action, container):
@@ -163,7 +173,7 @@ def validate_business_inputs(name, declarations, values, *, action, container):
             raise ValueError(f"{key} is required")
 
 
-def validate_composition(environ: Mapping[str, str], *, prefix: str | None = None) -> None:
+def validate_composition(environ: Mapping[str, str], *, name: str, prefix: str | None = None) -> None:
     for switch in ("AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED"):
         if environ.get(switch, "false") not in {"true", "false"}:
             raise ValueError(f"{switch} must be true or false")
@@ -178,6 +188,37 @@ def validate_composition(environ: Mapping[str, str], *, prefix: str | None = Non
             raise ValueError("AGENT_API_PREFIX conflicts with bridge or light mode")
         if environ.get("AGENT_AUTH_MODE", "required") != "required":
             raise ValueError("AGENT_AUTH_MODE must be required for bridge or light mode")
+        if environ.get("DATABASE_TYPE") == "sqlite":
+            raise ValueError("DATABASE_TYPE must be postgresql for bridge or light mode")
+    if bridge:
+        validate_bridge(name, environ)
+
+
+def validate_bridge(name, environ):
+    app_id = environ.get("AGENT_ID", "")
+    if not app_id or app_id.strip() != app_id or not app_id.isprintable():
+        raise ValueError("Invalid AGENT_ID")
+    if not re.fullmatch(rf"app_session_[a-zA-Z0-9_-]+_{name}", environ.get("AGENT_BRIDGE_COOKIE_NAME", "")):
+        raise ValueError("Invalid AGENT_BRIDGE_COOKIE_NAME")
+    token = environ.get("AGENT_BRIDGE_TOKEN", "")
+    other_secrets = ("TOKEN_SECRET", "MCP_DELEGATION_SECRET", "MCP_SERVICE_AUTH_VALUE",
+                     "AGENT_MCP_BEARER_TOKEN", "AGENT_MCP_DELEGATION_SECRET")
+    if (not re.fullmatch(r"[!-~]+", token) or "," in token or token.startswith("REPLACE_WITH_")
+            or any(token == environ.get(key) for key in other_secrets)):
+        raise ValueError("Invalid AGENT_BRIDGE_TOKEN")
+    base = environ.get("AGENT_BRIDGE_BASE_URL", "")
+    try:
+        url = urlsplit(base)
+        host, port = url.hostname, url.port
+    except ValueError:
+        raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
+    loopback = host in ("localhost", "127.0.0.1", "::1")
+    container = environ.get("AGENT_CONTAINER") == "1"
+    local = name != "production" and not container and loopback
+    if (not host or not re.fullmatch(r"https?://(?:\[[0-9a-fA-F:.]+\]|[^:/?#@\s\\\[\]]+)(?::[0-9]+)?/?", base)
+            or port == 0 or (container and loopback)
+            or (url.scheme != "https" and not local)):
+        raise ValueError("Invalid AGENT_BRIDGE_BASE_URL")
 
 
 def resolve_server_listener(environ: Mapping[str, str]) -> tuple[str, int]:
@@ -219,9 +260,9 @@ def _parse_positive_float(
     minimum: float | None = None,
     maximum: float,
 ) -> float:
-    raw = environ.get(key, "").strip()
-    if not raw:
+    if key not in environ:
         return default
+    raw = environ[key].strip()
     if "_" not in raw and raw.isascii():
         try:
             value = float(raw)
@@ -246,9 +287,9 @@ def _parse_bounded_int(
     minimum: int,
     maximum: int | None = None,
 ) -> int:
-    raw = environ.get(key, "").strip()
-    if not raw:
+    if key not in environ:
         return default
+    raw = environ[key].strip()
     if raw.isascii() and _NON_NEGATIVE_INT_RE.fullmatch(raw) and len(raw) <= 19:
         value = int(raw)
         if value >= minimum and (maximum is None or value <= maximum):
@@ -256,6 +297,47 @@ def _parse_bounded_int(
     if maximum is None:
         raise ValueError(f"{key} must be an integer >= {minimum}")
     raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
+
+
+DEFAULT_DELEGATION_MAX_TTL_SECONDS = 300
+DEFAULT_CONFIRMATION_MAX_TTL_SECONDS = 300
+DEFAULT_ACCESS_CLOCK_SKEW_SECONDS = 30
+DEFAULT_MAX_OUTPUT_BYTES = 65536
+MAX_TTL_SECONDS = 3600
+MAX_CLOCK_SKEW_SECONDS = 300
+MAX_OUTPUT_BYTES_LIMIT = 1048576
+
+
+def resolve_mcp_limits(environ):
+    delegation_max_ttl = _parse_bounded_int(
+        environ,
+        "AGENT_MCP_DELEGATION_MAX_TTL_SECONDS",
+        DEFAULT_DELEGATION_MAX_TTL_SECONDS,
+        minimum=1,
+        maximum=MAX_TTL_SECONDS,
+    )
+    confirmation_max_ttl = _parse_bounded_int(
+        environ,
+        "AGENT_MCP_CONFIRMATION_MAX_TTL_SECONDS",
+        DEFAULT_CONFIRMATION_MAX_TTL_SECONDS,
+        minimum=1,
+        maximum=MAX_TTL_SECONDS,
+    )
+    clock_skew = _parse_bounded_int(
+        environ,
+        "AGENT_MCP_ACCESS_CLOCK_SKEW_SECONDS",
+        DEFAULT_ACCESS_CLOCK_SKEW_SECONDS,
+        minimum=0,
+        maximum=MAX_CLOCK_SKEW_SECONDS,
+    )
+    max_output_bytes = _parse_bounded_int(
+        environ,
+        "AGENT_MCP_MAX_OUTPUT_BYTES",
+        DEFAULT_MAX_OUTPUT_BYTES,
+        minimum=1,
+        maximum=MAX_OUTPUT_BYTES_LIMIT,
+    )
+    return delegation_max_ttl, confirmation_max_ttl, clock_skew, max_output_bytes
 
 
 def resolve_shutdown_timeout(environ: Mapping[str, str]) -> float:
@@ -338,6 +420,32 @@ def resolve_integration_settings(environ: Mapping[str, str]) -> dict[str, int | 
     }
 
 
+def resolve_window_values(environ, *, maximum=0, default_ratio=0.8):
+    def positive_integer(name, default):
+        raw = environ.get(name, "").strip()
+        if name not in environ or (name == "MODEL_OUTPUT_RESERVE" and not raw):
+            return default
+        try:
+            if raw.isdecimal() and (value := int(raw)) > 0:
+                return value
+        except ValueError:
+            pass
+        raise ValueError(f"{name} must be a positive integer")
+
+    size = positive_integer("MODEL_CONTEXT_WINDOW", 1_000_000)
+    reserve = positive_integer("MODEL_OUTPUT_RESERVE", max(maximum, min(8192, max(1, size // 8))))
+    if reserve >= size:
+        raise ValueError("MODEL_OUTPUT_RESERVE must be less than MODEL_CONTEXT_WINDOW")
+    raw = environ.get("MODEL_COMPRESSION_TRIGGER_RATIO", "").strip()
+    try:
+        ratio = Decimal(raw or str(default_ratio))
+    except InvalidOperation:
+        ratio = Decimal("NaN")
+    if not ratio.is_finite() or not 0 < ratio <= Decimal("0.9") or "_" in raw:
+        raise ValueError("MODEL_COMPRESSION_TRIGGER_RATIO (ContextConfig.trigger_ratio) must be in (0, 0.9]")
+    return size, reserve, ratio
+
+
 def valid_token_limit(value: int) -> bool:
     return type(value) is int and 0 < value < 2**63
 
@@ -353,9 +461,9 @@ def run_token_limit(value: str | None) -> int | None:
 
 
 def timeout_seconds(name: str, default: float, environ: Mapping[str, str] | None = None) -> float:
-    value = (os.environ if environ is None else environ).get(name, "").strip()
+    env = os.environ if environ is None else environ
     try:
-        seconds = float(value) if value else default
+        seconds = float(env[name]) if name in env else default
         if math.isfinite(seconds) and seconds > 0:
             return seconds
     except ValueError:

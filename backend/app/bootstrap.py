@@ -20,7 +20,7 @@ from .framework.config.settings import (
 )
 from .framework.config import health, settings
 from .framework.config.health import CheckError
-from .framework.config.environment import resolve_shutdown_timeout, validate_composition, validate_runtime_values
+from .framework.config.environment import resolve_shutdown_timeout, validate_composition
 from .framework.config.paths import skills_directory, static_mcp_file, workspace_directory
 from .framework.integrations import (
     AppResources,
@@ -58,19 +58,23 @@ from .framework.agentscope.policies import compile_policies
 _DEFAULT_BUSINESS = object()
 
 
-def load_application() -> BusinessApp:
-    # Importing the business entry constructs its access policy immediately.
-    # Bind before that import, preserving any action selected by the caller.
-    global application
-    if "application" not in globals():
-        settings.ensure_environment()
-        from .business import application
-    return application
+def load_application(*, action="start") -> BusinessApp:
+    settings.ensure_environment(action=action)
+    from . import business
+
+    # Only the shipped declaration has a factory. Project declarations and
+    # explicit host overrides must retain their own access policy.
+    declared = globals().get("application", business.application)
+    agent = getattr(business, "agent", None)
+    if declared is getattr(agent, "_template_application", _DEFAULT_BUSINESS):
+        return agent.build_application()
+    return declared
 
 
 def __getattr__(name):
     if name == "application":
-        return load_application()
+        from .business import application
+        return application
     raise AttributeError(name)
 
 
@@ -239,7 +243,7 @@ def _runtime_settings(
 
     if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ or "FIRST_ADMIN_FILE" in os.environ:
         raise CheckError("Controlled inputs are forbidden in a web process")
-    validate_composition(os.environ, prefix=getattr(app.state, "api_prefix", None))
+    validate_composition(os.environ, name=settings.APP_ENV, prefix=getattr(app.state, "api_prefix", None))
     token_limit = settings.run_token_limit(os.getenv("AGENT_RUN_TOKEN_LIMIT"))
     mode = auth_mode(debug_model_requests=debug_model_requests)
     if mode == "required" and business.access is None:
@@ -373,12 +377,13 @@ def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, cata
     from .framework.agentscope.tools import public_tools, validate_local_tools
     from .framework.tools.catalog import open_catalog
 
-    settings.ensure_environment(action=action)
-    validate_runtime_values(os.environ)
-    prefix = configured_api_prefix(api_prefix)
-    validate_composition(os.environ, prefix=prefix)
     if business is _DEFAULT_BUSINESS:
-        business = load_application()
+        business = load_application(action=action)
+    else:
+        settings.ensure_environment(action=action)
+    prefix = configured_api_prefix(api_prefix)
+    if api_prefix is not None:
+        validate_composition(os.environ, name=settings.APP_ENV, prefix=prefix)
     application_router = verify_admin = None
     if os.getenv("AGENT_LIGHT_ENABLED", "false") != "false":
         from .business.agent import bind_application

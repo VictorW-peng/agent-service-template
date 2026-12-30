@@ -162,3 +162,81 @@ def test_business_required_value_cannot_be_explicitly_blank(source):
     (source / ".env.local").write_text("DATABASE_TYPE=sqlite\nLOCAL_CODE=\n")
     with pytest.raises(ValueError, match="LOCAL_CODE"):
         setup.sync_environment(source, "launch")
+
+
+BRIDGE = dict(AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="true", AGENT_ID="agent",
+              AGENT_BRIDGE_BASE_URL="https://fixture.invalid", AGENT_BRIDGE_COOKIE_NAME="app_session_agent_local",
+              DATABASE_TYPE="postgresql", DATABASE_USERNAME="runner", DATABASE_PASSWORD="fixture")
+
+
+def write_local(root, values):
+    data = "\n".join(setup.assignment(key, value) for key, value in values.items()).encode()
+    (root / ".env.local").write_bytes(data)
+    return data
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("AGENT_ID", " bad-secret"), ("AGENT_BRIDGE_COOKIE_NAME", "bad-secret"),
+    ("AGENT_BRIDGE_TOKEN", "bad secret"), ("AGENT_BRIDGE_TOKEN", "bad,secret"),
+    ("AGENT_BRIDGE_TOKEN", "REPLACE_WITH_SECRET"), ("DATABASE_TYPE", "sqlite"),
+    ("AGENT_BRIDGE_BASE_URL", "https://name@fixture.invalid"),
+    ("AGENT_BRIDGE_BASE_URL", "http://fixture.invalid"), ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:0"),
+    ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid:65536"),
+    ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid/path"),
+    ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid?bad-secret"),
+    ("AGENT_BRIDGE_BASE_URL", "https://fixture.invalid#bad-secret"),
+    ("MODEL_CONTEXT_WINDOW", "-1"), ("MODEL_OUTPUT_RESERVE", "abc"),
+    ("MODEL_COMPRESSION_TRIGGER_RATIO", "1.0"), ("AGENT_MCP_DELEGATION_MAX_TTL_SECONDS", "3601"),
+    ("AGENT_ACCESS_RECHECK_SECONDS", "   "),
+])
+def test_bad_bridge_or_scalar_stops_wizard_and_listener(source, capsys, key, value):
+    values = BRIDGE | {key: value}
+    original = write_local(source, values)
+    for env in ("test", "production"):
+        (source / f".env.{env}").touch()
+    with patch.object(setup.secrets, "token_urlsafe", return_value="random-secret"):
+        with pytest.raises(ValueError, match=key) as failure:
+            setup.sync_environment(source, "launch")
+    assert (source / ".env.local").read_bytes() == original
+    assert not (source / ".env.test").read_bytes() and not (source / ".env.production").read_bytes()
+    assert not (source / ".startup").exists()
+    process = dict(os.environ, APP_ENV="local", PYTHON_DOTENV_DISABLED="1", AGENT_BRIDGE_TOKEN="random-secret")
+    process.pop("APP_ENV_FILE", None)
+    run = subprocess.run([sys.executable, "-B", "-S", "-m", "scripts.listener"],
+                         capture_output=True, text=True, env=process | values)
+    assert run.returncode and key in run.stderr
+    diagnostic = str(failure.value) + capsys.readouterr().out + run.stdout + run.stderr
+    assert "secret" not in diagnostic and "REPLACE_WITH_SECRET" not in diagnostic
+
+
+@pytest.mark.parametrize("location", ["file", "process", "both"])
+def test_legacy_bridge_token_never_triggers_generation(source, monkeypatch, capsys, location):
+    path = source / "startup.json"
+    data = json.loads(path.read_bytes())
+    item = next(i for i in data["inputs"] if i["key"] == "AGENT_BRIDGE_TOKEN")
+    item["renamed_from"] = "OLD_BRIDGE_TOKEN"
+    path.write_text(json.dumps(data))
+    values = BRIDGE.copy()
+    if location == "file":
+        values["OLD_BRIDGE_TOKEN"] = "old-secret"
+    else:
+        monkeypatch.setenv("OLD_BRIDGE_TOKEN", "old-secret")
+    if location == "both":
+        monkeypatch.setenv("AGENT_BRIDGE_TOKEN", "new-secret")
+    original = write_local(source, values)
+    with patch.object(setup.secrets, "token_urlsafe") as generate:
+        with pytest.raises(ValueError, match="OLD_BRIDGE_TOKEN") as failure:
+            setup.sync_environment(source, "launch")
+        generate.assert_not_called()
+    assert "secret" not in str(failure.value) + capsys.readouterr().out
+    assert (source / ".env.local").read_bytes() == original and not (source / ".startup").exists()
+
+
+def test_agent_control_and_quoted_assignment_follow_shared_syntax():
+    from app.framework.config.startup_contract import parse_env
+
+    literal = "  KEY = 'value # = $'  "
+    assert setup.parse(literal.encode()) == parse_env(literal)
+    with pytest.raises(ValueError, match="第 2 行.*AGENT_MIGRATION_INPUT") as failure:
+        setup.parse(b"# comment\nAGENT_MIGRATION_INPUT=bad-secret")
+    assert "bad-secret" not in str(failure.value)
