@@ -18,7 +18,7 @@
 
 后端需要 Python 3.13 和 uv。运行测试宿主另需 Node.js 24 和 npm 11。下文以模板仓 `backend/` 为服务根目录，业务项目替换为实际挂载目录。
 
-直接检出模板 Git 仓库后，在 `backend/` 选择一种方式。无需安装业务初始化技能。Windows 的 `python`、Linux 的 `python3.13`（找不到时使用 `python3`）须为 Python 3.13。
+直接检出模板仓库即可联调，无需安装业务初始化技能。**前后端一起启动**时在仓库根目录执行 `dev` 命令，**只启动后端**时进入 `backend/` 执行 `service` 命令。Windows 的 `python`、Linux 的 `python3.13`（找不到时使用 `python3`）须为 Python 3.13。
 
 | 目标 | Windows PowerShell | Linux |
 | --- | --- | --- |
@@ -28,6 +28,10 @@
 | 仅在 `backend/` 准备 IDE 配置和依赖，不连接数据库、不启动服务 | `.\service.ps1 setup local` / `update local` | `bash service.sh setup local` / `update local` |
 | 仅在 `backend/` 首次配置并前台运行 | `.\service.ps1 run local` | `bash service.sh run local` |
 | 仅在 `backend/` 首次配置并后台启动 | `.\service.ps1 start local` | `bash service.sh start local` |
+
+独立联调默认使用 PostgreSQL，可在现有实例上为本项目新建专用空库。在 `backend/.env.local` 配置连接信息。首次核准时核对配置的连接入口和实际库名，云主机端口映射可能让服务端报告的地址和端口与入口不同。旧版未登记的业务库不会自动接管。
+
+启动后在默认地址 `http://127.0.0.1:15001/` 打开测试宿主。后端健康地址为 `http://127.0.0.1:15002/api/health`。配置模型后，发送一条消息并确认收到回复即可验证基本对话。Windows 在仓库根目录执行 `.\backend\service.ps1 logs` 可查看最近 100 行后端日志并持续跟随，按 Ctrl+C 退出日志查看，后台服务继续运行。
 
 仅模板仓根目录提供 `dev.ps1` 和 `dev.sh`（不随业务挂载交付），仅限本机 `local` 回环联调，拒绝 `APP_ENV_FILE` 及非 `local` 环境。`dev start` 依次委托 `backend/service.* start local` 与托管的 `test-host`（首次或锁文件变更时按 `package-lock.json` 执行 `npm ci`），重复执行会复用已就绪的受管实例，配置端口或代理前缀变更后用 `dev restart` 生效。`dev stop` 核验进程归属后安全停止受管实例，不触碰其他服务。`dev update` 映射为 `backend/service.* update local` 并按锁补齐 `test-host` 依赖与默认端口配置，绝不启动服务。后端私钥和模型凭据留在 `backend/.env.local`，不会复制或传递给前端 `npm`/`vite` 进程。
 
@@ -212,7 +216,7 @@ npm run dev
 
 测试宿主参考示例位于 [test-host/.env.example](test-host/.env.example)。本机端口写在 `test-host/.env.local`（首次执行 `dev start` 或 `dev update` 且该文件缺失时自动按默认本机端口生成，已有文件保留原值），`BROWSER_HOST_PORT` 指定页面端口（默认 15001，仅监听 `127.0.0.1`），`BROWSER_PORT` 指向后端的 `SERVER_PORT`（默认 15002）。后端私有配置放在 `backend/.env.local`，无需也不会在测试宿主中复制凭据。
 
-[Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://localhost:15001`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。调用工具或请求操作确认时，回答上方自动展示可折叠步骤条与就地确认卡片，重试同一问题可通过 `< m / n >` 原地切换版本；研发排查可访问 `?debug=1` 查看并复制会话 ID、运行 ID、上下文起点与调用号。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
+[Vite 代理](test-host/vite.config.ts)将同源 `/api/agent/*` 改写为后端 `/api/*`。打开 `http://127.0.0.1:15001/`，输入问题或选择推荐问题。首次发送后，地址变为 `/chat/{session_id}`。用同一用户登录同一应用后，可在另一浏览器打开该地址继续对话。调用工具或请求操作确认时，回答上方自动展示可折叠步骤条与就地确认卡片，重试同一问题可通过 `< m / n >` 原地切换版本；研发排查可访问 `?debug=1` 查看并复制会话 ID、运行 ID、上下文起点与调用号。删除已结束的会话会同时影响本人在网页和 API 中看到的历史。
 
 ## HTTP API
 

@@ -1,6 +1,6 @@
 # 10　交付说明、联验与自审
 
-Status: ready-for-agent
+Status: done
 
 负责人：Agent 模板仓
 

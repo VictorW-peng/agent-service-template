@@ -1,6 +1,6 @@
 # 02　显式存储、TLS 与 SDK 恢复
 
-Status: ready-for-agent
+Status: done
 
 负责人：Agent 模板仓
 

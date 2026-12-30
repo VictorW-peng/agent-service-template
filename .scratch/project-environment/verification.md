@@ -127,3 +127,22 @@
 - **R09**　上述复测仅补强制 TLS 专库证据。`datdba` 预建域、v1 旧协议拒绝、跨服务依赖冲突、异常首管、异机及同名异库和克隆的其余场景仍待验。
 - **R10**　Linux Python 3.13 的 `service.sh` 实机生命周期、PID 复用防护和带授权历史的进程重启仍待验。
 - **R11**　五组 Windows 开发联验覆盖上述路径，三仓其余组合与收尾仍待完成。短路径单进程全量通过 1908 项及 529 个子测试、跳过 46 项、另仓根 11 项通过的结果仅属于 `97db061`。`5be0b27` 的实施方定向回归为 77 项及 23 个子测试通过、1 个 PostgreSQL 子测试跳过。拟合入代码仍需按仓规补齐完整离线回归，Windows 长路径与多进程限制未复测。
+
+## 本机开发验收
+
+2026-12-30，用户确认本轮按业务开发可用范围结束。工单的勾选项记录有实测依据的结果，原始测试设计保留用于追溯。本次未覆盖的场景不作通过结论。
+
+初始化器 `374aa5e`、应用模板 `7ddcabd`、Agent `c4bcaef` 生成五种网页组合。在 Windows 上使用独立 PostgreSQL 17.12 专库，五组均通过首次启动、浏览器登录、重复启动复用进程和停服后重启。三组带 Agent 的工程验证了缺模型时禁止发送。
+
+WSL 使用同一初始化器和应用模板，Agent 换为只补文档的 `c14f0cf`。五组工程通过源码启动、HTTP 登录及重复启动。停服后根命令误报端口冲突的问题另在初始化器 `6075619` 修复，回归使用回环 HTTP 探针，未重跑五组全流程。
+
+`c4bcaef` 的实库证书正反例见前文。合入前 `2ed6dbd` 的 Windows 短路径四进程后端离线测试通过 1934 项和 529 个子项，跳过 46 项。`5c170e2` 后端内容相同，仓根发布测试 13 项通过。合入版本 `100439f` 与 `5c170e2` 仅文档不同。独立模板在 Windows 通过后端与测试宿主启停及代理检查。用户另在本机确认可以正常对话，详见[联调记录](../template-dev-host/review.md)。该反馈只覆盖基本收发。
+
+平台原始记录见[跨仓组合](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#三仓集成复验)、[WSL 源码运行](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#本机-linux-复验)和[模板入口](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#独立模板更新与-agent-联调)。
+
+## 后续专项
+
+- [ ] R08　补验其他交付形式的镜像各层、离线包、托管重启与目标机部署。已验证范围限于 WSL 轻量组合的 Agent 镜像、只读绑定及用户级 systemd。
+- [ ] R09　其他预建属主、异机同名库、内网交互核准及路由切换等实库矩阵仍不完整。
+- [ ] R10　生成工程的 WSL 原生启停已有证据。模板根命令与原生 Node 的 Linux 完整联调及带历史恢复另验。
+- [ ] R11　合入前离线回归和五组合运行按各自版本记录，未以最终三仓版本重跑全矩阵。基本对话不覆盖复杂工具调用、授权和跨会话恢复。
