@@ -13,6 +13,7 @@ from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
 from app.extensions import ReadOnly, RunHooks, ToolResultRule, tool_policy
+from support.runs import is_summary, summary_response
 from support.runs import find_first, model_stream, replay, run_metrics, structured_call, wait_run, with_model
 from support.tool_audit import audit_rows
 from .test_structured_results import DEVICE
@@ -78,18 +79,6 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
 def request_size(body):
     payload = {key: body[key] for key in ("messages", "tools", "tool_choice") if key in body}
     return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
-
-
-def is_summary(body):
-    return any(item["function"]["name"] == "generate_structured_output" for item in body.get("tools", []))
-
-
-def summary_response(text="只分析 M1，待核温度", *, usage=None):
-    value = dict.fromkeys(("task_overview", "current_state", "important_discoveries",
-                           "next_steps", "context_to_preserve"), text)
-    call = {"index": 0, "id": "same-id", "type": "function",
-            "function": {"name": "generate_structured_output", "arguments": json.dumps(value)}}
-    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls", usage=usage)
 
 
 def test_compression_threshold_includes_formatted_request_and_runtime_hint():

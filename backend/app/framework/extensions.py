@@ -452,6 +452,51 @@ class DirectCallError(Exception):
 Summarizer = Callable[[CallToolResult], str | dict | None]
 
 
+@dataclass(frozen=True, slots=True)
+class Thinking:
+    """One backend-selected policy for the lifetime of an admitted run."""
+
+    mode: Literal["auto", "on", "off", "low", "medium", "high", "max"]
+
+    @classmethod
+    def auto(cls):
+        return cls("auto")
+
+    @classmethod
+    def on(cls):
+        return cls("on")
+
+    @classmethod
+    def off(cls):
+        return cls("off")
+
+    @classmethod
+    def low(cls):
+        return cls("low")
+
+    @classmethod
+    def medium(cls):
+        return cls("medium")
+
+    @classmethod
+    def high(cls):
+        return cls("high")
+
+    @classmethod
+    def max(cls):
+        return cls("max")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ThinkingContext[C]:
+    run_id: str
+    session_id: str
+    retry_of_run_id: str | None
+    original_run_id: str
+    context: C | None = field(repr=False)
+    output_type: str | None
+
+
 @dataclass(frozen=True)
 class Run[C]:
     input: str
@@ -688,6 +733,7 @@ class BusinessApp[C]:
     agent_cls: type[Agent] = Agent
     context: ContextPolicy[C] | None = None
     bind: Callable[[Run[C]], RunHooks] | None = None
+    resolve_thinking: Callable[[ThinkingContext[C]], Thinking | None] | None = None
     router: APIRouter | None = None
     database: BusinessSchema | None = None
     generation_defaults: dict[str, object] = field(default_factory=dict)

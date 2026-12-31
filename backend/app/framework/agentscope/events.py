@@ -62,6 +62,8 @@ class Attempt:
         self.clients = []
         self.text_indices = {}
         self.publish_thinking = None
+        self.protocol = None
+        self.policy_fields = None
         self.public_permits = set()
         self.public_instructions = False
         self.private_reply = False

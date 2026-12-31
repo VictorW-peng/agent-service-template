@@ -14,21 +14,21 @@ from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatMode
 from agentscope.message import AssistantMsg, TextBlock, UserMsg
 from agentscope.state import AgentState
 
-from ..extensions import Run, RunHooks, RunResult, knowledge_plan
+from ..extensions import Run, RunHooks, RunResult, ThinkingContext, knowledge_plan
 from ..knowledge.run import RunKnowledge
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
 from ..runtime.contracts import AcceptedRun, ExecutionState, canonical_json
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
-    OutputTypeUnavailable, RequiredKnowledgeUnavailable,
+    OutputTypeUnavailable, RequiredKnowledgeUnavailable, ThinkingPolicyError,
 )
 from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
 from .agent import MemoryView, RunToolBinding, template_agent
-from .generation import thinking_default
+from .generation import RESERVED, official_endpoint, run_generation
 from .outline import private_sources_in_input, projection_fingerprint, public_exchange, public_role
-from .reasoning import without_thinking
+from .reasoning import OfficialHistory, ProtocolCache, without_thinking
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
 from .context.prompt import compile_business_prompts
@@ -129,6 +129,8 @@ class AgentService(SessionStorage):
         self.debug_requests = debug_model_requests
         self.generation = generation or {}
         self.thinking_field = thinking_field
+        self.official = official_endpoint(os.getenv("OPENAI_BASE_URL"))
+        self.protocol_cache = ProtocolCache()
         self.reviewed_dispatch = None
         self.timeouts = timeouts
         self.engine = engine
@@ -141,6 +143,9 @@ class AgentService(SessionStorage):
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
         self.tool_results = tool_results
+
+    def forget_protocol(self, **scope):
+        self.protocol_cache.invalidate(**scope)
 
     @staticmethod
     def can_restore(base):
@@ -240,8 +245,19 @@ class AgentService(SessionStorage):
                       *, accepted=None, expires_at=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
+        if accepted.access is not None:
+            accepted.access.check_active()
+        # Resolve the address once per run, keeping the protocol validated at startup.
+        endpoint = os.environ["OPENAI_BASE_URL"]
+        if official_endpoint(endpoint) != self.official:
+            raise ThinkingPolicyError()
+        context = ThinkingContext(run_id=run_id, session_id=session_id, original_run_id=accepted.original_run_id,
+                                  retry_of_run_id=accepted.retry_of_run_id, context=deepcopy(accepted.context),
+                                  output_type=accepted.output_type)
+        generation, enabled = run_generation(self.generation, self.thinking_field, self.official,
+                                             self.business.resolve_thinking, context, accepted.observation)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=deepcopy(self.generation),
+                          generation=generation,
                           debug_requests=self.debug_requests,
                           observation=accepted.observation, operations=accepted.operations,
                           resources=self.resources, execution_policy=self.execution_policy)
@@ -250,7 +266,14 @@ class AgentService(SessionStorage):
         # cannot alter this run's base prompt; the next run reads a fresh candidate.
         attempt.prompt_snapshot, attempt.prompt_result = self.prompts.build_for_run(run_id)
         attempt.publish_progress = accepted.publish_progress
-        if thinking_default(attempt.generation, self.thinking_field) is True:
+        attempt.model_endpoint = endpoint
+        if self.thinking_field or self.business.resolve_thinking:
+            attempt.policy_fields = {k: deepcopy(v) for k, v in generation.get("extra_body", {}).items()
+                                     if k in RESERVED}
+        if self.official and enabled is True and accepted.access:
+            attempt.protocol = OfficialHistory(self.protocol_cache, accepted.access, session_id,
+                                               endpoint, os.environ["OPENAI_MODEL"], accepted.base_branch)
+        if enabled is True:
             attempt.publish_thinking = accepted.publish_thinking
         attempt.public_instructions = bool(
             public_role(business.prompts, self.prompts, attempt.prompt_snapshot)
@@ -495,8 +518,12 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return ExecutionState(state, attempt.offloader.fragments, delivery)
+            publish = (attempt.protocol.publication(state, saved_state.reply_id, run_id)
+                       if attempt.protocol and not attempt.private_reply else None)
+            return ExecutionState(state, attempt.offloader.fragments, delivery, on_committed=publish)
         finally:
+            if attempt.protocol:
+                attempt.protocol.pending.clear()
             attempt.closed = True
             attempt.model_arguments.clear()
             attempt.knowledge = None

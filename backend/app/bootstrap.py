@@ -237,7 +237,7 @@ def _runtime_settings(
     server_port: int | None = None,
     require_model: bool = True,
 ) -> _RuntimeSettings:
-    from .framework.agentscope.generation import resolve_generation, thinking_field
+    from .framework.agentscope.generation import official_endpoint, resolve_generation, thinking_field
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
@@ -250,6 +250,10 @@ def _runtime_settings(
         raise CheckError("app.business.application.access is required for formal authentication")
     generation = resolve_generation(business, os.environ)
     app.state.thinking_field = thinking_field(os.environ)
+    if official_endpoint(os.getenv("OPENAI_BASE_URL")) and app.state.thinking_field is None:
+        import warnings
+        warnings.warn("官方直连未启用思考正文。删除 MODEL_THINKING_PARAM 或将其改为 thinking.type。",
+                      UserWarning, stacklevel=2)
     if os.getenv("MODEL_THINKING_DESCRIPTION") not in (None, "", "none"):
         raise ValueError("MODEL_THINKING_DESCRIPTION 已移除，请删除旧配置并核验 MODEL_THINKING_PARAM")
     from .framework.db.thinking import retention_days

@@ -69,15 +69,22 @@ class Runs:
         return UserRuns(self, access, admission_deadline=admission_deadline)
 
     def deny_login(self, access, reason):
+        self.forget_protocol(access=access)
         self.events.close_login(access, reason)
         for run in self.active.values():
             if run.access.access.same_login(access):
                 run.access.invalidate(reason)
 
+    def forget_protocol(self, **scope):
+        forget = getattr(self.service, "forget_protocol", None)
+        if forget:
+            forget(**scope)
+
     def begin_shutdown(self):
         if self.closing:
             return
         self.closing = True
+        self.forget_protocol()
         self.events.close()
         for run in self.active.values():
             run.task.cancel()
@@ -127,6 +134,7 @@ class UserRuns:
 
     async def delete(self, sid):
         await self.store.delete(sid)
+        self.manager.forget_protocol(session=sid)
         self.events.deleted(sid)
         await self.manager.purge(sid)
 
@@ -174,6 +182,7 @@ class UserRuns:
         active = self.active[rid] = Active(sid, stopping, task, self.store, access, observation)
 
         def invalidated(reason, admission):
+            self.manager.forget_protocol(session=sid)
             if admission:
                 self.manager.deny_login(self.access, reason)
             self.events.close_run(sid, rid, reason)
@@ -205,11 +214,15 @@ class UserRuns:
         else:
             log_event(event, run_id=rid, **fields)
 
-    async def finish(self, rid, status, *, stage="commit", **details):
+    async def finish(self, rid, status, *, stage="commit", on_committed=None, **details):
         committed = await commit_with_retry(self.store.finish, rid, status, **details)
         if active := self.active.get(rid):
             # A follow-up can already subscribe while this run's observation is draining.
             active.committed_status = committed
+            if committed == "completed" and not active.access.failure and not self.closing and on_committed:
+                # No await between durable completion and publication. A
+                # subscriber may start another turn as soon as we notify it.
+                on_committed()
             active.access.on_failure = None
             if active.recheck_task:
                 active.recheck_task.cancel()
@@ -310,6 +323,7 @@ class UserRuns:
                 raise ValueError("Persisted reference differs from authorized context")
             accepted = AcceptedRun(info["original_run_id"], info["retry_of_run_id"], context,
                                    info["output_type"], access=access, recheck=recheck,
+                                   base_branch=tuple(info.get("base_branch") or ()),
                                    observation=active.observation if active else None,
                                    base_context=info.get("base_context"), base_run_id=info.get("base_run_id"),
                                    read_fragments=partial(self.store.read_fragments, rid),
@@ -342,7 +356,7 @@ class UserRuns:
             await access.recheck()
             manifest = encode(access.sources) if self.access.decide is not None else None
             await self.finish(rid, "completed", state=state.snapshot, fragments=state.fragments,
-                              knowledge_delivery=state.knowledge_delivery,
+                              knowledge_delivery=state.knowledge_delivery, on_committed=state.on_committed,
                               manifest=manifest, check_active=access.check_active)
         except UnconfirmedOutput:
             self.log(rid, "run.error", level="ERROR", stage="output", reason="unconfirmed")

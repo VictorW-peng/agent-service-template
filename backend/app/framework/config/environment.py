@@ -99,7 +99,9 @@ def _read(path: Path, *, example: bool = False) -> dict[str, str]:
 def read_example(root: Path) -> dict[str, str]:
     path = root / ".env.example"
     values = _read(path, example=True)
-    missing = CONFIG_KEYS - values.keys()
+    # Omission selects the endpoint default. A copied example must not force
+    # the legacy "none" override onto a direct deployment.
+    missing = CONFIG_KEYS - values.keys() - {"MODEL_THINKING_PARAM"}
     # A custom business can omit an application group. Shipped examples must keep it opt-in.
     for switch, fields in _APPLICATION_GROUPS.items():
         default = "local" if switch == "AUTH_LOGIN_MODE" else "false"

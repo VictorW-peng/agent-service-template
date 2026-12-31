@@ -18,6 +18,7 @@ from openai import (
 
 from ..runtime.errors import (
     BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
+    ThinkingPolicyError,
 )
 from .context.prompt import (
     assemble_system_message,
@@ -27,6 +28,7 @@ from .context.prompt import (
 )
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
+from .generation import RESERVED, official_endpoint
 from .outline import public_messages, verified_request
 from .reasoning import protocol_messages
 
@@ -67,8 +69,20 @@ async def start_request(request):
             # OpenAI wraps request hook exceptions as a connection error.
             attempt.failure = exc
             raise
-    budget.visible = (budget.expected is not None
-                      and verified_request(json.loads(request.content), budget.expected))
+    body = json.loads(request.content)
+    if budget.batch is None and attempt.policy_fields is not None and (
+            {k: body[k] for k in RESERVED if k in body} != attempt.policy_fields):
+        attempt.failure = ThinkingPolicyError()
+        raise attempt.failure
+    if budget.protocol_wire is not None and (
+            not attempt.protocol.valid(budget.protocol_keys)
+            or not official_endpoint(str(request.url).removesuffix("/chat/completions"))
+            or body.get("messages") != budget.protocol_wire
+            or body.get("model") != attempt.protocol.model
+            or not body.get("tools")):
+        attempt.failure = IncompleteModelReply("Unmatched tool history")
+        raise attempt.failure
+    budget.visible = budget.expected is not None and verified_request(body, budget.expected)
     if attempt.publish_thinking and attempt.access is not None:
         budget.proof = attempt.access.begin_thinking(
             attempt.reply_ids[-1] if attempt.reply_ids else "", request.content if budget.visible else None)
@@ -150,6 +164,8 @@ class ModelBudget:
         self.access = attempt.access
         self.proof = None
         self.expected = None
+        self.protocol_wire = None
+        self.protocol_keys = set()
         self.batch = summary_calls.get()
         self.timeouts = attempt.timeouts
         self.run_expires = attempt.expires_at
@@ -300,6 +316,8 @@ async def completed_chunks(stream, attempt, budget):
     finish_reason = None
     calls = {}
     arguments = {}
+    protocol = attempt.protocol if budget.batch is None else None
+    reasoning, content = [], []
     async for chunk in budget.chunks(stream):
         if chunk.usage is not None:
             counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
@@ -318,6 +336,11 @@ async def completed_chunks(stream, attempt, budget):
             if (any(v is not None and not isinstance(v, str) for v in (main, other))
                     or (main and other and main != other)):
                 raise IncompleteModelReply("Invalid or conflicting reasoning fields")
+            if protocol:
+                if main is not None:
+                    reasoning.append(main)
+                if delta.content:
+                    content.append(delta.content)
             if delta.content:
                 has_content = True
                 if attempt.publish_thinking:
@@ -365,7 +388,7 @@ async def completed_chunks(stream, attempt, budget):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
                 fragment = getattr(call.function, "arguments", None)
-                if budget.batch is None and (budget.visible or attempt.requires_model_arguments(tool_name)):
+                if budget.batch is None and (protocol or budget.visible or attempt.requires_model_arguments(tool_name)):
                     # Capture the wire arguments before the SDK exposes mutable reply blocks.
                     key = attempt.reply_ids[-1], sdk_id, tool_name
                     arguments.setdefault(key, []).append(fragment or "")
@@ -377,6 +400,10 @@ async def completed_chunks(stream, attempt, budget):
     await segment.finish()
     if budget.batch is None and not has_content and not calls:
         raise IncompleteModelReply("Model returned no answer or tool call")
+    if protocol:
+        reply = attempt.reply_ids[-1]
+        bound = [(cid, name, "".join(arguments[reply, cid, name])) for _, name, cid in calls.values()]
+        protocol.record(reply, "".join(content), bound, "".join(reasoning) if reasoning else None)
     if budget.batch is None and attempt.knowledge:
         attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
     if budget.visible:
@@ -388,10 +415,12 @@ class EnvironmentModel(OpenAIChatModel):
     def __init__(self, *, credential, model, parameters):
         attempt = active_attempt.get()
         timeout = httpx2.Timeout(None, connect=attempt.timeouts.connect)
-        client = DefaultAsyncHttpxClient(timeout=timeout, event_hooks={"request": [start_request]})
+        url = attempt.model_endpoint
+        client = DefaultAsyncHttpxClient(timeout=timeout, event_hooks={"request": [start_request]},
+                                         follow_redirects=not official_endpoint(url))
         super().__init__(
             credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
-                                        base_url=os.environ["OPENAI_BASE_URL"]),
+                                        base_url=url),
             model=model, parameters=parameters, stream=True, max_retries=0, context_size=attempt.window.size,
             client_kwargs={"http_client": client, "timeout": timeout, "max_retries": 0},
         )
@@ -425,9 +454,15 @@ class EnvironmentModel(OpenAIChatModel):
         """Measure an assembled request without re-injecting the business prompt."""
         return await self._protocol_tokens(protocol_messages(messages), tools, tool_choice)
 
+    async def _formatted(self, messages, tools, keys=None):
+        wire = await self.formatter.format(messages)
+        if self.attempt.protocol and tools and summary_calls.get() is None:
+            await self.attempt.protocol.attach(self.attempt, self.formatter, messages, wire, keys)
+        return wire
+
     async def _protocol_tokens(self, messages, tools, tool_choice):
         sdk = await super().count_tokens(messages, tools)
-        payload = {"messages": await self.formatter.format(messages)}
+        payload = {"messages": await self._formatted(messages, tools)}
         functions, choice = self._format_tools(tools, tool_choice)
         if functions:
             payload["tools"] = functions
@@ -438,6 +473,8 @@ class EnvironmentModel(OpenAIChatModel):
 
     async def __call__(self, messages, tools=None, tool_choice=None, **kwargs):
         # Structured history compression calls _call_api directly.
+        if RESERVED.intersection(kwargs) or "extra_body" in kwargs:
+            raise ThinkingPolicyError()
         return await super().__call__(messages, tools, tool_choice, **(self.attempt.generation | kwargs))
 
     async def _call_api(self, model_name, messages, tools=None, tool_choice=None, *, measure_only=False, **kwargs):
@@ -455,6 +492,13 @@ class EnvironmentModel(OpenAIChatModel):
             await self.attempt.access.recheck()
         self.attempt.check_active()
         budget = ModelBudget(self.attempt, model_call(self.attempt, model_name, messages, tools))
+        if budget.batch is not None and official_endpoint(self.attempt.model_endpoint):
+            # Summaries are independent structured calls with tools and no
+            # protocol history. Never inherit the business run's effort.
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        if self.attempt.protocol and tools and budget.batch is None:
+            budget.protocol_wire = await self._formatted(messages, tools, budget.protocol_keys)
+            kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "messages": budget.protocol_wire}
         budget.knowledge_numbers = frozenset()
         if self.attempt.knowledge_message and budget.batch is None:
             message_id, numbers = self.attempt.knowledge_message
@@ -464,7 +508,7 @@ class EnvironmentModel(OpenAIChatModel):
             if await public_messages(self.attempt, messages, tools):
                 functions, choice = self._format_tools(tools, tool_choice)
                 expected = dict(model=model_name, stream=True, stream_options={"include_usage": True},
-                                messages=await self.formatter.format(messages))
+                                messages=budget.protocol_wire or await self.formatter.format(messages))
                 if functions:
                     expected["tools"] = functions
                     if not self.parameters.parallel_tool_calls:
@@ -483,7 +527,7 @@ class EnvironmentModel(OpenAIChatModel):
             raise
         except Exception as exc:
             await budget.settle("failed")
-            if isinstance(self.attempt.failure, BudgetExceeded):
+            if isinstance(self.attempt.failure, (BudgetExceeded, ThinkingPolicyError, IncompleteModelReply)):
                 raise self.attempt.failure from None
             self.attempt.failure = exc
             if isinstance(exc, REQUEST_REJECTION_ERRORS):

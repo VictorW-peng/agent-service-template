@@ -484,14 +484,44 @@ if run.context is not None:
 
 | `MODEL_THINKING_PARAM` | 已核验的路由约定 |
 | --- | --- |
-| `none` 或未配置 | 未声明能力。保留原请求，不开放思考正文 |
+| 未配置 | 仅官方 DeepSeek 直连默认发送 `thinking.type=enabled`，强度由 API 决定。其他路由保持未声明 |
+| 显式 `none` | 保留旧行为，既不发送开关也不开放正文。它不会要求上游关闭思考 |
 | `chat_template_kwargs.enable_thinking` 或 `chat_template_kwargs.thinking` | 向模板发送对应的布尔字段，缺省为 true。只选模板实际使用的一个字段 |
 | `thinking.type` | 发送 `{"thinking":{"type":"enabled"}}`，适用于接受该协议的端点 |
 | `fixed` | 已核实模板固定开启，无需发送开关。未知路由禁止使用 |
 
-只有端到端实测支持中档时才设置 `MODEL_GENERATION_PARAMS={"reasoning_effort":"medium"}`。只有开关时省略强度，记录模型默认值及其限制。要取消某个请求参数，在生成参数中将对应顶层键设为 `null`。取消可调开关也会关闭该路由的文字交付。端点拒参时检查路由配置，不自动换地址或删参重试。
+只有端到端实测支持中档时才设置 `MODEL_GENERATION_PARAMS={"reasoning_effort":"medium"}`。只有开关时省略强度，记录模型默认值及其限制。生成参数中的顶层 `null` 会取消对应字段。取消开关后仅对已知默认开启的官方直连保留展示资格。端点拒参时检查路由配置，不自动换地址或删参重试。
 
-本机直连已核实支持 `thinking.type` 时，可在 `backend/` 临时启动。先停止原实例并备份整个工作区的 `.storage`。保留本机的模型地址、别名与凭据，删除旧的 `MODEL_THINKING_DESCRIPTION` 以及冲突的生成参数。仅在授权的测试环境使用非敏感问题。
+**官方直连配置**　在 `backend/.env.local` 中使用账号可用的模型别名和本机密钥。下面的模型名是示例。旧文件如有 `MODEL_THINKING_PARAM=none`，需删除该行或改为 `thinking.type`，并检查系统环境是否覆盖文件。删除已废弃的 `MODEL_THINKING_DESCRIPTION`。后端重启后生效。
+
+```dotenv
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+OPENAI_MODEL=deepseek-v4-flash
+OPENAI_API_KEY=<本机密钥>
+MODEL_GENERATION_PARAMS={}
+```
+
+仅匹配 HTTPS 的 `api.deepseek.com`、默认端口、根路径或 `/v1`，禁止用户信息、查询、片段和重定向。网关配置 `thinking.type` 只声明开关，不改变目的地址，也不启用官方历史协议。
+
+**每次运行设置一次策略**　在 `app/business/agent.py` 给现有 `BusinessApp` 传入 `resolve_thinking`。以下示例假设已授权的上下文类型有 `phase` 字段。回调只能读取运行标识、重试来源、授权上下文和输出类型。不得写入业务数据、调用工具或从提问解析策略。
+
+```python
+from app.extensions import Thinking, ThinkingContext
+
+def resolve_thinking(ctx: ThinkingContext) -> Thinking | None:
+    phase = getattr(ctx.context, "phase", None)
+    if phase == "planning":
+        return Thinking.max()
+    if phase == "execution":
+        return Thinking.low()
+    return None
+```
+
+不传回调或返回 `None` 继承部署。显式策略先清除继承的开关和强度。`auto()` 两项都省略，`on()` 只开启，`off()` 关闭。`low()`、`medium()`、`high()`、`max()` 开启并指定强度。[官方思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)默认 high，medium 映射为 high。未知路由仅能继承或省略，fixed 不能关闭，max 仅适用于官方直连。不支持的策略在模型调用前失败。工具续接、确认和纠错沿用本次策略，重新生成重新求值。历史摘要独立运行。
+
+官方思考请求只要携带工具定义，就需按消息配对保留的助手历史，包括没有调用工具的普通追问。运行内使用原始协议字段，跨运行仅复用已成功提交的同一授权分支的公开消息。每个服务实例最多缓存 8 MiB，最长 15 分钟，每次发送前复核来源、有效期和权限。重启、过期或缺失时按权限压缩完整旧轮，摘要不含原始推理。当前工具链缺字段或不能安全压缩时明确失败。缓存不从展示表补正文，不改变页面保留期。
+
+本机直连可在 `backend/` 临时显式开启。先停止原实例并备份工作区的 `.storage`。仅在授权的测试环境使用非敏感问题。
 
 ```sh
 APP_ENV=local MODEL_THINKING_PARAM=thinking.type uv run --locked python -m app.serve

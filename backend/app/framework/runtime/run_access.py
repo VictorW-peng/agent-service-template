@@ -50,6 +50,7 @@ class BoundAccess:
         self.on_failure = None
         self._thinking_call = 0
         self._thinking = None
+        self.authorization_deadline = 0.0
 
     def begin_thinking(self, reply, request):
         """Replace the previous call's grant, including on a non-public request."""
@@ -73,6 +74,10 @@ class BoundAccess:
     @property
     def owner(self):
         return self.access.owner
+
+    @property
+    def login(self):
+        return self.access.login
 
     @property
     def principal(self):
@@ -170,6 +175,7 @@ class BoundAccess:
                         self._knowledge[key] = send_permit
                 self.check_active()
                 reviewing = False
+                self.authorization_deadline = asyncio.get_running_loop().time() + self.access.recheck_seconds
                 yield send_permit
         except AccessDenied:
             # A first denial of a new target does not revoke previous grants.

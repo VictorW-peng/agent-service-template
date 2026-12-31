@@ -64,7 +64,7 @@ def fragment(part, text):
     return part.model_copy(update={"content": [part.content[0].model_copy(update={"text": text})]})
 
 
-async def summarize(agent, attempt, parts, config, instructions, previous, *, parent_step_id):
+async def summarize(agent, attempt, parts, config, instructions, previous, *, parent_step_id, whole_turns=False):
     """Return the new summary and unconsumed groups. No mutation until a valid reply."""
     injection = agent.injection_config
     now = datetime.now(_resolve_timezone(injection.timezone))
@@ -95,9 +95,15 @@ async def summarize(agent, attempt, parts, config, instructions, previous, *, pa
               or config.compression_prompt != ContextConfig.model_fields["compression_prompt"].default)
     token = summary_calls.set(SummaryBatch(parent_step_id, custom_prompt=custom))
     try:
-        count = await largest(len(parts), lambda n: fits(parts[:n]))
+        if whole_turns:
+            ends = [i for i, part in enumerate(parts, 1) if part.role == "assistant"
+                    and (i == len(parts) or parts[i].role == "user")]
+            selected = await largest(len(ends), lambda n: fits(parts[:ends[n - 1]]))
+            count = ends[selected - 1] if selected else 0
+        else:
+            count = await largest(len(parts), lambda n: fits(parts[:n]))
         batch, rest = parts[:count], parts[count:]
-        if rest and splittable(rest[0]):
+        if not whole_turns and rest and splittable(rest[0]):
             part = rest[0]
             text = part.content[0].text
             split = await largest(len(text), lambda n: fits([*batch, fragment(part, text[:n])]))

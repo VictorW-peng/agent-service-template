@@ -174,6 +174,7 @@ class ExecutionState:
     snapshot: dict
     fragments: tuple[Fragment, ...] = ()
     knowledge_delivery: dict | None = None
+    on_committed: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -335,6 +336,7 @@ def thinking_identity(data):
 
 @dataclass(frozen=True)
 class AcceptedRun:
+    base_branch: tuple[str, ...] = field(default=(), kw_only=True)
     publish_progress: Callable[[str, str], Awaitable[None]] | None = field(
         default=None, kw_only=True, repr=False, compare=False)
     read_delivered: Callable[[str], Awaitable[dict]] | None = field(
@@ -534,6 +536,10 @@ class Source:
 class RunAccess(Protocol):
     @property
     def owner(self) -> Owner: ...
+    @property
+    def login(self) -> Login: ...
+    @property
+    def authorization_deadline(self) -> float: ...
     @property
     def principal(self) -> "Principal": ...
     @property

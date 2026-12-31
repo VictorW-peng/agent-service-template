@@ -612,3 +612,116 @@ def test_separate_identity_and_business_domains():
         for name in ("project_meta", "_reports"):
             with pytest.raises(ValueError):
                 replace(extension, name=name)
+
+
+@pytest.mark.parametrize("mode", ["light", "bridge"])
+@pytest.mark.parametrize(("tool", "damage"), [
+    (False, None), (True, None), (False, "missing"), (False, "swapped"), (False, "truncated"),
+])
+def test_official_history_pairs_followups_retry_and_tool_calls(local, monkeypatch, mode, tool, damage, capsys):
+    import httpx
+    import httpx2
+    from support.runs import streamed_reply
+    from . import test_foundation_composition as bridge
+
+    monkeypatch.delenv("MODEL_THINKING_PARAM", raising=False)
+    peer = bridge.ApplicationPeer(bridge.API)
+    if mode == "bridge":
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
+        business, env, headers, prefix = bridge.entry(), bridge.ENV, bridge.API, "/api"
+    else:
+        with patch.dict(os.environ, ENV):
+            business = agent.build_application()
+        env, headers, prefix = ENV, API, PREFIX
+
+    # Discovery is internal. Only the actual lookup remains in the last request.
+    expected = [[], [1], [2]] if tool else [[], [1], [1, 2], [1, 2], [1, 2, 4]]
+    received = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["tools"] and body["thinking"]["type"] == "enabled"
+        slots = [m for m in body["messages"] if m["role"] == "assistant"]
+        if tool and slots:
+            assert slots[0]["tool_calls"][0]["id"] == ("find-0" if len(received) == 1 else "lookup")
+        want = expected[len(received)]
+        if len(received) == 2 and damage:
+            if damage == "missing":
+                del slots[0]["reasoning_content"]
+            elif damage == "swapped":
+                slots[0]["reasoning_content"], slots[1]["reasoning_content"] = (
+                    slots[1]["reasoning_content"], slots[0]["reasoning_content"])
+            else:
+                slots[1]["reasoning_content"] = slots[1]["reasoning_content"][:-1]
+        received.append([m.get("reasoning_content") for m in slots])
+        if received[-1] != [f"protocol-{n}-end" for n in want]:
+            return httpx2.Response(400, json={"error": {"message": "invalid assistant history"}})
+        step = len(received)
+        delta = {"content": f"answer-{step}"}
+        if tool and step <= 2:
+            line = deterministic_model(request).content.splitlines()[0]
+            delta = json.loads(line[6:])["choices"][0]["delta"]
+        return streamed_reply({"reasoning_content": f"protocol-{step}"}, {"reasoning_content": "-end"},
+                              delta, finish="tool_calls" if "tool_calls" in delta else "stop")
+
+    with with_model(respond, business=business, **env, OPENAI_BASE_URL="https://api.deepseek.com/v1") as client:
+        client.headers.update(headers)
+        body = {}
+        for question in ([QUESTION] if tool else ["first", "second", "third", None, "last"]):
+            if question:
+                body["input"] = question
+                response = client.post(prefix + "/runs", json=body)
+            else:
+                response = client.post(f"{prefix}/runs/{rid}/retry")
+            assert response.status_code == 202
+            sid, rid = response.json()["session_id"], response.json()["run_id"]
+            body["session_id"] = sid
+            run = wait_run(client, rid, prefix=prefix)
+            if damage and question == "third":
+                assert run["status"] == "failed" and len(received) == 3
+                assert "拒绝" in run["error"]
+                return
+            assert run["status"] == "completed", (received, run["error"])
+            if tool:
+                assert run["answer"].startswith("目前正在使用的工装有")
+            else:
+                assert run["answer"] == f"answer-{len(received)}"
+            assert all(b["body_status"] == ("status_only" if tool else "available") for b in run["thinking"])
+        assert len(received) == len(expected)
+        async def check_storage():
+            async with client.app.state.runs.store.engine.connect() as conn:
+                for table in ("messages", "sessions", "t_run"):
+                    rows = (await conn.exec_driver_sql("SELECT * FROM " + table)).all()
+                    assert rows and not any("protocol-" in str(value) for row in rows for value in row)
+        client.portal.call(check_storage)
+        if tool:
+            assert "protocol-" not in str(replay(client, sid, headers=headers, prefix=prefix))
+    assert "protocol-" not in str(capsys.readouterr())
+
+
+def test_revoked_login_discards_official_protocol_history(local):
+    from support.runs import is_summary, streamed_reply, summary_response
+
+    sent = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if is_summary(body):
+            return summary_response("public-summary")
+        return streamed_reply({"reasoning_content": "previous-marker"}, {"content": "answer"})
+
+    with with_model(respond, **ENV, OPENAI_BASE_URL="https://api.deepseek.com") as client:
+        client.headers.update(API)
+        ids = client.post(PREFIX + "/runs", json={"input": "first"}).json()
+        run = wait_run(client, ids["run_id"], prefix=PREFIX)
+        block, = run["thinking"]
+        assert block["body_status"] == "available"
+        local.assistant = False
+        page = f"{PREFIX}/runs/{ids['run_id']}/thinking/{block['reply_id']}/0?through=1"
+        assert client.get(page).status_code == 403
+        local.assistant = True
+        next_run = client.post(PREFIX + "/runs", json={"input": "again", "session_id": ids["session_id"]}).json()
+        assert wait_run(client, next_run["run_id"], prefix=PREFIX)["status"] == "completed"
+        assert len(sent) == 3 and is_summary(sent[1]) and "public-summary" in str(sent[2])
+        assert "previous-marker" not in str(sent)

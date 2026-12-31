@@ -20,6 +20,7 @@ def test_service_root_owns_runtime_files():
 
 def test_example_is_safe_to_copy_for_local_development():
     example = read_example(paths.ROOT)
+    assert "MODEL_THINKING_PARAM" not in example
     assert "APP_ENV" not in example
     assert example["AGENT_AUTH_MODE"] == "development"
     assert example["SERVER_HOST"] == "127.0.0.1"

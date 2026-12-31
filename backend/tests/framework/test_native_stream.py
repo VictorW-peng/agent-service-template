@@ -362,8 +362,11 @@ def test_fixed_template_sends_no_switch_and_still_requires_separate_native_field
         assert "fixed" in str(replay(client, run["session_id"]))
     assert len(sent) == 1 and not {"reasoning_effort", "thinking", "chat_template_kwargs"} & sent[0].keys()
 
-@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
-def test_live_each_segment_is_readable_before_upstream_answer(field):
+@pytest.mark.parametrize(("field", "route"), [
+    ("reasoning_content", ROUTE), ("reasoning", ROUTE),
+    ("reasoning_content", {"OPENAI_BASE_URL": "https://api.deepseek.com"}),
+])
+def test_live_each_segment_is_readable_before_upstream_answer(field, route):
     import asyncio
     import httpx2 as httpx
     from support.runs import model_stream
@@ -389,7 +392,7 @@ def test_live_each_segment_is_readable_before_upstream_answer(field):
                 if event["text"] in fragment.values():
                     signals[i].set()
 
-    with with_model(respond, **ROUTE) as client:
+    with with_model(respond, **route) as client:
         ids = client.post("/api/runs", json={"input": "check ordering"}).json()
         frames = replay(client, ids["session_id"], live=True, on_frame=received)
         assert frames[-1]["status"] == "completed"
@@ -464,3 +467,291 @@ def test_restart_rechecks_effective_tool_visibility(tmp_path, monkeypatch, rule_
         assert delta["body_status"] == expected
         assert ("remaining_ms" in delta) == visible
         assert delta["text"] == ("old-public-segment" if visible else "")
+
+
+OFFICIAL = "https://api.deepseek.com"
+
+
+@pytest.mark.parametrize(("url", "field", "switch", "visible"), [
+    (OFFICIAL, None, "enabled", True),
+    (OFFICIAL + ":443/v1/", None, "enabled", True),
+    (OFFICIAL, "none", None, False),
+    (OFFICIAL, "fixed", None, True),
+    (OFFICIAL + ".invalid", None, None, False),
+    ("https://apı.deepseek.com", None, None, False),
+    (OFFICIAL + ":444", None, None, False),
+    (OFFICIAL + "/v1?proxy=1", None, None, False),
+    (OFFICIAL + "/v1#fragment", None, None, False),
+    ("http://api.deepseek.com", None, None, False),
+    ("https://user@api.deepseek.com", None, None, False),
+    ("https://gateway.invalid/v1", "thinking.type", "enabled", True),
+])
+def test_official_default_is_limited_to_exact_endpoint(monkeypatch, url, field, switch, visible):
+    monkeypatch.delenv("MODEL_THINKING_PARAM", raising=False)
+    options = {"MODEL_THINKING_PARAM": field} if field else {}
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({"reasoning_content": "official-marker"}, {"content": "ok"})
+
+    with with_model(respond, OPENAI_BASE_URL=url, **options) as client:
+        run = ask(client)
+        assert run["answer"] == "ok"
+        assert len(sent) == 1 and "reasoning_effort" not in sent[0]
+        assert sent[0].get("thinking") == ({"type": switch} if switch else None)
+        assert run["thinking"][0]["body_status"] == ("available" if visible else "status_only")
+        assert ("official-marker" in str(replay(client, run["session_id"]))) is visible
+
+
+@pytest.mark.parametrize(("mode", "switch", "effort"), [
+    (None, "enabled", "high"), ("auto", None, None), ("on", "enabled", None),
+    ("off", "disabled", None), ("low", "enabled", "low"), ("medium", "enabled", "high"),
+    ("high", "enabled", "high"), ("max", "enabled", "max"),
+])
+def test_official_policy_is_chosen_once_per_run(mode, switch, effort):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import Thinking, ThinkingContext
+
+    calls, sent = [], []
+
+    def decide(context):
+        assert isinstance(context, ThinkingContext) and not hasattr(context, "input")
+        calls.append(context)
+        return getattr(Thinking, mode)() if mode else None
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({"reasoning_content": "sample"}, {"content": "ok"})
+
+    with with_model(respond, business=replace(application, resolve_thinking=decide), OPENAI_BASE_URL=OFFICIAL,
+                    MODEL_GENERATION_PARAMS='{"reasoning_effort":"high","max_tokens":512}') as client:
+        first = ask(client)
+        assert first["answer"] == "ok"
+        retry = client.post(f"/api/runs/{first['run_id']}/retry").json()
+        assert wait_run(client, retry["run_id"])["answer"] == "ok"
+        assert [c.run_id for c in calls] == [first["run_id"], retry["run_id"]]
+        assert calls[-1].retry_of_run_id == first["run_id"]
+        assert len(sent) == 2
+        for body in sent:
+            assert body.get("thinking") == ({"type": switch} if switch else None)
+            assert body.get("reasoning_effort") == effort
+            assert body["max_completion_tokens"] == 512
+        assert first["thinking"][0]["body_status"] == ("status_only" if mode == "off" else "available")
+
+
+@pytest.mark.parametrize("case", ["invalid", "error", "unknown", "fixed", "gateway"])
+def test_incompatible_run_policy_fails_before_model(case):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import Thinking
+
+    sent = []
+
+    def decide(context):
+        if case == "invalid":
+            return "private-value"
+        if case == "error":
+            raise RuntimeError("private-value")
+        return Thinking.off() if case == "fixed" else Thinking.max()
+
+    field = {"unknown": "none", "fixed": "fixed"}.get(case, "thinking.type")
+    with with_model(lambda request: sent.append(1), business=replace(application, resolve_thinking=decide),
+                    MODEL_THINKING_PARAM=field) as client:
+        run = ask(client)
+        assert run["status"] == "failed" and "思考" in run["error"]
+        assert not sent and "private-value" not in str(run)
+
+
+@pytest.mark.parametrize("cause", ["off", "restart", "oversize", "missing", "expired"])
+def test_official_unpaired_history_uses_authorized_summary(tmp_path, cause, capsys, monkeypatch):
+    from app.framework.db import thinking
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import Thinking
+    from support.runs import read_marker
+    from .test_context_window import is_summary, summary_response
+
+    decisions, sent = [], []
+
+    def resolve(context):
+        decisions.append(context.run_id)
+        return Thinking.off() if cause == "off" and len(decisions) == 1 else Thinking.max()
+
+    def respond(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if len(sent) == 1:
+            if cause == "missing":
+                return streamed_reply({"content": "old-answer"})
+            size = 130000 if cause == "oversize" else 2
+            return streamed_reply({"reasoning_content": "history-marker" + "z" * size}, {"content": "old-answer"})
+        if is_summary(body):
+            return summary_response("safe-summary")
+        return streamed_reply({"reasoning_content": "new-marker"}, {"content": "ok"})
+
+    business = replace(application, local_tools=(read_marker,), resolve_thinking=resolve)
+    options = dict(business=business, OPENAI_BASE_URL=OFFICIAL, default_storage=True,
+                   AGENT_WORKSPACE_DIR=str(tmp_path), MODEL_CONTEXT_WINDOW="34710", MODEL_OUTPUT_RESERVE="4000",
+                   debug_model_requests=True)
+    with with_model(respond, **options) as client:
+        first = ask(client)
+        assert first["status"] == "completed"
+        if cause == "expired":
+            monkeypatch.setattr(thinking, "now_ms", lambda: first["thinking"][0]["expires_at"])
+        if cause != "restart":
+            second = ask(client, session_id=first["session_id"])
+    if cause == "restart":
+        with with_model(respond, **options) as client:
+            second = ask(client, session_id=first["session_id"])
+    assert second["answer"] == "ok", second["error"]
+    assert len(decisions) == 2
+    initial, summary, final = sent
+    assert is_summary(summary) and "old-answer" in str(summary)
+    assert "reasoning_effort" not in summary and "history-marker" not in str(sent)
+    assert final["reasoning_effort"] == "max" and final["tools"] and "safe-summary" in str(final)
+    assert not any(m["role"] == "assistant" for m in final["messages"])
+    assert "history-marker" not in str(capsys.readouterr())
+
+
+def test_concurrent_run_policies_are_isolated_across_tool_steps():
+    import asyncio
+    from dataclasses import replace
+    from app.bootstrap import application
+    from app.extensions import Thinking
+    from support.runs import read_marker
+
+    decisions = {}
+    sent = {"first-work": [], "second-work": []}
+    both = asyncio.Event()
+
+    def decide(context):
+        decisions[context.run_id] = Thinking.max() if not decisions else Thinking.off()
+        return decisions[context.run_id]
+
+    async def respond(request):
+        body = json.loads(request.content)
+        key = next(k for k in sent if k in str(body["messages"]))
+        sent[key].append(body)
+        step = len(sent[key])
+        if step == 1:
+            if all(sent.values()):
+                both.set()
+            await asyncio.wait_for(both.wait(), 5)
+        if step <= 2:
+            name = "discover_capabilities" if step == 1 else "read_marker"
+            args = {"mode": "find", "query": "read_marker"} if step == 1 else {}
+            call = dict(index=0, id=name, type="function", function=dict(name=name, arguments=json.dumps(args)))
+            return streamed_reply({"reasoning_content": f"test-{step}"}, {"tool_calls": [call]}, finish="tool_calls")
+        return streamed_reply({"reasoning_content": "last"}, {"content": "ok"})
+
+    business = replace(application, resolve_thinking=decide, local_tools=(read_marker,),
+                       public_thinking_tools=(read_marker,))
+    with with_model(respond, business=business, OPENAI_BASE_URL=OFFICIAL) as client:
+        ids = {k: client.post("/api/runs", json={"input": k}).json()["run_id"] for k in sent}
+        for key, rid in ids.items():
+            run = wait_run(client, rid)
+            assert run["status"] == "completed" and len(sent[key]) == 3
+            active = decisions[rid] == Thinking.max()
+            for body in sent[key]:
+                assert body["thinking"]["type"] == ("enabled" if active else "disabled")
+                assert body.get("reasoning_effort") == ("max" if active else None)
+                for msg in body["messages"]:
+                    if msg["role"] == "assistant":
+                        assert ("reasoning_content" in msg) == active
+            assert {b["body_status"] for b in run["thinking"]} == {"available" if active else "status_only"}
+        assert set(decisions.values()) == {Thinking.max(), Thinking.off()}
+
+
+@pytest.mark.parametrize("field", [None, "", "x" * 30000], ids=["absent", "empty", "too-big"])
+def test_live_tool_protocol_requires_complete_pair(field):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from support.runs import read_marker
+
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        if len(sent) == 1:
+            call = dict(index=0, id="find", type="function", function=dict(
+                name="discover_capabilities", arguments=json.dumps({"mode": "find", "query": "read_marker"})))
+            first = {} if field is None else {"reasoning_content": field}
+            return streamed_reply(first, {"tool_calls": [call]}, finish="tool_calls")
+        assert sent[1]["messages"][-2]["reasoning_content"] == ""
+        return streamed_reply({"reasoning_content": "new"}, {"content": "ok"})
+
+    with with_model(respond, OPENAI_BASE_URL=OFFICIAL, business=replace(application, local_tools=(read_marker,)),
+                    MODEL_CONTEXT_WINDOW="6000", MODEL_OUTPUT_RESERVE="1000") as client:
+        run = ask(client)
+        if field == "":
+            assert run["answer"] == "ok" and len(sent) == 2
+        else:
+            assert run["status"] == "failed" and len(sent) == 1
+
+
+@pytest.mark.parametrize("level,expected", [("max", "max"), ("medium", "high"), (None, None)])
+def test_deployment_effort_is_endpoint_scoped(level, expected):
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({"content": "answer"})
+
+    params = json.dumps({"reasoning_effort": level})
+    with with_model(respond, OPENAI_BASE_URL=OFFICIAL, MODEL_GENERATION_PARAMS=params) as client:
+        assert ask(client)["status"] == "completed"
+        assert sent[0].get("reasoning_effort") == expected
+    if level == "max":
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            with with_model(None, MODEL_THINKING_PARAM="thinking.type", MODEL_GENERATION_PARAMS=params):
+                pytest.fail("unverified max")
+
+
+@pytest.mark.parametrize("official,tools", [(True, False), (False, True)])
+def test_official_history_exception_requires_both_conditions(official, tools):
+    from dataclasses import replace
+    from app.bootstrap import application
+    from support.runs import read_marker
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return streamed_reply({"reasoning_content": "history-marker"}, {"content": "ok"})
+
+    business = replace(application, local_tools=(read_marker,) if tools else ())
+    url = OFFICIAL if official else "https://gateway.invalid/v1"
+    with with_model(respond, business=business, MODEL_THINKING_PARAM="thinking.type", OPENAI_BASE_URL=url) as client:
+        first = ask(client)
+        assert ask(client, session_id=first["session_id"])["status"] == "completed"
+        assert bool(sent[1].get("tools")) == tools
+        assert "history-marker" not in str(sent[1]) and "reasoning_content" not in str(sent[1])
+
+
+def test_official_redirect_never_follows_to_another_origin():
+    import httpx2
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        return httpx2.Response(307, headers={"Location": "https://wrong.invalid/v1/chat/completions"})
+
+    with with_model(respond, OPENAI_BASE_URL=OFFICIAL) as client:
+        assert ask(client)["status"] == "failed"
+        assert hosts == ["api.deepseek.com"]
+
+
+@pytest.mark.parametrize("initial,changed", [(OFFICIAL, "https://gateway.invalid/v1"),
+                                             ("https://gateway.invalid/v1", OFFICIAL)])
+def test_run_cannot_switch_deployment_protocol(initial, changed, monkeypatch):
+    sent = []
+
+    def respond(request):
+        sent.append(request.url.host)
+        return streamed_reply({"content": "ok"})
+
+    with with_model(respond, OPENAI_BASE_URL=initial) as client:
+        monkeypatch.setenv("OPENAI_BASE_URL", changed)
+        assert ask(client)["status"] == "failed"
+        assert not sent

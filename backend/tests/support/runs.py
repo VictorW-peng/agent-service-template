@@ -32,6 +32,18 @@ def model_stream(delta, finish, *, usage=None):
                           text=f"data: {json.dumps(chunk)}\n\n{terminal}")
 
 
+def is_summary(body):
+    return any(item["function"]["name"] == "generate_structured_output" for item in body.get("tools", []))
+
+
+def summary_response(text="只分析 M1，待核温度", *, usage=None):
+    value = dict.fromkeys(("task_overview", "current_state", "important_discoveries",
+                           "next_steps", "context_to_preserve"), text)
+    call = {"index": 0, "id": "same-id", "type": "function",
+            "function": {"name": "generate_structured_output", "arguments": json.dumps(value)}}
+    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls", usage=usage)
+
+
 def streamed_reply(*deltas, finish="stop"):
     chunks = [model_stream(delta, None).content for delta in deltas[:-1]]
     chunks.append(model_stream(deltas[-1], finish).content)
