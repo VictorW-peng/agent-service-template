@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useState, type Rea
 import type { Citation } from "../../core";
 import { CodeBlock } from "./CodeBlock";
 import { MathView } from "./MathView";
-import { hasMathSyntax, isMathSyntaxReady, isSafeUrl, loadMathSyntax, parseAst, type MdNode } from "./parseAst";
+import { hasMathSyntax, isMathSyntaxReady, loadMathSyntax, parseAst, sanitizeUrl, type MdNode } from "./parseAst";
 
 export interface RichMarkdownProps {
   text: string;
@@ -123,7 +123,7 @@ function renderNode(
     case "break":
       return <br key={key} />;
     case "link": {
-      const href = isSafeUrl(node.url) ? node.url : undefined;
+      const href = sanitizeUrl(node.url);
       if (!href) return <span key={key}>{children}</span>;
       const external = /^https?:/i.test(href);
       return (
@@ -138,10 +138,12 @@ function renderNode(
         </a>
       );
     }
-    case "image":
-      return isSafeUrl(node.url) ? (
-        <img key={key} src={node.url} alt={node.alt ?? ""} title={node.title ?? undefined} />
+    case "image": {
+      const src = sanitizeUrl(node.url);
+      return src ? (
+        <img key={key} src={src} alt={node.alt ?? ""} title={node.title ?? undefined} />
       ) : null;
+    }
     case "table": {
       const [head, ...rows] = node.children ?? [];
       return (

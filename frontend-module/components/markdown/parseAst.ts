@@ -78,13 +78,39 @@ export function loadMathSyntax(): Promise<MathExtensions> {
 const IGNORED_TEXT_CONTAINERS = ["code", "inlineCode", "math", "inlineMath"];
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
 
-export function isSafeUrl(url?: string): boolean {
-  if (!url) return false;
+export function sanitizeUrl(url?: string): string | undefined {
+  if (!url) return undefined;
   const trimmed = url.replace(CONTROL_CHARS, "").trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("//")) return false;
-  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
-  return /^(https?:|mailto:)/i.test(trimmed);
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("#")) {
+    return trimmed.includes("\\") ? undefined : trimmed;
+  }
+  if (trimmed.startsWith("/")) {
+    if (!/^\/(?![/\\])/.test(trimmed)) return undefined;
+    if (trimmed.includes("\\") || /^\/%5c/i.test(trimmed)) return undefined;
+    return trimmed;
+  }
+  if (!/^(https?:|mailto:)/i.test(trimmed)) return undefined;
+  if (/^https?:/i.test(trimmed)) {
+    if (!/^https?:\/\/(?![/\\])/i.test(trimmed)) return undefined;
+    if (/^https?:\/\/[^/?#]*\\/i.test(trimmed)) return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.hostname ? trimmed : undefined;
+    }
+    if (parsed.protocol === "mailto:") {
+      return trimmed;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function isSafeUrl(url?: string): boolean {
+  return sanitizeUrl(url) !== undefined;
 }
 
 /**
