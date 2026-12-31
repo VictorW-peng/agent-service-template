@@ -19,7 +19,9 @@ from template import application_name, tag_version, validate_path, version
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_PATHS = (
-    "app", ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
+    "app", ":(exclude,glob)app/framework/db/protocol_v1/**",
+    *(":(exclude,glob,icase)app/**/" + pattern for pattern in ("build.env", "*.key", "*.pem", "first-admin.json")),
+    ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
     ":(exclude,glob)app/**/__pycache__/**", ":(exclude,glob)app/**/tests/**",
     ":(exclude,glob)app/**/dist/**", ":(exclude,glob)app/**/*.py[co]",
 )
@@ -131,9 +133,10 @@ def tagged_files(tree, required, *, include_app=False):
             raise ValueError("Could not read tagged source")
     if include_app:
         required = (*required, "app/serve.py", "app/startup.py", "app/migrate.py", "app/bootstrap_admin.py",
-                    "app/framework/db/handoff.py", "app/framework/db/protocol_v1/project-meta.sql",
-                    "app/framework/db/protocol_v1/structure.json", "app/framework/db/protocol_v1/review.sql",
-                    "app/framework/db/protocol_v1/README.md")
+                    "app/framework/config/startup_contract.py", "app/framework/config/startup.schema.json",
+                    "app/framework/config/paths.py", "app/framework/db/protocol_v2/project-meta.sql",
+                    "app/framework/db/protocol_v2/structure.json", "app/framework/db/protocol_v2/review.sql",
+                    "app/framework/db/protocol_v2/README.md")
     for name in required:
         if not files.get(name, b"").strip():
             raise ValueError(f"Missing required release file: {name}")
@@ -142,7 +145,8 @@ def tagged_files(tree, required, *, include_app=False):
 
 def compose_files(tree, image, release, destination):
     required = ("deploy/compose/deploy.sh", "deploy/compose/compose.yaml",
-                "deploy/compose/auto.py", "deploy/source/launch.py", "compose.prepare.yaml")
+                "deploy/compose/compose.file.yaml", "deploy/compose/compose.certificates.yaml",
+                "deploy/compose/compose.admin.yaml", "compose.prepare.yaml")
     files = {Path(k).name: v for k, v in tagged_files(tree, required).items()}
     metadata = {"RELEASE_IMAGE": image, "RELEASE_NAME": release["name"], "RELEASE_VERSION": release["version"],
                 "RELEASE_COMMIT": release["commit"], "BASELINE_VERSION": release["baseline"]["version"],
@@ -189,7 +193,7 @@ def export_source(tree, release, output):
     required = ("application.json", "template.json", "startup.json", ".python-version", "pyproject.toml",
                 "uv.lock", "uv.toml", ".env.example", "service.sh", "scripts/linux/service.sh",
                 "scripts/linux/project.sh", "scripts/listener.py", "scripts/service_identity.py",
-                "deploy/source/agent.service.in", "deploy/source/agent-auto.service.in", "deploy/source/launch.py")
+                "deploy/source/agent.service.in")
     files = tagged_files(tree, required, include_app=True)
     files["release.json"] = (json.dumps(release, indent=2) + "\n").encode()
     release_name = f"{release['name']}-{release['version']}"
@@ -197,7 +201,7 @@ def export_source(tree, release, output):
     destination = output / f"{release_name}-source.tar.gz"
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = Path(temporary)
-        for path in (".env.example", ".python-version", "pyproject.toml", "uv.lock", "uv.toml"):
+        for path in ("startup.json", ".env.example", ".python-version", "pyproject.toml", "uv.lock", "uv.toml"):
             (root / path).write_bytes(files[path])
         read_example(root)
         try:

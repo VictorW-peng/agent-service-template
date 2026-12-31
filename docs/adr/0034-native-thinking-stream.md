@@ -4,7 +4,7 @@ status: proposed
 
 # 后端控制思考，按调用授权展示和限期恢复
 
-[PR #43 评审](../../.scratch/thinking-stream/review.md)调整了产品目标。本提案待评审，尚未替代 [ADR 0031](0031-thinking-stream.md)。旧版基线为 `bfd8faf`。本地实施和待验证项见[复验记录](../../.scratch/thinking-stream/review.md#复验记录)。
+[PR #43 评审](../../.scratch/thinking-stream/review.md)调整了产品目标。本提案待评审，尚未替代 [ADR 0033](0033-thinking-stream.md)。旧版基线为 `bfd8faf`。本地实施和待验证项见[复验记录](../../.scratch/thinking-stream/review.md#复验记录)。
 
 ## 决策提案
 

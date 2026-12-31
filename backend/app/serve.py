@@ -56,13 +56,27 @@ def main():
     args = parser.parse_args()
     if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE", "AGENT_MIGRATION_INPUT"} & os.environ.keys():
         parser.error("remove task inputs before starting the service")
+    checking = args.check or args.check_health
     try:
-        from .bootstrap import CheckError, check_production, create_app, create_debug_app, health, server_listener
+        from .bootstrap import (
+            CheckError, bind_environment, check_production, config_error, create_app, create_debug_app,
+            health, server_listener,
+        )
     except Exception:
-        if args.check or args.check_health:
+        if checking:
             parser.error("cannot load APP_ENV settings, application manifest or app.business.application")
         raise
-    if args.check or args.check_health:
+    try:
+        if not args.check_health:
+            bind_environment(action="check" if args.check else "start")
+    except Exception as error:
+        if checking:
+            key = config_error(error).item["key"]
+            if key != "agent":
+                parser.error("invalid " + key)
+            parser.error("cannot load APP_ENV settings, application manifest or app.business.application")
+        raise
+    if checking:
         try:
             if args.check:
                 host, port = server_listener(args.host, args.port)
@@ -71,7 +85,10 @@ def main():
                 health.check_health(args.host, args.port, args.expected_name, args.expected_version)
         except CheckError as error:
             parser.error(str(error))
-        except Exception:
+        except Exception as error:
+            key = config_error(error).item["key"]
+            if key != "agent":
+                parser.error("invalid " + key)
             parser.error("check application.json, SERVER_HOST, SERVER_PORT and AGENT_API_PREFIX")
         return
     if args.expected_name is not None or args.expected_version is not None:

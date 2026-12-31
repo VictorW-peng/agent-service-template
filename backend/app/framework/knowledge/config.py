@@ -1,5 +1,4 @@
 """Read the deployment's private knowledge bindings before opening any service."""
-import json
 import os
 from typing import Literal
 from urllib.parse import urlsplit
@@ -8,6 +7,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..config import paths
+from ..config.environment import read_knowledge_file, valid_knowledge_key
 from ..runtime.errors import valid_public_text
 
 
@@ -22,7 +22,7 @@ class Binding(BaseModel, strict=True, extra="forbid", frozen=True):
 
 class KnowledgeConfig(BaseModel, strict=True, extra="forbid", frozen=True, allow_inf_nan=False):
     base_url: str
-    key_env: str = Field(pattern=r"^[a-zA-Z_][a-zA-Z_0-9]*$")
+    key_env: str
     timeout_seconds: float = Field(gt=0)
     mode: Literal["auto", "agentic", "combined"]
     match_count: int = Field(ge=1, le=200)
@@ -30,6 +30,13 @@ class KnowledgeConfig(BaseModel, strict=True, extra="forbid", frozen=True, allow
     max_chunk_chars: int = Field(gt=0)
     max_total_chars: int = Field(gt=0)
     libraries: dict[str, Binding] = Field(min_length=1)
+
+    @field_validator("key_env")
+    @classmethod
+    def check_key_env(cls, value):
+        if not valid_knowledge_key(value):
+            raise ValueError
+        return value
 
     @field_validator("base_url")
     @classmethod
@@ -52,21 +59,11 @@ class KnowledgeConfig(BaseModel, strict=True, extra="forbid", frozen=True, allow
         return libraries
 
 
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError
-    return result
-
-
 def load_config() -> KnowledgeConfig | None:
     if not (name := os.getenv("AGENT_KNOWLEDGE_CONFIG", "").strip()):
         return None
     try:
-        path = (paths.ROOT / name).resolve(strict=True)
-        if not path.is_relative_to(paths.ROOT) or not path.is_file():
-            raise ValueError
-        data = json.loads(path.read_text("utf-8-sig"), object_pairs_hook=_unique)
+        data = read_knowledge_file(paths.ROOT, name)
         if isinstance(data, dict) and data.get("mode") == "off" and data.keys() <= KnowledgeConfig.model_fields.keys():
             return None
         config = KnowledgeConfig.model_validate(data)

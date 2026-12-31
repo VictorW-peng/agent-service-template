@@ -7,16 +7,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from ..config.environment import resolve_server_listener
+from ..config.environment import (
+    DEFAULT_ACCESS_CLOCK_SKEW_SECONDS, DEFAULT_CONFIRMATION_MAX_TTL_SECONDS, DEFAULT_DELEGATION_MAX_TTL_SECONDS,
+    DEFAULT_MAX_OUTPUT_BYTES, MAX_CLOCK_SKEW_SECONDS, MAX_OUTPUT_BYTES_LIMIT, MAX_TTL_SECONDS,
+    resolve_mcp_limits, resolve_server_listener,
+)
 
 DEFAULT_ALLOWED_ISSUERS = ("agent-service-template",)
-DEFAULT_DELEGATION_MAX_TTL_SECONDS = 300
-DEFAULT_CONFIRMATION_MAX_TTL_SECONDS = 300
-DEFAULT_ACCESS_CLOCK_SKEW_SECONDS = 30
-DEFAULT_MAX_OUTPUT_BYTES = 65536
-MAX_TTL_SECONDS = 3600
-MAX_CLOCK_SKEW_SECONDS = 300
-MAX_OUTPUT_BYTES_LIMIT = 1048576
 MIN_BEARER_TOKEN_LENGTH = 16
 MIN_DELEGATION_SECRET_LENGTH = 32
 
@@ -261,34 +258,7 @@ def load_mcp_service_settings(
             raise ValueError("AGENT_MCP_CONTRACT_VERSION must be an exact version without wildcards")
         contract_version = raw_version
 
-    delegation_max_ttl = _parse_bounded_int(
-        environ,
-        "AGENT_MCP_DELEGATION_MAX_TTL_SECONDS",
-        DEFAULT_DELEGATION_MAX_TTL_SECONDS,
-        minimum=1,
-        maximum=MAX_TTL_SECONDS,
-    )
-    confirmation_max_ttl = _parse_bounded_int(
-        environ,
-        "AGENT_MCP_CONFIRMATION_MAX_TTL_SECONDS",
-        DEFAULT_CONFIRMATION_MAX_TTL_SECONDS,
-        minimum=1,
-        maximum=MAX_TTL_SECONDS,
-    )
-    clock_skew = _parse_bounded_int(
-        environ,
-        "AGENT_MCP_ACCESS_CLOCK_SKEW_SECONDS",
-        DEFAULT_ACCESS_CLOCK_SKEW_SECONDS,
-        minimum=0,
-        maximum=MAX_CLOCK_SKEW_SECONDS,
-    )
-    max_output_bytes = _parse_bounded_int(
-        environ,
-        "AGENT_MCP_MAX_OUTPUT_BYTES",
-        DEFAULT_MAX_OUTPUT_BYTES,
-        minimum=1,
-        maximum=MAX_OUTPUT_BYTES_LIMIT,
-    )
+    delegation_max_ttl, confirmation_max_ttl, clock_skew, max_output_bytes = resolve_mcp_limits(environ)
 
     issuers_parsed = _parse_csv(environ.get("AGENT_MCP_ALLOWED_ISSUERS", ""), "AGENT_MCP_ALLOWED_ISSUERS")
     allowed_issuers = issuers_parsed or DEFAULT_ALLOWED_ISSUERS

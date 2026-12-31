@@ -28,9 +28,10 @@ def save(path, data):
 
 
 STARTUP_FILES = (
-    "app/startup.py", "app/migrate.py", "app/bootstrap_admin.py", "app/framework/db/handoff.py",
-    "app/framework/db/protocol_v1/project-meta.sql", "app/framework/db/protocol_v1/structure.json",
-    "app/framework/db/protocol_v1/review.sql", "app/framework/db/protocol_v1/README.md",
+    "app/startup.py", "app/migrate.py", "app/bootstrap_admin.py", "app/framework/config/paths.py",
+    "app/framework/config/startup.schema.json", "app/framework/config/startup_contract.py",
+    "app/framework/db/protocol_v2/project-meta.sql", "app/framework/db/protocol_v2/structure.json",
+    "app/framework/db/protocol_v2/review.sql", "app/framework/db/protocol_v2/README.md",
 )
 
 
@@ -67,7 +68,6 @@ class ImageRelease(unittest.TestCase):
         self.root = self.template / mount
         shutil.copytree(ROOT / "deploy/compose", self.root / "deploy/compose")
         (self.root / "deploy/source").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / "deploy/source/launch.py", self.root / "deploy/source/launch.py")
         shutil.copyfile(ROOT / "startup.json", self.root / "startup.json")
         shutil.copyfile(ROOT / "compose.prepare.yaml", self.root / "compose.prepare.yaml")
         (self.root / "scripts").mkdir(parents=True, exist_ok=True)
@@ -98,7 +98,6 @@ class ImageRelease(unittest.TestCase):
         root = Path(mount)
         for path in (*STARTUP_FILES, "service.sh", "scripts/linux/service.sh", "scripts/linux/project.sh",
                      "scripts/listener.py", "scripts/service_identity.py", "deploy/source/agent.service.in",
-                     "deploy/source/agent-auto.service.in", "deploy/source/launch.py",
                      ".env.example", "uv.toml", ".python-version", "startup.json",
                      "pyproject.toml", "uv.lock", "app/serve.py", "app/framework/config/environment.py"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +144,6 @@ class ImageRelease(unittest.TestCase):
             "application.json", "template.json", ".python-version", "pyproject.toml", "uv.lock",
             "startup.json", "uv.toml", ".env.example", "service.sh", "deploy/source/agent.service.in", "release.json",
             "scripts/linux/service.sh", "scripts/linux/project.sh", "scripts/listener.py",
-            "deploy/source/agent-auto.service.in", "deploy/source/launch.py",
             "scripts/service_identity.py", "app/serve.py",
             "app/framework/config/environment.py", "app/business/prompt.jinja", "app/business/data.csv",
             "app/migrations/01.sql",
@@ -185,7 +183,7 @@ class ImageRelease(unittest.TestCase):
         declared = json.loads((root / "startup.json").read_text("utf-8"))
         self.assertTrue(all((root / name).is_file() for name in declared["upgrade"]["light_managed"]))
         env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
-        env["AGENT_AUTH_MODE"] = "development"
+        env.update(AGENT_AUTH_MODE="development", DATABASE_TYPE="sqlite")
         check = subprocess.run([sys.executable, "-E", "-B", "-X", "utf8", "-m", "app.startup", "check",
                                 "local", "--json"], env=env, cwd=root, capture_output=True, timeout=120)
         self.assertEqual(check.returncode, 0, check.stdout)
@@ -309,7 +307,9 @@ class ImageRelease(unittest.TestCase):
 
     def test_tracked_runtime_files_never_enter_build_context(self):
         Path("agent/app").mkdir(parents=True)
-        for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test"):
+        for name in (".env", ".env.example", ".env.local", ".env.test", ".env.production", "app/.env.test",
+                     "app/first-admin.json", "app/test.key", "app/site.pem", "app/.startup/targets/local.json"):
+            (Path("agent") / name).parent.mkdir(parents=True, exist_ok=True)
             (Path("agent") / name).write_text("SYNTHETIC=value\n")
         self.check_delivery("agent", "v1.0.0")
 
@@ -553,7 +553,7 @@ class ImageRelease(unittest.TestCase):
         self.assertEqual(labels["org.opencontainers.image.version"], "1.0.0")
         for output in ([self.directory, root / "dist"] if with_source else [self.directory]):
             deploy = output / "equipment-agent-1.0.0-compose"
-            self.assertEqual({p.name for p in deploy.iterdir()}, {"deploy.sh", "compose.yaml", "release.env", "auto.py", "launch.py", "compose.prepare.yaml"})
+            self.assertEqual({p.name for p in deploy.iterdir()}, {"deploy.sh", "compose.yaml", "release.env", "compose.file.yaml", "compose.certificates.yaml", "compose.admin.yaml", "compose.prepare.yaml"})
             for resource in ("deploy.sh", "compose.yaml"):
                 tagged = (ROOT / "deploy/compose" / resource).read_bytes().replace(b"\r\n", b"\n")
                 self.assertEqual((deploy / resource).read_bytes(), tagged)
@@ -592,7 +592,7 @@ class ImageRelease(unittest.TestCase):
         mode = os.environ.get("RUN_FULL_IMAGE_RELEASE_TEST")
         full = mode in ("1", "sqlite")
         database = mode == "1"
-        if database and not all(os.environ.get(k) for k in ("IMAGE_TEST_POSTGRESQL_URL", "IMAGE_TEST_DATABASE_TARGET_FILE")):
+        if database and not all(os.environ.get(k) for k in ("IMAGE_TEST_DATABASE_ENV_FILE", "IMAGE_TEST_DATABASE_TARGET_FILE")):
             self.skipTest("requires a migrated disposable PostgreSQL test database and approved target binding")
         Path("agent").mkdir()
         Path("agent/.gitignore").write_text("/build.env\n__pycache__/\n")
@@ -646,25 +646,26 @@ class ImageRelease(unittest.TestCase):
         deploy.mkdir(exist_ok=True)
         shutil.copy2(ROOT / "compose.yaml", deploy)
         (deploy / ".env").write_text(f"BACKEND_IMAGE={image}\nBACKEND_PORT=0\nAPP_ENV=local\n")
-        (deploy / ".startup").mkdir(exist_ok=True)
-        (deploy / ".env.local.compose.local").write_text(
-            "AGENT_AUTH_MODE=development\n"
-            "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
-            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n")
+        (deploy / ".startup/targets").mkdir(parents=True, exist_ok=True)
+        inputs = "DATABASE_TYPE=sqlite\n"
         if database:
-            target = deploy / ".startup/test.json"
+            target = deploy / ".startup/targets/local.json"
             shutil.copyfile(os.environ["IMAGE_TEST_DATABASE_TARGET_FILE"], target)
             values = json.loads(target.read_text("utf-8"))
             assert values["database_id"] and values["environment"] == "local"
-            (deploy / "compose.override.yaml").write_text(
-                "services:\n  app:\n    environment:\n"
-                "      POSTGRESQL_DATABASE_URL: ${IMAGE_TEST_POSTGRESQL_URL:?}\n"
-                "      DATABASE_MIGRATION_MODE: validate\n"
-                "      DATABASE_TARGET_FILE: .startup/test.json\n"
-                "      PROJECT_ID: " + json.dumps(values["project_id"]) + "\n")
+            from app.framework.config.startup_contract import parse_env
+
+            fields = Path(os.environ["IMAGE_TEST_DATABASE_ENV_FILE"]).read_text("utf-8")
+            expected = {"DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME", "DATABASE_USERNAME",
+                        "DATABASE_PASSWORD", "DATABASE_SSL_MODE"}
+            assert set(parse_env(fields)) == expected
+            inputs = (fields + "\nDATABASE_TYPE=postgresql\nDATABASE_MIGRATION_MODE=validate\n"
+                      + "PROJECT_ID=" + values["project_id"] + "\n")
+        (deploy / ".env.local").write_text(
+            inputs + "AGENT_AUTH_MODE=development\n"
+            "AGENT_API_PREFIX=/api/agent\nOPENAI_MODEL=test\nOPENAI_API_KEY=test\n"
+            "OPENAI_BASE_URL=http://127.0.0.1:18743/v1\n", "utf-8")
         env = isolated_compose_env()
-        if env.get("AGENT_DOCKER_WSL") == "1":
-            env["WSLENV"] = ":".join(filter(None, (env.get("WSLENV"), "IMAGE_TEST_POSTGRESQL_URL")))
         compose = docker("compose", "-p", app_name)
         try:
             subprocess.run([*compose, "up", "--wait", "--no-build", "--pull", "never", "-d"], cwd=deploy, env=env, check=True)

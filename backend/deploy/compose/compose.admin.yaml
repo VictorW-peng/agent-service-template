@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      FIRST_ADMIN_FILE: /run/config/first-admin.json
+    volumes:
+      - type: bind
+        source: ${FIRST_ADMIN_FILE:?missing controlled mount}
+        target: /run/config/first-admin.json
+        read_only: true
+        bind:
+          create_host_path: false

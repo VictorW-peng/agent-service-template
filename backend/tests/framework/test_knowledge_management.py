@@ -12,6 +12,17 @@ from support.knowledge import configuration, deployment
 from support.runs import model_stream, replay, wait_run, with_model
 
 
+@pytest.mark.parametrize("key", [
+    "DATABASE_PASSWORD", "TOKEN_SECRET", "AGENT_BRIDGE_TOKEN", "OPENAI_API_KEY", "AGENT_MCP_BEARER_TOKEN",
+    "MCP_DELEGATION_SECRET", "MCP_CUSTOM_TOKEN", "mcp_custom_token", "database_password", "SERVER_PORT",
+])
+def test_knowledge_rejects_other_service_inputs(key):
+    from app.framework.knowledge.config import KnowledgeConfig
+
+    with pytest.raises(ValueError, match="key_env"):
+        KnowledgeConfig.model_validate(configuration(key_env=key))
+
+
 def test_enabled_requires_key_before_startup(deployment, monkeypatch):
     monkeypatch.delenv("TEST_KNOWLEDGE_API_KEY")
     with pytest.raises(ValueError, match="AGENT_KNOWLEDGE_CONFIG.*key_env"):

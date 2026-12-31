@@ -17,6 +17,11 @@ def build_application(*, include_tooling: bool = True) -> BusinessApp:
 
 
 def _declaration(*, include_tooling: bool) -> BusinessApp:
+    light = os.getenv("AGENT_LIGHT_ENABLED", "false")
+    if light not in ("true", "false"):
+        raise ValueError("Invalid AGENT_LIGHT_ENABLED")
+    if light == "true" and os.getenv("AGENT_BRIDGE_ENABLED") == "true":
+        raise ValueError("AGENT_API_PREFIX conflicts with bridge and light mode")
     assistant = BusinessApp(
         tool_adapters=(ToolAdapterSet(operations={"query": ReadOnly()}),),
         agent=AgentData(name="assistant"),
@@ -26,7 +31,7 @@ def _declaration(*, include_tooling: bool) -> BusinessApp:
             suggestions=("帮我起草一封工作邮件", "如何把一个复杂任务拆成可执行的步骤？"),
         ),
     )
-    if os.getenv("AGENT_LIGHT_ENABLED") == "true":
+    if light == "true":
         client = None
     else:
         client = build_client()
@@ -84,4 +89,5 @@ def bind_application(business: BusinessApp, begin, prefix: str):
 
 
 # Keep light settings validation inside create_app so production checks can identify the invalid key.
-application = _declaration(include_tooling=True)
+_template_application = _declaration(include_tooling=True)
+application = _template_application

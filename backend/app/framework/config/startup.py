@@ -3,10 +3,10 @@ import os
 import re
 import sys
 
-from .environment import CONFIG_KEYS, load_environment, resolve_server_listener
+from .environment import CONFIG_KEYS, error_key
 from .paths import ROOT
 
-CONTROL_KEYS = {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"}
+CONTROL_KEYS = {"FIRST_ADMIN_FILE"}
 
 
 class Blocked(Exception):
@@ -61,30 +61,23 @@ def database_mode():
 def configuration(environment, action, database_inputs):
     if os.environ.setdefault("APP_ENV", environment) != environment:
         raise Blocked("APP_ENV", "动作与进程环境冲突")
+    if "DATABASE_MIGRATION_CREDENTIAL_FILE" in os.environ:
+        raise Blocked("DATABASE_TYPE", remedy="移除旧迁移凭据")
     for key in CONTROL_KEYS:
         if key in os.environ and not (
-            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"} or
-            key == "DATABASE_MIGRATION_CREDENTIAL_FILE" and action == "db-migrate"
+            key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"}
         ):
             raise Blocked(key, "不属于当前作用域", "仅传给独立受控动作")
-    load_environment(ROOT)
-    resolve_server_listener(os.environ)
-    for switch in ("AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED"):
-        if os.getenv(switch, "false") not in {"true", "false"}:
-            raise Blocked(switch, remedy="明确选择 true 或 false")
+    from .settings import PROJECT, bind_environment, missing_settings
+    bind_environment(action=action)
     light = os.getenv("AGENT_LIGHT_ENABLED", "false") == "true"
-    if (environment != "local" or light) and os.getenv("AGENT_AUTH_MODE", "required") != "required":
-        raise Blocked("AGENT_AUTH_MODE")
     if not light and "FIRST_ADMIN_FILE" in os.environ:
         raise Blocked("FIRST_ADMIN_FILE", "仅轻量首管开通可提供")
     postgres = database_inputs(required=light or environment == "production")
     if os.getenv("AGENT_BRIDGE_ENABLED") == "true":
-        if os.getenv("AGENT_API_PREFIX", "/api") != "/api" or light:
-            raise Blocked("AGENT_API_PREFIX")
         origin = os.getenv("AGENT_BRIDGE_BASE_URL", "")
         if not origin or os.getenv("AGENT_CONTAINER") == "1" and not origin.startswith("https://"):
             raise Blocked("AGENT_BRIDGE_BASE_URL", remedy="容器需提供受信 HTTPS 地址，或改用原生回环")
-    from .settings import PROJECT, missing_settings
     if environment == "production" and action in {"check", "prepare", "db-prepare"}:
         if missing_settings():
             raise Blocked(missing_settings()[0])
@@ -99,7 +92,6 @@ def configuration(environment, action, database_inputs):
 
 def config_error(error):
     # Never propagate values, exception messages, paths or user-defined names.
-    for token in re.findall(r"[A-Z][A-Z0-9_]+", str(error)):
-        if token in CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV"}:
-            return Blocked(token)
+    if key := error_key(error, CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV", "APP_ENV_FILE"}):
+        return Blocked(key)
     return Blocked("agent", remedy="核对业务声明和环境文件")

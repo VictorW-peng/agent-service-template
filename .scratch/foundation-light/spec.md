@@ -8,7 +8,7 @@ Status: done
 
 ## Solution
 
-只部署现有 React 宿主和一个 Agent 服务。Agent 服务内的应用模块负责账号密码、成员、角色授权、台账和应用审计。沿用[用户确认的业务原型](../../../app-project-templates/.scratch/foundation-local/prototype.html)、[应用身份](../../../docs/platform/contracts/application-identity.md)和[宿主装配](../../../docs/platform/contracts/application-composition.md)。按[六批计划](../../../docs/planning/application-foundation.md)实施，复用第二批助手与同一套宿主。
+只部署现有 React 宿主和一个 Agent 服务。Agent 服务内的应用模块负责账号密码、成员、角色授权、台账和应用审计。沿用[用户确认的业务原型](../../../app-project-templates/.scratch/foundation-local/prototype.html)、[应用身份](../../../docs/platform/contracts/application-identity.md)和[宿主装配](../../../docs/platform/contracts/application-composition.md)。按[六批计划](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md)实施，复用第二批助手与同一套宿主。
 
 ## User Stories
 
@@ -22,7 +22,7 @@ Status: done
 
 ## Testing Decisions
 
-离线验证见[评审与复验](review.md)。[平台实测](platform-verification.md)记录了三域迁移、重启和 R06 复验，入口及代理组合见[平台组合验收](../../../docs/planning/application-foundation.md#第六批提交版联验)。专项明细按工单标注的环境区分。
+离线验证见[评审与复验](review.md)。[平台实测](platform-verification.md)记录了三域迁移、重启和 R06 复验，入口及代理组合见[平台组合验收](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。专项明细按工单标注的环境区分。
 
 - [x] **L1** [01](issues/01-application.md) 在独立业务域初始化指定首管。对照 React 的 12 条路径、14 项应用操作验证登录、成员与角色分权、台账、审计回滚和两种凭据。
 - [x] **L2** [02](issues/02-composition.md) 同端口访问应用与助手，匿名仅能办理登录，失效凭据可幂等退出。两权分授，受权查询与台账同源，原登录失效或撤权后阻止相应交付。

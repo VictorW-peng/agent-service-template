@@ -1,4 +1,9 @@
+import json
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import yaml
 
@@ -9,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_compose_tests_do_not_inherit_local_files_or_ports(monkeypatch):
-    keys = {"COMPOSE_ENV_FILES", "COMPOSE_FILE", "APP_ENV", "BIND_ADDRESS", "BACKEND_IMAGE", "BACKEND_PORT"}
+    keys = {"COMPOSE_ENV_FILES", "COMPOSE_FILE", "APP_ENV", "BIND_ADDRESS", "BACKEND_IMAGE", "BACKEND_PORT",
+            "DATABASE_HOST", "DATABASE_PASSWORD", "AGENT_TARGET_DIR", "APP_ENV_FILE", "FIRST_ADMIN_FILE"}
     for key in keys:
         monkeypatch.setenv(key, "host-value")
     monkeypatch.setenv("AGENT_DOCKER_WSL", "1")
@@ -35,10 +41,14 @@ def test_production_image_and_single_service_debug_compose():
     app = services["app"]
     assert app["build"]["context"] == "."
     assert app["build"]["target"] == "backend"
-    assert app["environment"]["APP_ENV"] == "${APP_ENV:-local}"
-    assert app["env_file"] == [{"path": ".env.${APP_ENV:-local}.compose.local", "required": True, "format": "raw"}]
+    assert app["environment"]["APP_ENV"] == "local"
+    assert app["environment"]["APP_ENV_FILE"] == "/run/config/local.env"
+    assert app["environment"]["DATABASE_HOST"] is None
+    assert "env_file" not in app
     assert app["environment"]["AGENT_WORKSPACE_DIR"] == "/service/workspace"
-    assert app["volumes"] == ["agent-workspace:/service/workspace", "./.startup:/service/backend/.startup:ro"]
+    _, private, targets = app["volumes"]
+    assert private["source"] == "./.env.local" and private["read_only"]
+    assert targets["target"] == "/service/backend/.startup/targets" and targets["read_only"]
     assert app["ports"] == ["${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"]
 
 
@@ -48,13 +58,14 @@ def test_production_compose_uses_existing_image_and_read_only_runtime_configurat
     app = config["services"]["app"]
     assert "build" not in app and app["pull_policy"] == "never"
     assert app["restart"] == "unless-stopped"
-    assert app["environment"] == {"APP_ENV": "production", "AGENT_WORKSPACE_DIR": "/service/workspace"}
+    assert app["environment"]["APP_ENV"] == "production" and "APP_ENV_FILE" not in app["environment"]
     assert "env_file" not in app
-    workspace, private, binding = app["volumes"]
-    assert binding["read_only"] and binding["target"] == "/service/backend/.startup"
-    assert "MIGRATION" not in str(app) and "FIRST_ADMIN" not in str(app)
+    workspace, binding = app["volumes"]
+    private, = yaml.safe_load((ROOT / "deploy/compose/compose.file.yaml").read_text())["services"]["app"]["volumes"]
+    assert binding["read_only"] and binding["target"] == "/service/backend/.startup/targets"
+    assert "MIGRATION_CREDENTIAL" not in str(app) and "FIRST_ADMIN" not in str(app)
     assert workspace == "agent-workspace:/service/workspace"
-    assert private["target"] == "/service/backend/.env.production"
+    assert private["target"] == "/run/config/production.env"
     assert private["read_only"] and not private["bind"]["create_host_path"]
     assert app["ports"] == ["${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-15002}:8000"]
     probe = app["healthcheck"]["test"]
@@ -62,35 +73,44 @@ def test_production_compose_uses_existing_image_and_read_only_runtime_configurat
     assert "--expected-name" in probe and "--expected-version" in probe
 
 
-def test_job_mounts_are_scoped(tmp_path, monkeypatch):
-    import runpy
-    import shutil
-    import subprocess
-
-    for name in ("source/launch.py", "compose/auto.py"):
-        shutil.copy(ROOT / "deploy" / name, tmp_path)
-    compose = runpy.run_path(str(tmp_path / "auto.py"))["Compose"]
-    runner = object.__new__(compose)
-    runner.runtime, runner.migration = 101, 102
-    runner.file = tmp_path / "task.json"
-    runner.image = "immutable"
-    runner.target = tmp_path
-    monkeypatch.setenv("RELEASE_NAME", "sample")
-    monkeypatch.setenv("RELEASE_VERSION", "1.0.0")
-    monkeypatch.setenv("FIRST_ADMIN_FILE", "excluded")
-    monkeypatch.setattr(subprocess, "Popen", lambda args, **opts: (args, opts))
-    names = set()
-    for phase in ("check", "db-migrate", "start"):
-        args, options = runner.start(phase, tmp_path / phase / "control")
-        command = " ".join(map(str, args))
-        names.add(args[args.index("--name") + 1])
-        assert ("compose.prepare.yaml" in command) == (phase == "db-migrate")
-        assert ("task.json" in command) == (phase == "db-migrate")
-        assert ("DATABASE_MIGRATION_CREDENTIAL_FILE" in command) == (phase == "db-migrate")
-        assert ("--service-ports" in args) == (phase == "start")
-        assert "--rm" in args and options["env"]["RELEASE_IMAGE"] == runner.image
-        assert not {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"} & options["env"].keys()
-    assert len(names) == 3
-    assert runner.file is None
+def test_job_mounts_are_scoped():
     volume, = yaml.safe_load((ROOT / "compose.prepare.yaml").read_text())["services"]["app"]["volumes"]
-    assert volume["target"] == "/service/backend/.startup" and not volume["read_only"]
+    assert volume["target"] == "/service/backend/.startup/targets" and not volume["read_only"]
+    for name in ("compose.yaml", "deploy/compose/compose.yaml"):
+        app = yaml.safe_load((ROOT / name).read_text())["services"]["app"]
+        assert "FIRST_ADMIN_FILE" not in app["environment"]
+        assert app["environment"]["DATABASE_MIGRATION_MODE"] is None
+        assert not any("CREDENTIAL" in key for key in app["environment"])
+
+
+def test_local_compose_healthcheck_uses_mounted_prefix(tmp_path):
+    from app.framework.config.settings import PROJECT
+
+    app = yaml.safe_load((ROOT / "compose.yaml").read_text("utf-8"))["services"]["app"]
+    probe = app["healthcheck"]["test"]
+    assert probe == ["CMD", ".venv/bin/python", "-m", "app.framework.config.health",
+                     "--host", "127.0.0.1", "--port", "8000"]
+    private = tmp_path / "local.env"
+    private.write_text("AGENT_API_PREFIX=/api/agent\nRUN_TIMEOUT_SECONDS=invalid\n")
+    env = dict(isolated_compose_env(), APP_ENV=app["environment"]["APP_ENV"], APP_ENV_FILE=str(private))
+    paths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(status="ok", app=PROJECT["name"], version=PROJECT["version"],
+                                             model_configured=False)).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            # Run the declared module with an ephemeral port instead of claiming port 8000.
+            subprocess.run([sys.executable, "-B", "-S", *probe[2:-1], str(server.server_port)],
+                           cwd=ROOT, env=env, check=True, timeout=15)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert paths == ["/api/agent/health"]

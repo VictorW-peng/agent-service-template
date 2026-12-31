@@ -15,7 +15,8 @@ def application_schema(scope="application"):
     env = {
         "AGENT_LIGHT_ENABLED": "true", "AGENT_AUTH_MODE": "required", "AGENT_BRIDGE_ENABLED": "false",
         "AGENT_API_PREFIX": "/api/agent", "AGENT_ID": os.getenv("AGENT_ID", "").strip() or "agent",
-        "APP_ENV": os.getenv("APP_ENV") or "local", "AUTH__WEB_ORIGINS": "https://export.invalid",
+        "APP_ENV": os.getenv("APP_ENV") or "local", "AUTH_WEB_ORIGINS": "https://export.invalid",
+        "AUTH_LOGIN_MODE": "local", "AUTH_COOKIE_PATH": "/api",
     }
     if scope == "xinjing":
         from app.business.light import build_xinjing_router
@@ -81,5 +82,9 @@ def main(argv=None):
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     # Importing the business package in this CLI must never activate a deployment's clients.
-    os.environ.update(PYTHON_DOTENV_DISABLED="1", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
+    from app.framework.config.environment import CONFIG_KEYS
+    selected = os.getenv("AGENT_ID", "").strip() or "agent"
+    for key in CONFIG_KEYS | {"APP_ENV_FILE", "FIRST_ADMIN_FILE"}:
+        os.environ.pop(key, None)
+    os.environ.update(AGENT_ID=selected, PYTHON_DOTENV_DISABLED="1", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
     main()

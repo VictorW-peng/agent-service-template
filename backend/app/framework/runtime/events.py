@@ -278,8 +278,10 @@ class Events:
                 sub.end("access_unavailable")
 
         checks = None
+        preview_run = None
 
         async def permitted(row=None):
+            nonlocal preview_run
             if checks:
                 await checks.ready()
             if sub.ending or not row:
@@ -313,6 +315,12 @@ class Events:
             if row["type"] not in ("answer.preview", "answer.delta", "thinking.delta", "tool.output", "tool.finished"):
                 return not sub.ending
             output = self.outputs.get((sid, row["run_id"]))
+            if row["type"] == "answer.preview":
+                # A new subscriber must revalidate even an already queued tail.
+                # The online loop fences every frame against output revocation.
+                if not output or output.revoked or preview_run == row["run_id"]:
+                    return True
+                preview_run = row["run_id"]
             if output:
                 same = self.access is not None and output.access.access.same_login(self.access)
                 try:

@@ -17,19 +17,17 @@ def database_inputs(required=False):
     project = os.getenv("PROJECT_ID", "")
     if project and not re.fullmatch("[a-z][a-z0-9]*(-[a-z0-9]+)*", project):
         raise Blocked("PROJECT_ID")
-    raw = os.getenv("POSTGRESQL_DATABASE_URL", "")
-    target = os.getenv("DATABASE_TARGET_FILE", "")
-    if not required and not (raw or target):
+    if "POSTGRESQL_DATABASE_URL" in os.environ:
+        raise Blocked("DATABASE_TYPE", remedy="移除旧连接串并配置数据库分字段")
+    storage = os.getenv("DATABASE_TYPE")
+    if storage == "sqlite" and not required and os.getenv("APP_ENV", "local") == "local" and not (
+            os.getenv("AGENT_BRIDGE_ENABLED") == "true" or os.getenv("AGENT_LIGHT_ENABLED") == "true"):
         return False
-    from .connection import parse_database_url
-    try:
-        url, _ = parse_database_url(raw)
-        if os.getenv("AGENT_CONTAINER") == "1" and url.host in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError()
-        if not all((url.database, url.host, url.username)) or url.query:
-            raise ValueError()
-    except Exception:
-        raise Blocked("POSTGRESQL_DATABASE_URL", remedy="提供完整的 postgresql+asyncpg 连接") from None
+    if storage != "postgresql":
+        raise Blocked("DATABASE_TYPE")
+    from .connection import database_url
+    database_url()
+    target = os.getenv("DATABASE_TARGET_FILE", "")
     if not project:
         raise Blocked("PROJECT_ID")
     if not target.strip() or target != target.strip():
@@ -88,6 +86,16 @@ def read_target(schemas):
         data = read_private(path)
         fields = {"format", "project_id", "environment", "instance_id", "database_name",
                   "dedicated", "domains", "approved_routes"}
+        if "approved_empty_schemas" in data:
+            fields.add("approved_empty_schemas")
+            reserved = data["approved_empty_schemas"]
+            excluded = {"agentscope", "agent_app", "light_app", "project_meta", "information_schema",
+                        "java_framework_history", "java_business_history", *schemas}
+            if (not isinstance(reserved, list) or not all(
+                    isinstance(s, str) and re.fullmatch("[a-z][a-z0-9_]{0,62}", s)
+                    and not s.startswith("pg_") and s not in excluded for s in reserved)
+                    or len(set(reserved)) != len(reserved)):
+                raise ValueError()
         if "database_id" in data:
             if str(UUID(data["database_id"])) != data["database_id"]:
                 raise ValueError()
@@ -129,49 +137,56 @@ async def endpoint(conn, target):
     return row, route
 
 
-def migration_url(target):
-    from sqlalchemy.engine import URL
+def prepare_binding(target, selected, *, initial=False):
+    """Exercise the same atomic write path before DDL. Never touch a bound directory."""
+    current = read_target(selected)
+    if current == target and target.get("database_id"):
+        return target
+    if current and current.get("database_id") and current == dict(target, database_id=current["database_id"]):
+        return current
+    if current != target and not (initial and current is None):
+        raise Blocked("DATABASE_TARGET_FILE", "目标批准已经变更", code="target")
     try:
-        data = read_private(os.environ["DATABASE_MIGRATION_CREDENTIAL_FILE"], secret=True)
-        if (set(data) != {"driver","host","port","database","username","password","ssl"}
-                or data["driver"] != "postgresql+asyncpg" or type(data["port"]) is not int
-                or not all(_identifier(data[k]) for k in ("host", "database", "username"))
-                or not isinstance(data["password"], str) or not data["password"].strip()
-                or data["ssl"] not in ("disable","allow","prefer","require","verify-ca","verify-full")
-                or data["database"] != target["database_name"]
-                or not any(data["host"] == route["host"] and data["port"] == route["port"]
-                           for route in target["approved_routes"])):
-            raise ValueError()
-        return URL.create(data["driver"], data["username"], data["password"], data["host"], data["port"],
-                          data["database"], query={"ssl": data["ssl"]})
-    except (TypeError, KeyError, ValueError, OSError):
-        raise Blocked("DATABASE_MIGRATION_CREDENTIAL_FILE", "迁移凭据未受控或与目标不符",
-                      "仅向独立迁移任务提供受限文件", code="permission") from None
+        _write_target(target, target)
+    except (OSError, ValueError):
+        raise Blocked("DATABASE_TARGET_FILE", "首次准备需可写目标目录", "在可写挂载中执行 prepare", code="permission") from None
+    return target
 
 
 def save_binding(target, database_id):
-    import tempfile
-    path = target_file()
     binding = dict(target, database_id=database_id)
     if target.get("database_id"):
         if target != binding:
             raise Blocked("DATABASE_TARGET_FILE", code="target")
         return
+    _write_target(target, binding)
+
+
+def _write_target(target, binding):
+    import tempfile
+    path = target_file()
     if any(p.is_symlink() or p.is_junction() for p in path.parents):
         raise Blocked("DATABASE_TARGET_FILE", code="target")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stage = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as f:
+        payload = json.dumps(binding, ensure_ascii=False, indent=2).encode("utf-8")
+        if binding == target and path.exists():
+            # The pre-DDL replacement must preserve the operator's approval byte for byte.
+            original = path.read_bytes()
+            if json.loads(original.decode("utf-8"), object_pairs_hook=unique) != target:
+                raise Blocked("DATABASE_TARGET_FILE", code="target")
+            payload = original
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as f:
             stage = Path(f.name)
-            json.dump(binding, f, ensure_ascii=False, indent=2)
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
         try:
             os.link(stage, path)
         except FileExistsError:
             current = read_private(path)
-            if current == binding:
+            if current == binding and "database_id" in binding:
                 return
             if current != target or "database_id" in current:
                 raise Blocked("DATABASE_TARGET_FILE", "目标冲突", "请核对已有绑定", code="target")
@@ -187,27 +202,38 @@ def save_binding(target, database_id):
             stage.unlink(missing_ok=True)
 
 
+def _address(host, port):
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{host}:{port}"
+
+
 def describe_target(result):
     import sys
     row = result.server
-    if sys.__stderr__ and sys.__stderr__.isatty() and _identifier(row.database_name):
-        print("实例", row.server_addr, row.server_port, "数据库", row.database_name,
-              "项目", os.environ["PROJECT_ID"], "环境", os.environ["APP_ENV"], file=sys.__stderr__)
+    if sys.__stderr__ and _identifier(row.database_name):
+        entry = _address(result.route["host"], result.route["port"])
+        server = _address(row.server_addr, row.server_port)
+        route = f"连接入口 {entry}"
+        if entry != server:
+            route += f"，PostgreSQL 服务端 {server}"
+        print(route, file=sys.__stderr__)
+        print("数据库", row.database_name, "OID", row.database_oid, "项目", os.environ["PROJECT_ID"],
+              "环境", os.environ["APP_ENV"], file=sys.__stderr__)
 
 
 def confirm_target(result, selected):
     import sys
     row = result.server
     if (os.getenv("APP_ENV") == "production" or not sys.stdin.isatty() or not sys.__stderr__.isatty()
-            or not _identifier(row.database_name) or not ipaddress.ip_address(row.server_addr).is_loopback
-            or result.route["host"] not in {"localhost", "::1", "127.0.0.1"}):
+            or not _identifier(row.database_name) or not _route(result.route)):
         raise Blocked("DATABASE_TARGET_FILE", "尚未批准实际数据库", "在本机终端确认或由部署方提供受控目标", code="target")
-    print("仅核对本机开发或测试专库。禁止将已有业务库作为空库接管。", file=sys.__stderr__)
+    print("请与 Infra 核对实测开发或测试专库。禁止将已有业务库作为空库接管。", file=sys.__stderr__)
     describe_target(result)
     print("确认专用目标请输入 yes，其他输入取消。", file=sys.__stderr__, flush=True)
     if sys.stdin.readline().strip() != "yes":
         raise Blocked("DATABASE_TARGET_FILE", "未确认数据库", "重新运行 prepare", code="target")
     return dict(format=1, project_id=os.environ["PROJECT_ID"], environment=os.environ["APP_ENV"],
-                instance_id=result.instance_id or f"loopback:{row.server_addr}:{row.server_port}",
+                instance_id=result.instance_id or f"{row.server_addr}:{row.server_port}",
                 database_name=row.database_name,
                 dedicated=True, domains=list(selected), approved_routes=[result.route])

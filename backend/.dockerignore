@@ -1,7 +1,6 @@
 **
 !Dockerfile
 !build.env.example
-!build.env
 !scripts/
 scripts/**
 !scripts/package_sources.py
@@ -23,3 +22,8 @@ scripts/**
 **/dist/
 **/.git/
 **/.startup/
+**/build.env
+**/*.key
+**/*.pem
+app/framework/db/protocol_v1/
+**/first-admin.json

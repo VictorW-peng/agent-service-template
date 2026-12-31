@@ -11,12 +11,18 @@ from pathlib import Path
 
 import pytest
 
+from app.framework.config.environment import CONFIG_KEYS
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def service(tmp_path):
-    for name in ("template.json", "pyproject.toml", "uv.lock", "uv.toml", ".python-version",
+def service(tmp_path, monkeypatch):
+    # Importing the application in the pytest process resolves local defaults.
+    # Let the installed service resolve its own selection and process overrides.
+    for key in (*CONFIG_KEYS, "APP_ENV", "APP_ENV_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    for name in ("template.json", "startup.json", "pyproject.toml", "uv.lock", "uv.toml", ".python-version",
                  ".env.example", ".gitignore", "AGENTS.md"):
         shutil.copyfile(ROOT / name, tmp_path / name)
     shutil.copy(ROOT / ("service.ps1" if os.name == "nt" else "service.sh"), tmp_path)
@@ -71,7 +77,7 @@ def control(service, *args):
 def test_service_help_is_read_only(service):
     result = control(service)
     assert result.returncode == 0, result.stderr
-    for word in ("install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "clean",
+    for word in ("setup [local]", "install", "run ", "start", "restart", "stop", "status", "logs", "test", "verify", "clean",
                  ".env.local", ".env.test", ".runtime"):
         assert word.encode() in result.stdout
     assert b"build" not in result.stdout

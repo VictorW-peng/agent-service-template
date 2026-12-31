@@ -14,7 +14,7 @@ Status: ready-for-agent
 
 首批支持新生成的业务 Agent 应用及其后续追加、升级。开发人员按项目根目录指引，用本机向导确认开发专库，在受控入口完成指定首管开通，再从选定通道登录。再次启动核对同一目标和已有授权。生产默认以运行账号只读检查，部署方可以独立迁移，或显式启用启动前迁移。缺少模型时开发和测试仍能登录和办理获准业务，在发送前看到“模型尚未配置，暂时无法发送”。
 
-依据平台已批准的[九项决策、评审修订和组合验收](../../../docs/workflows/project-initialization.md)、[首次启动约定](../../../docs/platform/contracts/project-startup.md)、[迁移决策](../../../docs/adr/0001-versioned-database-migrations.md)、[装配契约](../../../docs/platform/contracts/application-composition.md)、[身份契约](../../../docs/platform/contracts/application-identity.md)和[平台术语](../../../GLOSSARY.md)。下文列全本仓责任，跨仓提案经平台对齐后纳入设计。
+依据平台已批准的[九项决策、评审修订和组合验收](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-initialization.md)、[首次启动约定](../../../docs/platform/contracts/project-startup.md)、[迁移决策](../../../docs/adr/0001-versioned-database-migrations.md)、[装配契约](../../../docs/platform/contracts/application-composition.md)、[身份契约](../../../docs/platform/contracts/application-identity.md)和[平台术语](../../../GLOSSARY.md)。下文列全本仓责任，跨仓提案经平台对齐后纳入设计。
 
 ## User Stories
 

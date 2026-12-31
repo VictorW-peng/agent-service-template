@@ -53,6 +53,24 @@ class LiveStreamTests(unittest.IsolatedAsyncioTestCase):
         ids = await self.store.accept("hello")
         self.sid, self.rid = ids["session_id"], ids["run_id"]
 
+    async def test_restricted_previews_review_once_per_stream_then_at_commit(self):
+        from types import SimpleNamespace
+
+        self.enterContext(patch("app.framework.runtime.output.BATCH_SECONDS", 10))
+        access = Access.development("test")
+        run = SimpleNamespace(access=access, recheck=AsyncMock(), restricted=False, requires_reuse=True)
+        events = self.events.for_store(self.store, access)
+        async with events.record(self.sid, self.rid, access=run) as emit:
+            await emit("run.started", {"_entry_id": "start"})
+            run.restricted = True
+            async with aclosing(events.subscribe(self.sid, 2, live=True)) as stream:
+                self.assertEqual((await anext(stream))["type"], "stream.ready")
+                for n in range(32):
+                    await emit("answer.delta", {"text": "word"})
+                    self.assertEqual((await anext(stream))["n"], n + 1)
+                self.assertEqual(run.recheck.await_count, 2)
+        self.assertEqual(run.recheck.await_count, 3)
+
     async def test_idle_and_live_subscriptions_recheck_and_discard_backlog(self):
         from app.framework.runtime.contracts import Permit
 

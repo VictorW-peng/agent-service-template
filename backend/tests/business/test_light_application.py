@@ -17,7 +17,7 @@ from app.business.light.security import hash_password
 
 ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_ID="workshop",
            AGENT_API_PREFIX="/api/agent", AGENT_BRIDGE_ENABLED="false", APP_ENV="test",
-           AUTH__WEB_ORIGINS="https://site.test")
+           AUTH_LOGIN_MODE="local", AUTH_COOKIE_PATH="/api", AUTH_WEB_ORIGINS="https://site.test")
 WEB = {"X-App-Client": "browser", "Origin": "https://site.test"}
 ROOT = {"username": "workshop-root", "password": "sample-only-42"}
 AGENT = "business:agent:use"
@@ -183,8 +183,8 @@ def test_password_and_lock_window(site, browser, monkeypatch):
     assert site.post(LOGIN, json={**ROOT, "password": body["new_password"]}).status_code == 200
 
 
-@pytest.mark.parametrize("site", [{"APP_ENV": "production", "AUTH__COOKIE_PATH": "/tools/api",
-                                  "AUTH__COOKIE_PERSISTENT": "false", "AUTH__EXPIRE_MINUTES": "2"}], indirect=True)
+@pytest.mark.parametrize("site", [{"APP_ENV": "production", "AUTH_COOKIE_PATH": "/tools/api",
+                                  "AUTH_COOKIE_PERSISTENT": "false", "AUTH_EXPIRE_MINUTES": "2"}], indirect=True)
 def test_shared_terminal(site, monkeypatch):
     clock = service.now()
     monkeypatch.setattr(service, "now", lambda: clock)
@@ -313,8 +313,11 @@ def test_current_grants_and_ledger(site, monkeypatch):
     ref = reference(site, user)
     decision = partial(site.call, site.local.decide, **ref)
     query = partial(site.call, site.local.in_use, **ref, run_id="r1", invocation_id="i1")
+    before = audits(site)
+    assert before[-1].action == "agent:resolve"
     for target in ({"kind": "app"}, {"kind": "agent"}, TOOL, {**TOOL, "source": list(SOURCE)}, REUSE):
         assert decision(target=target) is None
+    assert audits(site) == before
     for target in ({"kind": "app", "extra": 1}, {**TOOL, "source": ("remote", *SOURCE[1:])},
                    {**TOOL, "arguments": {"id": 1}}, {**TOOL, "initiator": "user"}, {**TOOL, "run_id": ""},
                    {**REUSE, "origin_run_id": None}, {**REUSE, "scope_ref": "other"}, {**REUSE, "arguments": {}}):

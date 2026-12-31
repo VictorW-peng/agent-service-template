@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from sqlalchemy import Column, Integer, MetaData, Table
 
-from support.store_fixture import development_store
 from app.framework.agentscope.schema import sdk_schema
 from app.extensions import BusinessSchema, TableGrant
 
@@ -42,52 +41,16 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         self.versions = root / "versions"
         self.versions.mkdir()
 
-    @unittest.skipUnless(os.getenv("STORE_TEST_POSTGRESQL_URL"), "requires PostgreSQL")
-    async def test_business_migration_preserves_agent_history(self):
-        from uuid import uuid4
-        from sqlalchemy import text
-        from app.framework.db.connection import create_engine
-        from app.framework.db.startup import runtime_database
-        from app.framework.db.store import Store
+    def test_business_requires_reviewed_structure_before_connecting(self):
+        from app.framework.db.errors import DatabaseStartupError
+        from app.framework.db.inspection import plans
 
-        url = os.environ["STORE_TEST_POSTGRESQL_URL"]
-        self.enterContext(patch.dict(os.environ, POSTGRESQL_DATABASE_URL=url))
-        schema = "reports_" + uuid4().hex
-        (self.versions / "daily.py").write_text(f"""
-from alembic import op
-revision = "daily"
-down_revision = None
-
-def upgrade():
-    op.execute("CREATE TABLE {schema}.daily (number integer PRIMARY KEY)")
-""")
-        metadata = MetaData(schema=schema)
-        daily = Table("daily", metadata, Column("number", Integer, primary_key=True))
-        business = BusinessSchema(schema, metadata, self.versions, {"daily": TableGrant(("SELECT", "INSERT"))})
-        engine = create_engine(url)
-        self.addAsyncCleanup(engine.dispose)
-        async with engine.begin() as conn:
-            await conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
-
-        async def cleanup():
-            async with engine.begin() as conn:
-                await conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
-
-        self.addAsyncCleanup(cleanup)
-        app_store = Store(engine, schema)
-        store = development_store(app_store)
-        ids = await store.accept("initial")
-        sid = ids["session_id"]
-        self.addAsyncCleanup(app_store.purge, sid)
-        self.addAsyncCleanup(store.delete, sid)
-        await store.finish(ids["run_id"], "completed", state={})
-        async with runtime_database(sdk_schema(), business) as (runtime, _):
-            self.assertIn(sid, await development_store(Store(runtime, schema)).visible_sessions())
-            async with runtime.begin() as conn:
-                self.assertEqual(await conn.scalar(text(f"SELECT version_num FROM {schema}.alembic_version")), "daily")
-                await conn.execute(daily.insert().values(number=42))
-            async with runtime.connect() as conn:
-                self.assertEqual(await conn.scalar(daily.select()), 42)
+        (self.versions / "daily.py").write_text('revision = "daily"\ndown_revision = None\n')
+        metadata = MetaData(schema="reports")
+        Table("daily", metadata, Column("number", Integer, primary_key=True))
+        business = BusinessSchema("reports", metadata, self.versions, {"daily": TableGrant(("SELECT", "INSERT"))})
+        with self.assertRaisesRegex(DatabaseStartupError, "structure.json"):
+            list(plans(sdk_schema(), business))
 
     async def test_missing_business_table_or_sequence_permission_blocks_startup(self):
         from unittest.mock import AsyncMock, MagicMock
@@ -432,40 +395,58 @@ def test_java_public_and_history_require_matching_owners():
     from app.framework.db.inspection import check_application_domain
 
     domain = Row(schema_name="public", domain_id="application", service_id="java-backend",
-                 engine="flyway", migration_role="migrator")
+                 engine="flyway", application_role="migrator")
     history = "java_framework_history"
     stream = ("public", "framework")
-    streams = {stream: Row(history_schema=history, history_table="flyway_schema_history")}
+    streams = {stream: Row(history_schema=history, history_table="flyway_schema_history", revision="1", target="1")}
     item = ("table", "", "item")
     table = ("table", "", "flyway_schema_history")
 
-    def check(public=True, schema="migrator", owner="migrator", flyway="migrator"):
-        conn = Row(scalar=AsyncMock(return_value=public))
-        objects = {"public": {item: (owner, None)}, history: {table: (flyway, None)}}
+    def check(public=True, schema="migrator", owner="migrator", flyway="migrator", extra_grant=None):
+        def schema_result(ok):
+            return Row(one_or_none=lambda: Row(owned=ok, provisioned=False, usable=True, writable=True))
+
+        def grants(statement, params):
+            assert "aclexplode" in str(statement) and "attacl" in str(statement)
+            return params["schema"] == extra_grant
+
+        conn = Row(scalar=AsyncMock(side_effect=grants), execute=AsyncMock(side_effect=[
+            schema_result(public), schema_result(schema == "migrator"),
+            Row(all=lambda: [Row(success=True, version="1")]),
+        ]))
+        keys = (table, ("index", "", "flyway_schema_history_pk"),
+                ("constraint", "flyway_schema_history", "flyway_schema_history_pk"),
+                ("index", "", "flyway_schema_history_s_idx"))
+        objects = {"public": {item: (owner, None)}, history: {key: (flyway, None) for key in keys}}
         asyncio.run(check_application_domain(conn, domain, streams, {stream: {item}},
                                              {history: schema}, objects, set()))
+        assert [call.args[1] for call in conn.scalar.await_args_list] == [
+            {"schema": "public", "names": ["item"]},
+            {"schema": history, "names": ["flyway_schema_history"]},
+        ]
 
     check()
-    for mismatch in (dict(public=False), dict(schema="other"), dict(owner="other"), dict(flyway="other")):
+    for mismatch in (dict(public=False), dict(schema="other"), dict(owner="other"), dict(flyway="other"),
+                     dict(extra_grant="public"), dict(extra_grant=history)):
         with pytest.raises(DatabaseStartupError) as caught:
             check(**mismatch)
         assert caught.value.code == "permission"
 
 
-def test_project_meta_v1_accepts_only_reviewed_function_bodies():
+def test_project_meta_v2_accepts_only_reviewed_function_bodies():
     import pytest
 
-    from app.framework.db.catalog import META, compare, compare_meta_v1, definitions
+    from app.framework.db.catalog import META, compare, definitions
     from app.framework.db.errors import DatabaseStartupError
 
-    approved = definitions(META, "1")
+    approved = definitions(META, "2")
     owner = "metadata_owner"
     inventory = {key: (owner, value) for key, value in approved.items()}
-    compare_meta_v1(inventory, owner)
+    compare(inventory, approved, owner)
 
     def reject(objects, code="history"):
         with pytest.raises(DatabaseStartupError) as caught:
-            compare_meta_v1(objects, owner)
+            compare(objects, approved, owner)
         assert caught.value.code == code
 
     for name in ("approve_domain", "begin_stream", "finish_stream"):
@@ -473,8 +454,7 @@ def test_project_meta_v1_accepts_only_reviewed_function_bodies():
         source, *attributes = approved[key]
         windows = source.replace("\n", "\r\n")
         assert "\r" not in source and source.count("\n") > 1
-        inventory[key] = (owner, [windows, *attributes])
-        compare_meta_v1(inventory, owner)
+        reject({**inventory, key: (owner, [windows, *attributes])})
         for invalid in (source.replace("\n", "\r\n", 1), source.replace("\n", "\r", 1),
                         windows.replace("\r\n", "\n", 1), windows + " ", source.strip(),
                         source + "-- added", source.replace("BEGIN", "begin", 1)):
@@ -482,11 +462,7 @@ def test_project_meta_v1_accepts_only_reviewed_function_bodies():
         for index, changed in enumerate((not attributes[0], ["search_path=public"], "arg text", "text", "sql")):
             altered = attributes.copy()
             altered[index] = changed
-            reject({**inventory, key: (owner, [windows, *altered])})
-        reject({**inventory, key: ("other", [windows, *attributes])}, "permission")
-        # Identically named business functions do not inherit the protocol exception.
-        with pytest.raises(DatabaseStartupError):
-            compare({key: inventory[key]}, {key: approved[key]}, owner)
-
+            reject({**inventory, key: (owner, [source, *altered])})
+        reject({**inventory, key: ("other", [source, *attributes])}, "permission")
     reject({**inventory, ("function", "", "unknown"): (owner, ["", *attributes])})
     reject({key: value for key, value in inventory.items() if key[0] != "table"})

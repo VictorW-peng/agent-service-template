@@ -8,7 +8,9 @@
 
 ### 服务入口与配置
 
-后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按进程变量 `APP_ENV` 选择一份可选的私有文件，进程变量优先。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
+后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按命令或进程 `APP_ENV` 选择环境，进程同名值优先。生产只在指定 `APP_ENV_FILE` 时读取私有文件。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
+
+首次用 `prepare` 核准专库或执行 `db-inspect` 时，可核对[连接入口与 PostgreSQL 服务端](../first-deployment.md#新建应用库)。轻量应用[开通首位管理员](../../backend/app/business/light/README.md#首次迁移与首管初始化)时，终端先提示密码要求，输入不回显。密码无效时保留已填字段，只重问密码。使用一次性文件或 JSON 命令时不会转入密码交互。
 
 每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
 
@@ -188,19 +190,13 @@ MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocati
 
 ### 存储选择与会话历史
 
-本机和镜像使用同一套[选库规则](../adr/0009-agent-storage-selection.md)。[启动入口](../../backend/app/framework/db/startup.py)只根据 `POSTGRESQL_DATABASE_URL` 选择 Agent 运行数据的存储，进程环境变量优先于服务根目录中由 `APP_ENV` 选中的 `.env.<环境>`。修改后用原命令重启，启动日志会显示所选存储。
-
-| 配置 | 启动行为 |
-| --- | --- |
-| 未设置或留空，未声明模板业务表 | 使用工作区内的 `.storage/agent.sqlite3`，首次启动自动创建文件。日志显示实际路径。 |
-| 未设置或留空，已通过 `BusinessApp.database` 声明业务表 | 提示业务表需要 PostgreSQL，停止启动。 |
-| 已填写 | 使用 PostgreSQL。配置、连接、迁移或权限校验失败时停止启动，已有 SQLite 文件保持不变。 |
+按[选库决策](../adr/0032-project-environment.md)和[环境声明](../../backend/startup.json)配置。进程覆盖所选私有文件，重启时重新加载。独立模板可用 `service.ps1 update local` 或 `bash service.sh update local` 同步缺项。默认使用 PostgreSQL。独立本机单进程可显式设置 `DATABASE_TYPE=sqlite`，声明模板业务表、启用轻量或桥接时必须选 PostgreSQL。`DATABASE_TYPE=postgresql` 需要完整的[连接与批准](../first-deployment.md#数据库与运行身份)。显式空值、连接或迁移失败阻止启动。
 
 **本机调试**时，SQLite 仅用于单机单进程开发。从 `backend/` 启动时默认工作区为 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定其他目录。版本、工作区和应用身份不变时，重启后本人可查历史、补读事件并继续追问。
 
 SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支持跨版本自动迁移。[文件校验](../../backend/app/framework/db/sqlite.py)失败会保留原文件。文件损坏或格式不兼容时，先停服并备份整个 `.storage` 目录，确认需要空库后移开原目录再启动。
 
-**正式部署**时须显式配置 PostgreSQL，并核对启动日志。服务启动和独立迁移命令共用[迁移锁和各域修订](../../backend/app/framework/db/migrations.py)。生产默认 `validate`，运行账号只做版本和[权限校验](../../backend/app/framework/db/permissions.py)及获准的业务读写。独立迁移和显式 `auto` 都由短任务使用专用迁移身份。升级前核对[已有对象的权限和所有权](../first-deployment.md#已有环境升级)。
+**正式部署**按[单账号规则](../../backend/app/framework/db/protocol_v2/README.md)核对归属、修订和权限。生产默认 validate，独立 `db-migrate` 与已绑定 auto 启动共用[迁移入口](../../backend/app/framework/db/upgrade.py)。开发和测试健康响应带项目、环境和服务头，生产不返回这些标识。
 
 从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
 

@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      APP_ENV_FILE: /run/config/production.env
+    volumes:
+      - type: bind
+        source: ${APP_ENV_FILE:?missing controlled mount}
+        target: /run/config/production.env
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,6 +1,6 @@
 # 后端控制、按调用授权的原生思考流设计
 
-2026-12-30 · [规格](spec.md) · [PR #43 最新复审](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6556555546) · [前轮交接](review.md) · [ADR 提案](../../docs/adr/0032-native-thinking-stream.md)
+2026-12-30 · [规格](spec.md) · [PR #43 最新复审](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6556555546) · [前轮交接](review.md) · [ADR 提案](../../docs/adr/0034-native-thinking-stream.md)
 
 **本轮已按用户要求在本地实施，待评审。** GitHub 复核 `fd203ca` 后接受 R16 和 R17 模拟结果，A29 后置。本轮新增 [A30–A33](review.md#本轮直连修复待复验)。沿用现有交互和限期存储。
 
@@ -258,7 +258,7 @@ R02 将 `show_request` 改成输出允许清单。保留运行代号、调用序
 
 ## 待确认问题
 
-设计评审需确认官方回传例外及缓存缺失时的摘要降级。此方案收窄 ADR 0032 提案的跨轮禁令，并扩展 ADR 0013 的应用级参数约定。本地实现采用每个服务实例 8 MiB 缓存预算、15 分钟非滑动期限，复用时受来源剩余期限及实时授权检查约束。该初值仍需结合部署负载评估。ADR 0032 保持提案状态。
+设计评审需确认官方回传例外及缓存缺失时的摘要降级。此方案收窄 ADR 0034 提案的跨轮禁令，并扩展 ADR 0013 的应用级参数约定。本地实现采用每个服务实例 8 MiB 缓存预算、15 分钟非滑动期限，复用时受来源剩余期限及实时授权检查约束。该初值仍需结合部署负载评估。ADR 0034 保持提案状态。
 
 ## 修订记录
 

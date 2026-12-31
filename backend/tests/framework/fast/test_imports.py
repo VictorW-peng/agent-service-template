@@ -17,6 +17,8 @@ class ImportPolicy(unittest.TestCase):
     def test_dependency_matrix(self):
         for file, text in [
             ("app/bootstrap.py", "from .business import application"),
+            ("app/extensions.py", "from .framework.config.settings import selected_environment"),
+            ("app/extensions.py", "from .framework.config.environment import validate_bridge"),
             ("app/serve.py", "from .bootstrap import create_app"),
             ("app/framework/knowledge/config.py", "from ..config import paths"),
             ("app/framework/knowledge/run.py", "from ..runtime.contracts import Documents"),
@@ -107,6 +109,8 @@ class ImportPolicy(unittest.TestCase):
             ("app/framework/db/alembic/versions/0003_run_context.py", "from app.db.errors import DatabaseStartupError"),
             ("app/framework/api/app.py", "from ..db import store"),
             ("app/business/agent.py", "from app.main import create_app"),
+            ("app/extensions.py", "from .framework.config.settings import bind_environment"),
+            ("app/extensions.py", "from .framework.config.environment import load_environment"),
             ("app/serve.py", "from .business import application"),
             ("tests/business/test_agent.py", "from app.main import private"),
             ("app/business/agent.py", "from ..framework import extensions"),
@@ -281,7 +285,10 @@ def allowed(file, target):
     if file in ("app/main.py", "app/serve.py"):
         return under(target, "app.bootstrap")
     if file == "app/extensions.py":
-        return under(target, "app.framework.extensions")
+        return under(target, "app.framework.extensions") or target in {
+            "app.framework.config.settings.selected_environment",
+            "app.framework.config.environment.validate_bridge",
+        }
     if not file.startswith("app/framework/") or not target.startswith("app.framework."):
         return False
     layer = file.split("/")[2].removesuffix(".py")

@@ -32,4 +32,4 @@
 
 ## 第六批模拟签发验收
 
-真实 PostgreSQL、Nginx 和轻量应用验证预关联首管、8192 字符票据与 4 KiB Cookie、重复待授权登记、核对错配、并发开通和再次登录。并发一次成功、一次 409。真实公司芯境和 Oracle 按用户决定免测，见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+真实 PostgreSQL、Nginx 和轻量应用验证预关联首管、8192 字符票据与 4 KiB Cookie、重复待授权登记、核对错配、并发开通和再次登录。并发一次成功、一次 409。真实公司芯境和 Oracle 按用户决定免测，见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。

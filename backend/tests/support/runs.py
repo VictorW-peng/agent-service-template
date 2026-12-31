@@ -126,7 +126,7 @@ def model_environment(respond, *, connect=None, loopback=False, data_id="", defa
         selected = patch("app.framework.config.settings.APP_ENV", env["APP_ENV"]) if "APP_ENV" in env else nullcontext()
         with patch.dict(os.environ, env), transport, selected:
             if default_storage:
-                os.environ.pop("POSTGRESQL_DATABASE_URL", None)
+                os.environ["DATABASE_TYPE"] = "sqlite"
                 yield None
             else:
                 yield sqlite_database(Path(directory) / "test.db", single_connection=single_connection)
@@ -221,7 +221,7 @@ def replay(client, sid, *, after=None, last_id=None, opened=None, cursors=None, 
             return {"type": "http.disconnect"}
 
         # On a remote test database the SSE catch-up can span multiple round trips.
-        async with asyncio.timeout(45 if os.getenv("POSTGRESQL_DATABASE_URL") else 5):
+        async with asyncio.timeout(45 if os.getenv("DATABASE_TYPE") == "postgresql" else 5):
             await client.app(scope, receive, send)
         return events
     return client.portal.call(consume)

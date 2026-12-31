@@ -1,0 +1,558 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "template": {
+      "enum": [
+        "react-frontend",
+        "java-backend",
+        "python-backend",
+        "java-service",
+        "python-service",
+        "agent"
+      ]
+    },
+    "profile": {
+      "enum": [
+        "application",
+        "agent",
+        "frontend",
+        "service"
+      ]
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "platforms": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "windows",
+                "linux"
+              ]
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "check",
+          "install",
+          "prepare",
+          "db-inspect",
+          "db-prepare",
+          "db-validate",
+          "db-migrate",
+          "admin-init",
+          "start",
+          "stop",
+          "status"
+        ]
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "kind": {
+            "enum": [
+              "string",
+              "port",
+              "url",
+              "secret",
+              "file",
+              "enum",
+              "integer",
+              "boolean"
+            ]
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "public",
+              "runtime",
+              "first_admin"
+            ]
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "environment": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "target": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "role": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "session_owner": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "login_mode": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "bridge": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "light": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "cache": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "storage": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "first_visit": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "migration_mode": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "action": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "required": {
+            "enum": [
+              "blocking",
+              "deferred",
+              "optional"
+            ]
+          },
+          "sources": {
+            "type": "object",
+            "properties": {
+              "native": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "process",
+                    "environment_private",
+                    "admin_tty",
+                    "admin_file"
+                  ]
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "compose": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "process",
+                    "environment_private",
+                    "admin_tty",
+                    "admin_file"
+                  ]
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "deployment": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "process",
+                    "environment_private",
+                    "admin_tty",
+                    "admin_file"
+                  ]
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            },
+            "required": [
+              "native",
+              "compose",
+              "deployment"
+            ],
+            "additionalProperties": false
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remedy": {
+            "type": "string",
+            "minLength": 1
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "placeholders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "generate": {
+            "enum": [
+              "token",
+              "bridge"
+            ]
+          },
+          "defaults": {
+            "type": "object",
+            "properties": {
+              "local": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              },
+              "production": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "empty_allowed": {
+            "type": "boolean"
+          },
+          "renamed_from": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "derive": {
+            "enum": [
+              "project_id",
+              "service_name",
+              "server_port",
+              "public_path",
+              "database_name",
+              "agent_id",
+              "web_origins",
+              "cookie_path",
+              "bridge_base_url",
+              "bridge_cookie",
+              "bridge_enabled",
+              "light_enabled",
+              "agent_auth",
+              "agent_prefix",
+              "api_proxy",
+              "agent_proxy",
+              "login_mode",
+              "cache_prefix",
+              "metrics_namespace",
+              "target_file",
+              "database_type",
+              "database_user"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "sensitive",
+          "scope",
+          "when",
+          "required",
+          "sources",
+          "purpose",
+          "remedy",
+          "defaults",
+          "empty_allowed"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "identity": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "derive": {
+            "enum": [
+              "project_id",
+              "service_name",
+              "agent_id",
+              "database_name",
+              "database_user",
+              "cache_prefix",
+              "metrics_namespace",
+              "placeholder"
+            ]
+          },
+          "expected": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "path",
+          "field",
+          "derive",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "database": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "engine": {
+              "enum": [
+                "postgresql"
+              ]
+            },
+            "domains": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            },
+            "revisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "domain": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "from": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "to": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "requires": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "domain",
+                  "from",
+                  "to"
+                ],
+                "additionalProperties": false
+              },
+              "uniqueItems": true
+            },
+            "privileges": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "timing": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rollback": {
+              "type": "string",
+              "minLength": 1
+            },
+            "dba": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "engine",
+            "domains",
+            "revisions",
+            "privileges",
+            "timing",
+            "rollback",
+            "dba"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "upgrade": {
+      "type": "object",
+      "properties": {
+        "light_managed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "business_roots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "light_managed",
+        "business_roots"
+      ],
+      "additionalProperties": false
+    },
+    "business_inputs": {
+      "$ref": "#/properties/inputs"
+    }
+  },
+  "required": [
+    "schema_version",
+    "template",
+    "profile",
+    "tools",
+    "actions",
+    "inputs",
+    "identity",
+    "database",
+    "upgrade",
+    "business_inputs"
+  ],
+  "additionalProperties": false
+}

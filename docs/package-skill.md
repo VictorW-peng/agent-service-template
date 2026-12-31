@@ -47,7 +47,7 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 以下命令针对业务自行维护的编排。`./skills` 位于仓库外的部署目录，和现场的 `docker-compose.yaml` 同级。容器通过 `/service/skills` 读取这份目录。模板仓的 `backend/app/framework/agentscope/skills/` 只存放框架代码。
 
-无 Skill 时不用创建目录。现场按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。保持原 Compose 项目名和卷名。若基于[本地调试编排](../backend/compose.yaml)自行配置，正式环境在执行 Compose 的终端保留 `APP_ENV=production` 和 `BACKEND_IMAGE`，核对 `.env.production` 或编排注入的凭据。将完整配置保存为 `docker-compose.yaml`，把以下字段合入原 `app` 服务，保留已有的 `APP_ENV`、镜像、端口、`env_file`、健康检查和顶层卷声明。
+无 Skill 时不用创建目录。按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。基于生产编排合并下述挂载，保持项目名、镜像、端口、目标目录和工作区卷。文件注入时由 `APP_ENV_FILE` 指向只读配置，不将私有文件交给 Compose 插值。
 
 ```yaml
 services:

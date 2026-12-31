@@ -34,12 +34,12 @@ def entry(**overrides):
 
 
 def test_collection_isolates_only_template_settings():
-    settings = {**ENV, "AGENT_LIGHT_ENABLED": "true", "AUTH__WEB_ORIGINS": ORIGIN,
-                "AUTH__COOKIE_PATH": "/tools/", "AUTH__COOKIE_PERSISTENT": "false", "AUTH__EXPIRE_MINUTES": "1"}
-    with patch.dict(os.environ, {**settings, "AUTH__BUSINESS_SPECIFIC": "keep"}):
+    settings = {**ENV, "AGENT_LIGHT_ENABLED": "true", "AUTH_WEB_ORIGINS": ORIGIN,
+                "AUTH_COOKIE_PATH": "/tools/", "AUTH_COOKIE_PERSISTENT": "false", "AUTH_EXPIRE_MINUTES": "1"}
+    with patch.dict(os.environ, {**settings, "AUTH_BUSINESS_SPECIFIC": "keep"}):
         runpy.run_path(str(Path(__file__).parents[1] / "conftest.py"))
         assert settings.keys().isdisjoint(os.environ)
-        assert os.environ["AUTH__BUSINESS_SPECIFIC"] == "keep"
+        assert os.environ["AUTH_BUSINESS_SPECIFIC"] == "keep"
         assert agent.build_application().access is None
 
 
@@ -50,6 +50,16 @@ def test_bridge_is_opt_in_and_never_falls_back():
                 dict(AGENT_ID=""), dict(AGENT_BRIDGE_BASE_URL=""), dict(AGENT_BRIDGE_COOKIE_NAME="")):
         with pytest.raises(ValueError):
             entry(**bad)
+
+
+@pytest.mark.parametrize(("bad", "key"), [
+    ({"AGENT_API_PREFIX": "/custom"}, "AGENT_API_PREFIX"),
+    ({"AGENT_LIGHT_ENABLED": "true"}, "AGENT_API_PREFIX"),
+    ({"AGENT_LIGHT_ENABLED": "invalid"}, "AGENT_LIGHT_ENABLED"),
+])
+def test_bridge_entry_rejects_conflicting_routes(bad, key):
+    with pytest.raises(ValueError, match=key):
+        entry(**bad)
 
 
 def deterministic_model(request):
@@ -120,7 +130,7 @@ def test_removing_tooling_keeps_authentication(monkeypatch):
     with patch.dict(os.environ, ENV):
         business = agent.build_application(include_tooling=False)
     assert business.access and not business.local_tools and business.bind is None
-    with with_model(None, business=business, **ENV) as client:
+    with with_model(None, business=business, DATABASE_TYPE="postgresql", **ENV) as client:
         assert client.get("/api/app").status_code == 401
         assert client.get("/api/app", headers=API).json()["tools"] == []
 
@@ -137,7 +147,7 @@ def test_composed_ledger(headers, monkeypatch, capsys):
         requests.append(request.content.decode())
         return deterministic_model(request)
 
-    with with_model(respond, business=entry(), **ENV) as client:
+    with with_model(respond, business=entry(), DATABASE_TYPE="postgresql", **ENV) as client:
         assert client.app.state.app_id != ENV["AGENT_ID"]
         paths = client.app.openapi()["paths"]
         assert "/api/runs" in paths and not any(path.startswith(("/api/internal", "/api/auth", "/mcp")) for path in paths)

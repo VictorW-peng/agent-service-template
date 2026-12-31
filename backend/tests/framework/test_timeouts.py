@@ -31,10 +31,9 @@ class TimeoutSettingsTests(unittest.TestCase):
         for name, (attr, default) in limits.items():
             with self.subTest(name=name), patch.dict("os.environ", clear=True):
                 self.assertEqual(getattr(TimeoutSettings(), attr), default)
-                for value, expected in ((" ", default), (" 0.25 ", 0.25)):
-                    with patch.dict("os.environ", {name: value}):
-                        self.assertEqual(getattr(TimeoutSettings(), attr), expected)
-                for value in ("0", "-2", "inf", "-inf", "NaN", "secret"):
+                with patch.dict("os.environ", {name: " 0.25 "}):
+                    self.assertEqual(getattr(TimeoutSettings(), attr), 0.25)
+                for value in ("", " ", "0", "-2", "inf", "-inf", "NaN", "secret"):
                     with patch.dict("os.environ", {name: value}), self.assertRaisesRegex(
                         ValueError, f"^{name} must be a positive finite number of seconds$"
                     ):

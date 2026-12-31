@@ -250,8 +250,9 @@ def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_p
     bad_app = replace(application, prompts=BusinessPrompts(bundle="missing.yaml"))
     monkeypatch.setattr(bootstrap, "application", bad_app)
     monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
     monkeypatch.setattr(health, "check_identity", lambda name, version: None)
-    with pytest.raises(CheckError, match="invalid"):
+    with pytest.raises(CheckError, match="invalid app.business.application"):
         check_production("agent", "1.0.0")
 
 

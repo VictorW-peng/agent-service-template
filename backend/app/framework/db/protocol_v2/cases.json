@@ -1,0 +1,57 @@
+{
+  "accept": [
+    [
+      "java-backend",
+      "agent"
+    ],
+    [
+      "agent",
+      "java-backend"
+    ],
+    [
+      "python-backend",
+      "agent"
+    ],
+    [
+      "agent",
+      "python-backend"
+    ]
+  ],
+  "reject_before_ddl": [
+    "format_version=1",
+    "unknown domain",
+    "wrong application_role",
+    "session_user != current_user",
+    "wrong database_id",
+    "wrong database_oid",
+    "wrong server_addr",
+    "wrong route host",
+    "unknown object",
+    "managed object owner drift",
+    "missing history",
+    "foreign stream preparing",
+    "framework dependency conflict",
+    "unbound read-only approval",
+    "light_app + application",
+    "unapproved empty schema except default public",
+    "approved_empty_schemas duplicate, invalid or own domain",
+    "reserved schema with unregistered object",
+    "reserved schema with foreign owner",
+    "registered reserved schema with incomplete history"
+  ],
+  "read_only_restart": [
+    "bound matching auto",
+    "bound matching validate"
+  ],
+  "schema_owners": [
+    "application_role",
+    "database owner",
+    "pg_database_owner"
+  ],
+  "approved_empty_schemas": [
+    "omitted equals []",
+    "backend with empty agentscope and agent_app",
+    "agent with empty app",
+    "registered peer always checked in full"
+  ]
+}

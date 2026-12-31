@@ -66,6 +66,7 @@ class RunOutput:
         self.thinking_proofs = {}
         self.lock = asyncio.Lock()
         self.started = False
+        self.preview_started = False
         self.queue_item_id = None
         self.closed = False
         self.number = 0
@@ -181,8 +182,14 @@ class RunOutput:
             if kind == "answer.delta":
                 if not self.started:
                     raise RuntimeError("Answer arrived before run.started")
+                # Check the first protected answer after a model/tool boundary.
+                # Subsequent fragments share the periodic latch and batch checks.
+                if self.restricted and not self.preview_started:
+                    await self.review_delivery()
+                    self.preview_started = True
                 await self.accept_text(data)
                 return
+            self.preview_started = False
             if kind.startswith("thinking."):
                 if not self.started:
                     raise RuntimeError("Thinking arrived before run.started")

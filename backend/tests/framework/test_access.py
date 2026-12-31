@@ -66,18 +66,25 @@ class AccessTests(TestCase):
                     self.assertEqual(response.status_code, 403)
 
     def test_startup_requires_identity_before_opening_storage(self):
+        from app.framework.config import settings
+
         def no_database():
             self.fail("opened storage before checking identity")
 
-        with patch.dict(os.environ):
-            os.environ.pop("AGENT_AUTH_MODE", None)
-            for storage in ("", "postgresql+asyncpg://test.invalid/unused"):
-                os.environ["POSTGRESQL_DATABASE_URL"] = storage
-                with self.assertRaisesRegex(ValueError, "application.access"):
-                    with TestClient(create_app(database=no_database)):
-                        pass
-            for mode in ("", "test", "Development"):
-                os.environ["AGENT_AUTH_MODE"] = mode
+        self.assertEqual(settings.auth_mode({}), "required")
+        for env in ("test", "production", "local"):
+            for storage in ("sqlite", "postgresql"):
+                with self.subTest(env=env, storage=storage), patch.dict(os.environ, APP_ENV=env, DATABASE_TYPE=storage):
+                    if env == "local":
+                        os.environ["AGENT_AUTH_MODE"] = "required"
+                    else:
+                        os.environ.pop("AGENT_AUTH_MODE", None)
+                    with self.assertRaisesRegex(ValueError, r"application\.access"):
+                        with TestClient(create_app(database=no_database)):
+                            pass
+
+        for mode in ("", "test", "Development"):
+            with self.subTest(mode=mode), patch.dict(os.environ, APP_ENV="local", AGENT_AUTH_MODE=mode):
                 with self.assertRaisesRegex(ValueError, "AGENT_AUTH_MODE"):
                     with TestClient(create_app(database=no_database)):
                         pass
@@ -299,9 +306,9 @@ class AccessTests(TestCase):
         self.assertIsNone(application.access)
         auth = TestAccess()
         auth.denied.add(("local", "agent"))
-        for storage in ("", "postgresql+asyncpg://test.invalid/unused"):
+        for storage in ("sqlite", "postgresql"):
             with with_model(None, business=replace(application, access=auth.policy),
-                            POSTGRESQL_DATABASE_URL=storage, AGENT_AUTH_MODE=example["AGENT_AUTH_MODE"]) as client:
+                            DATABASE_TYPE=storage, AGENT_AUTH_MODE=example["AGENT_AUTH_MODE"]) as client:
                 self.assertEqual(client.get("/api/app", headers=auth.headers("bob")).status_code, 403)
         self.assertEqual(auth.resolutions, 0)
         self.assertEqual([login.principal.user_id for login, _ in auth.calls], ["local"] * 4)

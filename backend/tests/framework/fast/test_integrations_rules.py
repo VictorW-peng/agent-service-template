@@ -106,17 +106,16 @@ def test_resolve_shutdown_timeout_validates_bounds_without_echoing_input():
 
     assert reexported is resolve_shutdown_timeout
     assert resolve_shutdown_timeout({}) == 10.0
-    assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "   "}) == 10.0
     assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "1"}) == 1.0
     assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": "1.5"}) == 1.5
     assert resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": " 60 "}) == 60.0
 
-    for bad in ("0", "0.5", "0.999", "-1", "60.01", "61", "nan", "inf", "-inf", "1_0", "True", "１０", "secret-val"):
+    for bad in ("", "   ", "0", "0.5", "0.999", "-1", "60.01", "61", "nan", "inf", "-inf", "1_0", "True", "１０", "secret-val"):
         with pytest.raises(ValueError) as exc_info:
             resolve_shutdown_timeout({"AGENT_SHUTDOWN_TIMEOUT_SECONDS": bad})
         msg = str(exc_info.value)
         assert msg.startswith("AGENT_SHUTDOWN_TIMEOUT_SECONDS ")
-        if bad not in {"0", "1"}:
+        if bad.strip() and bad not in {"0", "1"}:
             assert bad not in msg
 
 

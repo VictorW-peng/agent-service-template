@@ -4143,3 +4143,155 @@ test("thinking resumes after four long histories without fetching them for the n
   await expect(oldest.locator(".thinking-raw")).toHaveText("B".repeat(65536));
   expect(pages).toBe(2);
 });
+
+test("sanitizeUrl and isSafeUrl block backslash relative paths, control-char bypasses, and invalid schemes", async ({ page }) => {
+  await page.route("**/api/agent/**", (r) => r.abort());
+  await page.goto("/");
+  const parseAstUrl = "/@fs/" + path.resolve("../frontend-module/components/markdown/parseAst.ts").replaceAll("\\", "/");
+  const blocked = [
+    "",
+    "   ",
+    "/\\evil.example.com",
+    "/\\\\evil.example.com",
+    "/%5cevil.example.com",
+    "/%5Cevil.example.com",
+    "/app/items\\1",
+    "#sec\\tion",
+    "//evil.example.com",
+    "javascript:alert(1)",
+    "java\nscript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "https://",
+    "https:///evil.example.com",
+    "https://good.example.com\\@evil.example.com",
+    "https:\\\\evil.example.com",
+  ];
+  const allowed: Array<[string, string]> = [
+    [" \thttps://evil.example.com", "https://evil.example.com"],
+    ["\thttps://evil.example.com/login?next=1", "https://evil.example.com/login?next=1"],
+    ["/app/items/1", "/app/items/1"],
+    [" \t/app/items/1", "/app/items/1"],
+    ["#section", "#section"],
+    ["https://example.com", "https://example.com"],
+    ["http://example.com:8080/docs", "http://example.com:8080/docs"],
+    ["mailto:ops@example.com", "mailto:ops@example.com"],
+  ];
+
+  const results = await page.evaluate(
+    async ({ url, blockedCases, allowedCases }) => {
+      const mod = (await import(url)) as {
+        sanitizeUrl: (u?: string) => string | undefined;
+        isSafeUrl: (u?: string) => boolean;
+      };
+      return {
+        undefSanitized: mod.sanitizeUrl(undefined) ?? null,
+        undefSafe: mod.isSafeUrl(undefined),
+        blocked: blockedCases.map((raw) => ({
+          raw,
+          sanitized: mod.sanitizeUrl(raw) ?? null,
+          safe: mod.isSafeUrl(raw),
+        })),
+        allowed: allowedCases.map(([raw]) => ({
+          raw,
+          sanitized: mod.sanitizeUrl(raw) ?? null,
+          safe: mod.isSafeUrl(raw),
+        })),
+      };
+    },
+    { url: parseAstUrl, blockedCases: blocked, allowedCases: allowed },
+  );
+
+  expect(results.undefSanitized).toBeNull();
+  expect(results.undefSafe).toBe(false);
+  for (const item of results.blocked) {
+    expect(item.sanitized, `expected blocked: ${item.raw}`).toBeNull();
+    expect(item.safe, `expected unsafe: ${item.raw}`).toBe(false);
+  }
+  for (const [index, [raw, expected]] of allowed.entries()) {
+    expect(results.allowed[index].sanitized, `expected sanitized: ${raw}`).toBe(expected);
+    expect(results.allowed[index].safe, `expected safe: ${raw}`).toBe(true);
+  }
+});
+
+test("RichMarkdown renders sanitized href/src and enforces target/rel on trimmed external URLs", async ({ page }) => {
+  const externalRequests: string[] = [];
+  await page.route("**/*evil.example.com/**", (r) => {
+    externalRequests.push(r.request().url());
+    return r.abort();
+  });
+  await page.route("https://example.com/**", (r) => r.fulfill({ status: 200, contentType: "image/png", body: "" }));
+  await page.route("**/app/items/thumb.png", (r) => r.fulfill({ status: 200, contentType: "image/png", body: "" }));
+
+  const md = [
+    "[backslash](/\\evil.example.com)",
+    "[double-backslash](/\\\\evil.example.com)",
+    "[encoded-backslash](/%5cevil.example.com)",
+    "[proto-rel](//evil.example.com)",
+    "[js](javascript:alert(1))",
+    "[js-nl](java&#10;script:alert(1))",
+    "[tab-ext](&#9;https://evil.example.com)",
+    "[space-tab-ext](< \thttps://evil.example.com/login>)",
+    "[relative](/app/items/1)",
+    "[anchor](#section)",
+    "[external](https://example.com)",
+    "[mail](mailto:ops@example.com)",
+    "![bad-backslash](/\\evil.example.com/x.png)",
+    "![bad-proto](//evil.example.com/x.png)",
+    "![trimmed-img](&#9;https://example.com/ok.png)",
+    "![local-img](/app/items/thumb.png)",
+  ].join("\n\n");
+
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => r.fulfill({ json: [summary] }));
+  await page.route("**/api/agent/sessions/S1", (r) =>
+    r.fulfill({ json: { ...snapshot, runs: [{ ...run, answer: md }] } }),
+  );
+  await page.route("**/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": heartbeat\n\n" }),
+  );
+
+  await page.goto("/chat/S1");
+  const answer = page.locator(".answer");
+  await expect(answer).toBeVisible();
+
+  for (const blockedName of ["backslash", "double-backslash", "encoded-backslash", "proto-rel", "js", "js-nl"]) {
+    await expect(answer.getByRole("link", { name: blockedName, exact: true })).toHaveCount(0);
+    await expect(answer).toContainText(blockedName);
+  }
+
+  const tabExt = answer.getByRole("link", { name: "tab-ext", exact: true });
+  await expect(tabExt).toHaveAttribute("href", "https://evil.example.com");
+  await expect(tabExt).toHaveAttribute("target", "_blank");
+  await expect(tabExt).toHaveAttribute("rel", "noopener noreferrer");
+
+  const spaceTabExt = answer.getByRole("link", { name: "space-tab-ext", exact: true });
+  await expect(spaceTabExt).toHaveAttribute("href", "https://evil.example.com/login");
+  await expect(spaceTabExt).toHaveAttribute("target", "_blank");
+  await expect(spaceTabExt).toHaveAttribute("rel", "noopener noreferrer");
+
+  const external = answer.getByRole("link", { name: "external", exact: true });
+  await expect(external).toHaveAttribute("href", "https://example.com");
+  await expect(external).toHaveAttribute("target", "_blank");
+  await expect(external).toHaveAttribute("rel", "noopener noreferrer");
+
+  const relative = answer.getByRole("link", { name: "relative", exact: true });
+  await expect(relative).toHaveAttribute("href", "/app/items/1");
+  expect(await relative.getAttribute("target")).toBeNull();
+  expect(await relative.getAttribute("rel")).toBeNull();
+
+  const anchor = answer.getByRole("link", { name: "anchor", exact: true });
+  await expect(anchor).toHaveAttribute("href", "#section");
+  expect(await anchor.getAttribute("target")).toBeNull();
+
+  const mail = answer.getByRole("link", { name: "mail", exact: true });
+  await expect(mail).toHaveAttribute("href", "mailto:ops@example.com");
+  expect(await mail.getAttribute("target")).toBeNull();
+
+  await expect(answer.locator('img[alt="bad-backslash"]')).toHaveCount(0);
+  await expect(answer.locator('img[alt="bad-proto"]')).toHaveCount(0);
+  await expect(answer.locator('img[alt="trimmed-img"]')).toHaveAttribute("src", "https://example.com/ok.png");
+  await expect(answer.locator('img[alt="local-img"]')).toHaveAttribute("src", "/app/items/thumb.png");
+  expect(externalRequests).toEqual([]);
+});
