@@ -51,6 +51,7 @@ class RunOutput:
         self.preview = preview
         self.lock = asyncio.Lock()
         self.started = False
+        self.preview_started = False
         self.queue_item_id = None
         self.closed = False
         self.number = 0
@@ -142,8 +143,14 @@ class RunOutput:
             if kind == "answer.delta":
                 if not self.started:
                     raise RuntimeError("Answer arrived before run.started")
+                # Check the first protected answer after a model/tool boundary.
+                # Subsequent fragments share the periodic latch and batch checks.
+                if self.restricted and not self.preview_started:
+                    await self.review_delivery()
+                    self.preview_started = True
                 await self.accept_text(data)
                 return
+            self.preview_started = False
             await self.drain()
             if kind == "reply.saved":
                 await self.review_delivery()
@@ -175,7 +182,6 @@ class RunOutput:
             while len(self.pending) >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
                 await self.wait_for_progress()
             await self.ready()
-            await self.review_delivery()
             if self.batch and (data != self.block or self.batch_bytes + size > BATCH_BYTES):
                 self.seal()
             if not self.batch:

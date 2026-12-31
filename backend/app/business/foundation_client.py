@@ -2,9 +2,8 @@
 import asyncio
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from uuid import uuid4
 
 import httpx
@@ -49,11 +48,9 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     if (not url.host or url.userinfo or not re.fullmatch(r"https?://[^/?#@\s\\]+/?", base)
             or (url.port is not None and not 1 <= url.port <= 65535) or (url.scheme != "https" and not local)):
         raise ValueError("AGENT_BRIDGE_BASE_URL must be a trusted HTTPS origin or local loopback")
-    # Load the CA bundle before the access deadline. Only the TLS context is shared.
-    new_transport = (lambda: transport) if transport is not None else partial(
-        httpx.AsyncHTTPTransport, verify=httpx.create_ssl_context(trust_env=False), trust_env=False
-    )
-    return FoundationClient(app_id, cookie, base.rstrip("/"), token, new_transport)
+    if transport is None:
+        transport = httpx.AsyncHTTPTransport(verify=httpx.create_ssl_context(trust_env=False), trust_env=False)
+    return FoundationClient(app_id, cookie, base.rstrip("/"), token, transport)
 
 
 def _unique_object(pairs):
@@ -73,7 +70,10 @@ class FoundationClient:
     cookie_name: str
     _base: str = field(repr=False)
     _token: str = field(repr=False)
-    _new_transport: Callable[[], httpx.AsyncBaseTransport] = field(repr=False)
+    _transport: httpx.AsyncBaseTransport = field(repr=False)
+
+    async def aclose(self):
+        await self._transport.aclose()
 
     async def _post(self, operation, body, *, credentials=None):
         headers = {"X-Agent-Service-Token": self._token, "X-Request-ID": uuid4().hex,
@@ -85,8 +85,8 @@ class FoundationClient:
             request = httpx.Request("POST", f"{self._base}/api/internal/agent/v1/{operation}",
                                     json={**body, "app_id": self.app_id}, headers=headers)
             # A single transport exchange has no cookie jar, redirects or HTTP client request logging.
-            async with asyncio.timeout(5), self._new_transport() as transport:
-                response = await transport.handle_async_request(request)
+            async with asyncio.timeout(5):
+                response = await self._transport.handle_async_request(request)
                 try:
                     if response.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
                         raise ValueError

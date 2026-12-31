@@ -1176,6 +1176,43 @@ def test_results_output_policy_truncation_summary_and_15_error_envelopes():
             assert err_meta["business_code"] is None
 
 
+def test_light_snapshot_and_bound_application_require_explicit_mcp_authorization(monkeypatch):
+    from dataclasses import replace
+    from app.business.agent import bind_application, build_application
+    from app.extensions import ExposedMCPTool, MCPAccessDecision, ReadOnly, tool_policy
+    from app.framework.mcp_service.compiler import compile_exposed_tools, export_tool_contracts
+    from scripts.mcp_contract_snapshot import build_contract_snapshot
+
+    for key, value in dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_ID="test",
+                           AGENT_API_PREFIX="/api/agent", AUTH_LOGIN_MODE="local",
+                           AUTH_WEB_ORIGINS="https://site.test", AUTH_COOKIE_PATH="/api").items():
+        monkeypatch.setenv(key, value)
+
+    @tool_policy(ReadOnly())
+    async def read_alarm(site: str) -> _RuleGoodResult:
+        """Read an alarm for the specified site."""
+        raise NotImplementedError
+
+    declaration = replace(build_application(include_tooling=False), exposed_mcp_tools=(read_alarm,))
+    assert declaration.access is None
+    bound, _, _ = bind_application(declaration, None, "/api/agent")
+    with pytest.raises(ValueError, match="tool-level authorize"):
+        build_contract_snapshot(declaration)
+    with pytest.raises(ValueError, match="tool-level authorize"):
+        compile_exposed_tools(bound)
+
+    def authorize(context):
+        return MCPAccessDecision(allowed=context.principal.subject_id == "alice")
+
+    tool = ExposedMCPTool(read_alarm, authorize=authorize)
+    explicit = replace(declaration, exposed_mcp_tools=(tool,))
+    snapshot = build_contract_snapshot(explicit)
+    bound, _, _ = bind_application(explicit, None, "/api/agent")
+    compiled = compile_exposed_tools(bound)
+    assert compiled[0].authorize is authorize
+    assert snapshot == {"tools": export_tool_contracts(compiled)}
+
+
 def test_compile_exposed_tools_validates_all_startup_invariants():
     from dataclasses import replace
     from app.bootstrap import application

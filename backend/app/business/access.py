@@ -26,6 +26,12 @@ class _ApplicationLogin(Login):
     runtime_id: str
 
 
+class _ApplicationAccess(AccessPolicy):
+    """Inbound MCP delegation has no application session. Exposed tools must supply authorize."""
+
+    requires_session_ref = True
+
+
 def _credentials(request: Request, cookie_name: str) -> dict[str, str] | None:
     # Request.cookies collapses duplicates. Select only the deployed application's cookie.
     cookies = []
@@ -107,4 +113,4 @@ def build_access(client: AccessClient) -> AccessPolicy:
             return Permit(scope_ref=TOOLING_SCOPE, delegation=login.session_ref)
         return Permit()
 
-    return AccessPolicy(resolve=resolve, decide=decide)
+    return _ApplicationAccess(resolve=resolve, decide=decide)

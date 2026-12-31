@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import tempfile
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx2 as httpx
 from openai import APITimeoutError, PermissionDeniedError
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 
@@ -29,6 +30,21 @@ from support.runs import find_first, model_client, model_stream
 
 
 SID = "a" * 32
+
+
+@contextmanager
+def capture_sql(service):
+    statements = []
+    engine = service.engine.sync_engine
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
 
 
 class AgentServiceTests(IsolatedAsyncioTestCase):
@@ -80,6 +96,40 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
             self.assertIsNone(await service.title(SID))
             self.assertEqual(await service.read_replies(SID, [reply_id]), [])
 
+    async def test_session_list_projects_sdk_titles_in_one_read_without_session_state(self):
+        from app.framework.runtime.sessions import Sessions
+
+        async with self.service(lambda _: model_stream({"content": "ok"}, "stop")) as service:
+            other, absent = "b" * 32, "c" * 32
+            await service.execute(SID, "r", "question", "input", None, AsyncMock())
+            record = await service.storage.get_session(service.user, service.agent_id, SID)
+            record.config.name = "custom title"
+            record.config.workspace_id = "session-" + other
+            await service.storage.upsert_session(service.user, service.agent_id, record.config, record.state, other)
+            store = AsyncMock()
+            store.sessions.return_value = [dict(session_id=sid, title="fallback") for sid in (other, SID, absent)]
+            store.visible_sessions.return_value = {other, SID, absent}
+            with capture_sql(service) as statements, patch.object(
+                service.storage, "get_session", side_effect=AssertionError("full session read")
+            ):
+                summaries = await Sessions(store, title=service.title).sessions()
+            self.assertEqual([row["title"] for row in summaries], ["custom title", "question", "fallback"])
+            self.assertEqual(len(statements), 1)
+
+    async def test_reply_batch_preserves_request_order_and_session_binding(self):
+        from agentscope.message import AssistantMsg
+
+        async with self.service(None) as service:
+            first, second = AssistantMsg("assistant", "one"), AssistantMsg("assistant", "two")
+            await service.storage.upsert_message(service.user, SID, first)
+            await service.storage.upsert_message(service.user, SID, second)
+            other = AssistantMsg("assistant", "private")
+            await service.storage.upsert_message(service.user, "other", other)
+            with capture_sql(service) as statements:
+                blocks = await service.read_replies(SID, [second.id, other.id, first.id, second.id])
+            self.assertEqual(len(statements), 1)
+            self.assertEqual([block["text"] for block in blocks], ["two", "one", "two"])
+
     async def test_legacy_output_follows_base_object_but_cannot_grant_other_history(self):
         from agentscope.message import AssistantMsg, UserMsg
         from agentscope.state import AgentState
@@ -116,7 +166,7 @@ class AgentServiceTests(IsolatedAsyncioTestCase):
 
     async def test_message_cleanup_limits_sdk_cascade_and_scopes_duplicate_ids(self):
         from datetime import datetime
-        from sqlalchemy import event, select
+        from sqlalchemy import select
         from agentscope.app.storage._sql._tables import MessageRow
 
         async with self.service(None) as service:
