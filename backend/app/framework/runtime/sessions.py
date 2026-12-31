@@ -1,4 +1,5 @@
 """Combine visible snapshots with separately committed titles and replies."""
+from collections import defaultdict
 from types import MappingProxyType
 
 from .content import project
@@ -26,8 +27,15 @@ class Sessions:
     async def sessions(self):
         summaries = await self.store.sessions()
         if self.title and summaries:
+            # The SDK reader can project titles in bulk. Standalone title callbacks
+            # still receive one session id, as they do for a detail view.
+            reader = getattr(self.title, "__self__", None)
+            titles = getattr(reader, "titles", None)
+            names = await titles([row["session_id"] for row in summaries]) if titles else None
             for row in summaries:
-                row["title"] = (await self.title(row["session_id"])) or row["title"]
+                sid = row["session_id"]
+                name = names.get(sid) if names is not None else await self.title(sid)
+                row["title"] = name or row["title"]
             visible = await self.store.visible_sessions()
             summaries = [row for row in summaries if row["session_id"] in visible]
         return summaries
@@ -42,11 +50,19 @@ class Sessions:
             if needs_title:
                 title = await self.title(sid)
                 needs_title = False
+            pending = {}
             for run in view["runs"]:
                 rid = run["run_id"]
                 if self.read_replies and rid not in finals and needs_replies(run, by_run[rid]):
-                    finals[rid] = await self.read_replies(sid, run["reply_ids"])
-                    read_sdk = True
+                    pending[rid] = run["reply_ids"]
+            if pending:
+                reply_ids = list(dict.fromkeys(reply for ids in pending.values() for reply in ids))
+                blocks = defaultdict(list)
+                for block in await self.read_replies(sid, reply_ids):
+                    blocks[block["reply_id"]].append(block)
+                for rid, ids in pending.items():
+                    finals[rid] = [block for reply in ids for block in blocks[reply]]
+                read_sdk = True
             # SDK reads use separate transactions. Recheck ownership and visibility
             # after those reads, reloading the full event history only on change.
             if read_sdk and await self.store.revision(sid) != view["cursor"]:

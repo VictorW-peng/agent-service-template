@@ -313,8 +313,11 @@ def test_current_grants_and_ledger(site, monkeypatch):
     ref = reference(site, user)
     decision = partial(site.call, site.local.decide, **ref)
     query = partial(site.call, site.local.in_use, **ref, run_id="r1", invocation_id="i1")
+    before = audits(site)
+    assert before[-1].action == "agent:resolve"
     for target in ({"kind": "app"}, {"kind": "agent"}, TOOL, {**TOOL, "source": list(SOURCE)}, REUSE):
         assert decision(target=target) is None
+    assert audits(site) == before
     for target in ({"kind": "app", "extra": 1}, {**TOOL, "source": ("remote", *SOURCE[1:])},
                    {**TOOL, "arguments": {"id": 1}}, {**TOOL, "initiator": "user"}, {**TOOL, "run_id": ""},
                    {**REUSE, "origin_run_id": None}, {**REUSE, "scope_ref": "other"}, {**REUSE, "arguments": {}}):

@@ -7,7 +7,7 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from .paths import ROOT
-from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
+from .startup_contract import ENVIRONMENTS, FORBIDDEN, load, parse_env, unique, valid_value
 
 
 def inputs(root):
@@ -24,6 +24,25 @@ except (OSError, ValueError):
     # Keep the command channel available for a sanitised protocol error.
     INPUTS = {}
 CONFIG_KEYS = INPUTS.keys()
+
+
+def valid_knowledge_key(value):
+    # Environment names are case-insensitive on Windows.
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value):
+        return False
+    key = value.upper()
+    return (key not in CONFIG_KEYS and key not in FORBIDDEN and not key.startswith("MCP_")
+            and key not in {"TOKEN_SECRET", "FIRST_ADMIN_FILE", "AGENT_CONTAINER", "PYTHON_DOTENV_DISABLED"})
+
+
+def read_knowledge_file(root, name):
+    try:
+        path = (root / name.strip()).resolve(strict=True)
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError
+        return json.loads(path.read_text("utf-8-sig"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("AGENT_KNOWLEDGE_CONFIG invalid file") from None
 
 
 def input_context(name, values):
@@ -78,8 +97,6 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
     declarations = INPUTS if root == ROOT else inputs(root) if (root / "startup.json").exists() else INPUTS
     if not declarations:
         raise ValueError("Invalid startup.json v2")
-    # The updater retains obsolete keys. Only declared inputs can enter the process.
-    values = {k: v for k, v in values.items() if k in declarations}
     if (environ.get("AGENT_CONTAINER") == "1" and name == "local" and "DATABASE_HOST" not in environ
             and values.get("DATABASE_HOST") in {"127.0.0.1", "localhost", "::1"}):
         values["DATABASE_HOST"] = "host.docker.internal"
@@ -98,6 +115,25 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ)
         if (item.get("business") and required and not resolved.get(key)
                 and all(context.get(k, "start") in choices for k, choices in item["when"].items())):
             raise ValueError(f"{key} is required")
+    # Private deployments can add credentials without changing the public defaults.
+    # Keep obsolete inputs out and never replace an explicit process value.
+    knowledge_key = None
+    if values and (filename := resolved.get("AGENT_KNOWLEDGE_CONFIG", "").strip()):
+        config = read_knowledge_file(root, filename)
+        if isinstance(config, dict) and config.get("mode") in ("auto", "agentic", "combined"):
+            knowledge_key = config.get("key_env")
+            if not valid_knowledge_key(knowledge_key) or knowledge_key.upper() in declarations:
+                raise ValueError("AGENT_KNOWLEDGE_CONFIG invalid key_env")
+    for key, value in values.items():
+        if key in declarations or key in environ:
+            continue
+        if re.fullmatch(r"MCP_[A-Z0-9_]+", key):
+            if not value.isascii() or not value.isprintable() or not value.strip():
+                raise ValueError(f"{key} is invalid")
+        elif key != knowledge_key and not re.fullmatch(
+                r"(?:WEKNORA|KNOWLEDGE|TEST_KNOWLEDGE|BROWSER_TEST_KNOWLEDGE)_[A-Z0-9_]+", key):
+            continue
+        resolved[key] = value
     environ.update(resolved)
     return name
 

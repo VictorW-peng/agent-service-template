@@ -139,6 +139,19 @@ class CatalogTests(IsolatedAsyncioTestCase):
         self.assertEqual([(r.service_name, r.service_version) for r in records],
                          [(None, None)] * 3 + [(safe, None)])
 
+    async def test_healthy_static_service_skips_listing_until_contract_change(self):
+        self.registry.configured = False
+        names = frozenset({"status"})
+        binding = Binding("fixed", None, names, names, "fixed", policies=query_policies(*names))
+        async with self.catalog(static_bindings={"fixed": (binding, self.endpoint)}) as catalog:
+            self.transport.list_tools.reset_mock()
+            run = await catalog.for_run("healthy")
+            self.transport.list_tools.assert_not_awaited()
+            catalog.contract_changed(run.targets["fixed", "status"])
+            self.assertFalse(run.model_available("status"))
+            self.assertTrue((await catalog.for_run("restored")).model_available("status"))
+            self.transport.list_tools.assert_awaited_once()
+
     async def test_static_contract(self):
         self.registry.configured = False
         listed = self.transport.list_tools.return_value

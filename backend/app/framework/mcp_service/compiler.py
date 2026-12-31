@@ -166,7 +166,7 @@ def compile_exposed_tools(
     if not isinstance(exposed, tuple):
         raise ValueError("exposed_mcp_tools must be a tuple")
 
-    has_app_access = getattr(business, "access", None) is not None
+    access = getattr(business, "access", None)
     resource_names = _resolve_resource_names(registered_resources)
     compiled: list[CompiledMCPTool] = []
     seen_names: set[str] = set()
@@ -221,10 +221,11 @@ def compile_exposed_tools(
                 f"Exposed MCP tool '{inspected.name}' query_limits is only allowed on ListResult return models"
             )
 
-        if entry.authorize is None and not has_app_access:
+        # Delegation establishes a principal, never the application's revocable login.
+        if entry.authorize is None and (access is None or getattr(access, "requires_session_ref", False)):
             raise ValueError(
                 f"Exposed MCP tool '{inspected.name}' requires tool-level authorize "
-                "when BusinessApp.access is not configured"
+                "when BusinessApp.access is absent or requires a session_ref"
             )
 
         confirmation_mode = getattr(operation, "confirmation", "direct")

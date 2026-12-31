@@ -82,6 +82,49 @@ def test_only_selected_file_is_loaded_and_process_wins(tmp_path, name):
                    "OPENAI_API_KEY": "a=b#c", "OPENAI_BASE_URL": ""}.items()
 
 
+@pytest.mark.parametrize("filename", [".env.local", "provided"])
+@pytest.mark.parametrize("secret", ["WEKNORA_API_KEY", "BROWSER_TEST_KNOWLEDGE_KEY", "SITE_SEARCH_KEY"])
+def test_private_credentials_follow_active_knowledge_binding(tmp_path, monkeypatch, filename, secret):
+    from app.framework.knowledge.config import load_config
+    from support.knowledge import configuration
+
+    (tmp_path / "kb.json").write_text(json.dumps(configuration(key_env=secret)), "utf-8")
+    (tmp_path / filename).write_text(
+        f"AGENT_KNOWLEDGE_CONFIG=kb.json\n{secret}=kb-value\nMCP_CUSTOM_TOKEN=Bearer custom\n"
+        "UNRELATED_TOKEN=hidden\nMCP_OTHER_TOKEN=ignored\nKNOWLEDGE_OTHER=ignored\n", "utf-8")
+    env = {"MCP_OTHER_TOKEN": "", "KNOWLEDGE_OTHER": "process"}
+    if filename == "provided":
+        env["APP_ENV_FILE"] = filename
+    load_environment(tmp_path, env)
+    assert env[secret] == "kb-value" and env["MCP_CUSTOM_TOKEN"] == "Bearer custom"
+    assert env["MCP_OTHER_TOKEN"] == "" and env["KNOWLEDGE_OTHER"] == "process"
+    assert "UNRELATED_TOKEN" not in env
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(os, "environ", env)
+    assert load_config().key_env == secret
+
+
+@pytest.mark.parametrize("key", ["AGENT_CONTAINER", "PYTHON_DOTENV_DISABLED", "OPENAI_API_KEY"])
+def test_private_knowledge_binding_cannot_export_control_or_declared_keys(tmp_path, key):
+    from support.knowledge import configuration
+
+    (tmp_path / "kb.json").write_text(json.dumps(configuration(key_env=key)), "utf-8")
+    (tmp_path / ".env.local").write_text(f"AGENT_KNOWLEDGE_CONFIG=kb.json\n{key}=1\n", "utf-8")
+    env = {}
+    with pytest.raises(ValueError, match="invalid key_env"):
+        load_environment(tmp_path, env)
+    assert not env
+
+
+@pytest.mark.parametrize("bad", ["secret\tvalue", "secret\x7f", "非 ASCII", ""])
+def test_invalid_private_mcp_header_is_rejected_atomically(tmp_path, bad):
+    (tmp_path / ".env.local").write_text(f"MCP_CUSTOM_TOKEN={bad}\n", "utf-8")
+    env = {}
+    with pytest.raises(ValueError, match="MCP_CUSTOM_TOKEN"):
+        load_environment(tmp_path, env)
+    assert not env
+
+
 def test_local_is_the_default_and_can_run_without_a_file(tmp_path):
     (tmp_path / ".env.example").write_text("AGENT_AUTH_MODE=development", "utf-8")
     env = {"OPENAI_MODEL": "injected"}

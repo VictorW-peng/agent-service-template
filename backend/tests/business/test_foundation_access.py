@@ -211,7 +211,7 @@ def test_target_and_data_are_rechecked(bridge):
     assert asyncio.run(bridge.client.in_use(**LOGIN, run_id="r1", invocation_id="i1")) == []
 
 
-def test_tls_context_is_loaded_once_before_isolated_exchanges(monkeypatch):
+def test_transport_is_pooled_without_sharing_credentials(monkeypatch):
     server = Application()
     context = httpx.create_ssl_context(trust_env=False)
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
@@ -220,7 +220,7 @@ def test_tls_context_is_loaded_once_before_isolated_exchanges(monkeypatch):
     assert build_client({"AGENT_BRIDGE_ENABLED": "false"}) is None
     build_client(ENV, transport=httpx.MockTransport(server))
     load.assert_not_called()
-    closed = []
+    exchanges, closed = [], []
 
     class Exchange(httpx.AsyncHTTPTransport):
         def __init__(self, *, verify, trust_env):
@@ -228,10 +228,11 @@ def test_tls_context_is_loaded_once_before_isolated_exchanges(monkeypatch):
             super().__init__(verify=verify, trust_env=trust_env)
 
         async def handle_async_request(self, request):
+            exchanges.append(self)
             return server(request)
 
-        async def __aexit__(self, *args):
-            await super().__aexit__(*args)
+        async def aclose(self):
+            await super().aclose()
             closed.append(self)
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", Exchange)
@@ -243,10 +244,12 @@ def test_tls_context_is_loaded_once_before_isolated_exchanges(monkeypatch):
         for kind in ("app", "agent"):
             await client.decide(**LOGIN, target={"kind": kind})
         await client.in_use(**LOGIN, run_id="r1", invocation_id="i1")
+        assert not closed
+        await client.aclose()
 
     asyncio.run(cycle())
     load.assert_called_once()
-    assert len(set(closed)) == len(closed) == 4
+    assert len(closed) == 1 and exchanges == closed * 4
     assert all("cookie" not in headers for _, _, headers in server.calls[1:])
 
 
