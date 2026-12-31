@@ -66,18 +66,25 @@ class AccessTests(TestCase):
                     self.assertEqual(response.status_code, 403)
 
     def test_startup_requires_identity_before_opening_storage(self):
+        from app.framework.config import settings
+
         def no_database():
             self.fail("opened storage before checking identity")
 
-        with patch.dict(os.environ):
-            os.environ.pop("AGENT_AUTH_MODE", None)
+        self.assertEqual(settings.auth_mode({}), "required")
+        for env in ("test", "production", "local"):
             for storage in ("sqlite", "postgresql"):
-                os.environ["DATABASE_TYPE"] = storage
-                with self.assertRaisesRegex(ValueError, "application.access"):
-                    with TestClient(create_app(database=no_database)):
-                        pass
-            for mode in ("", "test", "Development"):
-                os.environ["AGENT_AUTH_MODE"] = mode
+                with self.subTest(env=env, storage=storage), patch.dict(os.environ, APP_ENV=env, DATABASE_TYPE=storage):
+                    if env == "local":
+                        os.environ["AGENT_AUTH_MODE"] = "required"
+                    else:
+                        os.environ.pop("AGENT_AUTH_MODE", None)
+                    with self.assertRaisesRegex(ValueError, r"application\.access"):
+                        with TestClient(create_app(database=no_database)):
+                            pass
+
+        for mode in ("", "test", "Development"):
+            with self.subTest(mode=mode), patch.dict(os.environ, APP_ENV="local", AGENT_AUTH_MODE=mode):
                 with self.assertRaisesRegex(ValueError, "AGENT_AUTH_MODE"):
                     with TestClient(create_app(database=no_database)):
                         pass
