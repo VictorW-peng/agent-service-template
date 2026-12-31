@@ -3,7 +3,7 @@ import os
 import re
 import sys
 
-from .environment import CONFIG_KEYS, resolve_server_listener
+from .environment import CONFIG_KEYS, error_key
 from .paths import ROOT
 
 CONTROL_KEYS = {"FIRST_ADMIN_FILE"}
@@ -68,20 +68,13 @@ def configuration(environment, action, database_inputs):
             key == "FIRST_ADMIN_FILE" and action in {"admin-init", "prepare"}
         ):
             raise Blocked(key, "不属于当前作用域", "仅传给独立受控动作")
-    from .settings import PROJECT, missing_settings
-    resolve_server_listener(os.environ)
-    for switch in ("AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED"):
-        if os.getenv(switch, "false") not in {"true", "false"}:
-            raise Blocked(switch, remedy="明确选择 true 或 false")
+    from .settings import PROJECT, bind_environment, missing_settings
+    bind_environment(action=action)
     light = os.getenv("AGENT_LIGHT_ENABLED", "false") == "true"
-    if (environment != "local" or light) and os.getenv("AGENT_AUTH_MODE", "required") != "required":
-        raise Blocked("AGENT_AUTH_MODE")
     if not light and "FIRST_ADMIN_FILE" in os.environ:
         raise Blocked("FIRST_ADMIN_FILE", "仅轻量首管开通可提供")
     postgres = database_inputs(required=light or environment == "production")
     if os.getenv("AGENT_BRIDGE_ENABLED") == "true":
-        if os.getenv("AGENT_API_PREFIX", "/api") != "/api" or light:
-            raise Blocked("AGENT_API_PREFIX")
         origin = os.getenv("AGENT_BRIDGE_BASE_URL", "")
         if not origin or os.getenv("AGENT_CONTAINER") == "1" and not origin.startswith("https://"):
             raise Blocked("AGENT_BRIDGE_BASE_URL", remedy="容器需提供受信 HTTPS 地址，或改用原生回环")
@@ -99,7 +92,6 @@ def configuration(environment, action, database_inputs):
 
 def config_error(error):
     # Never propagate values, exception messages, paths or user-defined names.
-    for token in re.findall(r"[A-Z][A-Z0-9_]+", str(error)):
-        if token in CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV", "APP_ENV_FILE"}:
-            return Blocked(token)
+    if key := error_key(error, CONFIG_KEYS | CONTROL_KEYS | {"APP_ENV", "APP_ENV_FILE"}):
+        return Blocked(key)
     return Blocked("agent", remedy="核对业务声明和环境文件")

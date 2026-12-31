@@ -2,29 +2,105 @@ import os
 import json
 import math
 from collections import ChainMap
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
 from .startup_contract import valid_value
-from .environment import INPUTS, load_environment, resolve_api_prefix, resolve_server_listener, resolve_shutdown_timeout
+from .environment import (
+    INPUTS, TimeoutSettings, declarations_for, load_environment, resolve_api_prefix, resolve_server_listener,
+    resolve_shutdown_timeout, run_token_limit, timeout_seconds, valid_token_limit,
+    resolve_window_values, validate_environment,
+)
 from .paths import APPLICATION_FILE, ROOT, TEMPLATE_FILE
 
-try:
-    APP_ENV = load_environment(ROOT)
-except ValueError as error:
-    # A failed bootstrap cannot export its diagnostics to the CLI. Carry only the
-    # declared key across that boundary, retaining the original exception type.
-    from .startup import config_error
-
-    error.startup_config_key = config_error(error).item["key"]
-    raise
 TEMPLATE = json.loads(TEMPLATE_FILE.read_text(encoding="utf-8"))
 PROJECT = (json.loads(APPLICATION_FILE.read_text(encoding="utf-8")) if APPLICATION_FILE.exists()
            else {"name": "agent-service-template-backend", "version": TEMPLATE["version"]})
 TEMPLATE_VERSION = PROJECT.get("baseline", TEMPLATE)["version"]
 
 MODEL_ENV = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
+APP_ENV = os.environ.get("APP_ENV", "local")
+_published_env = APP_ENV
+_binding_lock = RLock()
+
+
+@dataclass(frozen=True, repr=False)
+class _Binding:
+    selector: tuple
+    injected: dict[str, str]
+    after: dict[str, str]
+    defaults: set[str]
+
+
+_binding: _Binding | None = None
+_binding_history: list[_Binding] = []
+_SELECTORS = {"APP_ENV", "APP_ENV_FILE", "PYTHON_DOTENV_DISABLED", "AGENT_CONTAINER"}
+
+
+def selected_environment() -> str:
+    # A module override is independent of the last selector published by bind_environment.
+    return APP_ENV if APP_ENV != _published_env else os.environ.get("APP_ENV", "local")
+
+
+def _inherited_values(current):
+    # patch.dict can restore an older binding just before the caller changes
+    # APP_ENV again. Match the non-selector profile, including overrides, rather
+    # than treating a single equal value in a fresh process as inherited.
+    values = {k: v for k, v in current.items() if k not in _SELECTORS}
+    source = None
+    best = 0
+    for binding in reversed(_binding_history):
+        matching = {k for k, v in values.items() if binding.after.get(k) == v}
+        # A restore may remove and override defaults at the same time. Require
+        # at least half of the baseline to distinguish it from sparse fresh input.
+        if len(binding.defaults & matching) * 2 < len(binding.defaults):
+            continue
+        if len(matching) > best:
+            source, best = binding, len(matching)
+    return source.injected if source else {}
+
+
+def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROOT, action="start") -> str:
+    """Publish only a fully validated selection. Explicit mappings stay isolated."""
+    global APP_ENV, _published_env, _binding
+    if environ is not os.environ:
+        return load_environment(root, environ, action=action)
+    with _binding_lock:
+        name = selected_environment()
+        selector = (root, name, environ.get("APP_ENV_FILE"), environ.get("PYTHON_DOTENV_DISABLED"),
+                    environ.get("AGENT_CONTAINER"))
+        declarations = declarations_for(root)
+        # Each snapshot includes file injections and any process values that overrode them.
+        managed = declarations.keys() | _SELECTORS | {key for binding in _binding_history for key in binding.after}
+        current = {k: environ[k] for k in managed & environ.keys()}
+        if _binding and _binding.selector == selector and _binding.after == current:
+            validate_environment(name, declarations, environ, action=action, process=environ)
+        else:
+            injected = _inherited_values(current)
+            process = {k: v for k, v in environ.items() if injected.get(k) != v}
+            process["APP_ENV"] = name
+            supplied = set(process)
+            load_environment(root, process, action=action, managed=managed)
+            updates = {k: process[k] for k in process.keys() - supplied}
+            for key in injected.keys() - process.keys():
+                environ.pop(key, None)
+            environ.update(updates)
+            after = {k: environ[k] for k in (managed | updates.keys()) & environ.keys()}
+            defaults = {key for key, item in declarations.items() if name in item["defaults"]}
+            _binding = _Binding(selector, updates, after, defaults)
+            if _binding in _binding_history:
+                _binding_history.remove(_binding)
+            _binding_history.append(_binding)
+        if APP_ENV == _published_env:
+            APP_ENV = _published_env = name
+        return name
+
+
+def ensure_environment(*, action="start") -> None:
+    bind_environment(action=action)
 
 
 def api_prefix(override: str | None = None) -> str:
@@ -44,41 +120,31 @@ def shutdown_timeout() -> float:
     return resolve_shutdown_timeout(os.environ)
 
 
-def valid_token_limit(value: int) -> bool:
-    return type(value) is int and 0 < value < 2**63
-
-
-def run_token_limit(value: str | None) -> int | None:
-    raw = (value or "").strip()
-    if not raw:
-        return None
-    digits = raw.lstrip("0")
-    if digits.isascii() and digits.isdecimal() and len(digits) <= 19 and valid_token_limit(limit := int(digits)):
-        return limit
-    raise ValueError("AGENT_RUN_TOKEN_LIMIT must be a positive decimal integer in signed int64 range")
-
-
-def service_identity() -> tuple[str, str]:
-    user = os.getenv("AGENT_PRINCIPAL_ID") or PROJECT["name"]
-    agent_name = os.getenv("AGENT_ID") or PROJECT["name"]
+def service_identity(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
+    env = os.environ if environ is None else environ
+    user = env.get("AGENT_PRINCIPAL_ID") or PROJECT["name"]
+    agent_name = env.get("AGENT_ID") or PROJECT["name"]
     # SDK SQL uses globally unique record IDs even though reads are owner-scoped.
     return user, uuid5(NAMESPACE_URL, f"template:{len(user)}:{user}:{agent_name}").hex
 
 
-def auth_mode(*, debug_model_requests: bool = False) -> str:
-    mode = os.getenv("AGENT_AUTH_MODE", "required")
+def auth_mode(environ: Mapping[str, str] | None = None, *, debug_model_requests: bool = False) -> str:
+    env = os.environ if environ is None else environ
+    name = selected_environment() if environ is None else env.get("APP_ENV", "local")
+    mode = env.get("AGENT_AUTH_MODE", "required")
     if mode not in ("required", "development"):
         raise ValueError("AGENT_AUTH_MODE must be required or development")
-    if APP_ENV != "local" and mode != "required":
-        raise ValueError(f"AGENT_AUTH_MODE must be required in {APP_ENV}")
+    if name != "local" and mode != "required":
+        raise ValueError(f"AGENT_AUTH_MODE must be required in {name}")
     if debug_model_requests and mode != "development":
         raise ValueError("debug_model_requests requires AGENT_AUTH_MODE=development")
     return mode
 
 
-def missing_settings() -> list[str]:
+def missing_settings(environ: Mapping[str, str] | None = None) -> list[str]:
+    env = os.environ if environ is None else environ
     return [name for name in MODEL_ENV
-            if not valid_value(INPUTS[name], raw := os.getenv(name, ""))
+            if not valid_value(INPUTS[name], raw := env.get(name, ""))
             or not (value := raw.strip()) or value.startswith("REPLACE_WITH_")
             or value.lower() in {"placeholder", "change_me", "changeme"}]
 
@@ -100,30 +166,11 @@ class Window:
 
 
 def resolve_window(environ, generation, context_config) -> Window:
-    def positive_integer(name, default):
-        raw = environ.get(name, "").strip()
-        if not raw:
-            return default
-        try:
-            if raw.isdecimal() and (value := int(raw)) > 0:
-                return value
-        except ValueError:
-            pass
-        raise ValueError(f"{name} must be a positive integer")
-
-    size = positive_integer("MODEL_CONTEXT_WINDOW", 1_000_000)
     field = "max_tokens" if "max_tokens" in generation else "max_completion_tokens"
     maximum = generation.get(field, 0)
-    reserve = positive_integer("MODEL_OUTPUT_RESERVE", max(maximum, min(8192, max(1, size // 8))))
-    if (field in generation and maximum <= 0) or maximum > reserve or reserve >= size:
+    size, reserve, ratio = resolve_window_values(environ, maximum=maximum, default_ratio=context_config.trigger_ratio)
+    if (field in generation and maximum <= 0) or maximum > reserve:
         raise ValueError(f"Expected positive {field} <= MODEL_OUTPUT_RESERVE < MODEL_CONTEXT_WINDOW")
-    raw = environ.get("MODEL_COMPRESSION_TRIGGER_RATIO", "").strip()
-    try:
-        ratio = Decimal(raw or str(context_config.trigger_ratio))
-    except InvalidOperation:
-        ratio = Decimal("NaN")
-    if not ratio.is_finite() or not 0 < ratio <= Decimal("0.9") or "_" in raw:
-        raise ValueError("MODEL_COMPRESSION_TRIGGER_RATIO (ContextConfig.trigger_ratio) must be in (0, 0.9]")
     conflicts = [f"ContextConfig.{name}" for name in ("reserve_ratio", "context_buffer_ratio")
                  if not getattr(context_config, name) < float(ratio)]
     if conflicts:
@@ -132,39 +179,15 @@ def resolve_window(environ, generation, context_config) -> Window:
     return Window(size, reserve, ratio, recent)
 
 
-def timeout_seconds(name: str, default: float) -> float:
-    value = os.getenv(name, "").strip()
-    try:
-        seconds = float(value) if value else default
-        if math.isfinite(seconds) and seconds > 0:
-            return seconds
-    except ValueError:
-        pass
-    raise ValueError(f"{name} must be a positive finite number of seconds")
-
-
-class TimeoutSettings:
-    """Read once at startup. Each model call owns its own countdowns."""
-
-    def __init__(self):
-        self.connect = timeout_seconds("MODEL_CONNECT_TIMEOUT_SECONDS", 10)
-        self.first_response = timeout_seconds("MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS", 60)
-        self.stream_idle = timeout_seconds("MODEL_STREAM_IDLE_TIMEOUT_SECONDS", 60)
-        self.mcp_call = timeout_seconds("MCP_CALL_TIMEOUT_SECONDS", 20)
-        self.access = timeout_seconds("AGENT_ACCESS_TIMEOUT_SECONDS", 5)
-        self.access_recheck = timeout_seconds("AGENT_ACCESS_RECHECK_SECONDS", 15)
-        self.confirmation = timeout_seconds("AGENT_CONFIRMATION_TIMEOUT_SECONDS", 120)
-        self.run = timeout_seconds("RUN_TIMEOUT_SECONDS", 600)
-
-
 class NacosSettings:
     """Connection settings are read once per application lifespan."""
 
-    def __init__(self):
-        self.base_url = os.getenv("NACOS_BASE_URL", "").strip().rstrip("/")
-        self.namespace = os.getenv("NACOS_NAMESPACE_ID", "").strip()
-        self.config_group = os.getenv("NACOS_CONFIG_GROUP", "").strip() or "DEFAULT_GROUP"
-        self.data_id = os.getenv("NACOS_MCP_POLICY_DATA_ID", "").strip()
-        self.auth_mode = os.getenv("NACOS_AUTH_MODE", "").strip()
-        self.username = os.getenv("NACOS_USERNAME", "")
-        self.password = os.getenv("NACOS_PASSWORD", "")
+    def __init__(self, environ: Mapping[str, str] | None = None):
+        env = os.environ if environ is None else environ
+        self.base_url = env.get("NACOS_BASE_URL", "").strip().rstrip("/")
+        self.namespace = env.get("NACOS_NAMESPACE_ID", "").strip()
+        self.config_group = env.get("NACOS_CONFIG_GROUP", "").strip() or "DEFAULT_GROUP"
+        self.data_id = env.get("NACOS_MCP_POLICY_DATA_ID", "").strip()
+        self.auth_mode = env.get("NACOS_AUTH_MODE", "").strip()
+        self.username = env.get("NACOS_USERNAME", "")
+        self.password = env.get("NACOS_PASSWORD", "")

@@ -9,6 +9,8 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 
+from app.extensions import selected_environment, validate_bridge
+
 
 TOOLING_SCOPE = "tooling:in-use:v1"
 
@@ -19,38 +21,26 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     enabled = env.get("AGENT_BRIDGE_ENABLED", "false")
     if enabled == "false":
         return None
-    if enabled != "true" or env.get("AGENT_AUTH_MODE", "required") != "required":
-        raise ValueError("AGENT_BRIDGE_ENABLED requires formal authentication")
-    environment = env.get("APP_ENV", "local")
+    if enabled != "true":
+        raise ValueError("Invalid AGENT_BRIDGE_ENABLED")
+    if env.get("AGENT_LIGHT_ENABLED", "false") != "false" or env.get("AGENT_API_PREFIX", "/api").strip() != "/api":
+        raise ValueError("AGENT_API_PREFIX conflicts with bridge mode")
+    if env.get("AGENT_AUTH_MODE", "required") != "required":
+        raise ValueError("AGENT_AUTH_MODE must be required for bridge mode")
+    environment = selected_environment() if environ is None else env.get("APP_ENV", "local")
     if environment not in ("local", "test", "production"):
         raise ValueError("Invalid APP_ENV")
-    app_id = env.get("AGENT_ID", "")
-    if not app_id or app_id.strip() != app_id or not app_id.isprintable():
-        raise ValueError("Explicit AGENT_ID required")
-    cookie = env.get("AGENT_BRIDGE_COOKIE_NAME", "")
-    if not re.fullmatch(rf"app_session_[a-zA-Z0-9_-]+_{environment}", cookie):
-        raise ValueError("Invalid AGENT_BRIDGE_COOKIE_NAME")
-    token = env.get("AGENT_BRIDGE_TOKEN", "")
-    other_secrets = ("TOKEN_SECRET", "MCP_DELEGATION_SECRET", "MCP_SERVICE_AUTH_VALUE",
-                     "AGENT_MCP_BEARER_TOKEN", "AGENT_MCP_DELEGATION_SECRET")
-    if (not re.fullmatch(r"[!-~]+", token) or "," in token or token.startswith("REPLACE_WITH_")
-            or any(token == env.get(key) for key in other_secrets)):
-        raise ValueError("Independent AGENT_BRIDGE_TOKEN required")
-    base = env.get("AGENT_BRIDGE_BASE_URL", "")
+    validate_bridge(environment, env)
+    base = env["AGENT_BRIDGE_BASE_URL"]
+    # HTTPX applies its own IDNA codec when constructing and reading a URL.
     try:
-        url = httpx.URL(base)
-    except httpx.InvalidURL:
+        _ = httpx.URL(base).host
+    except (httpx.InvalidURL, UnicodeError):
         raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
-    loopback = url.host in ("localhost", "127.0.0.1", "::1")
-    if env.get("AGENT_CONTAINER") == "1" and (loopback or url.scheme != "https"):
-        raise ValueError("AGENT_BRIDGE_BASE_URL requires trusted container HTTPS or native loopback")
-    local = environment != "production" and loopback
-    if (not url.host or url.userinfo or not re.fullmatch(r"https?://[^/?#@\s\\]+/?", base)
-            or (url.port is not None and not 1 <= url.port <= 65535) or (url.scheme != "https" and not local)):
-        raise ValueError("AGENT_BRIDGE_BASE_URL must be a trusted HTTPS origin or local loopback")
     if transport is None:
         transport = httpx.AsyncHTTPTransport(verify=httpx.create_ssl_context(trust_env=False), trust_env=False)
-    return FoundationClient(app_id, cookie, base.rstrip("/"), token, transport)
+    return FoundationClient(env["AGENT_ID"], env["AGENT_BRIDGE_COOKIE_NAME"], base.rstrip("/"),
+                            env["AGENT_BRIDGE_TOKEN"], transport)
 
 
 def _unique_object(pairs):

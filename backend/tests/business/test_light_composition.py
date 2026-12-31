@@ -24,7 +24,7 @@ from .test_foundation_composition import ORIGIN, QUESTION, TOOL, deterministic_m
 
 
 PREFIX = "/api/agent"
-ENV = dict(AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="false",
+ENV = dict(DATABASE_TYPE="postgresql", AGENT_LIGHT_ENABLED="true", AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="false",
            AGENT_ID="tools", AGENT_API_PREFIX=PREFIX, AUTH_WEB_ORIGINS=ORIGIN, AUTH_COOKIE_PATH="/api",
            AUTH_LOGIN_MODE="local")
 WEB = {"Cookie": "app_session_tools_local=web", "X-App-Client": "browser", "Origin": ORIGIN}
@@ -387,8 +387,11 @@ def test_selection_and_startup(local):
         assert one.state.business.database is declaration.database
         assert [d.name for d in one.state.domains] == ["light_app"]
         assert not local.checks
-        with pytest.raises(RuntimeError, match="DATABASE_TYPE"), TestClient(one):
-            pytest.fail("Light application requires a business database")
+        with patch.dict(os.environ, DATABASE_TYPE="sqlite"):
+            with pytest.raises(ValueError, match="DATABASE_TYPE"):
+                create_app(business=declaration)
+            with pytest.raises(ValueError, match="DATABASE_TYPE"), TestClient(one):
+                pytest.fail("Light application requires a business database")
         local.admin = False
         with model_environment(None, **ENV) as database:
             with pytest.raises(RuntimeError, match="Missing admin"), TestClient(create_app(database=database)):
