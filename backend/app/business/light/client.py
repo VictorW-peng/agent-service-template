@@ -71,7 +71,7 @@ class LocalClient:
         def check(conn):
             row = access.lookup(conn, reference=session_ref, user_id=user_id)
             _decide(access.reference_profile(conn, row, session_ref), target, access, session_ref)
-            access.record(conn)
+            # Rechecks read current grants. Resolve, actual tool reads and denials are audited separately.
             remaining(row.expires_at)
 
         await self._check(access, check)

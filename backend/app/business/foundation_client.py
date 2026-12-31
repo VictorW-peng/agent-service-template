@@ -2,15 +2,14 @@
 import asyncio
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
 
-from app.extensions import selected_environment
+from app.extensions import selected_environment, validate_bridge
 
 
 TOOLING_SCOPE = "tooling:in-use:v1"
@@ -31,42 +30,17 @@ def build_client(environ: Mapping[str, str] | None = None, *,
     environment = selected_environment() if environ is None else env.get("APP_ENV", "local")
     if environment not in ("local", "test", "production"):
         raise ValueError("Invalid APP_ENV")
-    app_id = env.get("AGENT_ID", "")
-    if not app_id or app_id.strip() != app_id or not app_id.isprintable():
-        raise ValueError("Explicit AGENT_ID required")
-    cookie = env.get("AGENT_BRIDGE_COOKIE_NAME", "")
-    if not re.fullmatch(rf"app_session_[a-zA-Z0-9_-]+_{environment}", cookie):
-        raise ValueError("Invalid AGENT_BRIDGE_COOKIE_NAME")
-    token = env.get("AGENT_BRIDGE_TOKEN", "")
-    other_secrets = ("TOKEN_SECRET", "MCP_DELEGATION_SECRET", "MCP_SERVICE_AUTH_VALUE",
-                     "AGENT_MCP_BEARER_TOKEN", "AGENT_MCP_DELEGATION_SECRET")
-    if (not re.fullmatch(r"[!-~]+", token) or "," in token or token.startswith("REPLACE_WITH_")
-            or any(token == env.get(key) for key in other_secrets)):
-        raise ValueError("Independent AGENT_BRIDGE_TOKEN required")
-    base = env.get("AGENT_BRIDGE_BASE_URL", "")
+    validate_bridge(environment, env)
+    base = env["AGENT_BRIDGE_BASE_URL"]
+    # HTTPX applies its own IDNA codec when constructing and reading a URL.
     try:
-        url = httpx.URL(base)
-        host = url.host  # HTTPX decodes international hostnames on access.
+        _ = httpx.URL(base).host
     except (httpx.InvalidURL, UnicodeError):
         raise ValueError("Invalid AGENT_BRIDGE_BASE_URL") from None
-    if ":" not in host and (len(url.raw_host) > 253 or not all(
-        re.fullmatch(rb"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
-        for label in url.raw_host.split(b".")
-    )):
-        raise ValueError("Invalid AGENT_BRIDGE_BASE_URL")
-    loopback = host in ("localhost", "127.0.0.1", "::1")
-    if env.get("AGENT_CONTAINER") == "1" and (loopback or url.scheme != "https"):
-        raise ValueError("AGENT_BRIDGE_BASE_URL requires trusted container HTTPS or native loopback")
-    local = environment != "production" and loopback
-    if (not host or url.userinfo
-            or not re.fullmatch(r"https?://(?:\[[0-9a-fA-F:.]+\]|[^:/?#@\s\\\[\]]+)(?::[0-9]+)?/?", base)
-            or (url.port is not None and not 1 <= url.port <= 65535) or (url.scheme != "https" and not local)):
-        raise ValueError("AGENT_BRIDGE_BASE_URL must be a trusted HTTPS origin or local loopback")
-    # Load the CA bundle before the access deadline. Only the TLS context is shared.
-    new_transport = (lambda: transport) if transport is not None else partial(
-        httpx.AsyncHTTPTransport, verify=httpx.create_ssl_context(trust_env=False), trust_env=False
-    )
-    return FoundationClient(app_id, cookie, base.rstrip("/"), token, new_transport)
+    if transport is None:
+        transport = httpx.AsyncHTTPTransport(verify=httpx.create_ssl_context(trust_env=False), trust_env=False)
+    return FoundationClient(env["AGENT_ID"], env["AGENT_BRIDGE_COOKIE_NAME"], base.rstrip("/"),
+                            env["AGENT_BRIDGE_TOKEN"], transport)
 
 
 def _unique_object(pairs):
@@ -86,7 +60,10 @@ class FoundationClient:
     cookie_name: str
     _base: str = field(repr=False)
     _token: str = field(repr=False)
-    _new_transport: Callable[[], httpx.AsyncBaseTransport] = field(repr=False)
+    _transport: httpx.AsyncBaseTransport = field(repr=False)
+
+    async def aclose(self):
+        await self._transport.aclose()
 
     async def _post(self, operation, body, *, credentials=None):
         headers = {"X-Agent-Service-Token": self._token, "X-Request-ID": uuid4().hex,
@@ -98,8 +75,8 @@ class FoundationClient:
             request = httpx.Request("POST", f"{self._base}/api/internal/agent/v1/{operation}",
                                     json={**body, "app_id": self.app_id}, headers=headers)
             # A single transport exchange has no cookie jar, redirects or HTTP client request logging.
-            async with asyncio.timeout(5), self._new_transport() as transport:
-                response = await transport.handle_async_request(request)
+            async with asyncio.timeout(5):
+                response = await self._transport.handle_async_request(request)
                 try:
                     if response.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
                         raise ValueError

@@ -443,6 +443,12 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await history.run(second))["base_run_id"], first["run_id"])
         read.assert_awaited_once_with(sid, ["new"])
 
+        read.reset_mock()
+        read.return_value = [dict(reply_id=key, block_index=0, type="text", text=key) for key in ("new", "old")]
+        view = await history.session(sid)
+        read.assert_awaited_once_with(sid, ["old", "new"])
+        self.assertEqual([run["answer"] for run in view["runs"]], ["old", "new"])
+
 
     async def test_new_runs_record_the_acceptance_marker_once(self):
         ids = await self.store.accept("first")

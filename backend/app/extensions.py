@@ -1,5 +1,6 @@
 """Public business extension API."""
 
+from .framework.config.environment import validate_bridge
 from .framework.config.settings import selected_environment
 from .framework.extensions import (
     read_request_extensions, write_request_extensions,
@@ -24,7 +25,7 @@ from .framework.extensions import (
 )
 
 __all__ = [
-    "selected_environment",
+    "selected_environment", "validate_bridge",
     "read_request_extensions", "write_request_extensions",
     "Changed", "Denied", "OperationContext", "OperationNotExecuted", "Proceed", "Unnecessary", "WriteEvidence",
     "OperationKey", "Preview", "ReadOnly", "RequireConfirmation", "WriteOperation", "read_only_tools", "tool_policy",

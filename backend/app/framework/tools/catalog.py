@@ -450,6 +450,8 @@ class Catalog:
                         target.generation = previous[name].generation
                 state.targets = targets
                 state.retry = state.static_endpoint is not None and targets.keys() != binding.tools
+                if state.static_endpoint is not None:
+                    state.verified = not state.retry
             else:
                 state.targets = {name: target for name, target in state.targets.items()
                                  if name in targets and target.matches(binding, endpoint)}
@@ -488,8 +490,11 @@ class Catalog:
         # A rollback to the SDK listener's previous digest may not emit an event.
         if self.applied_revision:
             await self.verify_policy()
+        # Static contracts are pinned at discovery and checked live by MCPTransport.call.
+        # Partial listings and changed contracts still need discovery before the next run.
         await asyncio.gather(*(asyncio.shield(self.refresh(state))
-                               for state in self.services.values() if state.endpoint is not None))
+                               for state in self.services.values() if state.endpoint is not None
+                               and (state.static_endpoint is None or not state.verified or state.retry)))
         return self.snapshot(run_id)
 
     async def close(self):

@@ -1,7 +1,9 @@
 from functools import wraps
+from itertools import batched
 from pathlib import Path
 
-from agentscope.app.storage._sql._tables import MessageRow
+from agentscope.app.storage._sql._tables import MessageRow, SessionRow
+from agentscope.message import Msg
 from agentscope.workspace._utils import DEFAULT_SESSIONS_DIR
 from asyncpg import PostgresError
 from sqlalchemy import select
@@ -10,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..runtime.errors import StorageError
 
 PURGE_BATCH_SIZE = 1000
+READ_BATCH_SIZE = 500
 
 
 def sdk_storage_operation(operation):
@@ -50,6 +53,23 @@ class SessionStorage:
         return record.config.name if record else None
 
     @sdk_storage_operation
+    async def titles(self, session_ids):
+        # Project just the name and workspace binding from the SDK JSON payload.
+        # The same payload also contains the entire conversation state.
+        query = select(SessionRow.id, SessionRow.payload["config", "name"].as_string(),
+                       SessionRow.payload["config", "workspace_id"].as_string()).where(
+            SessionRow.user_id == self.user, SessionRow.agent_id == self.agent_id)
+        names = {}
+        async with self.engine.connect() as conn:
+            for ids in batched(session_ids, READ_BATCH_SIZE):
+                rows = await conn.execute(query.where(SessionRow.id.in_(ids)))
+                for sid, name, workspace_id in rows:
+                    if workspace_id != await self.workspace.assign_workspace_id(self.user, self.agent_id, sid):
+                        raise StorageError("Unexpected SDK workspace")
+                    names[sid] = name
+        return names
+
+    @sdk_storage_operation
     async def delete_session(self, sid, *, legacy=False):
         record = await self.session_record(sid, legacy=legacy)
         if legacy:
@@ -85,9 +105,24 @@ class SessionStorage:
 
     @sdk_storage_operation
     async def read_replies(self, sid, reply_ids):
+        if not reply_ids:
+            return []
+        if len(reply_ids) == 1:
+            messages = {reply_ids[0]: await self.reply(sid, reply_ids[0])}
+        else:
+            messages = {}
+            query = select(MessageRow.msg_id, MessageRow.payload).where(MessageRow.session_id == sid)
+            async with self.engine.connect() as conn:
+                for ids in batched(dict.fromkeys(reply_ids), READ_BATCH_SIZE):
+                    rows = await conn.execute(query.where(MessageRow.msg_id.in_(ids)))
+                    for key, payload in rows:
+                        message = Msg.model_validate(payload)
+                        if message.id != key:
+                            raise StorageError("Unexpected SDK reply")
+                        messages[key] = message
         blocks = []
         for reply in reply_ids:
-            message = await self.reply(sid, reply)
+            message = messages.get(reply)
             if message is None:
                 continue
             text_index = 0

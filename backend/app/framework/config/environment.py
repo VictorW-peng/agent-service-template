@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .paths import ROOT
-from .startup_contract import ENVIRONMENTS, load, parse_env, valid_value
+from .startup_contract import ENVIRONMENTS, FORBIDDEN, load, parse_env, unique, valid_value
 
 
 def load_declaration(root):
@@ -45,6 +45,25 @@ def error_key(error, keys):
     # Only known field names may cross a diagnostic boundary.
     tokens = re.findall(r"(?<![a-zA-Z0-9_])[A-Z][A-Z0-9_]*(?![a-zA-Z0-9_])", str(error))
     return next((token for token in tokens if token in keys), None)
+
+
+def valid_knowledge_key(value):
+    # Environment names are case-insensitive on Windows.
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value):
+        return False
+    key = value.upper()
+    return (key not in CONFIG_KEYS and key not in FORBIDDEN and not key.startswith("MCP_")
+            and key not in {"TOKEN_SECRET", "FIRST_ADMIN_FILE", "AGENT_CONTAINER", "PYTHON_DOTENV_DISABLED"})
+
+
+def read_knowledge_file(root, name):
+    try:
+        path = (root / name.strip()).resolve(strict=True)
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError
+        return json.loads(path.read_text("utf-8-sig"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("AGENT_KNOWLEDGE_CONFIG invalid file") from None
 
 
 def input_context(name, values, *, action="start"):
@@ -119,6 +138,25 @@ def resolve_environment(
         values["DATABASE_HOST"] = "host.docker.internal"
     resolved = resolve_values(name, declarations, environ, values)
     validate_environment(name, declarations, resolved, action=action, process=environ)
+    # Private deployments can add credentials without changing the public defaults.
+    # Keep obsolete inputs out and never replace an explicit process value.
+    knowledge_key = None
+    if values and (filename := resolved.get("AGENT_KNOWLEDGE_CONFIG", "").strip()):
+        config = read_knowledge_file(root, filename)
+        if isinstance(config, dict) and config.get("mode") in ("auto", "agentic", "combined"):
+            knowledge_key = config.get("key_env")
+            if not valid_knowledge_key(knowledge_key) or knowledge_key.upper() in declarations:
+                raise ValueError("AGENT_KNOWLEDGE_CONFIG invalid key_env")
+    for key, value in values.items():
+        if key in declarations or key in environ:
+            continue
+        if re.fullmatch(r"MCP_[A-Z0-9_]+", key):
+            if not value.isascii() or not value.isprintable() or not value.strip():
+                raise ValueError(f"{key} is invalid")
+        elif key != knowledge_key and not re.fullmatch(
+                r"(?:WEKNORA|KNOWLEDGE|TEST_KNOWLEDGE|BROWSER_TEST_KNOWLEDGE)_[A-Z0-9_]+", key):
+            continue
+        resolved[key] = value
     return name, resolved
 
 
@@ -129,7 +167,6 @@ def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ,
 
 
 def resolve_values(name, declarations, process, stored):
-    # The updater retains obsolete keys. Only declared inputs can enter the process.
     resolved = {}
     for key, item in declarations.items():
         value = process.get(key, stored.get(key, item["defaults"].get(name)))
