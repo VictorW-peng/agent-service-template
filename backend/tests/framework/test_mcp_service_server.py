@@ -1308,6 +1308,7 @@ def test_check_production_and_custom_verifier_enforce_receipt_provider_and_confi
     bad_business = replace(application, access=access.policy, exposed_mcp_tools=(prod_write,), mcp_receipt_provider=None)
     monkeypatch.setattr("app.bootstrap.application", bad_business)
     monkeypatch.setattr("app.bootstrap.settings.APP_ENV", "production")
+    monkeypatch.setenv("AGENT_AUTH_MODE", "required")
     with pytest.raises(CheckError, match="invalid app.business.application"):
         check_production(PROJECT["name"], PROJECT["version"])
 

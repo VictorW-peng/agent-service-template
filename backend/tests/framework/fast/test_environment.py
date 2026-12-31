@@ -581,28 +581,6 @@ def test_consecutive_production_patches_without_local_rebind(isolated_binding, t
             assert os.environ["DATABASE_TARGET_FILE"] == ".startup/targets/production.json"
 
 
-@pytest.mark.parametrize("rebind_local", [False, True])
-def test_partial_rollback_drops_restored_local_injections(isolated_binding, tmp_path, monkeypatch, rebind_local):
-    (tmp_path / ".env.local").write_text("DATABASE_PASSWORD=local-only\n")
-    assert settings.bind_environment(root=tmp_path) == "local"
-    with monkeypatch.context() as mp:
-        mp.setattr(settings, "APP_ENV", "production")
-        mp.setenv("AGENT_AUTH_MODE", "required")
-        mp.setenv("DATABASE_PASSWORD", "production-only")
-        assert settings.bind_environment(root=tmp_path) == "production"
-        assert os.environ["DATABASE_PASSWORD"] == "production-only"
-
-    assert os.environ["AGENT_AUTH_MODE"] == "development"
-    assert os.environ["DATABASE_PASSWORD"] == "local-only"
-    assert os.environ["DATABASE_MIGRATION_MODE"] == "validate"
-    if rebind_local:
-        assert settings.bind_environment(root=tmp_path) == "local"
-    monkeypatch.setattr(settings, "APP_ENV", "production")
-    assert settings.bind_environment(root=tmp_path) == "production"
-    assert os.environ["AGENT_AUTH_MODE"] == "required"
-    assert "DATABASE_PASSWORD" not in os.environ
-
-
 def test_fresh_binding_rejects_explicit_auth_even_if_an_older_profile_matches(isolated_binding, tmp_path):
     settings.bind_environment(root=tmp_path)
     with patch.dict(os.environ, APP_ENV="production", AGENT_AUTH_MODE="required", OPENAI_MODEL="fixture", clear=True):

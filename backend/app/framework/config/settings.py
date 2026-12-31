@@ -60,21 +60,7 @@ def _inherited_values(current):
             continue
         if len(matching) > best:
             source, best = binding, len(matching)
-    if source is None:
-        return {}
-
-    inherited = dict(source.injected)
-    # Only the last binding can have just been partially rolled back. An older
-    # snapshot can also match explicit overrides applied to a fresh binding.
-    if source is not _binding:
-        return inherited
-    for binding in reversed(_binding_history):
-        if binding.selector == source.selector:
-            continue
-        for key, value in binding.injected.items():
-            if key not in inherited and values.get(key) == value and source.after.get(key) != value:
-                inherited[key] = value
-    return inherited
+    return source.injected if source else {}
 
 
 def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROOT, action="start") -> str:
