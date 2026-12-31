@@ -466,6 +466,10 @@ def test_rebinding_to_production_removes_private_credentials(isolated_binding, t
     (tmp_path / "kb.json").write_text(json.dumps(configuration(key_env="SITE_SEARCH_KEY")), "utf-8")
     (tmp_path / ".env.local").write_text(
         "AGENT_KNOWLEDGE_CONFIG=kb.json\nSITE_SEARCH_KEY=local-key\nMCP_CUSTOM_TOKEN=local-token\n", "utf-8")
+    os.environ.update(SITE_SEARCH_KEY="", MCP_CUSTOM_TOKEN="from-process")
+    assert settings.bind_environment(root=tmp_path) == "local"
+    assert os.environ["SITE_SEARCH_KEY"] == "" and os.environ["MCP_CUSTOM_TOKEN"] == "from-process"
+    del os.environ["SITE_SEARCH_KEY"], os.environ["MCP_CUSTOM_TOKEN"]
     assert settings.bind_environment(root=tmp_path) == "local"
     assert os.environ["SITE_SEARCH_KEY"] == "local-key" and os.environ["MCP_CUSTOM_TOKEN"] == "local-token"
     del os.environ["SITE_SEARCH_KEY"]

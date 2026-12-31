@@ -73,7 +73,8 @@ def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROO
         selector = (root, name, environ.get("APP_ENV_FILE"), environ.get("PYTHON_DOTENV_DISABLED"),
                     environ.get("AGENT_CONTAINER"))
         declarations = declarations_for(root)
-        managed = declarations.keys() | _SELECTORS | {key for binding in _binding_history for key in binding.injected}
+        # Each snapshot includes file injections and any process values that overrode them.
+        managed = declarations.keys() | _SELECTORS | {key for binding in _binding_history for key in binding.after}
         current = {k: environ[k] for k in managed & environ.keys()}
         if _binding and _binding.selector == selector and _binding.after == current:
             validate_environment(name, declarations, environ, action=action, process=environ)
@@ -82,7 +83,7 @@ def bind_environment(environ: MutableMapping[str, str] = os.environ, *, root=ROO
             process = {k: v for k, v in environ.items() if injected.get(k) != v}
             process["APP_ENV"] = name
             supplied = set(process)
-            load_environment(root, process, action=action)
+            load_environment(root, process, action=action, managed=managed)
             updates = {k: process[k] for k in process.keys() - supplied}
             for key in injected.keys() - process.keys():
                 environ.pop(key, None)

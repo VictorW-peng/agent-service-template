@@ -126,7 +126,7 @@ def read_environment_file(root, name, environ):
 
 
 def resolve_environment(
-    root: Path, environ: Mapping[str, str] = os.environ, *, action="start",
+    root: Path, environ: Mapping[str, str] = os.environ, *, action="start", managed: set[str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     name = environ.get("APP_ENV", "local")
     values = read_environment_file(root, name, environ)
@@ -148,20 +148,27 @@ def resolve_environment(
             if not valid_knowledge_key(knowledge_key) or knowledge_key.upper() in declarations:
                 raise ValueError("AGENT_KNOWLEDGE_CONFIG invalid key_env")
     for key, value in values.items():
-        if key in declarations or key in environ:
+        if key in declarations:
             continue
-        if re.fullmatch(r"MCP_[A-Z0-9_]+", key):
-            if not value.isascii() or not value.isprintable() or not value.strip():
-                raise ValueError(f"{key} is invalid")
-        elif key != knowledge_key and not re.fullmatch(
+        mcp = re.fullmatch(r"MCP_[A-Z0-9_]+", key)
+        if not mcp and key != knowledge_key and not re.fullmatch(
                 r"(?:WEKNORA|KNOWLEDGE|TEST_KNOWLEDGE|BROWSER_TEST_KNOWLEDGE)_[A-Z0-9_]+", key):
             continue
+        if key in environ:
+            # Removing an explicit override must invalidate the binding cache.
+            if managed is not None:
+                managed.add(key)
+            continue
+        if mcp and (not value.isascii() or not value.isprintable() or not value.strip()):
+            raise ValueError(f"{key} is invalid")
         resolved[key] = value
     return name, resolved
 
 
-def load_environment(root: Path, environ: MutableMapping[str, str] = os.environ, *, action="start") -> str:
-    name, resolved = resolve_environment(root, environ, action=action)
+def load_environment(
+    root: Path, environ: MutableMapping[str, str] = os.environ, *, action="start", managed: set[str] | None = None,
+) -> str:
+    name, resolved = resolve_environment(root, environ, action=action, managed=managed)
     environ.update(resolved)
     return name
 
