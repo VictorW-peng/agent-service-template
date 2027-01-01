@@ -1,5 +1,37 @@
 # PR #43 思考流评审交接
 
+## 2027-01-01 · 第 5 轮修复与合入决定
+
+维护者确认接受本次修复并合入。R16 的迁移清单校验和 R17 的桥接回归均已通过。独立空库整库升级与重启探活、内网模型 A29 仍待专项验收。
+
+本地基于 `c8c0f11` 修复。本次只改 PostgreSQL 的 v2 审批、相关测试与说明，以及桥接测试配置。保留既有 0011 迁移、启动校验和模型行为。
+
+- [x] **R16**　将 0011 的结构定义和域修订 SQL 移入 [protocol_v2](../../backend/app/framework/db/protocol_v2/README.md)，v1 恢复到目标分支版本。原有 v2 修订定义均保留。框架和轻量应用的计划、未审批头拒绝、启动清单与目标校验通过。
+- [x] **R16 实库验证**　复用已授权的 PostgreSQL 17.12 开发实例。对现有绑定只读检查，前后均为 0010，计划升级至 0011。分别在事务内创建隔离 schema，从空、0009、0010 跑冻结迁移及重复升级。归一化临时 schema 名后，147 项对象定义与归属均匹配，缺正文表 INSERT 或序列 USAGE 均被拒绝。两个旧版本还验证了历史问题、受限事件标记、正文写入、分页、过期和清理。每轮回滚后确认 schema 不存在。
+- [ ] **R16 独立空库验收**　[实库测试](../../backend/tests/framework/test_startup_postgres.py)已切换为 v2 单账号与分字段配置。现有账号不能新建数据库，现有库已登记，未在该库执行会改写登记的整库升级、服务重启与探活。后续可在独立空库夹具上运行 `test_thinking_startup_paths` 和 `test_thinking_requires_table_and_sequence_access`。
+- [x] **R17**　两组[桥接用例](../../backend/tests/business/test_light_composition.py)显式声明 PostgreSQL，继续使用原模拟存储。6 个桥接用例均通过，无需修改业务配置。
+
+Windows 关联测试共 34 项和 15 个子用例通过，覆盖上轮 8 个失败项。范围为 `test_store_migrations`、`test_startup_manifest`、`test_target_v2`，以及台账普通问答、直连历史配对和撤权用例。内网模型 A29 仍后置。
+
+## 2027-01-01 · 第 5 轮（单独授权）· 暂缓合入
+
+按用户要求拉取并复审 [c8c0f11](https://github.com/VictorW-peng/agent-service-template/pull/43/commits/c8c0f11ffdfc094d67cf54a8ec63315ab35309a1)。相对上次 `fd203ca` 检查 `94c2223` 的直连修复及合并 `main@4a5412e` 的影响，目标分支已完整包含在本提交中。范围为[上次请求修改的两项](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6556555546)、运行级策略及相关回归。内网 A29 仍后置。
+
+### R16 · P0 · 重新打开 · PostgreSQL 启动被阻断
+
+- [ ] 合并后 [catalog.py](../../backend/app/framework/db/catalog.py#L9) 已切到 `protocol_v2`，[生效清单](../../backend/app/framework/db/protocol_v2/structure.json#L397) 只批准到 0010。迁移和 [startup.json](../../backend/startup.json#L3171) 指向 0011，审批仍只在 v1。[启动流程](../../backend/app/framework/db/startup.py#L49) 在建立数据库连接前执行 [plans](../../backend/app/framework/db/inspection.py#L42)，框架及轻量组合的 start、db-validate、db-migrate 均实测抛出 `DatabaseStartupError: Unapproved migration head`。离线用例 `test_approved_thinking_upgrade_paths`、`test_startup_manifest` 均失败。
+- [ ] 请按 v2 单账号协议更新结构清单、审阅 SQL 和升级验证。[实库测试](../../backend/tests/framework/test_startup_postgres.py#L165) 仍向只接收一个参数的 `url_for` 传两个参数，且使用新版禁止的旧连接串和迁移凭据。请同步修正后复测空库、0009、0010 到 0011 的升级、历史保留与重复启动。旧版实库结果不能覆盖本次协议变更。
+
+### R17 · 直连功能复验通过，桥接回归用例仍需修复
+
+- [x] A30–A32。省略开关时官方直连默认发送 `thinking.type=enabled` 并省略强度。显式 `none` 保持旧行为，启动会提示。模拟上游配合默认应用入口，轻量与桥接各完成首问、连续两次追问、重新生成和重试后追问，合计 10/10。每次核对携带工具、历史字段与分支匹配、回答前首片到达、快照及正文分页。另核对工具续接、受限结果、运行级策略和缓存失效。
+- [ ] P1 · [桥接参数](../../backend/tests/business/test_light_composition.py#L377)和[严格模拟](../../backend/tests/business/test_light_composition.py#L638)沿用测试默认 SQLite，6 项在模型调用前就被新版配置校验拒绝。仅在诊断进程给桥接测试声明 `DATABASE_TYPE=postgresql`，保留原模拟存储，6/6 通过。请对齐新版桥接测试环境，并用仓库原命令复验。
+- [ ] A33。提交方记录了官方 `deepseek-flash` 真实调用，两入口共 10 次运行、15 次模型 HTTP 200，8 次需推理的普通问答均能读回。该证据早于最终出站校验加固和主分支合并。本轮未调用付费 API、未连接实库，未见作者在 PR 中分列实测与模拟结果的回复。
+
+Windows 上以 HEAD 的独立副本运行定向测试，首次 241 通过、5 失败后停止，补跑剩余用例 91 通过、3 失败，共 332 通过、8 失败。诊断性复跑单列。检查覆盖迁移与启动清单、环境配置、原生流、轻量与桥接、上下文窗口、公开工具及思考事件。差异检查另见 `backend/app/framework/prompts/manager.py` 末尾空行，不阻塞。
+
+本次追加评审已结束，评审暂停，待人工决定是否交回作者修复 R16 和 R17 测试配置。其余前轮问题不重开。
+
 ## 评审暂停，待人工决策
 
 2026-12-30 · 已核对下方交接的工作区指纹，匹配 `6875a11` 上的未提交交付。相对 main 的共同祖先为 `4e9e579`。第 4 轮对应的代码差异指纹与 `6d013a2..fd203ca` 一致。R16、R17 保留原结论，A29 后置。新交付涉及官方直连、历史字段回传和运行级策略，不能沿用第 4 轮结论。
@@ -37,6 +69,26 @@
 
 - [x] 最终关联集包含 `test_native_stream`、`test_light_composition`、`test_context_window`、`fast/test_environment`、`test_timeouts`、`test_thinking`，228 通过，另 20 个子用例通过。模板发布测试 7 通过。测试宿主 `tsc --noEmit` 通过。
 - [ ] 全量离线首跑 2022 通过、51 跳过、15 失败、7 错误。两个回环超时用例暴露了过早固定地址的问题，修复后在最终关联集通过。另 4 个 `test_local_skills.py` 失败在未改的 `6875a11` 临时副本复现。`test_service.py` 的 9 个失败、7 个错误涉及 Linux 生命周期脚本及 flock，当前 macOS 未通过。未将局部复验记作全量通过。
+
+## 2026-12-30 · 补充直连验收证据 · R17 待修复
+
+已针对 `fd203ca` 提交 [GitHub 修改请求](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6556555546)，回读确认状态为 `CHANGES_REQUESTED`。本轮只要求 DeepSeek 官方直连默认开启思考并展示获准正文，以及带工具时普通追问和工具续接符合官方协议。待作者回复修复提交、严格模拟回归及脱敏公网实测结果后复验。
+
+用户将当前验收重点改为 DeepSeek 公网直连，内网 A29 延后。下方 `fd203ca` 的 A28 模拟结果仍有效，原模拟上游没有校验 DeepSeek 的工具历史协议。**公网直连暂不能通过验收**，R16 结论不变。
+
+- [x] 本地捕获模拟请求。未带工具时，[示例配置](../../backend/.env.example#L83)的 `none` 不发送开关，收到独立推理字段后仅有状态。服务端改为 `MODEL_THINKING_PARAM=thinking.type` 后默认发送 `thinking.type=enabled`，普通首问和追问均可读取思考正文。[官方接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)当前默认开启，强度为 `high`，兼容值 `medium` 也映射到 `high`。
+- [ ] **R17 · P1 · 直连追问与工具续接**　轻量及桥接入口普通问答的请求都带 `tools=[discover_capabilities]`。模拟首轮返回独立 `reasoning_content` 后，第二次请求的历史 assistant 消息缺失该字段。实际请求工具后的续接同样缺失。[模型适配器](../../backend/app/framework/agentscope/model.py#L307)在 SDK 解析前剥离字段。[DeepSeek 思考模式文档](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)要求带工具的请求完整回传历史推理，即使未调用工具也适用。按该规则让模拟端对缺失字段的请求返回 HTTP 400，两个入口的普通追问和工具续接都失败。
+- [ ] 本机没有配置直连凭据，未向公网发送请求。请提交方在保留受限资料保护的前提下解决协议兼容问题，补充严格模拟回归及官方 API 实测。覆盖服务端默认开启、首问、连续追问、工具续接与思考正文展示。设计中关于跨轮回传的约束见[直连协议](design.md#L95)。
+
+## 2026-12-30 · PR 追加复验 2 · 代码评审通过，内网验收待完成
+
+按用户要求复验 [fd203ca](https://github.com/VictorW-peng/agent-service-template/pull/43/commits/fd203cab4d75c47f364e788726b6f82959107ded)，只检查[上次修改请求](https://github.com/VictorW-peng/agent-service-template/pull/43#pullrequestreview-6552979073)中的 R16、R17。沿用下方提交方的评审历史，本地追加复验单独计数。本轮未发现仍需修改的代码问题，目标环境的 A29 仍待验收。
+
+- [x] **R16 / A27**　`main@4e9e579` 已合入，GitHub 显示可合并。核对结构清单、启动清单与审阅 SQL，空库、0009、0010 均有到 0011 的获准路径。框架及轻量应用的迁移计划、未审批版本拒绝与启动清单测试通过。实库沿用下方 PostgreSQL 16.15、17.12 记录，本机未配置测试库，未重跑实库。
+- [x] **R17 / A28**　模拟上游时，无台账、轻量台账和业务桥接三组的首问、两次追问、重新生成均能在回答前收到思考首片，历史正文可分页回读。获准工具续接可继续显示，受限台账结果仍只显示状态。前端沿用服务端配置，不接受用户指定强度。
+- [ ] **R17 / A29**　本机未配置目标 LiteLLM → vLLM → DeepSeek。示例配置为 `MODEL_THINKING_PARAM=none`，模拟测试显式指定模板开关路径及 `reasoning_effort=medium`。请在目标部署验证用户无须调参即可默认启用均衡强度，核实独立推理字段、首问、追问、重新生成和工具续接，并记录结果后再确认合入。
+
+本机 Windows 验证通过。Python 3.13 定向运行 `test_store_migrations`、`test_startup_commands::test_startup_manifest`、`test_light_composition`、`test_native_stream`、`test_public_outline`、`test_committed_stream`，120 项及 27 个子用例通过，另有 1 条第三方 Nacos 的 Pydantic 弃用警告。前端 `npm run build` 通过，Playwright 筛选 `thinking|checks model availability` 共 23 项通过。`git diff --check` 对目标分支和上次复审版本均通过。
 
 ## 第 4 轮 · 代码评审通过，验收待完成
 

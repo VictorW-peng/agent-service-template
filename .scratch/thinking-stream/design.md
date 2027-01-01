@@ -223,12 +223,11 @@ R02 将 `show_request` 改成输出允许清单。保留运行代号、调用序
 
 ### R16 PostgreSQL 启动与迁移
 
-[0011_native_thinking](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 已接在 `0010_embedded_mcp_service` 之后。#44 的 [plans](https://github.com/VictorW-peng/agent-service-template/blob/4e9e579f73e4d452dbd1e2db85537ea007967b12/backend/app/framework/db/inspection.py#L27-L43) 在连接数据库前核对每个域的迁移头与批准清单末项。`agent_app` 仍以 0010 结尾，故自动合并结果会报 `DatabaseStartupError: Unapproved migration head`。保留 0011 迁移并补全审批链。
+合并新版 `main` 后，框架使用 [protocol_v2 单账号协议](../../backend/app/framework/db/protocol_v2/README.md)。[启动检查](../../backend/app/framework/db/inspection.py#L27-L43)在连接数据库前要求迁移头与生效清单末项一致。旧版 v1 清单仅供历史追溯。
 
-1. **同步分支。** 实施时同步最新 `main`。按评审基线，冲突涉及 `backend/app/framework/api/app.py`、`backend/app/framework/api/runs.py`、`frontend-module/core/api.ts`、`docs/current/README.md`、`docs/current/agent-service.md`。合并时同时保留 #44 启动与身份校验、当前请求契约、运行授权和思考分页。自动合并的数据库模块也需逐项核对。
-2. **批准结构。** 依照 [#44 的 protocol_v1 规范](https://github.com/VictorW-peng/agent-service-template/blob/4e9e579f73e4d452dbd1e2db85537ea007967b12/backend/app/framework/db/protocol_v1/README.md)，使用锁定依赖，在独立一次性 PostgreSQL 17.12 空库的回滚事务内顺序重放冻结迁移。复核真实结构后在 `backend/app/framework/db/protocol_v1/structure.json` 的 `agent_app` 下保留 0009、0010，末尾追加完整 0011 定义。核对两张思考表、外键、唯一约束、序列归属和会话投影、段查询、到期清理索引。禁止从待升级库反向批准结构。
-3. **声明升级路径。** `backend/startup.json` 的 `database.revisions` 为 `agent_app` 分别声明 `empty`、`0009_tool_confirmation`、`0010_embedded_mcp_service` 到 `0011_native_thinking` 的路径。按原修订图依次执行，已登记 0011 只校验。其他域保持原路径，复核业务域对框架版本的兼容声明，冲突时阻断。
-4. **审阅与授权。** 同步 `protocol_v1/review.sql` 的 0011 变更和各起点的增量授权。核对 [permissions.py](../../backend/app/framework/db/permissions.py) 与 #44 权限检查一致。运行角色对 `t_thinking_segment` 可增删改查，对 `t_thinking_part` 仅可查询、插入、删除，对相应序列仅授 `USAGE`。迁移身份与运行身份分离，不放宽 DDL 权限、跳过清单或手改版本。审阅 SQL 不直接用于生产迁移。
+1. **批准结构。** 保留 `agent_app` 的 0009、0010 定义。在 [v2 结构清单](../../backend/app/framework/db/protocol_v2/structure.json) 追加 [0011_native_thinking](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 的完整定义，核对两张思考表、外键、唯一约束、序列归属及索引。以冻结迁移在隔离环境生成的结构复核，禁止从待升级库反向批准结构。
+2. **声明升级路径。** [启动清单](../../backend/startup.json) 声明空库、已登记的 `0009_tool_confirmation` 和 `0010_embedded_mcp_service` 升级至 `0011_native_thinking`。按原修订图依次执行，已登记 0011 仅复核。其他域保持原路径，业务域依赖冲突时阻断。
+3. **审阅与授权。** [审阅 SQL](../../backend/app/framework/db/protocol_v2/review.sql) 仅供核对。迁移与运行使用同一应用登录，校验对象归属、[必要权限](../../backend/app/framework/db/permissions.py)及未授权授予。测试使用分字段连接配置，在事务内分别撤销正文表插入权限和序列使用权限，确认检查拒绝并回滚，随后重新校验。
 
 ### 发布与回退顺序
 
@@ -243,7 +242,7 @@ R02 将 `show_request` 改成输出允许清单。保留运行代号、调用序
 | 验收 | 验证方法与通过条件 |
 | --- | --- |
 | A27 · R16 清单 | 在集成版本执行 `list(plans(sdk_schema(), None))` 并覆盖轻量应用组合。框架计划、实际迁移头和启动清单均指向 0011。缺审批或伪造迁移头仍拒绝。 |
-| A27 · R16 实库 | 使用独立获准的 PostgreSQL 空库及含历史会话的已登记 0010 库，分别初始化、升级，运行身份通过 `db-validate`、服务启动及探活。检查历史不丢、写入和读取思考段、过期清理、再次启动无重复迁移。再验 0009 起点、结构漂移、缺序列权限与越权角色。仅生成计划或 SQLite 通过不算实库通过。 |
+| A27 · R16 实库 | 使用独立获准的 PostgreSQL 空库及含历史会话的已登记 0010 库，分别初始化、升级，运行身份通过 `db-validate`、服务启动及探活。检查历史不丢、写入和读取思考段、过期清理、再次启动无重复迁移。再验 0009 起点、结构漂移、缺表或序列权限与越权角色。仅生成计划或 SQLite 通过不算实库通过。 |
 | A28 · R17 正例 | 同一非敏感问题、相同模拟流，对照无绑定、轻量台账和业务桥接台账。依次首问、两次追问、重试及公开工具前后暂停上游。核对无需用户参数，首片早于正文、后续追加、`available`、无额外台账调用，刷新后完整恢复。 |
 | A28 · R17 反例 | 分别注入台账专用要求、模型投影、隐藏结果、私有知识、未知中间件、最终报文改写与受限历史。核对 `status_only`、真实耗时可缺省、无正文批次且补读无原文。移除材料及派生内容后重验。再测撤权、策略收紧、旧缓存与分页跨期。 |
 | A29 · R17 内网 | 在目标 LiteLLM → vLLM → DeepSeek 上按[逐跳证据](#如何证明均衡与原生流生效)核对默认开启与实际均衡档位，复测普通多轮、重试、工具续接、受限输入和刷新恢复。模拟、直连、内网分列，缺环境注明未执行。 |

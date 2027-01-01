@@ -374,7 +374,8 @@ def test_ordinary_thinking_with_ledger(local, monkeypatch, mode):
     peer = bridge.ApplicationPeer(bridge.API)
     if mode == "bridge":
         monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
-        business, env, headers, prefix = bridge.entry(), bridge.ENV, bridge.API, "/api"
+        business, env = bridge.entry(), dict(bridge.ENV, DATABASE_TYPE="postgresql")
+        headers, prefix = bridge.API, "/api"
     elif mode == "light":
         with patch.dict(os.environ, ENV):
             business = agent.build_application()
@@ -635,7 +636,8 @@ def test_official_history_pairs_followups_retry_and_tool_calls(local, monkeypatc
     peer = bridge.ApplicationPeer(bridge.API)
     if mode == "bridge":
         monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
-        business, env, headers, prefix = bridge.entry(), bridge.ENV, bridge.API, "/api"
+        business, env = bridge.entry(), dict(bridge.ENV, DATABASE_TYPE="postgresql")
+        headers, prefix = bridge.API, "/api"
     else:
         with patch.dict(os.environ, ENV):
             business = agent.build_application()

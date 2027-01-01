@@ -135,20 +135,6 @@ def test_migration_and_readonly_revalidation(fixture_db, monkeypatch, capsys):
     asyncio.run(validate())
 
 
-def migration_input(monkeypatch, record):
-    from app.framework.db import target
-
-    # Resolve the already provisioned fixture in memory. Never serialise either password.
-    read = target.read_private
-    def controlled(path, **options):
-        if path == "fixture-control":
-            return {**record["migration"], "driver": "postgresql+asyncpg", "host": record["host"],
-                    "port": record["port"], "database": record["database"], "ssl": "disable"}
-        return read(path, **options)
-    monkeypatch.setattr(target, "read_private", controlled)
-    monkeypatch.setenv("DATABASE_MIGRATION_CREDENTIAL_FILE", "fixture-control")
-
-
 @pytest.mark.parametrize("origin", ["empty", "0009_tool_confirmation", "0010_embedded_mcp_service"])
 def test_thinking_startup_paths(fixture_db, monkeypatch, capsys, tmp_path, origin):
     from dataclasses import replace
@@ -162,8 +148,7 @@ def test_thinking_startup_paths(fixture_db, monkeypatch, capsys, tmp_path, origi
     from support.store_fixture import development_store
 
     target = approve(fixture_db, light=False)
-    url = url_for(fixture_db, "runtime")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url.render_as_string(hide_password=False))
+    url = url_for(fixture_db)
     monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
     monkeypatch.setenv("DATABASE_MIGRATION_MODE", "validate")
 
@@ -182,12 +167,10 @@ def test_thinking_startup_paths(fixture_db, monkeypatch, capsys, tmp_path, origi
         finally:
             await engine.dispose()
 
-    with monkeypatch.context() as control:
-        migration_input(control, fixture_db)
-        rid = asyncio.run(establish()) if origin != "empty" else None
-        code, result = command(capsys, "db-migrate")
-        assert code == 0 and result["databaseState"] == "migrated", result
-        assert command(capsys, "db-migrate")[1]["databaseState"] == "validated"
+    rid = asyncio.run(establish()) if origin != "empty" else None
+    code, result = command(capsys, "db-migrate")
+    assert code == 0 and result["databaseState"] == "migrated", result
+    assert command(capsys, "db-migrate")[1]["databaseState"] == "validated"
     assert command(capsys, "db-validate")[1]["databaseState"] == "validated"
     for _ in range(2):
         with TestClient(create_app()) as client:
@@ -197,59 +180,34 @@ def test_thinking_startup_paths(fixture_db, monkeypatch, capsys, tmp_path, origi
                 assert client.portal.call(Sessions(store).run, rid)["input"] == "preserved question"
 
 
-def test_production_separate_roles(fixture_db, monkeypatch, capsys):
-    light_env(monkeypatch)
-    record = fixture_db
-    monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRESQL_DATABASE_URL", url_for(record, "runtime").render_as_string(hide_password=False))
-    target = approve(record, "production")
-    assert command(capsys, "db-validate", "production")[0] == 1
-    assert command(capsys, "db-migrate", "production")[0] == 1
-    with monkeypatch.context() as control:
-        migration_input(control, record)
-        code, result = command(capsys, "db-migrate", "production")
-        assert code == 0 and result["databaseState"] == "migrated", result
-    assert json.loads(target.read_text())["database_id"]
-    assert command(capsys, "db-validate", "production")[1]["databaseState"] == "validated"
+def test_thinking_requires_table_and_sequence_access(fixture_db, capsys):
+    from app.framework.agentscope.schema import sdk_schema
+    from app.framework.db.errors import DatabaseStartupError
+    from app.framework.db.inspection import inspect_database, plans
+
+    path = approve(fixture_db, light=False)
+    assert command(capsys, "db-migrate")[0] == 0
+    target = json.loads(path.read_text())
+    selected = {p.schema: p for p in plans(sdk_schema(), None)}
 
     async def verify_privileges():
-        from sqlalchemy.exc import DBAPIError
-        engine = create_engine(url_for(record, "runtime"))
+        engine = create_engine(url_for(fixture_db))
         try:
             async with engine.connect() as conn:
-                for sql in ("CREATE TABLE agent_app.fake(x int)", "UPDATE project_meta.revision_stream SET state='ready'",
-                            "DELETE FROM agent_app.alembic_version", "DELETE FROM light_app.application_audit",
-                            "SELECT * FROM light_app.application_audit", "ALTER TABLE agent_app.t_run ADD COLUMN fake int",
-                            "SELECT setval('light_app.member_id_seq', 3)"):
-                    with pytest.raises(DBAPIError) as failure:
-                        await conn.execute(text(sql))
-                    assert failure.value.orig.sqlstate == "42501"
-                    await conn.rollback()
-                assert await conn.scalar(text("SELECT count(*) FROM light_app.member")) == 0
+                for statement in (
+                    "REVOKE USAGE ON SEQUENCE agent_app.t_thinking_part_id_seq FROM CURRENT_USER",
+                    "REVOKE INSERT ON TABLE agent_app.t_thinking_part FROM CURRENT_USER",
+                ):
+                    async with conn.begin():
+                        await conn.exec_driver_sql(statement)
+                        with pytest.raises(DatabaseStartupError, match="privileges mismatch"):
+                            await inspect_database(conn, target, selected, None)
+                        await conn.rollback()
         finally:
             await engine.dispose()
+
     asyncio.run(verify_privileges())
-
-    async def change_grant(statement):
-        engine = create_engine(url_for(record, "migration"))
-        try:
-            role = engine.dialect.identifier_preparer.quote_identifier(record["runtime"]["username"])
-            async with engine.begin() as conn:
-                await conn.exec_driver_sql(f"{statement} {role}")
-        finally:
-            await engine.dispose()
-
-    for remove, restore in [
-        ("REVOKE USAGE ON SEQUENCE agent_app.t_thinking_part_id_seq FROM",
-         "GRANT USAGE ON SEQUENCE agent_app.t_thinking_part_id_seq TO"),
-        ("GRANT UPDATE ON agent_app.t_thinking_part TO", "REVOKE UPDATE ON agent_app.t_thinking_part FROM"),
-    ]:
-        asyncio.run(change_grant(remove))
-        try:
-            assert command(capsys, "db-validate", "production")[0] == 1
-        finally:
-            asyncio.run(change_grant(restore))
-        assert command(capsys, "db-validate", "production")[0] == 0
+    assert command(capsys, "db-validate")[1]["databaseState"] == "validated"
 
 
 @pytest.mark.parametrize("with_peer", [False, True], ids=["alias", "same-name-peer"])
