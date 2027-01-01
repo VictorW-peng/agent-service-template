@@ -174,6 +174,7 @@ class ExecutionState:
     snapshot: dict
     fragments: tuple[Fragment, ...] = ()
     knowledge_delivery: dict | None = None
+    on_committed: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -317,8 +318,30 @@ class Observation(Protocol):
     async def end(self, committed_status: str, *, stage: str | None = None) -> None: ...
 
 
+class ApprovedProgress(dict):
+    """Only the per-invocation reporter can enqueue a public milestone."""
+
+
+class ApprovedBatch(dict):
+    """Internal marker for batches produced by an approved description source."""
+
+
+def thinking_identity(data):
+    reply, index = data.get("reply_id"), data.get("block_index")
+    if (isinstance(reply, str) and 0 < len(reply) <= 128 and reply.isprintable()
+            and type(index) is int and 0 <= index < 2**31):
+        return reply, index
+    return None
+
+
 @dataclass(frozen=True)
 class AcceptedRun:
+    base_branch: tuple[str, ...] = field(default=(), kw_only=True)
+    publish_progress: Callable[[str, str], Awaitable[None]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    read_delivered: Callable[[str], Awaitable[dict]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    publish_thinking: Callable | None = field(default=None, kw_only=True, repr=False, compare=False)
     original_run_id: str
     retry_of_run_id: str | None
     context: object | None
@@ -346,6 +369,7 @@ class StreamHead:
     seq: int
     active_run_id: str | None
     through: int
+    minimum: int = 0
 
 
 CommittedEvent = dict[str, object]
@@ -353,6 +377,7 @@ Emit = Callable[[str, dict], Awaitable[None]]
 
 
 class Executor(Protocol):
+    def can_restore(self, base: dict) -> bool: ...
     def can_reuse(self, source: "Source") -> bool: ...
     def rebuild(self, session_id: str, turns: list[DeliveredTurn]) -> dict: ...
 
@@ -512,12 +537,19 @@ class RunAccess(Protocol):
     @property
     def owner(self) -> Owner: ...
     @property
+    def login(self) -> Login: ...
+    @property
+    def authorization_deadline(self) -> float: ...
+    @property
     def principal(self) -> "Principal": ...
     @property
     def sources(self) -> tuple[Source, ...]: ...
     async def knowledge_scope(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
     async def use_knowledge(self, library_id: str, name: str) -> WholeLibrary | Documents | None: ...
     def allows_tool_origin(self, run_id: str, source: tuple[str, ...]) -> bool: ...
+    def begin_thinking(self, reply: str, request: bytes | None) -> str | None: ...
+    def end_thinking(self, proof: str) -> None: ...
+    def allows_thinking(self, reply: str, proof: str) -> bool: ...
     def check_active(self) -> None: ...
     async def recheck(self, *, sending: tuple[tuple[str, ...], str, str] | None = None) -> Permit | None: ...
     async def require(self, kind: str, source: tuple[str, ...], *, initiator: str,
@@ -542,15 +574,17 @@ class _ToolBinding:
     delegation: str | None
     check_active: Callable[[], None]
     call: ToolCallRef
+    progress: Callable[[str], Awaitable[None]] | None = None
     active: bool = True
     http_read: object = field(default_factory=object)
     http_write: object = field(default_factory=object)
 
 
 @contextmanager
-def tool_identity(principal: Principal, delegation: str | None, check_active: Callable[[], None], call: ToolCallRef):
+def tool_identity(principal: Principal, delegation: str | None, check_active: Callable[[], None], call: ToolCallRef,
+                  *, progress=None):
     # Copied contexts in background tasks and threads share this revocable binding.
-    binding = _ToolBinding(principal, delegation, check_active, call)
+    binding = _ToolBinding(principal, delegation, check_active, call, progress)
     token = _tool_identity.set(binding)
     try:
         yield
@@ -574,6 +608,16 @@ def current_tool_principal() -> Principal:
 
 def current_tool_call() -> ToolCallRef:
     return _active_tool_binding().call
+
+
+async def report_tool_progress(stage: Literal["page", "items", "batch"], count: int) -> None:
+    """Report a completed public milestone from within the active tool body."""
+    formats = {"page": "已读取第 {} 页", "items": "已处理 {} 条", "batch": "已完成第 {} 批"}
+    if type(stage) is not str or stage not in formats or type(count) is not int or not 0 <= count < 2**53:
+        raise ValueError("Invalid tool milestone")
+    binding = _active_tool_binding()
+    if binding.progress:
+        await binding.progress(formats[stage].format(count))
 
 
 def current_delegation() -> str | None:

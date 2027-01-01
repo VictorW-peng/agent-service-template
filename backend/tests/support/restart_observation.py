@@ -70,8 +70,8 @@ def check_completed_observation(client, rid, directory, phase, wait_until):
     resources = model.resources
     assert model.step_id and resources["model"] == "restart-check"
     assert resources["model_version"] is None
-    assert resources["prompt_sources"]["common"] == TEMPLATE_VERSION
-    assert resources["prompt_sources"]["agent"] == PROJECT["version"]
+    assert resources["prompt_sources"]["contract"] == "1.0.0"
+    assert resources["prompt_sources"]["agent"] == "1.0.0"
     identity = [model.step_id, resources["model"], resources["model_version"], resources["prompt_sources"]]
     checkpoint = directory / "committed-resources.json"
     if phase == "create":

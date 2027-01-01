@@ -1,4 +1,6 @@
 """Private readback through HTTP, SSE and the real SDK, with a scripted model endpoint."""
+
+import pytest
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -724,3 +726,11 @@ def test_explicitly_reserved_name_cannot_be_registered_by_business(tmp_path):
     with pytest.raises(ValueError, match="remote.*read_context"), with_model(
             None, AGENT_STATIC_MCP_FILE=str(mcp)):
         pytest.fail("Accepted a static MCP collision")
+
+from support.prompts import calibrate_small_prompt
+
+
+@pytest.fixture(autouse=True)
+def _calibrated_small_prompt(monkeypatch, tmp_path_factory):
+    from .test_context_window import SMALL
+    calibrate_small_prompt(monkeypatch, tmp_path_factory, SMALL)

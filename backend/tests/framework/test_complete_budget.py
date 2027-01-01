@@ -10,6 +10,12 @@ from app.extensions import ReadOnly, ToolResultRule, tool_policy
 from support.runs import find_first, model_stream, run_metrics, with_model
 from .test_context_readback import directory_entries, invoke, tool_result
 from .test_context_window import ask, is_summary, request_size, summary_response
+from support.prompts import install_small_prompt_bundle
+
+
+@pytest.fixture(autouse=True)
+def small_prompt(monkeypatch, tmp_path):
+    install_small_prompt_bundle(monkeypatch, tmp_path)
 
 
 def test_summary_without_net_savings_keeps_the_original_request():

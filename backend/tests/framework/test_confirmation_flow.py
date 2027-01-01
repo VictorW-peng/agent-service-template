@@ -96,7 +96,9 @@ def test_owner_reconnect_race_and_private_history():
         assert (history["resolution"], history["execution"]) == ("approved", "completed")
         events = replay(client, sid, headers={"cookie": "session=web-alice"})
         decisions = [e["confirmation"] for e in events if e["type"].startswith("confirmation.")]
-        assert len(decisions) == 2 and decisions[0] == pending
+        seq = next(i for i, e in enumerate(events, 1) if e["type"] == "confirmation.requested")
+        assert len(decisions) == 2 and dict(decisions[0], start_seq=seq) == pending
+        assert history["start_seq"] == seq and "start_seq" not in decisions[0]
         assert decisions[1]["resolution"] == "approved" and decisions[1]["execution"] == "pending"
         assert client.get("/api/sessions/" + sid).json()["runs"] == [run]
         assert client.post(path, json=approval).json() == answers[0].json()

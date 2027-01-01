@@ -240,14 +240,28 @@ async def authorize(attempt, invocation, source, arguments, *, delegated):
     except AuditUnavailable:
         invocation.record("not_sent", reason="audit_unavailable")
         raise
-    return await recheck(attempt, invocation, source, arguments, delegated=delegated)
+    current = await recheck(attempt, invocation, source, arguments, delegated=delegated)
+    if permit.public and current.public:
+        attempt.public_permits.add(invocation.invocation_id)
+    return current
 
 
 @contextmanager
 def function_identity(attempt, invocation, permit):
     call = ToolCallRef(run_id=attempt.run_id, invocation_id=invocation.invocation_id,
                        operation_id=invocation.operation_id)
-    with tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call):
+
+    async def progress(text):
+        if (not getattr(attempt, "publish_progress", None) or not invocation.dispatched or invocation.status
+                or invocation.source != "local" or invocation.initiator != "model"
+                or attempt.tool_rules.for_invocation(attempt.tools, invocation) is not None):
+            return
+        await attempt.access.recheck()
+        attempt.check_active()
+        if invocation.status is None and current_tool_call() == call:
+            await attempt.publish_progress(invocation.invocation_id, text)
+
+    with tool_identity(attempt.access.principal, permit.delegation, attempt.check_active, call, progress=progress):
         if attempt.resources is not None:
             with app_resources_context(attempt.resources):
                 yield

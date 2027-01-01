@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from .errors import DatabaseStartupError
 from .schema import metadata
 
-FORMAT_VERSION = 9
+FORMAT_VERSION = 10
 
 
 def _configure(connection, _):
@@ -99,7 +99,18 @@ async def _initialize(engine, schemas, exists):
     async with engine.begin() as conn:
         if exists:
             version = (await conn.exec_driver_sql("PRAGMA user_version")).scalar_one()
-            if version != FORMAT_VERSION:
+            if version == 9:
+                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                from .schema import projection_index, thinking_parts, thinking_segments
+                await conn.run_sync(thinking_segments.create)
+                await conn.run_sync(thinking_parts.create)
+                await conn.run_sync(projection_index.create)
+                await conn.exec_driver_sql("""UPDATE log_session_event SET payload =
+                    json_set(payload, '$.restricted_delivery', json('true'), '$.requires_reuse', json('true'))
+                    WHERE event_type='run.accepted' AND run_id IN (SELECT run_id FROM log_session_event
+                    WHERE event_type='thinking.delta' AND json_extract(payload,'$.restricted_delivery')=1)""")
+                await conn.exec_driver_sql(f"PRAGMA user_version={FORMAT_VERSION}")
+            elif version != FORMAT_VERSION:
                 raise _Incompatible(f"不支持格式号 {version}")
         else:
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -135,7 +146,7 @@ async def sqlite_database(sdk_metadata: MetaData, path: Path):
         raise DatabaseStartupError(access) from None
     url = URL.create("sqlite+aiosqlite", database=str(path))
     engine = create_async_engine(
-        url, connect_args={"timeout": 5}, execution_options={"schema_translate_map": {"agent_app": None}},
+        url, hide_parameters=True, connect_args={"timeout": 5}, execution_options={"schema_translate_map": {"agent_app": None}},
     )
     try:
         event.listen(engine.sync_engine, "connect", _configure)

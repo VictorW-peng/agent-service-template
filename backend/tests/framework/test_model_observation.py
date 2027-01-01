@@ -167,8 +167,10 @@ def test_required_tools_and_prompt_updates_follow_the_actual_requests():
         assert row["model"] == body["model"] == "configured"
         assert row["model_version"] is None
         assert row["purpose"] == "inference"
-        assert row["prompt_sources"]["common"] == TEMPLATE_VERSION
-        assert row["prompt_sources"]["agent"] == PROJECT["version"]
+        assert row["prompt_sources"]["contract"] == "1.0.0"
+        assert row["prompt_sources"]["agent"] == "1.0.0"
+        assert row["prompt_sources"]["business"] == "1.0.0"
+        assert row["prompt_sources"]["task_context"] == "1.0.0"
         assert ("requirements" in row["prompt_sources"]) == (index >= 1)
         assert row["tools"] == [t["function"]["name"] for t in body.get("tools", [])]
     assert "private-" not in str(resources)

@@ -52,7 +52,7 @@ def main():
     action.add_argument("--check-health", action="store_true", help="Probe the running service")
     parser.add_argument("--expected-name")
     parser.add_argument("--expected-version")
-    action.add_argument("--show-model-requests", action="store_true", help="Print sensitive model requests locally")
+    action.add_argument("--show-model-requests", action="store_true", help="Print local model request counts without message bodies")
     args = parser.parse_args()
     if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE", "AGENT_MIGRATION_INPUT"} & os.environ.keys():
         parser.error("remove task inputs before starting the service")

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>思考过程 · 交互原型</title>
+<style>
+:root{color-scheme:dark;--muted:#afb2b8;--line:#303236;--accent:#a4cbff}
+*{box-sizing:border-box}
+body{margin:0;background:#151517;color:#eeeef0;font:16px/1.72 system-ui,-apple-system,"PingFang SC",sans-serif}
+main{width:min(920px,100%);margin:auto;padding:42px 5vw 90px}
+h1{font-size:21px;line-height:1.35;margin:0 0 8px;font-weight:600}
+header,footer{color:var(--muted);font-size:14px}
+header{padding-bottom:22px;border-bottom:1px solid var(--line)}
+nav,aside,footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px}
+button{font:inherit;cursor:pointer;background:none;border:1px solid var(--line);border-radius:8px;padding:5px 12px;color:inherit}
+button:hover,summary:hover{color:#fff;background:#ffffff09}
+button[aria-pressed=true],#play{color:var(--accent);background:#203045;border-color:#304665}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#scene{margin:12px 0 0}
+#question{margin:32px 0 24px auto;background:#292a2e;padding:12px 19px;max-width:92%;width:fit-content;border-radius:20px}
+details{color:var(--muted);min-width:0}
+summary{display:flex;gap:10px;align-items:center;list-style:none;cursor:pointer;padding:7px 0;min-width:0;border-radius:5px}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"";height:7px;width:7px;flex:none;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin:0 6px 0 3px}
+details[open]>summary:before{transform:rotate(225deg) translate(-1px,-1px)}
+summary span{flex:none}summary em{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-style:normal}
+summary em:not(:empty):before{content:"·  "}
+details[open]>summary em{display:none}
+#timeline>summary{border-bottom:1px solid var(--line);margin-bottom:10px;padding-bottom:13px}
+.body{white-space:pre-wrap;overflow-wrap:anywhere;margin:3px 0 14px 27px}
+.active>summary{color:var(--accent)}
+.active .body:not(:empty):after{content:"";display:inline-block;background:var(--accent);width:2px;height:1em;vertical-align:-.15em;margin-left:3px}
+#answer{margin:24px 0 8px;line-height:1.85}
+footer{border-top:1px solid var(--line);padding-top:15px;justify-content:space-between;font-size:13px}
+small{color:var(--accent);letter-spacing:1px;display:block;margin-bottom:7px}
+@media(max-width:560px){body{font-size:15px}main{padding-top:24px}button{padding:5px 9px}.body{margin-left:24px}}
+</style>
+<main>
+<header><small>交互原型　/　离线样例</small><h1>从第一段文字到工具返回</h1>
+思考还在继续时，能否随时收起、打开任意一条，并在工具返回后接着读下一段？本页分批播放示例文字，未连接模型或工具。
+<nav id="tabs"></nav>
+<aside id="recovery"><button id="lost">模拟断线</button><button id="restore">重新连接</button>
+<button id="deny">撤销授权</button><button id="expire">正文到期</button></aside><p id="scene"></p>
+<aside><button id="play">播放</button><button id="next">下一段</button><button id="skip">下一阶段</button><button id="reset">重播</button><button id="end">看完成效果</button></aside>
+</header>
+<div id="question"></div>
+<details id="timeline" open><summary id="title"></summary><section id="steps"></section></details>
+<div id="answer"></div>
+<footer><span id="stats"></span><span id="hint">点击每一行可独立展开或收起</span></footer>
+</main>
+<script>
+const cases=[
+ {name:'工具前后',question:'12 个小球中有一个重量异常，三次称量够吗？',note:'观察第一条逐段增长。工具执行后展开第二条，再点开第一条对照。',steps:[
+ ['思考','12 个球都有偏轻和偏重两种可能，总共要区分 24 种情况。每次称量有左重、右重和平衡三种结果，三次最多能区分 27 种情况。\n\n这个上限只能说明结果数有可能够用。还要检查每次称量后，剩下的情况能否在余下的次数里区分。\n\n第一轮可以让 1 至 4 号和 5 至 8 号对称。如果平衡，只有剩下四个球可疑。如果左重，左侧可能偏重，右侧可能偏轻。右重的情况与它对称。'],
+ ['运行命令','核对三种首轮结果的候选数量\n\n平衡　8 种\n左重　8 种\n右重　8 种\n\n共 24 种，无遗漏。'],
+ ['思考','首轮每个分支都留下 8 种情况。接下来还可以称两次，第二次称量后，每个分支最多只能保留 3 种情况。\n\n以首轮左重为例，第二次把 1、2、5 号放在左侧，3、6、9 号放在右侧。9 号已知正常。\n\n如果左重，则只剩 1 号偏重、2 号偏重或 6 号偏轻。比较 1 号和 2 号即可区分。其余分支也可以按已知轻重方向分别处理。']],
+ answer:'够。先用 4 对 4 的称量把 24 种可能分成三组，每组 8 种。第二次称量将候选缩小到最多 3 种，第三次即可确定异常球和轻重。'},
+ {name:'连续追问',question:'那第一轮平衡怎么办？',note:'本轮重新开始。输出中点击收起，预览会继续更新，手动展开能看到累积内容。',steps:[['思考','第一轮平衡意味着前 8 个球正常，所以可用其中 3 个作为参照。\n\n第二次比较 9、10、11 号与 1、2、3 号。若平衡，异常球就是 12 号。否则，异常球在 9 至 11 号之间，且已知道它偏轻还是偏重。']],answer:'第二次用三个可疑球与三个正常球比较。若平衡，第三次比较 12 号和正常球。若不平衡，第三次比较 9 号和 10 号。'},
+ {name:'仅有状态',question:'这次查询处理好了吗？',note:'没有允许展示的文字时只显示状态，不能点开空行，也不补写思考。',steps:[['思考',''],['查询进度','已读取第 1 页\n查询结束'],['思考','']],answer:'查询已完成。'}
+];
+function advance(c,pos,action){
+ const last=c.steps.length;
+ if(action==='end'||pos.i>=last)return {i:last,n:0};
+ const length=c.steps[pos.i][1].length;
+ if(action==='skip'||pos.n>=Math.max(12,length))return {i:pos.i+1,n:0};
+ return {i:pos.i,n:pos.n+4};
+}
+</script>
+<script>
+const el=id=>document.getElementById(id);
+let c,pos,timer,rows;
+function play(on){
+ clearInterval(timer);timer=null;
+ if(on)timer=setInterval(()=>move('next'),130);
+ el('play').textContent=on?'暂停':'播放';
+}
+function draw(){
+ const done=pos.i===rows.length;
+ if(done)play(false);
+ for(const id of ['play','next','skip'])el(id).disabled=done;
+ rows.forEach((r,i)=>{
+   r.hidden=i>pos.i;
+   if(r.hidden)return;
+   const [label,full]=c.steps[i],active=i===pos.i;
+   const value=active?full.slice(0,pos.n):full;
+   if(!full){r.textContent=active?'正在思考…':'思考结束';return}
+   if(!active&&!r.dataset.manual)r.open=false;
+   r.classList.toggle('active',active);
+   r.querySelector('em').textContent=label==='思考'?value.replace(/\s+/g,' '):value.split('\n')[0];
+   r.querySelector('.body').textContent=value;
+ });
+ el('title').textContent=done?'已完成':c.steps[pos.i][0]==='思考'?'正在思考…':'正在执行…';
+ el('answer').textContent=done?c.answer:'';
+ el('stats').textContent='步骤 '+Math.min(rows.length,pos.i+1)+' / '+rows.length+'　·　已接收 '+rows.reduce((n,r,i)=>n+(i<=pos.i?(r.querySelector('.body')?.textContent.length||0):0),0)+' 字　·　'+(done?'正文已显示':'正文尚未开始');
+}
+function move(action){pos=advance(c,pos,action);draw()}
+function start(example){
+ el('restore').disabled=true;
+ c=example;pos={i:0,n:4};
+ el('scene').textContent=c.note;el('question').textContent=c.question;el('timeline').open=true;
+ [...el('tabs').children].forEach((b,i)=>b.setAttribute('aria-pressed',c===cases[i]));
+ rows=c.steps.map(([name,full])=>{
+   const r=document.createElement(full?'details':'p');
+   if(full){
+     r.open=true;
+     r.innerHTML='<summary><span></span><em></em></summary><div class="body"></div>';
+     r.querySelector('span').textContent=name;
+     r.querySelector('summary').onclick=()=>r.dataset.manual='yes';
+   }
+   return r;
+ });
+ el('steps').replaceChildren(...rows);draw();play(true);
+}
+cases.forEach(example=>{const b=document.createElement('button');b.textContent=example.name;b.onclick=()=>start(example);el('tabs').append(b)});
+el('play').onclick=()=>play(!timer);
+el('reset').onclick=()=>start(c);
+for(const id of ['next','skip','end'])el(id).onclick=()=>{play(false);move(id)};
+function hideBodies(label, canRead){
+ play(false);
+ el('timeline').open=true;
+ el('steps').replaceChildren();
+ el('title').textContent=label;
+ el('stats').textContent='正文与摘录已清除';
+ for(const id of ['play','next','skip','end'])el(id).disabled=true;
+ el('restore').disabled=!canRead;
+}
+el('lost').onclick=()=>hideBodies('连接已断开',true);
+el('deny').onclick=()=>hideBodies('无权继续访问',false);
+el('expire').onclick=()=>hideBodies('思考正文已过期',false);
+el('restore').onclick=()=>{
+ const saved=pos;
+ start(c);
+ pos=saved;
+ draw();
+ el('scene').textContent='已恢复保存的内容，从原位置继续。';
+};
+start(cases[0]);
+</script>
+</html>

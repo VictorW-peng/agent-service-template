@@ -21,7 +21,7 @@ from .runtime.errors import BusinessFailure, OperationNotExecuted, valid_public_
 from .runtime.contracts import (
     Changed, Denied, OperationContext, OperationKey, Preview, Proceed, Unnecessary, WriteEvidence,
     AccessTarget, AuditFields, Citation, Login, Owner, Permit, Principal, ReadTarget, Recheck, ToolCallRef,
-    canonical_json, classify_http_request_kind, current_delegation, current_tool_call, current_tool_principal,
+    canonical_json, classify_http_request_kind, current_delegation, current_tool_call, current_tool_principal, report_tool_progress,
     read_request_extensions, tool_identity, write_request_extensions,
     Documents, Hit, KnowledgeResult, KnowledgeScope, KnowledgeSource, KnowledgeTarget, Outcome, WholeLibrary,
 )
@@ -452,6 +452,51 @@ class DirectCallError(Exception):
 Summarizer = Callable[[CallToolResult], str | dict | None]
 
 
+@dataclass(frozen=True, slots=True)
+class Thinking:
+    """One backend-selected policy for the lifetime of an admitted run."""
+
+    mode: Literal["auto", "on", "off", "low", "medium", "high", "max"]
+
+    @classmethod
+    def auto(cls):
+        return cls("auto")
+
+    @classmethod
+    def on(cls):
+        return cls("on")
+
+    @classmethod
+    def off(cls):
+        return cls("off")
+
+    @classmethod
+    def low(cls):
+        return cls("low")
+
+    @classmethod
+    def medium(cls):
+        return cls("medium")
+
+    @classmethod
+    def high(cls):
+        return cls("high")
+
+    @classmethod
+    def max(cls):
+        return cls("max")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ThinkingContext[C]:
+    run_id: str
+    session_id: str
+    retry_of_run_id: str | None
+    original_run_id: str
+    context: C | None = field(repr=False)
+    output_type: str | None
+
+
 @dataclass(frozen=True)
 class Run[C]:
     input: str
@@ -684,9 +729,11 @@ class BusinessApp[C]:
     branding: Branding
     prompts: BusinessPrompts | None = None
     local_tools: tuple[Callable, ...] = ()
+    public_thinking_tools: tuple[Callable, ...] = ()
     agent_cls: type[Agent] = Agent
     context: ContextPolicy[C] | None = None
     bind: Callable[[Run[C]], RunHooks] | None = None
+    resolve_thinking: Callable[[ThinkingContext[C]], Thinking | None] | None = None
     router: APIRouter | None = None
     database: BusinessSchema | None = None
     generation_defaults: dict[str, object] = field(default_factory=dict)

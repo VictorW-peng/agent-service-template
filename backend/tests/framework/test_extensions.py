@@ -124,7 +124,9 @@ class ExtensionTests(TestCase):
         self.assertEqual(lookups, [rid, other, retry, follow])
         for i, body in enumerate(requests):
             prompt = body["messages"][0]["content"][0]["text"]
-            headings = ["通用约束", "Agent 专属指令", "analysis=", "本次业务要求", "运行环境", "可用能力"]
+            headings = ["以下是平台固定规则", "你是服务于半导体制造企业的企业智能助手",
+                        "## 数据与证据", "## 本次运行上下文", "analysis=",
+                        "本次业务要求", "运行环境", "可用能力"]
             offsets = [prompt.index(h) for h in headings]
             self.assertEqual(offsets, sorted(offsets))
             self.assertIn("after lookup" if i == 1 else "before lookup", prompt)

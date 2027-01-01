@@ -363,6 +363,93 @@ def local(monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("mode", ["unbound", "light", "bridge"])
+def test_ordinary_thinking_with_ledger(local, monkeypatch, mode):
+    import asyncio
+    import httpx
+    import httpx2
+    from support.runs import model_stream
+    from . import test_foundation_composition as bridge
+
+    peer = bridge.ApplicationPeer(bridge.API)
+    if mode == "bridge":
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
+        business, env = bridge.entry(), dict(bridge.ENV, DATABASE_TYPE="postgresql")
+        headers, prefix = bridge.API, "/api"
+    elif mode == "light":
+        with patch.dict(os.environ, ENV):
+            business = agent.build_application()
+        env, headers, prefix = ENV, API, PREFIX
+    else:
+        business, env, headers, prefix = agent.application, {}, {}, "/api"
+
+    requests = []
+
+    class GatedStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield model_stream({"reasoning_content": "part-"}, None).content
+            await asyncio.wait_for(received.wait(), 3)
+            yield model_stream({"reasoning_content": "two"}, None).content
+            yield model_stream({"content": "answer"}, "stop").content
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=GatedStream())
+
+    def receive(frame):
+        if frame["type"] == "thinking.delta" and frame["text"] == "part-":
+            received.set()
+
+    with with_model(respond, business=business, **env, MODEL_THINKING_PARAM="chat_template_kwargs.enable_thinking",
+                    MODEL_GENERATION_PARAMS='{"reasoning_effort":"medium"}') as client:
+        client.headers.update(headers)
+        cursor = None
+        body = {}
+        for question in ("first", "follow up", "again", None):
+            received = asyncio.Event()
+            if question:
+                body["input"] = question
+                response = client.post(prefix + "/runs", json=body)
+            else:
+                response = client.post(f"{prefix}/runs/{rid}/retry")
+            assert response.status_code == 202, response.text
+            sid, rid = response.json()["session_id"], response.json()["run_id"]
+            body["session_id"] = sid
+            frames = replay(client, sid, headers=headers, prefix=prefix, live=True, after=cursor, on_frame=receive)
+            assert [f["text"] for f in frames if f["type"] == "thinking.delta"] == ["part-", "two"]
+            assert wait_run(client, rid, prefix=prefix)["answer"] == "answer"
+            snapshot = client.get(f"{prefix}/sessions/{sid}").json()
+            cursor = snapshot["cursor"]
+            block, = next(r for r in snapshot["runs"] if r["run_id"] == rid)["thinking"]
+            assert block["body_status"] == "available"
+            page = client.get(f"{prefix}/runs/{rid}/thinking/{block['reply_id']}/0?through={block['through']}").json()
+            assert "".join(part["text"] for part in page["parts"]) == "part-two"
+        assert len(requests) == 4
+        assert all(r["chat_template_kwargs"]["enable_thinking"] and r["reasoning_effort"] == "medium"
+                   for r in requests)
+        assert not peer.queries and not local.calls
+
+
+@pytest.mark.parametrize("question", [QUESTION, "查询台账"])
+def test_ledger_projection_is_never_native(local, question):
+    from support.runs import streamed_reply
+
+    def respond(request):
+        body = json.loads(request.content)
+        if body["messages"][-1].get("tool_call_id") == "lookup":
+            return streamed_reply({"reasoning": "private-test-marker"}, {"content": "ok"})
+        return deterministic_model(request)
+
+    with with_model(respond, **ENV, MODEL_THINKING_PARAM="chat_template_kwargs.enable_thinking") as client:
+        client.headers.update(API)
+        ids = client.post(PREFIX + "/runs", json={"input": question}).json()
+        run = wait_run(client, ids["run_id"], prefix=PREFIX)
+        assert run["status"] == "completed" and len(local.calls) == 1
+        assert run["thinking"][-1]["body_status"] == "status_only"
+        assert "through" not in run["thinking"][-1]
+        assert "private-test-marker" not in str(replay(client, ids["session_id"], prefix=PREFIX, headers=API))
+
+
 def test_invalid_selection_is_rejected():
     with patch.dict(os.environ, ENV):
         for change in (dict(AGENT_LIGHT_ENABLED="typo"), dict(AGENT_BRIDGE_ENABLED="true"),
@@ -533,3 +620,117 @@ def test_separate_identity_and_business_domains():
         for name in ("project_meta", "_reports"):
             with pytest.raises(ValueError):
                 replace(extension, name=name)
+
+
+@pytest.mark.parametrize("mode", ["light", "bridge"])
+@pytest.mark.parametrize(("tool", "damage"), [
+    (False, None), (True, None), (False, "missing"), (False, "swapped"), (False, "truncated"),
+])
+def test_official_history_pairs_followups_retry_and_tool_calls(local, monkeypatch, mode, tool, damage, capsys):
+    import httpx
+    import httpx2
+    from support.runs import streamed_reply
+    from . import test_foundation_composition as bridge
+
+    monkeypatch.delenv("MODEL_THINKING_PARAM", raising=False)
+    peer = bridge.ApplicationPeer(bridge.API)
+    if mode == "bridge":
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(peer))
+        business, env = bridge.entry(), dict(bridge.ENV, DATABASE_TYPE="postgresql")
+        headers, prefix = bridge.API, "/api"
+    else:
+        with patch.dict(os.environ, ENV):
+            business = agent.build_application()
+        env, headers, prefix = ENV, API, PREFIX
+
+    # Discovery is internal. Only the actual lookup remains in the last request.
+    expected = [[], [1], [2]] if tool else [[], [1], [1, 2], [1, 2], [1, 2, 4]]
+    received = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["tools"] and body["thinking"]["type"] == "enabled"
+        slots = [m for m in body["messages"] if m["role"] == "assistant"]
+        if tool and slots:
+            assert slots[0]["tool_calls"][0]["id"] == ("find-0" if len(received) == 1 else "lookup")
+        want = expected[len(received)]
+        if len(received) == 2 and damage:
+            if damage == "missing":
+                del slots[0]["reasoning_content"]
+            elif damage == "swapped":
+                slots[0]["reasoning_content"], slots[1]["reasoning_content"] = (
+                    slots[1]["reasoning_content"], slots[0]["reasoning_content"])
+            else:
+                slots[1]["reasoning_content"] = slots[1]["reasoning_content"][:-1]
+        received.append([m.get("reasoning_content") for m in slots])
+        if received[-1] != [f"protocol-{n}-end" for n in want]:
+            return httpx2.Response(400, json={"error": {"message": "invalid assistant history"}})
+        step = len(received)
+        delta = {"content": f"answer-{step}"}
+        if tool and step <= 2:
+            line = deterministic_model(request).content.splitlines()[0]
+            delta = json.loads(line[6:])["choices"][0]["delta"]
+        return streamed_reply({"reasoning_content": f"protocol-{step}"}, {"reasoning_content": "-end"},
+                              delta, finish="tool_calls" if "tool_calls" in delta else "stop")
+
+    with with_model(respond, business=business, **env, OPENAI_BASE_URL="https://api.deepseek.com/v1") as client:
+        client.headers.update(headers)
+        body = {}
+        for question in ([QUESTION] if tool else ["first", "second", "third", None, "last"]):
+            if question:
+                body["input"] = question
+                response = client.post(prefix + "/runs", json=body)
+            else:
+                response = client.post(f"{prefix}/runs/{rid}/retry")
+            assert response.status_code == 202
+            sid, rid = response.json()["session_id"], response.json()["run_id"]
+            body["session_id"] = sid
+            run = wait_run(client, rid, prefix=prefix)
+            if damage and question == "third":
+                assert run["status"] == "failed" and len(received) == 3
+                assert "拒绝" in run["error"]
+                return
+            assert run["status"] == "completed", (received, run["error"])
+            if tool:
+                assert run["answer"].startswith("目前正在使用的工装有")
+            else:
+                assert run["answer"] == f"answer-{len(received)}"
+            assert all(b["body_status"] == ("status_only" if tool else "available") for b in run["thinking"])
+        assert len(received) == len(expected)
+        async def check_storage():
+            async with client.app.state.runs.store.engine.connect() as conn:
+                for table in ("messages", "sessions", "t_run"):
+                    rows = (await conn.exec_driver_sql("SELECT * FROM " + table)).all()
+                    assert rows and not any("protocol-" in str(value) for row in rows for value in row)
+        client.portal.call(check_storage)
+        if tool:
+            assert "protocol-" not in str(replay(client, sid, headers=headers, prefix=prefix))
+    assert "protocol-" not in str(capsys.readouterr())
+
+
+def test_revoked_login_discards_official_protocol_history(local):
+    from support.runs import is_summary, streamed_reply, summary_response
+
+    sent = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if is_summary(body):
+            return summary_response("public-summary")
+        return streamed_reply({"reasoning_content": "previous-marker"}, {"content": "answer"})
+
+    with with_model(respond, **ENV, OPENAI_BASE_URL="https://api.deepseek.com") as client:
+        client.headers.update(API)
+        ids = client.post(PREFIX + "/runs", json={"input": "first"}).json()
+        run = wait_run(client, ids["run_id"], prefix=PREFIX)
+        block, = run["thinking"]
+        assert block["body_status"] == "available"
+        local.assistant = False
+        page = f"{PREFIX}/runs/{ids['run_id']}/thinking/{block['reply_id']}/0?through=1"
+        assert client.get(page).status_code == 403
+        local.assistant = True
+        next_run = client.post(PREFIX + "/runs", json={"input": "again", "session_id": ids["session_id"]}).json()
+        assert wait_run(client, next_run["run_id"], prefix=PREFIX)["status"] == "completed"
+        assert len(sent) == 3 and is_summary(sent[1]) and "public-summary" in str(sent[2])
+        assert "previous-marker" not in str(sent)

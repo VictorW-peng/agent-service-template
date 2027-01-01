@@ -1889,6 +1889,57 @@
 }
 
 .agent-chat-root {
+  .mixed-steps .step-trigger { height: 34px; }
+  .mixed-steps .step-trigger-icon svg { width: 16px; height: 16px; }
+  .mixed-steps .step-list { padding-left: 34px; }
+  .mixed-steps .step-list > * { position: relative; }
+  .mixed-steps .step-list > *::before {
+    content: "";
+    position: absolute;
+    left: -17px;
+    top: 9px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ag-brand);
+  }
+  .mixed-steps .step-list > :not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: -15px;
+    top: 16px;
+    bottom: -15px;
+    width: 1px;
+    background: var(--ag-border);
+  }
+  .tool-progress { margin: 4px 0; padding-inline-start: 20px; color: var(--ag-text-secondary); font-size: 13px; line-height: 22px; overflow-wrap: anywhere; }
+  .thinking-step { min-width: 0; font-size: 13px; line-height: 22px; color: var(--ag-text-secondary); }
+  .thinking-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 2px 0;
+    cursor: pointer;
+  }
+  .thinking-toggle:hover { color: var(--ag-text-primary); }
+  .thinking-toggle > :not(.thinking-excerpt) { flex: none; }
+  .thinking-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+  .thinking-excerpt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thinking-raw { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.75; }
+  .thinking-raw, .thinking-description { padding: 6px 0 8px 20px; }
+  .thinking-notice { display: block; color: var(--ag-text-secondary); font-size: 12px; }
+  .thinking-description { overflow-wrap: anywhere; color: var(--ag-text-primary); }
+  .thinking-description :is(p, ul, pre) { margin: 4px 0; }
+  .thinking-description p { white-space: pre-line; }
+  .thinking-description pre { white-space: pre-wrap; }
+
   .step-trace {
     border-radius: 12px;
     background: var(--ag-bg-subtle);

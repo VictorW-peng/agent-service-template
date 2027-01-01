@@ -13,6 +13,7 @@ from agentscope.tool import ToolChoice
 
 from app.bootstrap import application
 from app.extensions import ReadOnly, RunHooks, ToolResultRule, tool_policy
+from support.runs import is_summary, summary_response
 from support.runs import find_first, model_stream, replay, run_metrics, structured_call, wait_run, with_model
 from support.tool_audit import audit_rows
 from .test_structured_results import DEVICE
@@ -61,7 +62,7 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
     business = replace(application, agent_cls=InspectAgent, generation_defaults={"max_tokens": 950})
     with with_model(respond, business=business) as client:
         assert ask(client, "default")["status"] == "completed"
-    with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="2000",
+    with with_model(respond, business=business, MODEL_CONTEXT_WINDOW="4170",
                     MODEL_OUTPUT_RESERVE="900", MODEL_GENERATION_PARAMS='{"max_tokens":null}') as client:
         assert ask(client, "small")["status"] == "completed"
         failed = ask(client, '"' * 3000)
@@ -71,7 +72,7 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
         assert (summary.model_calls, summary.usage_state, summary.input_tokens, summary.output_tokens) == (
             0, "none", None, None)
         assert not steps
-    assert windows == [1_000_000, 2000, 2000]
+    assert windows == [1_000_000, 4170, 4170]
     assert len(requests) == 2
     assert not {"max_tokens", "max_completion_tokens"} & requests[-1].keys()
 
@@ -79,18 +80,6 @@ def test_window_applies_to_agent_and_blocks_oversize_before_network():
 def request_size(body):
     payload = {key: body[key] for key in ("messages", "tools", "tool_choice") if key in body}
     return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
-
-
-def is_summary(body):
-    return any(item["function"]["name"] == "generate_structured_output" for item in body.get("tools", []))
-
-
-def summary_response(text="只分析 M1，待核温度", *, usage=None):
-    value = dict.fromkeys(("task_overview", "current_state", "important_discoveries",
-                           "next_steps", "context_to_preserve"), text)
-    call = {"index": 0, "id": "same-id", "type": "function",
-            "function": {"name": "generate_structured_output", "arguments": json.dumps(value)}}
-    return model_stream({"role": "assistant", "tool_calls": [call]}, "tool_calls", usage=usage)
 
 
 def test_compression_threshold_includes_formatted_request_and_runtime_hint():
@@ -103,7 +92,7 @@ def test_compression_threshold_includes_formatted_request_and_runtime_hint():
             return summary_response()
         return model_stream({"content": "A" * 82000 if len(requests) == 1 else "ok"}, "stop")
 
-    with with_model(respond, MODEL_CONTEXT_WINDOW="32000", MODEL_OUTPUT_RESERVE="4000",
+    with with_model(respond, MODEL_CONTEXT_WINDOW="34710", MODEL_OUTPUT_RESERVE="4000",
                     MODEL_COMPRESSION_TRIGGER_RATIO="0.8") as client:
         def followup(padding):
             requests.clear()
@@ -113,10 +102,10 @@ def test_compression_threshold_includes_formatted_request_and_runtime_hint():
 
         followup(0)
         baseline = request_size(requests[-1])
-        followup(22399 * 4 - baseline)
+        followup(24567 * 4 - baseline)
         assert len(requests) == 2
-        assert request_size(requests[-1]) == 22399 * 4
-        followup(22400 * 4 - baseline)
+        assert request_size(requests[-1]) == 24567 * 4
+        followup(24568 * 4 - baseline)
         initial, summary, final = requests
         assert is_summary(summary)
         assert "temperature?" not in str(summary)
@@ -124,10 +113,10 @@ def test_compression_threshold_includes_formatted_request_and_runtime_hint():
         assert "待核温度" in str(final)
         assert "A" * 82000 not in str(final)
         assert str(final).count("temperature?") == 1
-        assert all(request_size(body) <= 28000 * 4 for body in requests)
+        assert all(request_size(body) <= 30710 * 4 for body in requests)
 
 
-SMALL = dict(MODEL_CONTEXT_WINDOW="8000", MODEL_OUTPUT_RESERVE="1000", MODEL_COMPRESSION_TRIGGER_RATIO="0.6")
+SMALL = dict(MODEL_CONTEXT_WINDOW="11600", MODEL_OUTPUT_RESERVE="1000", MODEL_COMPRESSION_TRIGGER_RATIO="0.6")
 
 
 @pytest.mark.parametrize("custom", [False, True])
@@ -326,7 +315,7 @@ def test_oversized_history_is_summarized_in_order_within_budget():
         assert model.parent_step_id == compression.step_id
         assert 30 <= model.first_response_ms <= model.duration_ms <= compression.duration_ms
         assert (model.input_tokens, model.output_tokens) == (51, 8)
-    assert all(request_size(body) <= 28000 for body in requests)
+    assert all(request_size(body) <= 42400 for body in requests)
     assert all("follow-up" not in str(body) and "**MUST**" in str(body["messages"][-1]) for body in summaries)
     assert "summary-2" in str(summaries[1])
     assistant_text = "".join(part["text"] for body in requests[1:] for msg in body["messages"]
@@ -434,7 +423,7 @@ def test_summary_then_structured_correction_stays_private_and_uses_own_ids():
     assert "temperature" not in summary and "**MUST**" in str(summary["messages"][-1])
     assert all(body["temperature"] == 0.5 for body in (first, draft, corrected))
     assert "same-id" in str(corrected["messages"]) and "bad-draft" in str(corrected["messages"])
-    assert all(request_size(body) <= 28000 for body in requests)
+    assert all(request_size(body) <= 42400 for body in requests)
 
 
 @pytest.mark.parametrize("reject_summary", [False, True])
@@ -505,7 +494,7 @@ def test_parallel_tool_results_and_updated_prompt_trigger_recheck_after_narrowin
     assert "old-context" in str(summary) and "old-context" not in str(final)
     assert str(final).count("new-requirement") == 1
     assert sorted(calls) == ["legacy", "lookup"]
-    assert all(request_size(body) <= 28000 for body in requests)
+    assert all(request_size(body) <= 42400 for body in requests)
     results = {m["tool_call_id"]: m["content"] for m in final["messages"] if m["role"] == "tool"}
     assert json.loads(results["lookup"]) == {"rows": [1, 2]}
     assert "unseen-tail" not in str(final) and "not-visible" not in str(final)
@@ -513,10 +502,10 @@ def test_parallel_tool_results_and_updated_prompt_trigger_recheck_after_narrowin
 
 
 @pytest.mark.parametrize(("window", "reserve", "ratio", "expected"), [
-    ("8000", "1000", "0.6", True),
-    ("9000", "1000", "0.6", False),
-    ("8000", "100", "0.6", False),
-    ("8000", "1000", "0.8", False),
+    ("11600", "1000", "0.6", True),
+    ("12600", "1000", "0.6", False),
+    ("11600", "100", "0.6", False),
+    ("10700", "1000", "0.8", False),
 ])
 def test_same_history_uses_configured_input_budget(window, reserve, ratio, expected):
     requests = []

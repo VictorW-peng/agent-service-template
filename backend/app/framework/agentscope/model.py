@@ -1,10 +1,11 @@
 import asyncio
 import json
 import os
-import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from hashlib import sha256
+from time import monotonic_ns
 from typing import Literal
 
 import httpx2
@@ -17,10 +18,19 @@ from openai import (
 
 from ..runtime.errors import (
     BudgetExceeded, ContextCapacityExceeded, IncompleteModelReply, ModelAccessDenied, ModelRequestRejected,
+    ThinkingPolicyError,
 )
-from .context.prompt import assemble_system_message, with_business_data
+from .context.prompt import (
+    assemble_system_message,
+    prompt_segment_details,
+    prompt_source_versions,
+    with_business_data,
+)
 from .discovery import DiscoverCapabilities
 from .events import active_attempt
+from .generation import RESERVED, official_endpoint
+from .outline import public_messages, verified_request
+from .reasoning import protocol_messages
 
 active_request = ContextVar("model_request")
 summary_calls = ContextVar("summary_calls", default=None)
@@ -38,48 +48,14 @@ class RequestSize(Exception):
     """Return the input size from the SDK's structured-output builder before transport."""
 
 
-# Decode adjacent escapes together so JSON combines UTF-16 surrogate pairs.
-JSON_ESCAPES = re.compile(r'(?:\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt]))+')
-
-
-def redact(value, secrets):
-    if isinstance(value, dict):
-        return {redact(key, secrets): redact(item, secrets) for key, item in value.items()}
-    if isinstance(value, list):
-        return [redact(item, secrets) for item in value]
-    if isinstance(value, str):
-        for secret in secrets:
-            value = value.replace(secret, "***")
-        # Mixed Unicode escapes or quoted JSON can span multiple encoding layers.
-        # Inspect a copy and hide the field if its original spelling is ambiguous.
-        decoded = value
-        while "\\" in decoded:
-            decoded, count = JSON_ESCAPES.subn(lambda match: json.loads('"' + match[0] + '"'), decoded)
-            if not count:
-                break
-            if any(secret in decoded for secret in secrets):
-                return "***"
-    return value
-
-
 def show_request(request, attempt):
+    # Even an apparently ordinary message may contain injected business data.
     body = json.loads(request.content)
-    fields = {"model", "messages", "tools", "tool_choice", "temperature", "top_p",
-              "max_tokens", "max_completion_tokens", "parallel_tool_calls"}
-    fields.update(attempt.generation.get("extra_body", {}))
-    selected = {key: value for key, value in body.items() if key in fields}
-    if attempt.knowledge:
-        # Messages can contain temporary fragments and private lookup arguments.
-        selected.pop("messages", None)
     attempt.request_sequence += 1
-    known = attempt.debug_secrets
-    known.update(os.environ[name] for name in ("OPENAI_API_KEY", "NACOS_PASSWORD", "MCP_DELEGATION_SECRET")
-                 if os.getenv(name))
-    known.update(attempt.tools.credential_values())
-    secrets = known | {json.dumps(secret, ensure_ascii=False)[1:-1] for secret in known}
-    record = {"run_id": attempt.run_id, "sequence": attempt.request_sequence,
-              "request": redact(selected, sorted(secrets, key=len, reverse=True))}
-    print(json.dumps(record, ensure_ascii=False), flush=True)
+    print(json.dumps(dict(run_id=attempt.run_id, sequence=attempt.request_sequence,
+                          phase="compression" if summary_calls.get() else "business",
+                          message_count=len(body.get("messages") or ()),
+                          tool_count=len(body.get("tools") or ()))), flush=True)
 
 
 async def start_request(request):
@@ -93,7 +69,27 @@ async def start_request(request):
             # OpenAI wraps request hook exceptions as a connection error.
             attempt.failure = exc
             raise
-    if attempt.debug_secrets is not None:
+    body = json.loads(request.content)
+    if budget.batch is None and attempt.policy_fields is not None and (
+            {k: body[k] for k in RESERVED if k in body} != attempt.policy_fields):
+        attempt.failure = ThinkingPolicyError()
+        raise attempt.failure
+    if budget.protocol_wire is not None and (
+            not attempt.protocol.valid(budget.protocol_keys)
+            or not official_endpoint(str(request.url).removesuffix("/chat/completions"))
+            or body.get("messages") != budget.protocol_wire
+            or body.get("model") != attempt.protocol.model
+            or not body.get("tools")):
+        attempt.failure = IncompleteModelReply("Unmatched tool history")
+        raise attempt.failure
+    budget.visible = budget.expected is not None and verified_request(body, budget.expected)
+    if attempt.publish_thinking and attempt.access is not None:
+        budget.proof = attempt.access.begin_thinking(
+            attempt.reply_ids[-1] if attempt.reply_ids else "", request.content if budget.visible else None)
+    if budget.batch is None and not budget.visible:
+        # History can be reused after a deployment turns thinking back on.
+        attempt.private_reply = True
+    if attempt.debug_requests:
         show_request(request, attempt)
     request.extensions["trace"] = budget.trace
     budget.start("model_connect", budget.timeouts.connect)
@@ -120,13 +116,31 @@ def model_call(attempt, model_name, messages, tools):
     if prompt is not None:
         if prompt.skill_candidates:
             meta["skill_candidates"] = list(prompt.skill_candidates)
-        sources = dict(common=obs.template_version, agent=obs.app_version,
-                       environment=obs.template_version, capabilities=obs.template_version)
+        sources: dict[str, str] = {}
+        if prompt.snapshot is not None and prompt.base is not None:
+            sources.update(prompt_source_versions(prompt.snapshot, prompt.base))
+        sources.update(environment=obs.template_version, capabilities=obs.template_version)
         if prompt.has_requirements:
             sources["requirements"] = obs.app_version
         if prompt.has_knowledge:
             sources["knowledge"] = obs.template_version
         meta.update(prompt_sources=sources, prompt_revision=prompt.revision)
+        if prompt.snapshot is not None and prompt.base is not None:
+            snapshot = prompt.snapshot
+            meta["prompt_bundle"] = {
+                "key": snapshot.bundle_key,
+                "version": snapshot.bundle_version,
+                "app_id": snapshot.app_id,
+                "environment": snapshot.environment,
+                "release_seq": snapshot.release_seq,
+            }
+            meta["prompt_segments"] = prompt_segment_details(snapshot, prompt.base)
+            meta["prompt_tokens"] = prompt.base.token_count
+            meta["prompt_budget"] = {
+                "warn_tokens": snapshot.budget_warn_tokens,
+                "limit_tokens": snapshot.budget_limit_tokens,
+                "warn_exceeded": prompt.base.warn_exceeded,
+            }
     supplied = [tool["function"]["name"] for tool in tools or ()
                 if tool["function"]["name"] in (attempt.sent_tools or ())]
     purpose = "inference"
@@ -146,6 +160,12 @@ class ModelBudget:
     def __init__(self, attempt, call):
         self.observation = attempt.observation
         self.call = call
+        self.visible = False
+        self.access = attempt.access
+        self.proof = None
+        self.expected = None
+        self.protocol_wire = None
+        self.protocol_keys = set()
         self.batch = summary_calls.get()
         self.timeouts = attempt.timeouts
         self.run_expires = attempt.expires_at
@@ -154,6 +174,8 @@ class ModelBudget:
         self.deadline = asyncio.timeout(None)
 
     async def settle(self, status):
+        if self.proof:
+            self.access.end_thinking(self.proof)
         if self.call is not None:
             await self.call.close(status, reason=None if status == "success" else self.stage)
 
@@ -249,10 +271,53 @@ def has_text_delta(delta):
     ))
 
 
+class NativeSegment:
+    """One upstream call. Never derive text or identity from merged SDK blocks."""
+
+    def __init__(self, attempt, budget):
+        self.attempt = attempt
+        self.budget = budget
+        self.key = None
+
+    async def push(self, text):
+        attempt = self.attempt
+        if self.key is None:
+            reply = attempt.reply_ids[-1]
+            indices = attempt.thinking_indices[reply]
+            self.key = reply, len(indices)
+            indices[object()] = self.key[1]
+            self.started = monotonic_ns()
+            self.authorized = self.budget.visible and attempt.access.allows_thinking(reply, self.budget.proof)
+            if not self.authorized:
+                await attempt.sink("thinking.started", dict(reply_id=reply, block_index=self.key[1]))
+        if self.authorized:
+            await attempt.access.recheck()
+            attempt.check_active()
+            if not attempt.access.allows_thinking(self.key[0], self.budget.proof):
+                raise IncompleteModelReply("Thinking authorization changed")
+            await attempt.publish_thinking(*self.key, text, self.budget.proof)
+
+    async def finish(self):
+        if self.key is None:
+            return
+        reply, index = self.key
+        duration = (monotonic_ns() - self.started) // 1_000_000
+        data = dict(reply_id=reply, block_index=index)
+        if duration > 0:
+            data["duration_ms"] = duration
+        await self.attempt.sink("thinking.finished", data)
+        self.key = None
+
+
 async def completed_chunks(stream, attempt, budget):
+    segment = NativeSegment(attempt, budget)
+    content_tail = ""
+    has_content = False
     finish_reason = None
     calls = {}
     arguments = {}
+    protocol = attempt.protocol if budget.batch is None else None
+    reasoning, content = [], []
     async for chunk in budget.chunks(stream):
         if chunk.usage is not None:
             counts = (getattr(chunk.usage, "prompt_tokens", None), getattr(chunk.usage, "completion_tokens", None))
@@ -265,8 +330,35 @@ async def completed_chunks(stream, attempt, budget):
         attempt.check_active()
         if chunk.choices:
             choice = chunk.choices[0]
-            if has_text_delta(choice.delta):
+            delta = choice.delta
+            main = getattr(delta, "reasoning_content", None)
+            other = getattr(delta, "reasoning", None)
+            if (any(v is not None and not isinstance(v, str) for v in (main, other))
+                    or (main and other and main != other)):
+                raise IncompleteModelReply("Invalid or conflicting reasoning fields")
+            if protocol:
+                if main is not None:
+                    reasoning.append(main)
+                if delta.content:
+                    content.append(delta.content)
+            if delta.content:
+                has_content = True
+                if attempt.publish_thinking:
+                    probe = content_tail + delta.content.lower()
+                    if "<think>" in probe or "</think>" in probe:
+                        raise IncompleteModelReply("Route mixed reasoning into content")
+                    content_tail = probe[-7:]
+            if main or other or has_text_delta(delta):
                 budget.progress()
+            # Strip before the SDK parser, message bus, persistence and summaries.
+            for name in ("reasoning_content", "reasoning"):
+                if hasattr(delta, name):
+                    setattr(delta, name, None)
+            if budget.batch is None:
+                if main or other:
+                    await segment.push(main or other)
+                if delta.content or delta.tool_calls or delta.refusal:
+                    await segment.finish()
             if choice.finish_reason is not None:
                 finish_reason = choice.finish_reason
             # AgentScope merges deltas by ID even within a single chunk.
@@ -296,7 +388,7 @@ async def completed_chunks(stream, attempt, budget):
                     raise IncompleteModelReply("Inconsistent tool call identity")
                 call.id = sdk_id
                 fragment = getattr(call.function, "arguments", None)
-                if budget.batch is None and attempt.requires_model_arguments(tool_name):
+                if budget.batch is None and (protocol or budget.visible or attempt.requires_model_arguments(tool_name)):
                     # Capture the wire arguments before the SDK exposes mutable reply blocks.
                     key = attempt.reply_ids[-1], sdk_id, tool_name
                     arguments.setdefault(key, []).append(fragment or "")
@@ -305,18 +397,30 @@ async def completed_chunks(stream, attempt, budget):
         yield chunk
     if finish_reason not in {"stop", "tool_calls"}:
         raise IncompleteModelReply("Chat completion did not finish normally")
+    await segment.finish()
+    if budget.batch is None and not has_content and not calls:
+        raise IncompleteModelReply("Model returned no answer or tool call")
+    if protocol:
+        reply = attempt.reply_ids[-1]
+        bound = [(cid, name, "".join(arguments[reply, cid, name])) for _, name, cid in calls.values()]
+        protocol.record(reply, "".join(content), bound, "".join(reasoning) if reasoning else None)
     if budget.batch is None and attempt.knowledge:
         attempt.model_arguments = {key: "".join(parts) for key, parts in arguments.items()}
+    if budget.visible:
+        for key, parts in arguments.items():
+            attempt.public_arguments[key] = sha256("".join(parts).encode()).digest()
 
 
 class EnvironmentModel(OpenAIChatModel):
     def __init__(self, *, credential, model, parameters):
         attempt = active_attempt.get()
         timeout = httpx2.Timeout(None, connect=attempt.timeouts.connect)
-        client = DefaultAsyncHttpxClient(timeout=timeout, event_hooks={"request": [start_request]})
+        url = attempt.model_endpoint
+        client = DefaultAsyncHttpxClient(timeout=timeout, event_hooks={"request": [start_request]},
+                                         follow_redirects=not official_endpoint(url))
         super().__init__(
             credential=OpenAICredential(api_key=os.environ["OPENAI_API_KEY"],
-                                        base_url=os.environ["OPENAI_BASE_URL"]),
+                                        base_url=url),
             model=model, parameters=parameters, stream=True, max_retries=0, context_size=attempt.window.size,
             client_kwargs={"http_client": client, "timeout": timeout, "max_retries": 0},
         )
@@ -344,12 +448,21 @@ class EnvironmentModel(OpenAIChatModel):
             tools = [t for t in tools or () if t["function"]["name"] in names]
             system = assemble_system_message(self.attempt, messages, tools, estimate_only=True).message
             messages = with_business_data(system, messages[1:], self.attempt.data_json)
-        return await super().count_tokens(messages, tools)
+        return await super().count_tokens(protocol_messages(messages), tools)
 
     async def request_tokens(self, messages, tools, tool_choice):
         """Measure an assembled request without re-injecting the business prompt."""
+        return await self._protocol_tokens(protocol_messages(messages), tools, tool_choice)
+
+    async def _formatted(self, messages, tools, keys=None):
+        wire = await self.formatter.format(messages)
+        if self.attempt.protocol and tools and summary_calls.get() is None:
+            await self.attempt.protocol.attach(self.attempt, self.formatter, messages, wire, keys)
+        return wire
+
+    async def _protocol_tokens(self, messages, tools, tool_choice):
         sdk = await super().count_tokens(messages, tools)
-        payload = {"messages": await self.formatter.format(messages)}
+        payload = {"messages": await self._formatted(messages, tools)}
         functions, choice = self._format_tools(tools, tool_choice)
         if functions:
             payload["tools"] = functions
@@ -360,10 +473,13 @@ class EnvironmentModel(OpenAIChatModel):
 
     async def __call__(self, messages, tools=None, tool_choice=None, **kwargs):
         # Structured history compression calls _call_api directly.
+        if RESERVED.intersection(kwargs) or "extra_body" in kwargs:
+            raise ThinkingPolicyError()
         return await super().__call__(messages, tools, tool_choice, **(self.attempt.generation | kwargs))
 
     async def _call_api(self, model_name, messages, tools=None, tool_choice=None, *, measure_only=False, **kwargs):
-        tokens = await self.request_tokens(messages, tools, tool_choice)
+        messages = protocol_messages(messages)
+        tokens = await self._protocol_tokens(messages, tools, tool_choice)
         if measure_only:
             raise RequestSize(tokens)
         if tokens > self.attempt.window.available:
@@ -376,11 +492,32 @@ class EnvironmentModel(OpenAIChatModel):
             await self.attempt.access.recheck()
         self.attempt.check_active()
         budget = ModelBudget(self.attempt, model_call(self.attempt, model_name, messages, tools))
+        if budget.batch is not None and official_endpoint(self.attempt.model_endpoint):
+            # Summaries are independent structured calls with tools and no
+            # protocol history. Never inherit the business run's effort.
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        if self.attempt.protocol and tools and budget.batch is None:
+            budget.protocol_wire = await self._formatted(messages, tools, budget.protocol_keys)
+            kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "messages": budget.protocol_wire}
         budget.knowledge_numbers = frozenset()
         if self.attempt.knowledge_message and budget.batch is None:
             message_id, numbers = self.attempt.knowledge_message
             if any(msg.id == message_id for msg in messages):
                 budget.knowledge_numbers = numbers
+        if budget.batch is None and self.attempt.access is not None:
+            if await public_messages(self.attempt, messages, tools):
+                functions, choice = self._format_tools(tools, tool_choice)
+                expected = dict(model=model_name, stream=True, stream_options={"include_usage": True},
+                                messages=budget.protocol_wire or await self.formatter.format(messages))
+                if functions:
+                    expected["tools"] = functions
+                    if not self.parameters.parallel_tool_calls:
+                        expected["parallel_tool_calls"] = False
+                if choice is not None:
+                    expected["tool_choice"] = choice
+                expected.update(self.attempt.generation)
+                expected.update(expected.pop("extra_body", {}))
+                budget.expected = expected
         token = active_request.set(budget)
         try:
             async with budget.wait_for_model(budget.deadline):
@@ -390,7 +527,7 @@ class EnvironmentModel(OpenAIChatModel):
             raise
         except Exception as exc:
             await budget.settle("failed")
-            if isinstance(self.attempt.failure, BudgetExceeded):
+            if isinstance(self.attempt.failure, (BudgetExceeded, ThinkingPolicyError, IncompleteModelReply)):
                 raise self.attempt.failure from None
             self.attempt.failure = exc
             if isinstance(exc, REQUEST_REJECTION_ERRORS):

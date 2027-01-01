@@ -98,7 +98,10 @@ backend/
 │   │   ├── agent.py                  AgentData、BusinessPrompts、BusinessApp、展示配置
 │   │   ├── prompts/
 │   │   │   ├── README.md             业务提示词目录约定
-│   │   │   └── agent.md              Agent 专属指令
+│   │   │   ├── manifest.yaml         提示词清单（文件、版本、摘要、预算）
+│   │   │   ├── BUSINESS.md           业务定义
+│   │   │   ├── WORKFLOW.md           办理流程
+│   │   │   └── OUTPUT.md             交付规范
 │   │   └── db/versions/.gitkeep      为业务数据库修订保留目录
 │   └── framework/
 │       ├── extensions.py             公开声明、本轮能力与短事务
@@ -128,9 +131,14 @@ backend/
 │       ├── prompts/                  平台提示词资产、声明、渲染与段落构建（零 SDK 依赖）
 │       │   ├── declarations.py       BusinessPrompts 声明
 │       │   ├── template.py           {{key}} 严格渲染与路径安全读取
-│       │   ├── loader.py             框架模板校验与业务提示词编译
-│       │   ├── sections.py           六段系统提示词纯文本构建与运行期文案格式化
-│       │   ├── system/               框架系统提示词 .md 模板
+│       │   ├── bundle.py             提示词清单校验、不可变快照与预算核算
+│       │   ├── manager.py            四个贡献器与 PromptManager
+│       │   ├── task_context.py       平台登记的可信任务上下文变量
+│       │   ├── loader.py             框架模板校验、业务提示词编译与候选刷新
+│       │   ├── sections.py           动态段落纯文本构建与运行期文案格式化
+│       │   ├── platform/             05 平台执行契约 .md
+│       │   ├── agent/                10 助手通用基线 .md（PROFILE/SOUL/AGENTS）
+│       │   ├── system/               运行期动态段落 .md 模板
 │       │   └── runtime/              框架运行期辅助文案 .md 模板
 │       ├── config/
 │       │   ├── environment.py        校验示例配置，按 APP_ENV 加载单份私有配置
@@ -234,7 +242,8 @@ backend/
 │                   ├── 0007_run_observation.py
 │                   ├── 0008_knowledge_delivery.py
 │                   ├── 0009_tool_confirmation.py
-│                   └── 0010_embedded_mcp_service.py
+│                   ├── 0010_embedded_mcp_service.py
+│                   └── 0011_native_thinking.py
 └── tests/
     ├── browser_service.py            浏览器联调后端
     ├── check_restart.py              进程中断与恢复专项
@@ -368,7 +377,7 @@ sequenceDiagram
 | 我要做什么 | 修改位置 | 接入方式 |
 | --- | --- | --- |
 | 接入已有登录，控制应用和助手准入 | `agent.py`、可新建的 `access.py`、服务根目录 `.env.<环境>` | [AccessPolicy 与 principal_for](#接入已有登录和权限) |
-| 改角色、欢迎语或推荐问题 | `prompts/agent.md`、`agent.py` | [BusinessPrompts 与 Branding](#定义助手) |
+| 改角色、欢迎语或推荐问题 | `prompts/BUSINESS.md`、`prompts/WORKFLOW.md`、`prompts/OUTPUT.md`、`prompts/manifest.yaml`、`agent.py` | [BusinessPrompts 与 Branding](#定义助手) |
 | 提供本次要求和获准的业务数据 | `agent.py` 或 `hooks.py` | [Run.update_prompt](#提供本次要求和业务数据) |
 | 配置生成参数、切换兼容端点 | `agent.py`、服务根目录 `.env.<环境>` | [生成参数与本地调试](#生成参数与本地调试) |
 | 限制单次运行的模型用量 | 服务环境配置、`agent.py` 或 `hooks.py` | [部署上限与 RunHooks.token_limit](#设置单次运行的用量预算) |
@@ -437,7 +446,7 @@ python ../agent-service-template/backend/scripts/template.py init sample-agent 1
 
 ### 定义助手
 
-只改回答风格时，编辑 [prompts/agent.md](../backend/app/business/prompts/agent.md) 并重启后端。目录规范见 [prompts/README.md](../backend/app/business/prompts/README.md)。需要定制展示、多文件拆分指令、注册动态要求模板或自定义历史压缩提示词时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
+业务提示词由 [prompts/manifest.yaml](../backend/app/business/prompts/manifest.yaml) 显式声明：`BUSINESS.md` 写业务定义，`WORKFLOW.md` 写办理流程，`OUTPUT.md` 写交付规范。清单记录文件顺序、版本、内容摘要、必需性和启用状态；三份文件作为一组校验，任一缺失或为空即整组不通过。只改业务文本时，直接编辑这三份文件并按需更新清单摘要与版本，重启后端。目录规范见 [prompts/README.md](../backend/app/business/prompts/README.md)。需要定制展示、注册动态要求模板或自定义历史压缩提示词时，修改 [agent.py](../backend/app/business/agent.py)。保留 [`__init__.py`](../backend/app/business/__init__.py) 对 `application` 的导出。
 
 ```python
 from agentscope.app.storage import AgentData
@@ -445,16 +454,16 @@ from app.extensions import Branding, BusinessApp, BusinessPrompts
 
 application = BusinessApp(
     agent=AgentData(name="assistant"),
-    prompts=BusinessPrompts(instructions=("agent.md",)),
+    prompts=BusinessPrompts(bundle="manifest.yaml"),
     branding=Branding(welcome="有什么可以帮你？", suggestions=("帮我整理一份提纲",)),
 )
 ```
 
-`BusinessPrompts` 声明业务维护的 `Agent 专属指令`（`instructions`，支持单文件或多文件按序组合）、可选命名 `要求模板`（`requirements`）与可选压缩提示词（`compression`），框架会自动加载平台段落并完成启动校验。未声明 `prompts` 时仍兼容直接传入 `AgentData(system_prompt=...)`。`Branding` 控制页面展示，`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
+`BusinessPrompts(bundle=...)` 声明业务提示词清单（相对 `app/business/prompts/`）；可选命名 `要求模板`（`requirements`）与可选压缩提示词（`compression`）仍由同一对象声明。框架按 05 平台执行契约 → 10 助手通用基线 → 30 业务三文件 → 90 任务上下文组装基础正文，再追加本次业务要求、运行环境、知识检索与引用和可用能力。启动与生产预检会校验清单、文件、摘要与渲染预算。未声明 `prompts` 时仍兼容直接传入 `AgentData(system_prompt=...)`，该文本作为 30 业务段进入同一四层结构。`Branding` 控制页面展示，`AGENT_DISPLAY_NAME`、`AGENT_WELCOME`、`AGENT_SUGGESTIONS` 分别覆盖名称、欢迎语和推荐问题。推荐问题使用 JSON 字符串数组，清空时填 `[]`。重启后用 `GET /api/app` 核对展示配置，新建对话验证提示词。
 
 ### 提供本次要求和业务数据
 
-角色写在 `prompts/agent.md`（或 `BusinessPrompts.instructions` 声明的多个文件）。框架在每次推理前按通用约束、Agent 专属指令、本次业务要求、运行环境、知识检索与引用（启用时）、可用能力的顺序组成一条系统提示词。运行期如需复用模板，可在 `BusinessPrompts.requirements` 注册后通过 `run.render_prompt(name, **params)` 渲染，再交给 `run.update_prompt(requirements=..., data=...)` 生效。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
+业务规则写在 `prompts/BUSINESS.md`、`WORKFLOW.md`、`OUTPUT.md`，由 `manifest.yaml` 按 BUSINESS → WORKFLOW → OUTPUT 顺序列出。框架在每次推理前按 05 平台执行契约、10 助手通用基线（PROFILE → SOUL → AGENTS）、30 业务三文件、90 任务上下文（日期、时区）、本次业务要求、运行环境、知识检索与引用（启用时）、可用能力的顺序组成一条系统提示词。一次运行在开始时绑定一份通过校验的不可变快照，运行中修改清单或文件不会改变本次请求，下一次运行才读取新的候选；候选无效时保留上一有效版本。运行期如需复用模板，可在 `BusinessPrompts.requirements` 注册后通过 `run.render_prompt(name, **params)` 渲染，再交给 `run.update_prompt(requirements=..., data=...)` 生效。自动模式由对话模型按任务[发现工具和 Skill](adr/0020-intent-based-capability-discovery.md)，首轮不列业务目录。工具说明、MCP 绑定的 `description` 与 Skill 简介只填写可公开的用途，写明业务对象和动作，便于检索。无需在角色提示词中另列清单。
 
 `discover_capabilities` 和 `search_knowledge` 是模板保留名称。升级前请为同名本地工具或静态 MCP 模型工具改名，关闭检索也会检查重名。业务中间件按名称过滤原生工具列表时，如需自动发现，请保留该入口和允许检索的目标。`ToolChoice(mode="auto", tools=...)` 限定候选范围。`none` 禁止发现，指定工具与 `required` 沿用强制选择语义。脚本和业务工具仍须在执行时通过权限检查。
 
@@ -472,6 +481,63 @@ if run.context is not None:
 - 每项独立替换，省略或传 `None` 保留原值。传 `requirements=""`、`data={}` 分别清空。工具返回后可调用 `run.update_prompt(requirements="根据回执核对结果。")`，从下一次推理起生效。
 - 临时要求和数据不追加到历史，历史回答与工具结果仍保留。追问时以当前授权的对象为准。重试从原问题的起点恢复原引用，按当前权限重新预查并使用最新角色。可连续传入两个不同对象再省略对象，核对模型请求中的临时数据随之切换和清除。
 
+### 原生思考流与工具进度
+
+服务端从 `OPENAI_BASE_URL` 和 `OPENAI_MODEL` 读取地址与别名。内网保持 AgentScope → LiteLLM → vLLM → DeepSeek，本机直连单独配置。先核对所有目标和回退路由的实际模板、解析器及工具协议。确认推理字段与正式回答分离，再选择对应的 **请求字段**。页面没有思考模式或强度选择。
+
+| `MODEL_THINKING_PARAM` | 已核验的路由约定 |
+| --- | --- |
+| 未配置 | 仅官方 DeepSeek 直连默认发送 `thinking.type=enabled`，强度由 API 决定。其他路由保持未声明 |
+| 显式 `none` | 保留旧行为，既不发送开关也不开放正文。它不会要求上游关闭思考 |
+| `chat_template_kwargs.enable_thinking` 或 `chat_template_kwargs.thinking` | 向模板发送对应的布尔字段，缺省为 true。只选模板实际使用的一个字段 |
+| `thinking.type` | 发送 `{"thinking":{"type":"enabled"}}`，适用于接受该协议的端点 |
+| `fixed` | 已核实模板固定开启，无需发送开关。未知路由禁止使用 |
+
+只有端到端实测支持中档时才设置 `MODEL_GENERATION_PARAMS={"reasoning_effort":"medium"}`。只有开关时省略强度，记录模型默认值及其限制。生成参数中的顶层 `null` 会取消对应字段。取消开关后仅对已知默认开启的官方直连保留展示资格。端点拒参时检查路由配置，不自动换地址或删参重试。
+
+**官方直连配置**　在 `backend/.env.local` 中使用账号可用的模型别名和本机密钥。下面的模型名是示例。旧文件如有 `MODEL_THINKING_PARAM=none`，需删除该行或改为 `thinking.type`，并检查系统环境是否覆盖文件。删除已废弃的 `MODEL_THINKING_DESCRIPTION`。后端重启后生效。
+
+```dotenv
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+OPENAI_MODEL=deepseek-v4-flash
+OPENAI_API_KEY=<本机密钥>
+MODEL_GENERATION_PARAMS={}
+```
+
+仅匹配 HTTPS 的 `api.deepseek.com`、默认端口、根路径或 `/v1`，禁止用户信息、查询、片段和重定向。网关配置 `thinking.type` 只声明开关，不改变目的地址，也不启用官方历史协议。
+
+**每次运行设置一次策略**　在 `app/business/agent.py` 给现有 `BusinessApp` 传入 `resolve_thinking`。以下示例假设已授权的上下文类型有 `phase` 字段。回调只能读取运行标识、重试来源、授权上下文和输出类型。不得写入业务数据、调用工具或从提问解析策略。
+
+```python
+from app.extensions import Thinking, ThinkingContext
+
+def resolve_thinking(ctx: ThinkingContext) -> Thinking | None:
+    phase = getattr(ctx.context, "phase", None)
+    if phase == "planning":
+        return Thinking.max()
+    if phase == "execution":
+        return Thinking.low()
+    return None
+```
+
+不传回调或返回 `None` 继承部署。显式策略先清除继承的开关和强度。`auto()` 两项都省略，`on()` 只开启，`off()` 关闭。`low()`、`medium()`、`high()`、`max()` 开启并指定强度。[官方思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)默认 high，medium 映射为 high。未知路由仅能继承或省略，fixed 不能关闭，max 仅适用于官方直连。不支持的策略在模型调用前失败。工具续接、确认和纠错沿用本次策略，重新生成重新求值。历史摘要独立运行。
+
+官方思考请求只要携带工具定义，就需按消息配对保留的助手历史，包括没有调用工具的普通追问。运行内使用原始协议字段，跨运行仅复用已成功提交的同一授权分支的公开消息。每个服务实例最多缓存 8 MiB，最长 15 分钟，每次发送前复核来源、有效期和权限。重启、过期或缺失时按权限压缩完整旧轮，摘要不含原始推理。当前工具链缺字段或不能安全压缩时明确失败。缓存不从展示表补正文，不改变页面保留期。
+
+本机直连可在 `backend/` 临时显式开启。先停止原实例并备份工作区的 `.storage`。仅在授权的测试环境使用非敏感问题。
+
+```sh
+APP_ENV=local MODEL_THINKING_PARAM=thinking.type uv run --locked python -m app.serve
+```
+
+依次测试首问、追问、重新生成和公开工具。浏览器的会话事件流应按顺序出现 `thinking.started`、获准的 `thinking.delta`、`thinking.finished`。新段首批提交后即可显示，刷新后展开历史按页读取。上游未发送独立字段时没有思考步骤。实际路由和工具回传限制需单独[验收](../.scratch/thinking-stream/issues/08-gateway-and-upgrade-verification.md)。
+
+仅当角色指令可以向会话本人公开时才声明 `BusinessPrompts(public_instructions=True)`。默认仅认可原版已审核指令。将审核通过的本地函数同时登记到 `BusinessApp.local_tools` 与 `public_thinking_tools`，并核对 `local_tool_versions`。这不授予工具权限。每次模型请求仍要核对实际授权、来源和用户可见的完整结果。限权、隐藏、截断、私有注入或无法核实时只交付真实边界与可得耗时。
+
+`THINKING_RETENTION_DAYS` 为正整数，默认 30。首批落库时确定该段到期时间。到期立即拒读，后台分批清理。旧预览、旧说明和 SDK 历史均不用于补录。
+
+已在执行的异步本地模型工具可以从 `app.extensions` 导入 `report_tool_progress`，在实际读完一页后调用 `await report_tool_progress("page", page_number)`。阶段还可用 `"items"` 或 `"batch"`，传入可公开的非负整数。只在确实取得对应进度时调用，不能传原始日志、参数或结果。每次调用最多展示 64 条去重里程碑。未提供进度源时保留真实调用状态。带 `ToolResultRule` 的工具不通过此接口发布进度。
+
 ### 生成参数与本地调试
 
 在 `BusinessApp` 上声明默认值和端点允许的扩展。下例沿用上面的 `prompt`。
@@ -483,8 +549,8 @@ from pydantic import Field
 application = BusinessApp(
     agent=AgentData(name="assistant", system_prompt=prompt),
     branding=Branding(),
-    generation_defaults={"temperature": 0.3, "enable_thinking": False},
-    generation_extensions={"top_k": Annotated[int, Field(gt=0)], "enable_thinking": bool},
+    generation_defaults={"temperature": 0.3},
+    generation_extensions={"top_k": Annotated[int, Field(gt=0)]},
 )
 ```
 
@@ -497,7 +563,7 @@ MODEL_GENERATION_PARAMS='{"temperature":null,"max_tokens":512,"top_k":20}'
 MODEL_MAX_TOKENS_FIELD=max_tokens
 ```
 
-此时温度省略，保留 `enable_thinking=false`。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
+此时省略温度。未指定的键沿用业务默认值，无默认值时省略。数组和对象整体替换。默认长度字段为 `max_completion_tokens`，上例改为仅发送 `max_tokens`。业务默认值和部署配置分别校验，错误会阻止启动。回答、工具选择、工具返回后的推理和重试使用当前应用参数，自动摘要沿用模型默认值。端点拒绝请求时，核对参数和工具定义后再重试。
 
 临时核对模型请求时，使用 `local` 环境并设置 `AGENT_AUTH_MODE=development`。在服务根目录按当前运行方式选择命令。
 
@@ -507,9 +573,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 | 已在后台运行，重启以启用调试 | `.\service.ps1 restart local --show-model-requests` | `bash service.sh restart local --show-model-requests` |
 | 跟随后台日志 | `.\service.ps1 logs` | `bash service.sh logs` |
 
-按运行标识和序号核对参数、消息和工具。前台直接看当前终端，后台日志保存在 `.runtime/` 下，停服后仍会保留。按 Ctrl+C 会停止前台服务，在 `logs` 中则只退出查看。调试结束后，前台重新执行 `run`，后台执行 `restart`，均省略调试开关。重复执行 `start` 会复用已有健康进程，无法切换调试开关。
-
-请求头不会打印，但历史、输入和工具结果可能含敏感业务数据。调试进程会在内存中保留已知凭据用于脱敏，移除绑定后仍可遮盖历史回显。重启后无法识别已从配置移除的旧凭据。只在可信本地环境使用测试凭据和测试会话。常规启动和 Compose 默认关闭请求调试。
+调试只显示运行代号、调用序号、阶段、消息数与工具数。通过受控测试捕获非敏感出站选项核对参数。终端和后台日志均不转储消息、参数、工具定义、响应或凭据。调试结束后去掉启动开关并重启。
 
 ### 按运行号排查耗时和用量
 
@@ -519,7 +583,7 @@ MODEL_MAX_TOKENS_FIELD=max_tokens
 
 - `usage_state` 区分未发出模型请求（`none`）、已发出但用量全缺（`unknown`）、部分缺报（`partial`）和全部已知（`complete`）。另查 `details_complete` 判断步骤记录是否有缺口。用量完整时，步骤仍可能缺失。
 - 对照发现步骤的 `skill_matches`、模型请求的 `skill_candidates` 与 `skill_pages`，分别核对检索命中、列给模型的候选和实际送入该次请求的页面。成功读取主说明才算使用 Skill。脚本执行另查工具审计。
-- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
+- 模型步骤用 `prompt_sources` 和 `prompt_revision` 核对提示词来源和更新序号。四层基础正文的键是 `contract`、`agent`、`business`、`task_context`，动态段保留 `requirements`、`environment`、`knowledge`、`capabilities`；`prompt_bundle` 记录快照键、版本、应用、环境和发布序号，`prompt_segments` 记录逐段来源、版本、摘要与 token 估算，`prompt_tokens` / `prompt_budget` 记录基础正文用量与预警阈值。历史压缩使用业务补充提示词时，`business_compression` 记录对应的应用版本。
 
 观测写入异常时，必要交付仍可继续。强退后只恢复已保存的事实，缺失的耗时或用量不能按零计算。删除会话会一并清理汇总、步骤和资源信息。独立保留的 [工具审计](#核对工具调用和业务回执) 仍可按应用、`run_no` 和 `invocation_id` 核对。运行计量与受限审计均不返回给对话页面。
 

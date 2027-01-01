@@ -8,9 +8,9 @@ from agentscope.message import AssistantMsg, SystemMsg, UserMsg
 from agentscope.middleware import MiddlewareBase
 
 from ...extensions import BusinessApp
+from ...prompts.bundle import PRIORITY_SOURCE_KEYS, PromptBuildResult, PromptBundleSnapshot
 from ...prompts.loader import CompiledPrompts, compile_prompts
 from ...prompts.sections import (
-    build_base_sections,
     build_capabilities_section,
     build_environment_section,
     build_knowledge_section,
@@ -21,6 +21,7 @@ from ...prompts.sections import (
     format_knowledge_fragments,
 )
 from ..discovery import DiscoverCapabilities
+from ..events import active_attempt
 from ..structured import INTERNAL_TOOL_NAME
 
 
@@ -56,6 +57,8 @@ class PromptMetadata:
     has_requirements: bool
     has_knowledge: bool
     skill_candidates: tuple[str, ...]
+    snapshot: PromptBundleSnapshot | None = None
+    base: PromptBuildResult | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -65,11 +68,47 @@ class SystemPromptAssembly:
 
 
 class BasePrompt(MiddlewareBase):
-    def __init__(self, instructions: str):
-        self.text = build_base_sections(instructions)
+    def __init__(self, fallback: str = ""):
+        # Used only outside a bound run; every model step in a run gets the
+        # base text rendered from the snapshot bound when that run started.
+        self.text = fallback
 
     async def on_system_prompt(self, agent, current_prompt):
+        attempt = active_attempt.get(None)
+        result = getattr(attempt, "prompt_result", None) if attempt is not None else None
+        if result is not None:
+            return result.text
         return self.text
+
+
+def prompt_source_versions(snapshot: PromptBundleSnapshot, result: PromptBuildResult) -> dict[str, str]:
+    """Map the four layer names to the exact resource versions that built them."""
+    sources: dict[str, str] = {}
+    for segment in result.segments:
+        key = PRIORITY_SOURCE_KEYS.get(segment.priority)
+        if key is not None:
+            sources[key] = snapshot.layer_version(segment.priority)
+    return sources
+
+
+def prompt_segment_details(snapshot: PromptBundleSnapshot, result: PromptBuildResult) -> list[dict]:
+    """Describe each included layer and its resource-level provenance for observations."""
+    details: list[dict] = []
+    for segment in result.segments:
+        wanted = set(segment.resource_keys)
+        details.append({
+            "priority": segment.priority,
+            "contributor": segment.contributor,
+            "resource_keys": list(segment.resource_keys),
+            "tokens": segment.token_count,
+            "resources": [
+                {"key": resource.resource_key, "version": resource.version,
+                 "digest": resource.digest}
+                for resource in snapshot.resources
+                if resource.resource_key in wanted
+            ],
+        })
+    return details
 
 
 def assemble_system_message(attempt, messages, tools, *, estimate_only=False) -> SystemPromptAssembly:
@@ -110,11 +149,15 @@ def assemble_system_message(attempt, messages, tools, *, estimate_only=False) ->
     ))
 
     system_msg = SystemMsg(messages[0].name, "\n\n".join(sections))
+    snapshot = getattr(attempt, "prompt_snapshot", None)
+    base = getattr(attempt, "prompt_result", None)
     metadata = PromptMetadata(
         revision=attempt.prompt_revision,
         has_requirements=bool(attempt.requirements),
         has_knowledge=knowledge_enabled,
         skill_candidates=tuple(candidates),
+        snapshot=snapshot,
+        base=base,
     )
     if not estimate_only and attempt.observation is not None:
         # The business requirements can change during nested compression or authorization.

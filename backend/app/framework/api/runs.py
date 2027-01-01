@@ -1,6 +1,6 @@
 from inspect import iscoroutinefunction, signature
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from ..runtime.access import access_timeout
@@ -40,6 +40,8 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
 
     @app.post(prefix + "/runs", status_code=202)
     async def create_run(request: Request, body: body_type):
+        if request.query_params:
+            raise HTTPException(422, "提问不接受查询参数。")
         if body.output_type is not None and body.output_type not in output_type_names:
             raise HTTPException(422, "未注册的输出类型。")
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
@@ -62,7 +64,8 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
 
     @app.post(prefix + "/runs/{rid}/retry", status_code=202)
     async def retry_run(request: Request, rid: str):
-        if await request.body() or request.query_params:
+        raw = await request.body()
+        if request.query_params or raw.strip() not in (b"", b"{}"):
             raise HTTPException(422, "重试不接受替换参数。")
         runs = request.app.state.runs.for_access(request.state.access, admission_deadline=request.state.access_deadline)
         retry_input = await runs.retry_input(rid)
@@ -85,6 +88,27 @@ def register_runs(app, policy, output_type_names=(), *, prefix="/api"):
             return model_unavailable()
         return await runs.retry(rid, saved, context, output_type=output_type,
                                 session_id=retry_input.session_id, recheck=recheck)
+
+
+@api.get("/runs/{rid}/thinking/{reply_id}/{block_index}")
+async def read_thinking(request: Request, rid: str, reply_id: str, block_index: int,
+                        through: int = Query(ge=0, lt=2**53), after: int = Query(0, ge=0, lt=2**53)):
+    access = request.state.access
+    runs = request.app.state.runs.for_access(access)
+    result = await runs.store.thinking_page(rid, reply_id, block_index, after, through)
+    await access.admit()
+    if result["body_status"] == "available":
+        active = runs.active.get(rid)
+        if active:
+            await active.access.recheck()
+        info = await runs.store.thinking_status(rid, reply_id, block_index)
+        if active:
+            active.access.check_active()
+        if info["body_status"] != "available":
+            result = dict(info, parts=[], through=0, next_after=0)
+        else:
+            result.update(info)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @api.get("/runs/{rid}")

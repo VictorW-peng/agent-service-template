@@ -16,6 +16,7 @@ import {
   type Run,
   type ToolCall,
 } from "../core";
+import { ThinkingStep, thinkingTitle } from "./ThinkingTrace";
 import { ResolvedConfirmationRow } from "./ConfirmCard";
 import { toolStatusMeta } from "./status";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
@@ -145,8 +146,13 @@ function originLabel(tool: ToolCall): string | null {
 }
 
 export function StepTrace({ run }: StepTraceProps) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const confirmations = run.confirmations ?? [];
-  const totalCount = run.tools.length + confirmations.length;
+  const blocks = run.thinking ?? [];
+  const mixed = blocks.length > 0;
+  const entries = [...run.tools, ...confirmations, ...blocks].map(item => ({ item, seq: item.start_seq ?? Infinity }));
+  if (mixed) entries.sort((a, b) => a.seq - b.seq);
+  const totalCount = entries.length;
 
   const isActiveRun =
     run.status === "accepted" || run.status === "running" || run.status === "stopping";
@@ -155,11 +161,13 @@ export function StepTrace({ run }: StepTraceProps) {
   const hasStableAnswer = run.answer.trim().length > 0;
   const phase = isExecuting && !hasStableAnswer ? "executing" : "settled";
   const hasConfirmations = confirmations.length > 0;
-  const defaultOpen = phase === "executing" || hasConfirmations;
+  const thinking = blocks.some(b => b.status === "active");
+  const defaultOpen = mixed
+    ? isActiveRun && Boolean(thinking || isExecuting || run.pending_confirmation || !hasStableAnswer)
+    : phase === "executing" || hasConfirmations;
 
-  const [manual, setManual] = useState<{ key: string; open: boolean } | null>(null);
-  const phaseKey = `${run.run_id}:${phase}:${hasConfirmations ? 1 : 0}`;
-  const open = manual && manual.key === phaseKey ? manual.open : defaultOpen;
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const open = overrides[run.run_id] ?? defaultOpen;
 
   if (totalCount === 0) return null;
 
@@ -180,12 +188,12 @@ export function StepTrace({ run }: StepTraceProps) {
     }
   }
 
-  const summaryText = isExecuting
+  const summaryText = mixed ? thinkingTitle(run) : isExecuting
     ? `正在调用 ${runningTool?.name || "工具"}…`
     : `已执行 ${totalCount} 项步骤`;
 
   let issueBadge: { label: string; tone: "err" | "warn" } | null = null;
-  if (!isExecuting) {
+  if (mixed || !isExecuting) {
     if (deniedCount > 0 && failedCount > 0) {
       issueBadge = { label: "含失败/被拒步骤", tone: "err" };
     } else if (deniedCount > 0) {
@@ -197,16 +205,17 @@ export function StepTrace({ run }: StepTraceProps) {
     }
   }
 
+  const busy = mixed ? isActiveRun && !run.pending_confirmation : isExecuting;
   return (
-    <section className={clsx("step-trace", open && "open")} aria-label="工具执行步骤">
+    <section className={clsx("step-trace", mixed && "mixed-steps", open && "open")} aria-label={mixed ? "思考与执行步骤" : "工具执行步骤"}>
       <button
         type="button"
         className="step-trigger"
         aria-expanded={open}
-        onClick={() => setManual({ key: phaseKey, open: !open })}
+        onClick={() => setOverrides(previous => ({ ...previous, [run.run_id]: !open }))}
       >
         <span className="step-trigger-icon" aria-hidden="true">
-          {isExecuting ? (
+          {busy ? (
             <Loader2 size={14} className="step-spinner" />
           ) : issueBadge?.tone === "err" ? (
             <XCircle size={14} className="step-icon-err" />
@@ -214,7 +223,7 @@ export function StepTrace({ run }: StepTraceProps) {
             <CheckCircle2 size={14} className="step-icon-ok" />
           )}
         </span>
-        <span className={clsx("step-summary-text", isExecuting && "shimmer-text")}>
+        <span className={clsx("step-summary-text", busy && "shimmer-text")}>
           {summaryText}
         </span>
         {issueBadge && (
@@ -226,7 +235,19 @@ export function StepTrace({ run }: StepTraceProps) {
       </button>
       {open && (
         <div className="step-list">
-          {run.tools.map((tool) => {
+          {entries.map(({ item }) => {
+            if ("block_index" in item) {
+              const key = JSON.stringify([run.session_id, run.run_id, item.reply_id, item.block_index]);
+              const visible = expanded[key] ?? (isActiveRun && item.status === "active");
+              return <ThinkingStep key={key} block={item} runId={run.run_id} expanded={visible}
+                toggle={() => setExpanded(old => ({ ...old, [key]: !visible }))} />;
+            }
+            if ("confirmation_id" in item) return (
+              <div className="step-extra-item" key={"confirm:" + item.confirmation_id}>
+                <ResolvedConfirmationRow record={item} />
+              </div>
+            );
+            const tool = item;
             const meta = toolStatusMeta(tool.status);
             const origin = originLabel(tool);
             return (
@@ -239,15 +260,15 @@ export function StepTrace({ run }: StepTraceProps) {
                   <span className={clsx("badge", `badge-${meta.tone}`)}>{meta.label}</span>
                   {origin && <span className="badge badge-neutral">{origin}</span>}
                 </div>
+                {Boolean(tool.progress?.length) && (
+                  <ul className="tool-progress" aria-label="执行进度">
+                    {tool.progress?.map(step => <li key={step.seq}>{step.text}</li>)}
+                  </ul>
+                )}
                 <ToolPublicBody tool={tool} />
               </div>
             );
           })}
-          {confirmations.map((record) => (
-            <div className="step-extra-item" key={"confirm:" + record.confirmation_id}>
-              <ResolvedConfirmationRow record={record} />
-            </div>
-          ))}
         </div>
       )}
     </section>

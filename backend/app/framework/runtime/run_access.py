@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
+from hashlib import sha256
 
 from .access import access_timeout, covers_knowledge
 from .contracts import AccessTarget, Source, canonical_json
@@ -47,10 +48,36 @@ class BoundAccess:
         self.failure = None
         self.invalidated = asyncio.Event()
         self.on_failure = None
+        self._thinking_call = 0
+        self._thinking = None
+        self.authorization_deadline = 0.0
+
+    def begin_thinking(self, reply, request):
+        """Replace the previous call's grant, including on a non-public request."""
+        self._thinking = None
+        self._thinking_call += 1
+        if request is None:
+            return None
+        identity = canonical_json([self.run_id, reply, self._thinking_call]).encode()
+        proof = "v1:" + sha256(identity + b"\0" + request).hexdigest()
+        self._thinking = (reply, proof, self.sources)
+        return proof
+
+    def end_thinking(self, proof):
+        if self._thinking is not None and self._thinking[1] == proof:
+            self._thinking = None
+
+    def allows_thinking(self, reply, proof):
+        self.check_active()
+        return self._thinking == (reply, proof, self.sources)
 
     @property
     def owner(self):
         return self.access.owner
+
+    @property
+    def login(self):
+        return self.access.login
 
     @property
     def principal(self):
@@ -148,6 +175,7 @@ class BoundAccess:
                         self._knowledge[key] = send_permit
                 self.check_active()
                 reviewing = False
+                self.authorization_deadline = asyncio.get_running_loop().time() + self.access.recheck_seconds
                 yield send_permit
         except AccessDenied:
             # A first denial of a new target does not revoke previous grants.

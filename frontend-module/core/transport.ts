@@ -85,7 +85,8 @@ export function createTransport({ baseUrl = "/api", credentials = "same-origin",
     const headers = new Headers(await getAuthHeaders?.());
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     init.signal?.throwIfAborted();
-    const result = await fetch(base + "/" + path.replace(/^\/+/, ""), { ...init, headers, credentials });
+    const url = base + "/" + path.replace(/^\/+/, "");
+    const result = await fetch(url, { ...init, headers, credentials });
     if (!result.ok) {
       const body = await result.json().catch(() => null);
       throw new ApiError(

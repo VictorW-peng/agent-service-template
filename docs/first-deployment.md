@@ -27,9 +27,11 @@
 
 `0009_tool_confirmation` 扩展调用审计。运行账号对 `t_tool_confirmation`、`t_write_operation` 需要 SELECT、INSERT、UPDATE、DELETE，对独立保留的 `log_tool_confirmation` 需要 SELECT、INSERT、UPDATE，三张表的 id 序列均需 USAGE 或 UPDATE。停写、备份并核实未决操作后升级。存在确认、操作或扩展审计数据时禁止直接降级。回切代码和配套备份前须先对照源端回执，回退不会撤销业务写入。
 
-`0010_embedded_mcp_service` 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键无序列，运行账号需 SELECT、INSERT、DELETE），并放宽 `log_tool_audit` 约束允许 `owner_kind='service'`。存在 `t_mcp_confirmation_jti` 或 `owner_kind='service'` 审计记录时禁止直接降级。SQLite 格式升至 9，旧文件不会自动迁移。请先停服并备份整个 `.storage`，仅在接受新空库时移开旧目录。
+`0010_embedded_mcp_service` 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键无序列，运行账号需 SELECT、INSERT、DELETE），并放宽 `log_tool_audit` 约束允许 `owner_kind='service'`。存在 `t_mcp_confirmation_jti` 或 `owner_kind='service'` 审计记录时禁止直接降级。
 
-本机 SQLite 使用格式 9。格式 8 及更早的旧文件会原样保留并拒绝启动，即使未启用检索、写入工具或内置 `/mcp` 也需要处理。停服后备份完整 `.storage` 目录，另选空工作区启动。切换数据库不搬迁历史。
+`0011_native_thinking` 增加 `t_thinking_segment`、`t_thinking_part` 和部分索引 `idx_session_projection`。运行账号需要正文表的读写、删除及对应序列权限。升级前先备份并核对[宿主与存储升级顺序](../.scratch/thinking-stream/design.md#7-升级与回退)。存在思考段时禁止直接降级。回退必须保留鉴权读取与到期清理。恢复备份时先隔离并清理已过期内容，确认撤权仍生效后再开放。
+
+本机 SQLite 使用格式 10。先停服并备份完整 `.storage` 目录。启动时在同一事务中升级格式 9 并校验结构。格式 8 及更早的旧文件会原样保留并拒绝启动，即使未启用检索、写入工具或内置 `/mcp` 也需要处理。停服后备份完整 `.storage` 目录，另选空工作区启动。切换数据库不搬迁历史。
 
 ## 数据库与运行身份
 

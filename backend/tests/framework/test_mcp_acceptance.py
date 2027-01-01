@@ -138,7 +138,7 @@ class AcceptanceTests(TestCase):
         self.assertIn(secret, status["parameters"]["properties"])
         self.assertIn(secret, str(second["messages"][-1]))
         self.assertNotIn(secret, console.getvalue())
-        self.assertIn('"***":', console.getvalue())
+        self.assertNotIn('"tools":', console.getvalue())
 
     def test_debug_redacts_unicode_credentials_in_ascii_json(self):
         def capture(request):
@@ -152,10 +152,10 @@ class AcceptanceTests(TestCase):
                     redirect_stdout(io.StringIO()) as console, self.agent("general", respond=capture, debug=True) as client:
                 self.ask(client, "status")
                 self.assertEqual(sent[1]["messages"][-1]["content"], self.tool_text)
-                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                records = [json.loads(line) for line in console.getvalue().splitlines()
                            if line.startswith('{"run_id"')]
                 self.assertEqual(len(records), 3)
-                self.assertEqual(records[2]["messages"][-1]["content"], "***")
+                self.assertTrue(all("messages" not in row and "request" not in row for row in records))
 
     def test_debug_redacts_alternative_json_escapes(self):
         self.policies["general"]["equipment"] = replace(
@@ -165,7 +165,7 @@ class AcceptanceTests(TestCase):
             with self.agent("general", debug=True) as client:
                 self.assertIn("private", self.ask(client, "status"))
         self.assertNotIn("private", console.getvalue())
-        self.assertIn("***", console.getvalue())
+        self.assertIn("message_count", console.getvalue())
 
     def test_debug_redacts_escaped_and_past_credentials_after_policy_removal(self):
         async def remove_binding():
@@ -195,7 +195,7 @@ class AcceptanceTests(TestCase):
                 follow = client.post("/api/runs", json={"session_id": first["session_id"],
                                                         "input": json.dumps({"again": secret})}).json()
                 self.assertEqual(wait_run(client, follow["run_id"])["status"], "completed")
-                records = [json.loads(line)["request"] for line in console.getvalue().splitlines()
+                records = [json.loads(line) for line in console.getvalue().splitlines()
                            if line.startswith('{"run_id"')]
                 self.assertEqual(len(records), 4)
                 tool = next(m for m in requests[1]["messages"] if m.get("name") == "status")
@@ -206,7 +206,7 @@ class AcceptanceTests(TestCase):
                 for printed in records[2:]:
                     self.assertNotIn("private", str(printed))
                     self.assertNotIn("old-token", str(printed))
-                    self.assertIn("***", str(printed))
+                    self.assertNotIn("request", printed)
 
     def static_equipment(self, *tools):
         names = frozenset(tools)

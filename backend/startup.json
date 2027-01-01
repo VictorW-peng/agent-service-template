@@ -1825,6 +1825,62 @@
       "group": "模型与上下文"
     },
     {
+      "key": "MODEL_THINKING_PARAM",
+      "kind": "string",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "思考参数路径，单位：无，非敏感",
+      "remedy": "核对当前服务的 MODEL_THINKING_PARAM",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {},
+      "empty_allowed": true,
+      "group": "模型与上下文"
+    },
+    {
+      "key": "THINKING_RETENTION_DAYS",
+      "kind": "integer",
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sensitive": false,
+      "purpose": "获准思考正文保留期，单位：天，非敏感",
+      "remedy": "核对当前服务的 THINKING_RETENTION_DAYS",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "defaults": {
+        "local": "30"
+      },
+      "empty_allowed": false,
+      "group": "模型与上下文"
+    },
+    {
       "key": "MODEL_CONTEXT_WINDOW",
       "kind": "integer",
       "scope": "runtime",
@@ -3112,7 +3168,7 @@
       {
         "domain": "agent_app",
         "from": "empty",
-        "to": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
         "requires": []
       },
       {
@@ -3130,7 +3186,13 @@
       {
         "domain": "agent_app",
         "from": "0009_tool_confirmation",
-        "to": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
+        "requires": []
+      },
+      {
+        "domain": "agent_app",
+        "from": "0010_embedded_mcp_service",
+        "to": "0011_native_thinking",
         "requires": []
       },
       {

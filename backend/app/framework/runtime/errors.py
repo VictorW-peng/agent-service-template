@@ -122,6 +122,11 @@ class HookConfigurationError(Exception):
     public_message = "保存后回调必须是可接收一个结果的异步函数。"
 
 
+class ThinkingPolicyError(HookConfigurationError):
+    code = "thinking_policy_invalid"
+    public_message = "本次思考策略无效或模型路由不支持，请检查后端配置。"
+
+
 class HookConflict(HookConfigurationError):
     code = "callback_conflict"
     public_message = "after_saved 和 after_result 不能同时绑定，请只保留一种保存后回调。"

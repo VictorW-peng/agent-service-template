@@ -10,6 +10,7 @@ from ...extensions import ContextPolicy, select
 from ...runtime.contracts import ReadTarget, canonical_json
 from ...runtime.errors import AgentStopped, BusinessFailure, StorageError
 from ...tools.runtime import remote_source
+from ..reasoning import protocol_messages, without_thinking
 from ..results import TRUNCATED_NOTICE
 from ..structured import prepare_follow_up
 from ..tool_access import local_source
@@ -277,6 +278,7 @@ class Retention:
         state.context = []
         for key, entry in self.history.items():
             msg = stored[key] if key in stored else Msg.model_validate(entry.pop("hidden"))
+            msg = without_thinking(msg)
             if msg.id != key:
                 raise StorageError("Invalid history message")
             if await self.permitted(entry["sources"]):
@@ -316,6 +318,8 @@ class Retention:
         self.facts.sort(key=lambda f: order.get(f["origin"]["id"], -1))
 
     def save(self, state, declaration, value):
+        state = state.model_copy(deep=True)
+        state.context = protocol_messages(state.context)
         self.sort_facts()
         if value is not None:
             block_id = prepare_follow_up(state)
@@ -348,6 +352,6 @@ class Retention:
         sdk = state.model_dump(mode="json")
         latest = self.summaries[-1] if self.summaries else dict(text="", sources=[])
         sdk["summary"] = latest["text"]
-        return dict(version=1, sdk=sdk, history=list(self.history.values()),
+        return dict(version=1, reasoning_filtered=True, sdk=sdk, history=list(self.history.values()),
                     facts=self.facts, refs=self.refs, summary_sources=latest["sources"],
                     hidden_summaries=[*self.hidden_summaries, *self.summaries[:-1]])

@@ -5,6 +5,7 @@ from agentscope.exception import StructuredOutputError
 from agentscope.message import UserMsg
 
 from ...runtime.errors import ContextCapacityExceeded
+from ..reasoning import MissingHistory, MissingProtocol
 from .history import groups, largest, rebuild, summarize
 from .history_access import fit_rebuilt_history
 from .prompt import (
@@ -84,7 +85,7 @@ async def prepare(agent, attempt, raw, tools, choice):
         budget.rows = await offloader.directory()
     offloader.hidden_refs = {entry["ref"] for entry in attempt.retention.refs} - {row["ref"] for row in budget.rows}
     budget.base = offloader.project(budget.base)
-    if attempt.rebuilt_messages:
+    if attempt.rebuilt_messages and not (attempt.protocol and budget.normal):
         await fit_rebuilt_history(agent, attempt.rebuilt_messages, attempt.window.available, budget)
         attempt.rebuilt_messages = 0
     messages = await compress(agent, attempt, budget)
@@ -190,7 +191,23 @@ async def compress(agent, attempt, budget):
         raise attempt.failure
     original = messages
     messages = await attempt.retention.supplement(original)
-    size = await budget.size(messages)
+    try:
+        size = await budget.size(messages)
+    except MissingHistory:
+        size = None
+    if size is None or (attempt.protocol and budget.normal and size > window.available):
+        # A retained assistant without its exact protocol field cannot be sent.
+        # Summarize only authorized prior turns. Never trim the live tool chain.
+        parts = list(history_groups(agent.state, messages, attempt.input_id))
+        if not parts:
+            if size is None:
+                raise MissingProtocol()
+            return messages
+        result = await compress_history(budget, original, messages, float("inf"), parts, 0,
+                                        compression, None, whole_turns=True)
+        if result is messages:
+            raise MissingProtocol()
+        return result
     # Keep the best match. Less relevant definitions should not displace
     # useful history or material the user just requested.
     scope = attempt.capabilities
@@ -236,7 +253,8 @@ async def compress(agent, attempt, budget):
             await step.close(status)
 
 
-async def compress_history(budget, original, messages, size, parts, recent_count, compression, parent_step_id):
+async def compress_history(budget, original, messages, size, parts, recent_count, compression, parent_step_id,
+                           *, whole_turns=False):
     agent, attempt = budget.agent, budget.attempt
     config, instructions = compression
     state = agent.state
@@ -273,7 +291,7 @@ async def compress_history(budget, original, messages, size, parts, recent_count
         try:
             result = await summarize(agent, attempt, parts[start:end], config or agent.context_config,
                                      instructions, "\n".join(item["text"] for item in previous),
-                                     parent_step_id=parent_step_id)
+                                     parent_step_id=parent_step_id, whole_turns=whole_turns)
         except StructuredOutputError:
             if attempt.failure is not None:
                 raise attempt.failure
@@ -283,6 +301,8 @@ async def compress_history(budget, original, messages, size, parts, recent_count
             # Keep the old groups intact. A reversible move may still make the request fit.
             break
         if result is None:
+            if whole_turns:
+                raise ContextCapacityExceeded()
             start = end
             continue
         attempt.check_budget()
@@ -300,8 +320,13 @@ async def compress_history(budget, original, messages, size, parts, recent_count
         if not await budget.stage(mark):
             start = end
             continue
-        updated = await budget.size(candidate)
-        if updated >= size:
+        try:
+            updated = await budget.size(candidate)
+        except MissingHistory:
+            if not whole_turns or not proposed:
+                raise
+            updated = float("inf")
+        if updated >= size and not whole_turns:
             budget.rollback(mark, row_count)
             start = end
             continue

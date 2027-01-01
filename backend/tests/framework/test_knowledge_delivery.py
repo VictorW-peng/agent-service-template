@@ -295,3 +295,11 @@ def test_later_model_step_cannot_cite_evidence_lost_to_window(deployment, weknor
     assert run["answer"].startswith("查记录[1]。复核。")
     assert "引用" in run["answer"] and "窗口" in run["answer"]
     assert [c["number"] for c in run["citations"]] == [1]
+
+from support.prompts import calibrate_small_prompt
+
+
+@pytest.fixture(autouse=True)
+def _calibrated_small_prompt(monkeypatch, tmp_path_factory):
+    from .test_context_window import SMALL
+    calibrate_small_prompt(monkeypatch, tmp_path_factory, SMALL)

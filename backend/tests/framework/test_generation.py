@@ -118,11 +118,11 @@ class GenerationTests(unittest.TestCase):
             body = requests[number + 1]
             self.assertIn("previous question", str(body["messages"]))
             self.assertEqual((body["temperature"], body["top_k"]), (0, 3))
-            for key in ("model", "messages", "tools", "temperature", "top_k"):
-                expected = json.dumps(body[key], ensure_ascii=False).replace("test-only", "***")
-                if key in ("messages", "tools"):
-                    expected = expected.replace("3", "***").replace(signing_secret, "***")
-                self.assertEqual(record["request"][key], json.loads(expected))
+            self.assertEqual(record["message_count"], len(body["messages"]))
+            self.assertEqual(record["tool_count"], len(body.get("tools", [])))
+            self.assertNotIn("previous question", output)
+            self.assertNotIn("request", record)
+
 
     def test_local_debug_flag(self):
         from app import serve

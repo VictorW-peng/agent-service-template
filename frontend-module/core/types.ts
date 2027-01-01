@@ -26,6 +26,8 @@ export interface OutputTypeInfo {
 }
 
 export interface ToolCall {
+  progress?: { seq: number; text: string }[];
+  start_seq?: number;
   invocation_id?: string | null;
   initiator?: "business" | "model" | null;
   reply_id?: string | null;
@@ -35,6 +37,23 @@ export interface ToolCall {
   status: string;
   output: unknown;
   output_status?: ToolOutputStatus;
+}
+
+export interface ThinkingBlock {
+  body_status?: "available" | "status_only" | "expired";
+  through?: number;
+  expires_at?: number;
+  remaining_ms?: number;
+  /** Local performance.now() deadline, never sent to the server. */
+  deadline?: number;
+  windowed?: boolean;
+  kind?: "reasoning" | "outline";
+  start_seq: number;
+  status: "active" | "finished" | "interrupted";
+  reply_id: string;
+  block_index: number;
+  text: string;
+  duration_ms?: number | null;
 }
 
 export function toolKey(tool: Partial<ToolCall>) {
@@ -53,6 +72,7 @@ export interface Citation {
 }
 
 export interface PendingConfirmation {
+  start_seq?: number;
   confirmation_id: string;
   action: string;
   target: string;
@@ -90,6 +110,7 @@ export interface Run {
   citations?: Citation[];
   pending_confirmation?: PendingConfirmation | null;
   confirmations?: ConfirmationRecord[];
+  thinking?: ThinkingBlock[];
   tools: ToolCall[];
 }
 

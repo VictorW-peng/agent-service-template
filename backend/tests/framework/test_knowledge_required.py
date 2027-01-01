@@ -182,6 +182,7 @@ def test_marker_continues_across_thinking_blocks_of_one_step(deployment, weknora
     assert run["answer"] == "answer[1]." and [c["number"] for c in run["citations"]] == [1]
     assert answer_text(events) == run["answer"]
     assert "private-thought" not in str((events, session))
+    assert [block["text"] for block in run["thinking"]] == [""]
 
 
 def test_marker_cannot_continue_across_model_requests(deployment, weknora):

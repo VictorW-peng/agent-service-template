@@ -73,13 +73,15 @@ Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓
 
 启动时分别校验业务默认值和部署配置。`MODEL_GENERATION_PARAMS` 按顶层字段覆盖默认值，`null` 取消该字段。`MODEL_MAX_TOKENS_FIELD` 决定输出长度使用哪个请求字段。回答、工具选择及工具返回后的推理共用应用参数，自动摘要沿用模型默认值。模型端点返回 400 或 422 时，运行失败并提示检查参数和工具定义，服务不会自动重发。
 
-每次推理前，后端按通用约束、Agent 专属指令、本次业务要求、运行环境、知识检索与引用（启用时）和可用能力的顺序组装一条系统提示词。空的可选段会省略。工具用途和参数随本步 `tools` 提供，不在系统提示词重复列举。
+每次推理前，后端按 05 平台执行契约 → 10 助手通用基线（PROFILE → SOUL → AGENTS）→ 30 业务提示词（BUSINESS → WORKFLOW → OUTPUT）→ 90 任务上下文（日期、时区）组装基础正文，再依次追加本次业务要求、运行环境、知识检索与引用（启用时）和可用能力，形成唯一一条系统提示词。空的可选段会省略；工具用途和参数随本步 `tools` 提供，不在系统提示词重复列举。
+
+基础正文来自 `backend/app/business/prompts/manifest.yaml` 显式声明的文件，清单记录优先级、贡献器、精确版本、内容摘要、必需性和启用状态，按 `BusinessPrompts(bundle=...)` 引入。一次运行在开始时绑定一份通过校验的不可变快照；运行中改文件或清单不会影响本次请求，下一次运行读取新的候选，候选无效时保留上一有效版本。业务三文件作为一组校验。任务上下文只渲染平台登记的可信变量（`current_date`、`timezone`），可用清单的启用位关闭该段。模型步骤的 `prompt_sources` 记录 `contract` / `agent` / `business` / `task_context` 与动态段版本，`prompt_bundle`、`prompt_segments`、`prompt_tokens`、`prompt_budget` 记录快照、逐段来源与预算。
 
 自动模式下，后端只在有候选时提供内部发现入口。用户主动询问能力时按页浏览简介，每页最多 5 项。具体任务按需查找，下一次推理提供最多 3 个匹配候选。Skill 先给名称和用途，选择后才读说明。发现和内部阅读不进入公开事件或后续对话，执行脚本与业务工具仍须独立授权。用户问候或普通写作无需先查目录。详见 [ADR 0020](../adr/0020-intent-based-capability-discovery.md)。
 
 业务代码通过 [`Run.update_prompt`](../business-agent.md#提供本次要求和业务数据) 分别更新要求和获准数据，下一次推理生效。数据放在单独的临时用户消息中，仅供分析。临时要求和数据不写入历史。追问以当前授权的业务对象为准，历史材料按[复用规则](#撤权后的历史与追问)处理。重试恢复原问题、对象引用和对话起点，重新授权、获取工具并预查，使用当前指令与参数。
 
-[本地请求调试](../business-agent.md#生成参数与本地调试)默认关闭。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`。前台在当前终端按运行 ID 和序号核对请求，后台用 `logs` 查看。输出会遮盖已知凭据，仍可能包含敏感业务数据。仅在可信环境中使用测试会话，调试后去掉开关并重启。
+[本地请求调试](../business-agent.md#生成参数与本地调试)默认关闭。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`，按运行代号和序号查看阶段与计数。
 
 ### 运行观测与用量预算
 
@@ -198,7 +200,7 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
 
-[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。[`0010_embedded_mcp_service`](../../backend/app/framework/db/alembic/versions/0010_embedded_mcp_service.py) 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键 `(created_by, issuer, audience, jti)`，无序列）并放宽 `log_tool_audit` 允许 `owner_kind='service'`，存在数据时拒绝降级。SQLite 当前使用格式 9，不自动迁移旧格式文件。即使未启用检索、写入工具或内置 `/mcp`，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
+[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。[`0010_embedded_mcp_service`](../../backend/app/framework/db/alembic/versions/0010_embedded_mcp_service.py) 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键 `(created_by, issuer, audience, jti)`，无序列）并放宽 `log_tool_audit` 允许 `owner_kind='service'`，存在数据时拒绝降级。[0011](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 增加限期思考段、正文批次及会话投影索引。SQLite 当前使用格式 10，在启动事务中升级格式 9。更早的文件保留并拒绝启动。即使未启用检索、写入工具或内置 `/mcp`，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
 
 **切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。本地和测试环境缺少模型配置时仍可查询获准的历史。发送和重试通过身份、对象及操作授权后返回 `503 model_not_configured`。生产保留模型预检。业务团队自行管理的数据源不参与选库。
 
@@ -209,12 +211,12 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 | 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
 | 应用信息 | `GET /api/app` 返回 `viewer_key`、`model_configured`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
 | 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
+| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`thinking`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
 | 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |
 | 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 核对本人已交付的引用、当前实例和库绑定，在解析入口前后复核文档权限。未接入原文入口时返回 404，撤权返回 403，核验异常返回 503。 |
 | 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
 | 操作确认 | `POST /api/runs/{rid}/confirmations/{cid}` 接收 `{"decision":"approve"}` 或 `{"decision":"reject"}`。首次有效决定或相同决定重交返回 200；相反决定或已失效请求返回 409，标识或归属错误返回 404，非法输入返回 422。决定已受理不代表业务写入成功。 |
-| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送无请求体、无查询参数的 POST，获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
+| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送不带查询参数的 POST（空请求体或空对象），获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
 | 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
 
 模型未配置、受理时数据库不可用或事务提交确认丢失都可能返回 503。若无法确认是否受理，先查询本人会话历史，避免重复提交。服务会核对未确认的事务，将已提交但未派发的运行标为中断。
@@ -227,7 +229,21 @@ SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支�
 
 两种订阅都在登记后先复核准入，再交付历史。权限失效时停止补读并清空待发内容。若连接可写，最后一帧为 `access.closed`，只含 `code`，没有 SSE ID，不写入历史。客户端应关闭连接、停止自动重连，根据[网页处理规则](web-chat.md#身份变化与权限提示)恢复。运行详情和会话快照可用 `error_code` 区分 `access_revoked` 和 `access_unavailable`。结构化终稿只从运行详情或会话快照读取。
 
+收到真实的非空推理信号才发布 `thinking.started`，正常结束发布 `thinking.finished`，耗时 `duration_ms` 可省略。事件按运行、`reply_id` 和 `block_index` 关联。快照中的 `thinking` 只源于已提交事件，保留空文本，状态为 `active`、`finished` 或 `interrupted`。工具、确认和思考按首次公开事件的 `start_seq` 排序。思考不推进正文序号。先前思考事件还在等待写入时，后续正文直接随提交交付，重连也遵守这个顺序。
+
+每次业务请求独立核验实际输入、工具许可与可见结果。获准的非空推理增量经单独的正文表提交，`thinking.delta` 带连续批号 `n`。首批立即提交，其后按 100 毫秒、64 片或 4 KiB 中最先达到的条件合批。会话事件只保存引用。无许可时只发边界，旧说明不回填。正式回答、跨轮请求、估算及压缩不含原始推理。
+
 普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。`confirmation.requested`、`confirmation.resolved` 通知确认变化；断线后以当前快照中的待确认项为准，不从旧事件重新激活请求。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
+
+### 思考与模型配置
+
+模型参数、固定模板与本机测试见[原生思考流与工具进度](../business-agent.md#原生思考流与工具进度)。仅服务端决定模型请求。应用信息不再返回切换能力、预览或偏好键。提问、重试和确认携带客户端思考控制参数返回 422。旧预览头不生效。
+
+快照与运行详情的 `thinking[].text` 为空。段的 `body_status` 为 `available`、`status_only` 或 `expired`。可读段返回 `through` 和 UTC 毫秒 `expires_at`。快照、运行详情、正文分页及 `thinking.started`、`thinking.delta` 对可读段同时返回服务端剩余毫秒数 `remaining_ms`。用 `GET /api/runs/{rid}/thinking/{reply_id}/{block_index}?after=0&through=N` 读取到快照批号 N。每页至多 64 批或 64 KiB，`parts` 按批号返回 `n`、`seq`、`text`。下一页用 `next_after`，保持 N 不变。接口禁止缓存。分页及 SSE 发帧前均复核归属、当前策略、授权和期限。
+
+活动段先补齐至快照批号，再从会话游标续订。历史段展开才按页读取。过期或失权不返回正文。过期时间由首批入库时间和 `THINKING_RETENTION_DAYS` 决定，默认 30 天。清理后的旧游标触发 `reset`。先升级宿主并退出旧连接，再迁移存储和启用写入。回退保留兼容的鉴权读取与清理任务，见[升级与回退](../../.scratch/thinking-stream/design.md#7-升级与回退)。
+
+工具通过 `tool.output` 的 `progress_text` 报告实际进度，与 `output` 互斥。按 `invocation_id` 归属，快照保留 `progress: [{seq, text}]`。完成后不追加，重连按原游标补读。进度及思考正文都不计入回答、模型历史和复制内容。
 
 ### 超时与排查
 

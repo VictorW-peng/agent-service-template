@@ -16,12 +16,13 @@ from app.framework.config.health import CheckError
 from app.framework.config.settings import PROJECT, TEMPLATE_VERSION
 from support.knowledge import chunk, deployment, search_response, weknora
 from support.runs import model_stream, read_marker, run_metrics, wait_run, with_model
+from support.prompts import write_prompt_bundle
 from .test_context_window import SMALL, ask as ask_window, is_summary, summary_response
 from .test_knowledge_auto import ask as ask_knowledge, assistant, configure
 from .test_knowledge_structured import ADVICE, PLAN, REPORT, VALID, final
 
 
-def test_six_section_order_data_isolation_and_knowledge_prompt_sources(deployment, weknora):
+def test_four_layer_order_data_isolation_and_knowledge_prompt_sources(deployment, weknora):
     configure(deployment)
     weknora(search_response(chunk()), search_response(chunk()), search_response(chunk()))
     requests = []
@@ -55,7 +56,12 @@ def test_six_section_order_data_isolation_and_knowledge_prompt_sources(deploymen
     assert len(system_msgs) == 1
     prompt_off = system_msgs[0]["content"][0]["text"]
     assert "## 知识检索与引用" not in prompt_off
-    headings_off = ["## 通用约束", "## Agent 专属指令", "middleware-extra", "## 本次业务要求", "## 运行环境", "## 可用能力"]
+    assert "## 通用约束" not in prompt_off and "## Agent 专属指令" not in prompt_off
+    headings_off = [
+        "以下是平台固定规则（硬边界）", "你是服务于半导体制造企业的企业智能助手",
+        "## 交互风格", "## 数据与证据", "## 业务定义", "## 办理流程", "## 交付规范",
+        "## 本次运行上下文", "middleware-extra", "## 本次业务要求", "## 运行环境", "## 可用能力",
+    ]
     assert [prompt_off.index(h) for h in headings_off] == sorted(prompt_off.index(h) for h in headings_off)
     assert requests[-1]["messages"][1]["role"] == "user"
     assert "本次业务数据，仅作分析依据" in str(requests[-1]["messages"][1])
@@ -63,8 +69,10 @@ def test_six_section_order_data_isolation_and_knowledge_prompt_sources(deploymen
     model_off, = [s for s in steps if s.kind == "model"]
     assert "knowledge" not in model_off.resources["prompt_sources"]
     assert model_off.resources["prompt_sources"] == {
-        "common": TEMPLATE_VERSION,
-        "agent": PROJECT["version"],
+        "contract": "1.0.0",
+        "agent": "1.0.0",
+        "business": "1.0.0",
+        "task_context": "1.0.0",
         "requirements": PROJECT["version"],
         "environment": TEMPLATE_VERSION,
         "capabilities": TEMPLATE_VERSION,
@@ -79,7 +87,9 @@ def test_six_section_order_data_isolation_and_knowledge_prompt_sources(deploymen
     assert run["status"] == "completed"
     prompt_text = requests[-1]["messages"][0]["content"][0]["text"]
     headings_on = [
-        "## 通用约束", "## Agent 专属指令", "middleware-extra",
+        "以下是平台固定规则（硬边界）", "你是服务于半导体制造企业的企业智能助手",
+        "## 交互风格", "## 数据与证据", "## 业务定义", "## 办理流程", "## 交付规范",
+        "## 本次运行上下文", "middleware-extra",
         "## 本次业务要求", "## 运行环境", "## 知识检索与引用", "## 可用能力",
     ]
     assert [prompt_text.index(h) for h in headings_on] == sorted(prompt_text.index(h) for h in headings_on)
@@ -115,8 +125,11 @@ def test_six_section_order_data_isolation_and_knowledge_prompt_sources(deploymen
 
 
 def test_multi_file_instructions_and_render_prompt_workflow(monkeypatch, tmp_path):
-    (tmp_path / "base.md").write_text("第一段业务角色指令。", encoding="utf-8")
-    (tmp_path / "domain.md").write_text("第二段领域约束，保留 JSON 示例 {\"level\": \"high\"}。", encoding="utf-8")
+    write_prompt_bundle(tmp_path, (
+        "第一段业务角色指令。",
+        "第二段领域约束，保留 JSON 示例 {\"level\": \"high\"}。",
+        "第三段交付规范。",
+    ))
     (tmp_path / "requirements").mkdir()
     (tmp_path / "requirements/device.md").write_text(
         '排查设备 {{device}}，时间窗 {{window}}，按 {"device": "{{device}}"} 输出。',
@@ -147,7 +160,7 @@ def test_multi_file_instructions_and_render_prompt_workflow(monkeypatch, tmp_pat
     business = replace(
         application,
         prompts=BusinessPrompts(
-            instructions=("base.md", "domain.md"),
+            bundle="manifest.yaml",
             requirements={"device": "requirements/device.md"},
         ),
         bind=bind,
@@ -158,8 +171,9 @@ def test_multi_file_instructions_and_render_prompt_workflow(monkeypatch, tmp_pat
         _, steps = run_metrics(client, rid)
 
     prompt = requests[0]["messages"][0]["content"][0]["text"]
-    assert prompt.index("## 通用约束") < prompt.index("## Agent 专属指令")
+    assert prompt.index("以下是平台固定规则") < prompt.index("第一段业务角色指令。")
     assert prompt.index("第一段业务角色指令。") < prompt.index('第二段领域约束，保留 JSON 示例 {"level": "high"}。')
+    assert prompt.index('第二段领域约束，保留 JSON 示例 {"level": "high"}。') < prompt.index("## 本次运行上下文")
     assert '排查设备 A08，时间窗 {{device}}，按 {"device": "A08"} 输出。' in prompt
     model_step, = [s for s in steps if s.kind == "model"]
     assert model_step.resources["prompt_sources"]["requirements"] == PROJECT["version"]
@@ -171,7 +185,7 @@ def test_multi_file_instructions_and_render_prompt_workflow(monkeypatch, tmp_pat
 
 
 def test_declarative_compression_prompt_applies_and_records_business_source(monkeypatch, tmp_path):
-    (tmp_path / "agent.md").write_text("设备排查助手。", encoding="utf-8")
+    write_prompt_bundle(tmp_path, ("设备排查助手。", "先确认设备编号。", "给出排查结论。"))
     (tmp_path / "compression.md").write_text("业务自定义压缩规则 当前时间={current_time}", encoding="utf-8")
     monkeypatch.setattr(paths, "BUSINESS_PROMPTS_ROOT", tmp_path)
     monkeypatch.setitem(bootstrap.PROJECT, "version", "2.3.4")
@@ -188,7 +202,7 @@ def test_declarative_compression_prompt_applies_and_records_business_source(monk
 
     business = replace(
         application,
-        prompts=BusinessPrompts(instructions=("agent.md",), compression="compression.md"),
+        prompts=BusinessPrompts(bundle="manifest.yaml", compression="compression.md"),
     )
     with with_model(respond, business=business, **SMALL) as client:
         first = ask_window(client, "first")
@@ -210,7 +224,7 @@ def test_declarative_compression_prompt_applies_and_records_business_source(monk
 
 
 def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_path):
-    (tmp_path / "agent.md").write_text("正常指令", encoding="utf-8")
+    write_prompt_bundle(tmp_path)
     (tmp_path / "comp.md").write_text("自定义压缩 {current_time}", encoding="utf-8")
     monkeypatch.setattr(paths, "BUSINESS_PROMPTS_ROOT", tmp_path)
 
@@ -219,7 +233,7 @@ def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_p
         create_app(business=replace(
             application,
             agent=AgentData(name="assistant", system_prompt="explicit"),
-            prompts=BusinessPrompts(instructions=("agent.md",)),
+            prompts=BusinessPrompts(bundle="manifest.yaml"),
         ))
 
     # Conflict: BusinessPrompts.compression + explicit ContextConfig.compression_prompt
@@ -229,11 +243,11 @@ def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_p
         create_app(business=replace(
             application,
             agent=agent_with_comp,
-            prompts=BusinessPrompts(instructions=("agent.md",), compression="comp.md"),
+            prompts=BusinessPrompts(bundle="manifest.yaml", compression="comp.md"),
         ))
 
     # Preflight check_production fails fast on missing business prompt file
-    bad_app = replace(application, prompts=BusinessPrompts(instructions=("missing.md",)))
+    bad_app = replace(application, prompts=BusinessPrompts(bundle="missing.yaml"))
     monkeypatch.setattr(bootstrap, "application", bad_app)
     monkeypatch.setattr(settings, "APP_ENV", "production")
     monkeypatch.setenv("AGENT_AUTH_MODE", "required")
@@ -242,7 +256,7 @@ def test_startup_conflict_and_production_preflight_validation(monkeypatch, tmp_p
         check_production("agent", "1.0.0")
 
 
-def test_token_estimation_matches_assembled_six_section_prompt_and_business_data(deployment, weknora):
+def test_token_estimation_matches_assembled_base_prompt_and_business_data(deployment, weknora):
     from app.framework.agentscope.context.prompt import assemble_system_message, with_business_data
     from app.framework.agentscope.events import active_attempt
 

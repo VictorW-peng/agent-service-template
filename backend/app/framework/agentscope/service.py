@@ -1,10 +1,12 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 from inspect import isawaitable, iscoroutinefunction, signature
 
+from agentscope.agent import Agent
 from agentscope.app import create_app
 from agentscope.app._bus_ops import delete_chat_input, enqueue_chat_input
 from agentscope.app.message_bus import MessageBusKeys
@@ -12,18 +14,21 @@ from agentscope.app.storage import AgentRecord, AsyncSQLAlchemyStorage, ChatMode
 from agentscope.message import AssistantMsg, TextBlock, UserMsg
 from agentscope.state import AgentState
 
-from ..extensions import Run, RunHooks, RunResult, knowledge_plan
+from ..extensions import Run, RunHooks, RunResult, ThinkingContext, knowledge_plan
 from ..knowledge.run import RunKnowledge
 from ..config.paths import workspace_directory
 from ..config.settings import TimeoutSettings, resolve_window, service_identity, valid_token_limit
 from ..runtime.contracts import AcceptedRun, ExecutionState, canonical_json
 from ..runtime.errors import (
     AgentStopped, HookConfigurationError, HookConflict, HookIncompatible, IncompleteModelReply,
-    OutputTypeUnavailable, RequiredKnowledgeUnavailable,
+    OutputTypeUnavailable, RequiredKnowledgeUnavailable, ThinkingPolicyError,
 )
 from ..prompts.sections import format_history_citations
 from .direct import DirectClients, call_direct
-from .agent import KnowledgeMemory, RunToolBinding, template_agent
+from .agent import MemoryView, RunToolBinding, template_agent
+from .generation import RESERVED, official_endpoint, run_generation
+from .outline import private_sources_in_input, projection_fingerprint, public_exchange, public_role
+from .reasoning import OfficialHistory, ProtocolCache, without_thinking
 from .events import Attempt, RunBus, active_attempt
 from .context.history_access import RebuiltState
 from .context.prompt import compile_business_prompts
@@ -116,14 +121,17 @@ def delivered_state(state, reply_ids, answer):
 class AgentService(SessionStorage):
     def __init__(self, storage, bus, catalog, workspace, engine, transaction, timeouts, generation=None,
                  debug_model_requests=False, output_types=None, tool_results=None, skills_dir=None,
-                 knowledge=None, prompts=None, resources=None, execution_policy=None):
+                 knowledge=None, prompts=None, resources=None, execution_policy=None, thinking_field=None):
         self.knowledge = knowledge
         self.prompts = prompts
         self.resources = resources
         self.execution_policy = execution_policy
-        # Removed bindings can still have tool results in conversation history.
-        self.debug_secrets = set() if debug_model_requests else None
+        self.debug_requests = debug_model_requests
         self.generation = generation or {}
+        self.thinking_field = thinking_field
+        self.official = official_endpoint(os.getenv("OPENAI_BASE_URL"))
+        self.protocol_cache = ProtocolCache()
+        self.reviewed_dispatch = None
         self.timeouts = timeouts
         self.engine = engine
         self.transaction = transaction
@@ -135,6 +143,21 @@ class AgentService(SessionStorage):
         self.active = {}
         self.output_types = output_types if output_types is not None else {}
         self.tool_results = tool_results
+
+    def forget_protocol(self, **scope):
+        self.protocol_cache.invalidate(**scope)
+
+    @staticmethod
+    def can_restore(base):
+        # Only the adapter knows whether older derived material can be trusted.
+        if not isinstance(base, dict):
+            return False
+        sdk = base.get("sdk", base)
+        if not isinstance(sdk, dict):
+            return False
+        return base.get("reasoning_filtered") is True or not (
+            sdk.get("summary") or base.get("hidden_summaries") or base.get("refs")
+        )
 
     def can_reuse(self, source):
         if source.kind == "object":
@@ -170,6 +193,12 @@ class AgentService(SessionStorage):
                 attempt.tool_rules = bind_tool_results(self.tool_results, attempt.tools, attempt.policies)
                 attempt.hooks = self.business.bind(attempt.run) if self.business.bind is not None else RunHooks()
                 validate_run_hooks(attempt.hooks, attempt.run.output_type)
+                if self.business.bind is not None:
+                    dispatch = self.reviewed_dispatch
+                    attempt.public_instructions &= bool(
+                        dispatch and dispatch.accepts(attempt.hooks.middlewares)
+                        and attempt.hooks == RunHooks(middlewares=attempt.hooks.middlewares)
+                    )
                 if self.knowledge is not None:
                     try:
                         plan = knowledge_plan(self.knowledge.config, self.business.knowledge, attempt.hooks.knowledge)
@@ -182,8 +211,7 @@ class AgentService(SessionStorage):
                         )
                 if self.business.memory is not None:
                     memory = self.business.memory(attempt.access.owner)
-                    if attempt.knowledge:
-                        memory = KnowledgeMemory(memory, attempt)
+                    memory = MemoryView(memory, attempt)
                     attempt.hooks = replace(attempt.hooks, middlewares=(memory, *attempt.hooks.middlewares))
                 if attempt.hooks.token_limit is not None:
                     if attempt.observation is None:
@@ -203,7 +231,7 @@ class AgentService(SessionStorage):
         await recover_skills(self.skill_workspace, self.agent_id)
         await self.storage.upsert_credential(self.user, EnvironmentCredential(id=self.credential_id))
         data = business.agent.model_copy(deep=True, update={"id": self.agent_id})
-        data.system_prompt = self.prompts.instructions
+        data.system_prompt = self.prompts.preview().text
         config = data.chat_config.context_config
         if self.prompts.compression is not None:
             config.compression_prompt = self.prompts.compression
@@ -217,10 +245,46 @@ class AgentService(SessionStorage):
                       *, accepted=None, expires_at=None):
         if accepted is None:
             accepted = AcceptedRun(run_id, None, None)
+        if accepted.access is not None:
+            accepted.access.check_active()
+        # Resolve the address once per run, keeping the protocol validated at startup.
+        endpoint = os.environ["OPENAI_BASE_URL"]
+        if official_endpoint(endpoint) != self.official:
+            raise ThinkingPolicyError()
+        context = ThinkingContext(run_id=run_id, session_id=session_id, original_run_id=accepted.original_run_id,
+                                  retry_of_run_id=accepted.retry_of_run_id, context=deepcopy(accepted.context),
+                                  output_type=accepted.output_type)
+        generation, enabled = run_generation(self.generation, self.thinking_field, self.official,
+                                             self.business.resolve_thinking, context, accepted.observation)
         attempt = Attempt(run_id, input_message_id, emit, timeouts=self.timeouts, expires_at=expires_at,
-                          generation=self.generation, debug_secrets=self.debug_secrets,
+                          generation=generation,
+                          debug_requests=self.debug_requests,
                           observation=accepted.observation, operations=accepted.operations,
                           resources=self.resources, execution_policy=self.execution_policy)
+        business = self.business
+        # Bind one immutable snapshot to this run. Later file or manifest changes
+        # cannot alter this run's base prompt; the next run reads a fresh candidate.
+        attempt.prompt_snapshot, attempt.prompt_result = self.prompts.build_for_run(run_id)
+        attempt.publish_progress = accepted.publish_progress
+        attempt.model_endpoint = endpoint
+        if self.thinking_field or self.business.resolve_thinking:
+            attempt.policy_fields = {k: deepcopy(v) for k, v in generation.get("extra_body", {}).items()
+                                     if k in RESERVED}
+        if self.official and enabled is True and accepted.access:
+            attempt.protocol = OfficialHistory(self.protocol_cache, accepted.access, session_id,
+                                               endpoint, os.environ["OPENAI_MODEL"], accepted.base_branch)
+        if enabled is True:
+            attempt.publish_thinking = accepted.publish_thinking
+        attempt.public_instructions = bool(
+            public_role(business.prompts, self.prompts, attempt.prompt_snapshot)
+            and business.agent_cls is Agent
+            and business.memory is None and accepted.context is None
+            and accepted.output_type is None and not business.generation_extensions)
+        if attempt.public_instructions:
+            attempt.public_base = attempt.prompt_result.text
+        attempt.approved_tools = business.public_thinking_tools
+        attempt.approved_versions = business.local_tool_versions
+        attempt.read_delivered = accepted.read_delivered
         attempt.custom_compression = self.prompts.custom_compression if self.prompts is not None else False
         attempt.policies = self.policies
         attempt.access = accepted.access
@@ -382,6 +446,23 @@ class AgentService(SessionStorage):
                 saved_state = delivered_state(saved_state, attempt.reply_ids, history)
                 saved_state.reply_context.structured_output = structured_value
             state = attempt.retention.save(saved_state, declaration, structured_value)
+            if attempt.private_reply:
+                # A missing proof on a new private response must not fall back
+                # to the legacy delivered-text comparison on a later turn.
+                for entry in state["history"]:
+                    if entry["id"] == saved_state.reply_id:
+                        entry["native_withheld"] = True
+            if (attempt.public_instructions and not attempt.knowledge and attempt.access is not None
+                    and not attempt.private_reply and not private_sources_in_input(attempt)
+                    and not attempt.data_json and not attempt.requirements):
+                history = {item["id"]: item for item in state["history"]}
+                for message in saved_state.context:
+                    if message.id not in (attempt.input_id, saved_state.reply_id) or message.id not in history:
+                        continue
+                    public = input if message.id == attempt.input_id else answer
+                    if ("".join(b.text for b in message.content if b.type == "text") == public
+                            and public_exchange(attempt, message)):
+                        history[message.id]["native_projection_v1"] = projection_fingerprint(attempt, without_thinking(message))
             receipts = tuple(attempt.script_receipts[key] for key in attempt.call_ids if key in attempt.script_receipts)
             callback = None
             argument = None
@@ -437,8 +518,12 @@ class AgentService(SessionStorage):
                     raise RuntimeError("Business step cancelled")
                 if attempt.stopping:
                     raise AgentStopped()
-            return ExecutionState(state, attempt.offloader.fragments, delivery)
+            publish = (attempt.protocol.publication(state, saved_state.reply_id, run_id)
+                       if attempt.protocol and not attempt.private_reply else None)
+            return ExecutionState(state, attempt.offloader.fragments, delivery, on_committed=publish)
         finally:
+            if attempt.protocol:
+                attempt.protocol.pending.clear()
             attempt.closed = True
             attempt.model_arguments.clear()
             attempt.knowledge = None
@@ -478,7 +563,7 @@ class AgentService(SessionStorage):
 
 @asynccontextmanager
 async def open_agent_service(engine, database_url, catalog, business, *, transaction, timeouts=None,
-                             generation=None, debug_model_requests=False, output_types=None,
+                             generation=None, debug_model_requests=False, output_types=None, thinking_field=None,
                              tool_results=None, window=None, skills_dir=None, knowledge=None,
                              policies=None, prompts=None, resources=None, execution_policy=None):
     storage = AsyncSQLAlchemyStorage(database_url, engine=engine, create_tables=False, auto_migrate=False)
@@ -489,7 +574,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     if prompts is None:
         prompts = compile_business_prompts(business)
     service = AgentService(storage, bus, catalog, workspace, engine, transaction, timeouts or TimeoutSettings(),
-                           generation, debug_model_requests, output_types=output_types,
+                           generation, debug_model_requests, output_types=output_types, thinking_field=thinking_field,
                            tool_results=tool_results, skills_dir=skills_dir, knowledge=knowledge, prompts=prompts,
                            resources=resources, execution_policy=execution_policy)
     service.policies = policies if policies is not None else compile_policies(business)
@@ -497,7 +582,7 @@ async def open_agent_service(engine, database_url, catalog, business, *, transac
     app = create_app(storage, bus, workspace, enable_scheduler=False, enable_channel_worker=False,
                      enable_index_worker=False, tool_offload_timeout_secs=None,
                      extra_credentials=[EnvironmentCredential], extra_agent_middlewares=service.middlewares,
-                     custom_agent_cls=template_agent(business.agent_cls, prompts.instructions))
+                     custom_agent_cls=template_agent(business.agent_cls, prompts.preview().text))
     async with AsyncExitStack() as stack, app.router.lifespan_context(app):
         service.direct_clients = DirectClients(stack)
         service.session_service = app.state.session_service

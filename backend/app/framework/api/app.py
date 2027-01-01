@@ -1,3 +1,4 @@
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.responses import PlainTextResponse
@@ -26,6 +27,7 @@ class _MCPDispatchASGI:
 def build_app(*, name, version, template_version, lifespan, business, output_types=(), output_type_names=(),
               api_prefix: str = "/api", mcp_enabled: bool = False, health_headers=None):
     app = FastAPI(title=name, version=version, lifespan=lifespan)
+    # The application route also serves hosts that manage their own lifespan.
     app.add_middleware(RequestAccess, api_prefix=api_prefix)
     if mcp_enabled:
         app.add_middleware(MCPSecurityMiddleware)

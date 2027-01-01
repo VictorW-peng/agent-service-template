@@ -652,3 +652,11 @@ def test_removed_mcp_binding_blocks_inference_or_commit(phase):
         assert len(requests) == 2 and sent == [{"id": 1}]
         ask(client, "retry manually", session_id=sid)
         assert "private-mcp" not in requests[-1] and "delivered" in requests[-1]
+
+from support.prompts import calibrate_small_prompt
+
+
+@pytest.fixture(autouse=True)
+def _calibrated_small_prompt(monkeypatch, tmp_path_factory):
+    from .test_context_window import SMALL
+    calibrate_small_prompt(monkeypatch, tmp_path_factory, SMALL)

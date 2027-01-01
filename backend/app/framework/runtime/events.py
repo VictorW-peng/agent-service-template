@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
@@ -6,7 +7,7 @@ from uuid import uuid4
 
 from .access import access_timeout
 from .content import tool_identity, tool_key
-from .errors import AccessDenied, AccessUnavailable, Missing
+from .errors import AccessDenied, AccessUnavailable, AgentStopped, Missing
 from .rechecks import Rechecks
 from .output import Fragment, RunOutput, UnconfirmedOutput
 
@@ -32,6 +33,7 @@ class Subscription:
         self.signal = asyncio.Event()
         self.ending = None
         self.delivering = None
+        self.blocked = set()
         self.pending = deque()
         self.size = 0
 
@@ -39,7 +41,7 @@ class Subscription:
     def delivery(self, row):
         # The generator stays suspended at yield until the ASGI send returns.
         # Keep that send revocable even for a different login of the owner.
-        if row and row.get("restricted_delivery"):
+        if row and (row.get("restricted_delivery") or row.get("type") == "thinking.delta"):
             self.delivering = row["run_id"]
         try:
             yield row
@@ -68,7 +70,7 @@ class Subscription:
 
     async def initialize(self, store):
         head = await store.stream_head(self.sid)
-        if not 0 <= self.seq <= head.seq:
+        if not getattr(head, "minimum", 0) <= self.seq <= head.seq:
             # A client-supplied cursor is not delivery progress until validated.
             self.seq = head.seq
             if not self.ending:
@@ -127,6 +129,7 @@ class Subscription:
             else:
                 return {**row, **self.starts.get(key, {})}
         elif row["type"] == "run.ended":
+            self.blocked.discard(row["run_id"])
             self.active = None
             self.starts.clear()
         return row
@@ -173,6 +176,7 @@ class Events:
         if output := self.outputs.get((sid, rid)):
             output.revoke()
         for sub in self.waiters.get(sid, ()):
+            sub.blocked.add(rid)
             if (sub.delivering != rid and self.access and sub.access
                     and not sub.access.same_login(self.access)):
                 continue
@@ -180,6 +184,12 @@ class Events:
 
     def publish(self, row):
         sid = row["session_id"]
+        output = self.outputs.get((sid, row.get("run_id")))
+        # Once this run has native steps, read all subsequent commits through
+        # the same cursor as the step references, including tools and answers.
+        if row["type"].startswith("thinking.") or (output and output.thinking_number):
+            self.notify(sid)
+            return
         if listeners := self.waiters.get(sid):
             size = len(json.dumps(row, ensure_ascii=False).encode())
             if size > MAX_BYTES and row["type"].startswith("tool."):
@@ -200,8 +210,12 @@ class Events:
             raise RuntimeError("Run already recording")
         output = self.outputs[key] = RunOutput(self.store, sid, rid, self.boot_id, self.publish, self.preview, checks,
                                                access=access)
+        output.on_invalidate = lambda: self.block(sid, rid)
         try:
             yield output.emit
+        except BaseException:
+            output.invalidate()
+            raise
         finally:
             try:
                 await output.close()
@@ -220,9 +234,13 @@ class Events:
             for sub in listeners:
                 sub.end("close")
 
+    def block(self, sid, rid):
+        for sub in self.waiters.get(sid, ()):
+            sub.blocked.add(rid)
+
     def stop(self, sid, rid):
         if output := self.outputs.get((sid, rid)):
-            output.stop()
+            output.invalidate()
 
     def notify(self, sid):
         for sub in self.waiters.get(sid, ()):
@@ -266,9 +284,35 @@ class Events:
             nonlocal preview_run
             if checks:
                 await checks.ready()
-            if sub.ending or not row or not row.get("restricted_delivery"):
+            if sub.ending or not row:
                 return not sub.ending
-            if row["type"] not in ("answer.preview", "answer.delta", "tool.output", "tool.finished"):
+            if row["type"] == "thinking.delta":
+                if self.access:
+                    await admit()
+                rid = row["run_id"]
+                output = self.outputs.get((sid, rid))
+                if output and output.access and not output.invalidated and not output.revoked:
+                    try:
+                        await output.access.recheck()
+                    except (AccessDenied, AccessUnavailable):
+                        sub.blocked.add(rid)
+                if row.get("text") and rid not in sub.blocked and not sub.ending:
+                    info = await self.store.thinking_status(rid, row["reply_id"], row["block_index"])
+                    row.update(info)
+                if sub.ending:
+                    return False
+                if rid in sub.blocked or (output and (output.invalidated or output.revoked)):
+                    row["body_status"] = "status_only"
+                elif row.get("expires_at") and row["expires_at"] <= int(time.time() * 1000):
+                    row["body_status"] = "expired"
+                if row.get("body_status") != "available":
+                    row["text"] = ""
+                    row.pop("n", None)
+                    row.pop("expires_at", None)
+                    row.pop("remaining_ms", None)
+            if not row.get("restricted_delivery"):
+                return True
+            if row["type"] not in ("answer.preview", "answer.delta", "thinking.delta", "tool.output", "tool.finished"):
                 return not sub.ending
             output = self.outputs.get((sid, row["run_id"]))
             if row["type"] == "answer.preview":

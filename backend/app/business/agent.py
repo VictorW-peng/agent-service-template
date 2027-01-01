@@ -25,7 +25,7 @@ def _declaration(*, include_tooling: bool) -> BusinessApp:
     assistant = BusinessApp(
         tool_adapters=(ToolAdapterSet(operations={"query": ReadOnly()}),),
         agent=AgentData(name="assistant"),
-        prompts=BusinessPrompts(instructions=("agent.md",)),
+        prompts=BusinessPrompts(bundle="manifest.yaml"),
         branding=Branding(
             welcome="有什么可以帮你？",
             suggestions=("帮我起草一封工作邮件", "如何把一个复杂任务拆成可执行的步骤？"),

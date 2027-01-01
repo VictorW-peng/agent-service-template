@@ -244,13 +244,13 @@ if ($run.status -eq 'completed') {
 
 | 操作 | 路径和语义 |
 | --- | --- |
-| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对本人的会话历史再决定是否重试。 |
+| 创建或续问 | `POST /api/runs` 接收 `input`，可附带 `session_id`、`context`、`thinking_enabled` 和 `output_type`，返回 202、`session_id` 和 `run_id`。`output_type` 须为应用注册的类型名，省略即普通文本；未知名、空白、非字符串或 Schema 等未知字段返回 422。仅在应用已声明[业务上下文](docs/business-agent.md#关联页面对象)时可附带 `context`。空输入返回 422。会话不存在返回 404，同会话已有活动运行返回 409。受理失败或提交确认丢失可能返回 503，受理结果不明时先核对本人的会话历史再决定是否重试。 |
 | 列表与详情 | `GET /api/sessions` 仅列出当前应用中本人的会话。`GET /api/sessions/{sid}` 返回运行历史、活动运行、最近成功运行和游标。`GET /api/runs/{rid}` 可轮询单次执行。运行记录包含 `output_type`、`answer`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和 `tools[].output_status`。 |
 | 知识库管理 | `POST /api/knowledge/check` 检测连接，`GET /api/knowledge/libraries` 列出可读库，`POST /api/knowledge/test` 按本人阅读权限试查。三项均需管理授权。[外部知识检索](docs/business-agent.md#接入外部知识库)默认关闭。 |
 | 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 按本人已交付的引用定位文档。接入原文入口并通过当前权限核验后返回 `url`。 |
 | 持续订阅 | 先取会话快照，再用其 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认接收已保存事件，追加 `&live=1` 可提前展示正文。[订阅与恢复](#订阅与恢复)说明两种模式的处理顺序。 |
 | 工具操作确认 | `POST /api/runs/{rid}/confirmations/{cid}`，请求体仅含 `decision`（`approve` 或 `reject`）。首次有效决定和相同决定重交返回 200，相反决定或失效返回 409，未知或他人请求返回 404，非法输入返回 422。等待期间保持 `running`；决定已受理不等于业务执行成功。 |
-| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 不接受请求体和查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
+| 停止与重试 | `POST /api/runs/{rid}/stop` 请求停止指定尝试。`POST /api/runs/{rid}/retry` 支持空请求体或仅含布尔值 `thinking_enabled` 的对象，拒绝查询参数。沿用原问题、原执行起点、原对象和原输出类型名，重新鉴权后返回新运行 ID；类型已下线时返回 409。成功后续问沿新的成功结果继续。 |
 | 删除 | `DELETE /api/sessions/{sid}` 删除本人会话，返回 204。有活动运行时返回 409。 |
 | 助手信息 | `GET /api/app` 需通过应用与助手准入，提供 `viewer_key`、页面展示内容、工具说明和按注册顺序排列的 `output_types`（每项为 `name` 和 `description`）。 |
 | 健康探测 | `GET /api/health` 无须登录，提供应用名、版本、模型配置状态及非敏感 `resources`、`mcp_service` 就绪状态；必要外部资源未就绪、已开启的内置 `/mcp` 未就绪或停机排空时返回 503。 |
@@ -268,6 +268,8 @@ if ($run.status -eq 'completed') {
 **旧客户端迁移**　原 `messages` 请求会返回 422。将历史回传改为仅发送 `input` 和可选的 `session_id`，把在 POST 响应中等待最终 JSON 或消费 SSE 的代码迁移为上述查询或订阅流程。升级后，未记录用户归属的旧会话会保留在原库中，不能通过新接口认领。见[登录与历史升级](docs/first-deployment.md#登录与历史升级)。
 
 ### 订阅与恢复
+
+**思考事件升级顺序**　先让所有宿主和长连接识别 `thinking.started`、`thinking.delta`、`thinking.finished`，再部署写入这些事件的服务端。旧客户端跳过新事件会误判游标缺口。不能同步升级的宿主继续使用原服务端。回退时先停止新写入，保留新版读取与脱敏路径。详见[思考与模型配置](docs/current/agent-service.md#思考与模型配置)。
 
 订阅收到 `access.closed` 时关闭连接并停止自动重连。控制帧没有事件 ID，不能推进游标。`access_denied` 表示准入失效，应清空助手状态。`access_revoked` 表示本次运行使用的权限失效，仍可按当前身份重新查询已交付历史。`access_unavailable` 表示暂时无法核验。连接先断开时先重新验证身份并读取快照，禁止自动重发原问题。
 

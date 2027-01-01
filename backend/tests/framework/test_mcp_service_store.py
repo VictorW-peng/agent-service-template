@@ -58,7 +58,7 @@ class Alembic0010MigrationTests(unittest.TestCase):
         conn.commit()
         self.assertEqual(
             conn.exec_driver_sql("SELECT version_num FROM agent_app.alembic_version").scalar_one(),
-            "0010_embedded_mcp_service",
+            "0011_native_thinking",
         )
         inspector = sa.inspect(conn)
         self.assertIn("t_mcp_confirmation_jti", inspector.get_table_names(schema="agent_app"))

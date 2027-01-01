@@ -1,4 +1,5 @@
 """Load and check the business entry before opening external dependencies."""
+import asyncio
 import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -115,6 +116,27 @@ async def prepare_administrator(engine, business, *, write, collect):
     return await execute(partial(bootstrap_admin.create, settings=selected, profile=profile))
 
 
+def reviewed_dispatch(binding):
+    """Pin the shipped dispatch-only branch. Custom compositions need a separate review."""
+    if type(binding).__module__ != "app.business.tooling":
+        return None
+    from hashlib import sha256
+    from inspect import getsource
+    from .business import tooling
+    from .framework.agentscope.outline import ReviewedDispatch
+
+    dispatch = getattr(tooling, "LedgerDispatch", None)
+    if type(binding) is not getattr(tooling, "LedgerBinding", None) or not isinstance(dispatch, type):
+        return None
+    try:
+        version = sha256((getsource(type(binding)) + getsource(dispatch)).encode()).hexdigest()
+    except (OSError, TypeError):
+        return None
+    if version != "0a47aeb3bf046c2b262daed2b98e3b15a4bd6f31e5c4b482d20479cac6c21e57":
+        return None
+    return ReviewedDispatch(dispatch, version)
+
+
 def validate_business(business: BusinessApp) -> None:
     if not isinstance(business, BusinessApp):
         raise ValueError("app.business.application must be a BusinessApp")
@@ -136,6 +158,9 @@ def validate_business(business: BusinessApp) -> None:
         raise ValueError("app.business.application.local_tools must be a tuple of functions")
     if len({tool.__name__ for tool in tools}) != len(tools):
         raise ValueError("app.business.application.local_tools contains duplicate names")
+    if (not isinstance(business.public_thinking_tools, tuple)
+            or any(not isfunction(fn) or fn not in tools for fn in business.public_thinking_tools)):
+        raise ValueError("public_thinking_tools must be a tuple of registered local tools")
     output_types = business.output_types
     if not isinstance(output_types, tuple) or not all(isinstance(item, OutputType) for item in output_types):
         raise ValueError("app.business.application.output_types must be a tuple of OutputType")
@@ -236,7 +261,7 @@ def _runtime_settings(
     server_port: int | None = None,
     require_model: bool = True,
 ) -> _RuntimeSettings:
-    from .framework.agentscope.generation import resolve_generation
+    from .framework.agentscope.generation import official_endpoint, resolve_generation, thinking_field
     from .framework.agentscope.tools import validate_internal_names, validate_tool_resources
     from .framework.agentscope.skills.catalog import validate_skill_policies
     from .framework.tools.static_mcp import load_static
@@ -249,6 +274,15 @@ def _runtime_settings(
     if mode == "required" and business.access is None:
         raise CheckError("app.business.application.access is required for formal authentication")
     generation = resolve_generation(business, os.environ)
+    app.state.thinking_field = thinking_field(os.environ)
+    if official_endpoint(os.getenv("OPENAI_BASE_URL")) and app.state.thinking_field is None:
+        import warnings
+        warnings.warn("官方直连未启用思考正文。删除 MODEL_THINKING_PARAM 或将其改为 thinking.type。",
+                      UserWarning, stacklevel=2)
+    if os.getenv("MODEL_THINKING_DESCRIPTION") not in (None, "", "none"):
+        raise ValueError("MODEL_THINKING_DESCRIPTION 已移除，请删除旧配置并核验 MODEL_THINKING_PARAM")
+    from .framework.db.thinking import retention_days
+    retention_days()
     window = resolve_window(os.environ, generation, business.agent.chat_config.context_config)
     timeouts = TimeoutSettings()
     shutdown_timeout = resolve_shutdown_timeout(os.environ)
@@ -429,7 +463,7 @@ def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, cata
             server_port=server_port,
         )
         if debug_model_requests:
-            print("警告：模型请求包含敏感业务数据，可能被终端记录。仅供本地临时调试。", flush=True)
+            print("警告：仅记录模型调用计数，不输出敏感请求内容。", flush=True)
         supervisor = runtime.supervisor
         execution_policy = runtime.execution_policy
         resources = runtime.resources
@@ -457,6 +491,7 @@ def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, cata
                                                              skills_enabled=runtime.skills_dir is not None)
                 async with open_agent_service(engine, url, catalog, business, transaction=engine.begin,
                                               timeouts=runtime.timeouts, generation=runtime.generation,
+                                              thinking_field=app.state.thinking_field,
                                               window=runtime.window, knowledge=knowledge,
                                               debug_model_requests=debug_model_requests,
                                               output_types=output_types, tool_results=tool_results, policies=policies,
@@ -467,7 +502,11 @@ def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, cata
                     app.state.auth_mode = runtime.auth_mode
                     app.state.access_policy = business.access
                     app.state.timeouts = runtime.timeouts
-                    store = Store(engine, service.agent_id)
+                    from .framework.agentscope.outline import policy_stamp
+                    service.reviewed_dispatch = reviewed_dispatch(business.bind)
+                    store = Store(engine, service.agent_id, thinking_policy=policy_stamp(
+                        business, prompts, (PROJECT["version"], TEMPLATE_VERSION), app.state.thinking_field,
+                        tool_rules=tool_results, dispatch=service.reviewed_dispatch))
                     runs = app.state.runs = Runs(store, service, service, dump_context=ContextPolicy.dump,
                                                 token_limit=runtime.token_limit, timeout=runtime.timeouts.run,
                                                 confirmation_timeout=runtime.timeouts.confirmation,
@@ -492,9 +531,13 @@ def create_app(*, business: BusinessApp = _DEFAULT_BUSINESS, database=None, cata
                         )
                         await mcp_handle.start()
                         app.state.mcp_service = mcp_handle
+                    from .framework.db.thinking import cleanup
+                    expiry = asyncio.create_task(cleanup(store))
                     try:
                         yield
                     finally:
+                        expiry.cancel()
+                        await asyncio.gather(expiry, return_exceptions=True)
                         app.state.shutting_down = True
                         if mcp_handle is not None:
                             mcp_handle.begin_shutdown()

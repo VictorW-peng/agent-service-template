@@ -207,6 +207,7 @@ class RunTests(unittest.TestCase):
             with with_model(None, business=business) as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
+                self.assertNotIn("thinking_control", info)
                 self.assertEqual(info, {
                     "name": "研发", "welcome": "欢迎", "suggestions": ["查询"], "tools": [],
                     "output_types": [], "model_configured": True,
@@ -216,6 +217,7 @@ class RunTests(unittest.TestCase):
                             AGENT_WELCOME="新欢迎", AGENT_SUGGESTIONS="[]") as client:
                 info = client.get("/api/app").json()
                 self.assertTrue(info.pop("viewer_key"))
+                self.assertNotIn("thinking_control", info)
                 self.assertEqual(info, {
                     "name": "新名称", "welcome": "新欢迎", "suggestions": [], "tools": [],
                     "output_types": [], "model_configured": True,
@@ -291,9 +293,9 @@ class RunTests(unittest.TestCase):
                 await store.append(rid, "tool.finished", dict(reply_id="B", tool_call_id="call_1", status="error"))
 
             client.portal.call(record_tools)
-            first = dict(reply_id="A", tool_call_id="call_1", name="lookup", source="local",
+            first = dict(start_seq=2, reply_id="A", tool_call_id="call_1", name="lookup", source="local",
                          output="first", status="success", output_status=None, initiator="model")
-            second = dict(reply_id="B", tool_call_id="call_1", name="search", source="mcp",
+            second = dict(start_seq=3, reply_id="B", tool_call_id="call_1", name="search", source="mcp",
                           output="second", status="error", output_status=None, initiator="model")
             self.assertEqual(client.get(f"/api/runs/{rid}").json()["tools"], [first, second])
 
@@ -330,7 +332,9 @@ class RunTests(unittest.TestCase):
             run = client.post("/api/runs", json={"input": "hello"}).json()
             self.assertEqual(wait_run(client, run["run_id"])["status"], "completed")
         prompt, = [m["content"][0]["text"] for m in requests[0]["messages"] if m["role"] == "system"]
-        default_agent = (BUSINESS_PROMPTS_ROOT / "agent.md").read_text(encoding="utf-8").strip()
+        default_agent = "\n\n".join(
+            (BUSINESS_PROMPTS_ROOT / name).read_text(encoding="utf-8").strip()
+            for name in ("BUSINESS.md", "WORKFLOW.md", "OUTPUT.md"))
         self.assertIn("事实", prompt)
         self.assertIn(default_agent, prompt)
         self.assertIn("无可用工具", prompt)

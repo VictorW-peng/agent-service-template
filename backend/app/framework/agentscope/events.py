@@ -1,6 +1,8 @@
 import asyncio
 from collections import defaultdict
 from contextvars import ContextVar
+from datetime import datetime, timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 from agentscope.app.message_bus import InMemoryMessageBus
@@ -28,13 +30,13 @@ class RunBus(InMemoryMessageBus):
 
 class Attempt:
     def __init__(self, run_id, input_id, emit, *, timeouts=None, expires_at=None, generation=None,
-                 debug_secrets=None, observation=None, operations=None, resources=None,
+                 debug_requests=False, observation=None, operations=None, resources=None,
                  execution_policy=None):
         self.operations = operations
         self.observation = observation
         self.resources = resources
         self.execution_policy = execution_policy
-        self.debug_secrets = debug_secrets
+        self.debug_requests = debug_requests
         self.request_sequence = 0
         self.generation = generation or {}
         self.compression = (None, None)
@@ -59,6 +61,20 @@ class Attempt:
         self.processing = {}
         self.clients = []
         self.text_indices = {}
+        self.publish_thinking = None
+        self.protocol = None
+        self.policy_fields = None
+        self.public_permits = set()
+        self.public_instructions = False
+        self.private_reply = False
+        self.approved_tools = ()
+        self.public_results = {}
+        self.public_arguments = {}
+        self.visible_outputs = {}
+        self.business_prompt_id = None
+        self.completed_public_tool = False
+        self.thinking_indices = {}
+        self.thinking_started = {}
         self.tools = None
         self.tool_rules = None
         self.tool_outcomes = {}
@@ -84,6 +100,8 @@ class Attempt:
         self.requirements = ""
         self.prompt_revision = 0
         self.prompt_versions = {}
+        self.prompt_snapshot = None
+        self.prompt_result = None
         self.custom_compression = False
         self.data_json = ""
 
@@ -96,6 +114,10 @@ class Attempt:
         if self.knowledge is None:
             return KnowledgeResult((Outcome(None, "disabled"),), ())
         return await self.knowledge.search(query, libraries=libraries, for_model=for_model)
+
+    def matches_public_call(self, reply, call):
+        return (isinstance(call.input, str) and
+                self.public_arguments.get((reply, call.id, call.name)) == sha256(call.input.encode()).digest())
 
     def requires_model_arguments(self, name):
         return self.knowledge is not None and (
@@ -190,6 +212,14 @@ class Attempt:
             del self.processing[entry]
             result.set_result(None)
 
+    async def finish_thinking(self, reply, key, finished, *, emit=None):
+        started = self.thinking_started[reply].pop(key)
+        if key in self.thinking_indices[reply]:
+            payload = dict(reply_id=reply, block_index=self.thinking_indices[reply][key])
+            if duration := thinking_duration_ms(started, finished):
+                payload["duration_ms"] = duration
+            await (emit or self.sink)("thinking.finished", payload)
+
     async def _receive(self, event, entry):
         async def emit(kind, payload):
             # A start also binds the queue item. Identify both durable operations.
@@ -224,9 +254,30 @@ class Attempt:
                 if not self.started.done():
                     self.started.set_exception(self.failure)
         elif kind == "REPLY_START":
+            if reply in self.text_indices:
+                return
             self.reply_ids.append(reply)
             self.text_indices[reply] = {}
+            self.thinking_indices[reply] = {}
+            self.thinking_started[reply] = {}
             await emit("reply.bound", payload)
+        elif kind.startswith("THINKING_BLOCK_") and reply in self.thinking_started:
+            key = event.get("block_id")
+            starts = self.thinking_started[reply]
+            indices = self.thinking_indices[reply]
+            if key is None or key == "":
+                return
+            if kind == "THINKING_BLOCK_START":
+                if key not in indices:
+                    starts.setdefault(key, event.get("created_at"))
+            elif key in starts and kind == "THINKING_BLOCK_DELTA":
+                # The public event contains identity only. A separate bound stream can
+                # consume a matching wire delta once, never the accumulated SDK block.
+                if key not in indices and isinstance(event.get("delta"), str) and event["delta"]:
+                    indices[key] = len(indices)
+                    await emit("thinking.started", {**payload, "block_index": indices[key]})
+            elif key in starts and kind == "THINKING_BLOCK_END":
+                await self.finish_thinking(reply, key, event.get("created_at"), emit=emit)
         elif kind == "TEXT_BLOCK_START":
             indices = self.text_indices[reply]
             indices[event["block_id"]] = len(indices)
@@ -278,11 +329,18 @@ class Attempt:
                 if rule is not None:
                     self.filtered_invocations.add(invocation.invocation_id)
                 payload["result_source"] = "public_event" if invocation.invocation_id in self.filtered_invocations else "sdk"
+                if self.public_instructions and payload["result_source"] == "sdk" and invocation.source == "local":
+                    self.visible_outputs[invocation.invocation_id] = sha256()
                 await emit("tool.started", payload)
             elif kind == "TOOL_RESULT_TEXT_DELTA":
                 if invocation.invocation_id not in self.filtered_invocations:
                     await emit("tool.output", {**payload, "output": event["delta"]})
+                    if invocation.invocation_id in self.visible_outputs:
+                        self.visible_outputs[invocation.invocation_id].update(event["delta"].encode())
             elif kind == "TOOL_RESULT_END":
+                digest = self.visible_outputs.pop(invocation.invocation_id, None)
+                self.completed_public_tool = (state == "success" and invocation.source in ("local", "mcp")
+                                              and invocation.invocation_id not in self.filtered_invocations)
                 if invocation.invocation_id in self.filtered_invocations:
                     # Operation feedback can become model-only after the SDK start.
                     payload["result_source"] = "public_event"
@@ -302,3 +360,18 @@ class Attempt:
                     if "structured_content" in event["metadata"]:
                         payload["output"] = event["metadata"]["structured_content"]
                     await emit("tool.finished", {**payload, "status": event["state"]})
+                    if (self.completed_public_tool and digest and "output" not in payload
+                            and invocation.invocation_id in self.public_permits):
+                        self.public_results[reply, call] = (invocation.name, digest.digest())
+
+
+def thinking_duration_ms(started, finished):
+    """Measure one thinking block from the SDK's event timestamps."""
+    if not isinstance(started, str) or not isinstance(finished, str):
+        return None
+    try:
+        elapsed = datetime.fromisoformat(finished) - datetime.fromisoformat(started)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    ms = elapsed // timedelta(milliseconds=1)
+    return ms if ms > 0 else None

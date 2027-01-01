@@ -1,3 +1,4 @@
+import type { ThinkingPage } from "./thinking";
 import { ApiError, createTransport, isAccessError, type Subscription } from "./transport";
 import type { OutputTypeInfo, Run, Session, SessionSummary } from "./types";
 
@@ -178,10 +179,12 @@ export function chatApi(transport: Transport, app: AppInfo, signal: AbortSignal,
       if (context !== undefined) payload.context = context;
       if (output_type) payload.output_type = output_type;
       return send<{ session_id: string; run_id: string }>("runs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
+    },
+    getThinking(rid: string, reply: string, index: number, after: number, through: number, signal: AbortSignal) {
+      return send<ThinkingPage>(runUrl(rid) + "/thinking/" + encodeURIComponent(reply) + "/" + index
+        + "?after=" + after + "&through=" + through, { signal, cache: "no-store" });
     },
     listSessions: () => send<SessionSummary[]>("sessions"),
     deleteSession: (sid: string) => send<void>(sessionUrl(sid), { method: "DELETE" }),

@@ -8,12 +8,13 @@ from .context import window
 from .context.prompt import BasePrompt, assemble_system_message
 from .context.readback import knowledge_turn_tools
 from .events import active_attempt
+from .reasoning import without_thinking
 from .results import ToolResultUnavailable, record_outcome
 from .structured import INTERNAL_TOOL_NAME, KnowledgeOutput, StructuredRun
 from .tools import RunToolkit
 
 
-class KnowledgeMemory:
+class MemoryView:
     """Give the memory hook a separate view of the in-progress reply."""
 
     def __init__(self, memory, attempt):
@@ -26,6 +27,8 @@ class KnowledgeMemory:
 
     def _visible(self, message):
         attempt = self.attempt
+        if not attempt.knowledge:
+            return without_thinking(message)
         tools = []
         for block in knowledge_turn_tools(message.content):
             key = message.id, block.id
@@ -37,7 +40,8 @@ class KnowledgeMemory:
     async def on_model_call(self, agent, input_kwargs, next_handler):
         messages = input_kwargs["messages"]
         replies = {msg.id: msg for msg in messages
-                   if msg.role == "assistant" and msg.id in self.attempt.reply_ids}
+                   if msg.role == "assistant" and msg.id in self.attempt.reply_ids
+                   and (self.attempt.knowledge or any(b.type == "thinking" for b in msg.content))}
         visible = [self._visible(msg) if msg.id in replies else msg for msg in messages]
         view = dict(input_kwargs, messages=visible)
 
@@ -94,7 +98,11 @@ class RunToolBinding(MiddlewareBase):
         if self.attempt.knowledge:
             messages = await window.include_knowledge(agent, self.attempt, messages, tools, choice)
         self.attempt.sent_tools = frozenset(item["function"]["name"] for item in tools)
-        return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+        self.attempt.business_prompt_id = messages[0].id
+        try:
+            return await next_handler(messages=messages, tools=tools, tool_choice=choice)
+        finally:
+            self.attempt.business_prompt_id = None
 
     async def on_reply(self, agent, input_kwargs, next_handler):
         # Bind the live token counter before any tool result reaches the SDK.
@@ -130,6 +138,10 @@ def template_agent(agent_cls: type[Agent], role: str) -> type[Agent]:
             binding = next(item for item in middlewares if isinstance(item, RunToolBinding))
             middlewares.remove(binding)
             attempt = binding.attempt
+            # Pin trusted inputs before installing business middleware. Window
+            # assembly and the HTTP adapter must independently match these.
+            if attempt.public_instructions:
+                attempt.public_schemas = binding.toolkit.public_schemas()
             kwargs["toolkit"] = binding.toolkit
             attempt.offloader.backend = kwargs["offloader"]
             kwargs["offloader"] = attempt.offloader

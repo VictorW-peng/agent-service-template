@@ -20,8 +20,7 @@ class KnowledgeTrial(BaseModel, strict=True, extra="forbid"):
         return value
 
 
-class RunRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class RunRequest(BaseModel, strict=True, extra="forbid"):
     input: Question
     session_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
     output_type: Annotated[str, StringConstraints(min_length=1)] | None = None
@@ -49,6 +48,8 @@ def public_confirmation(view, *, resolved):
     fields = ("confirmation_id", "action", "target", "parameters", "impact", "requested_at", "expires_at")
     if resolved:
         fields += ("resolution", "resolved_at", "reason", "execution", "executed_at", "result_summary")
+    if "start_seq" in view:
+        fields += ("start_seq",)
     return {field: view[field] for field in fields}
 
 
@@ -56,13 +57,15 @@ def public_run(run):
     fields = ("run_id", "session_id", "input", "answer", "status", "error", "base_run_id", "retry_of_run_id",
               "original_run_id", "output_type", "structured_output", "citations")
     result = {field: run[field] for field in fields}
+    result["thinking"] = run.get("thinking", [])
     pending = run["pending_confirmation"]
     result["pending_confirmation"] = public_confirmation(pending, resolved=False) if pending else None
     result["confirmations"] = [public_confirmation(item, resolved=True) for item in run["confirmations"]]
     if run.get("error_code") in ("access_revoked", "access_unavailable"):
         result["error_code"] = run["error_code"]
     result["tools"] = [
-        {**tool_identity(tool), **{field: tool.get(field) for field in (
+        {**tool_identity(tool), **({"progress": tool["progress"]} if tool.get("progress") else {}),
+         **({"start_seq": tool["start_seq"]} if "start_seq" in tool else {}), **{field: tool.get(field) for field in (
             "reply_id", "tool_call_id", "status", "output", "output_status")}}
         for tool in run["tools"]
     ]

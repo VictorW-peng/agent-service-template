@@ -32,7 +32,7 @@
 | 服务全量离线验证 | `bash service.sh verify` | `.\service.ps1 verify` |
 | 清理检查缓存 | `bash service.sh clean` | `.\service.ps1 clean` |
 
-`run`、`start` 和 `restart` 默认使用 `local`，可指定 `test`。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`。请求可能包含敏感信息，前台会显示在终端，后台会写入服务日志。
+`run`、`start` 和 `restart` 默认使用 `local`，可指定 `test`。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`。调试只输出运行代号、序号、阶段及计数。禁止在终端和后台日志输出请求正文、工具参数、模型响应和凭据。
 
 `run` 在前台持续输出日志，按 Ctrl+C 停服。切换到前台前先用 `stop` 停掉已有后台服务。`status`、`logs` 和 `stop` 只管理后台实例。
 
