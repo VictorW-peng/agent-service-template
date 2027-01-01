@@ -1127,7 +1127,7 @@
   <header class="host-topbar" id="hostTopbar">
     <div class="host-brand">
       <span class="host-dot"></span>
-      <span>MES 设备监控工作台（宿主业务系统模拟）</span>
+      <span>MES 设备监控工作台（图表与权限为模拟）</span>
     </div>
 
     <div class="ctrl-group" role="group" aria-label="业务对象切换">
@@ -1162,9 +1162,9 @@
     <select class="host-select" id="selAccessSim" aria-label="权限与异常模拟">
       <option value="normal">身份：张三（正常准入）</option>
       <option value="switch-bob">模拟：换人清空（切为李四）</option>
-      <option value="denied">模拟：失去助手准入（403）</option>
-      <option value="revoked">模拟：本轮数据撤权</option>
-      <option value="object-denied">模拟：下次提问拒绝当前设备</option>
+      <option value="denied">模拟：失去助手准入（403 access_denied）</option>
+      <option value="revoked">模拟：本轮数据撤权（access_revoked）</option>
+      <option value="object-denied">模拟：下次提问拒绝当前设备（403 object_denied）</option>
     </select>
 
     <a class="host-chip" href="web-app.html" style="text-decoration:none">← 独立完整页原型</a>
@@ -1786,7 +1786,7 @@
         root.innerHTML = `
           ${headerHtml}
           <div class="access-gate">
-            <div class="err-box" role="alert">无权使用分析助手（403 access_denied）。左侧宿主业务监控页面仍可正常操作。</div>
+            <div class="err-box" role="alert">无权使用分析助手。左侧宿主业务监控页面仍可正常操作。</div>
             <button type="button" class="tool-pill active" id="btnRecoverAccess">恢复准入并重新打开助手</button>
           </div>
         `;
@@ -1953,7 +1953,7 @@
       if (state.accessMode === "revoked") {
         feedBody += `
           <div class="err-box" role="alert" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <span>本轮数据权限已撤回（access_revoked），输入区已暂停。</span>
+            <span>本轮数据权限已撤回，输入区已暂停。</span>
             <button type="button" class="tool-pill" id="btnReloadRevoked">重新读取</button>
           </div>
         `;
@@ -2102,7 +2102,7 @@
       ensureAssistantVisible();
 
       if (state.accessMode === "object-denied" && state.carryContext) {
-        toast("⛔ 403 object_denied：无权访问当前设备对象，已保留原会话历史");
+        toast("无权访问当前设备对象，已保留原会话历史");
         state.accessMode = "normal";
         $("#selAccessSim").value = "normal";
         renderAssistant();

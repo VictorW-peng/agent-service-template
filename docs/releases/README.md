@@ -1,130 +1,121 @@
 # 模板与业务应用发布
 
-模板团队用一个 Git 标签发布后端和可选的前端对话模块。业务团队在自己的 Git 仓库内维护应用版本，按现场需要交付后端源码包或单个后端镜像。前端模块随宿主前端构建和部署。模板仓的 `test-host/` 仅用于研发和回归测试，不交付给业务。
+模板团队通过 Git 标签统一发布后端和可选的前端对话模块。业务团队在自己的 Git 仓库内维护应用版本，按现场需要交付后端源码部署包或单服务镜像；前端对话模块随宿主前端构建和发布。模板仓的 `test-host/` 仅用于模板研发与浏览器回归，不随业务挂载交付。
 
 ## 部署与升级全流程导航
 
 | 任务 | 入口 |
 | --- | --- |
-| 新建或接入已有业务仓 | [创建和升级业务应用](#创建和升级业务应用) · [接入宿主前端](../business-agent.md#开发业务前端) |
-| 从旧版整仓布局迁入 | [v0.1.x 手工迁移](existing-app.md) · [私有数据库修订](existing-app.md#先在副本演练私有修订衔接) |
-| 交付后端 | [三环境配置](#三环境配置) · [源码部署包](#源码部署包) · [单服务镜像](#单服务镜像) · [离线 Skill](../package-skill.md) |
-| 首次上线或回退 | [登录与 PostgreSQL](../first-deployment.md) · [部署正式源码包](#部署正式源码包) · [部署正式镜像](#部署正式镜像) · [升级与回退](#升级与回退) · [流式输出部署与回退](../../README.md#流式输出部署与回退) |
-| 维护模板 | [发布模板](#发布模板) · [v0.2.0](notes/v0.2.0.md) · [v0.1.0](notes/v0.1.0.md) · [发布说明模板](template.md) |
+| 新建或升级业务应用 | [创建和升级业务应用](#创建和升级业务应用) · [从本地副本或内网镜像拉取](#从本地副本或内网镜像拉取) · [接入宿主前端](../business-agent.md#开发业务前端) |
+| 配置与交付后端 | [三环境配置](#三环境配置) · [源码部署包](#源码部署包) · [单服务镜像](#单服务镜像) · [离线 Skill](../package-skill.md) |
+| 首次上线、升级与回退 | [首次部署准备](../first-deployment.md) · [部署正式源码包](#部署正式源码包) · [部署正式镜像](#部署正式镜像) · [升级与回退](#升级与回退) · [流式输出部署与回退](../../README.md#流式输出部署与回退) |
+| 模板维护与版本记录 | [发布模板](#发布模板) · [v1.0.0（首版基线草案）](notes/v1.0.0.md) · [发布说明模板](template.md) |
 
 ## 发布模板
 
-仅模板维护者在**模板仓根目录**运行。需要 Python、Git 和已登录且具备发布、推送及设置默认分支权限的 GitHub CLI。
+仅模板维护者在**模板仓根目录**运行，需准备 Python、Git 和已登录且具备推送、发版及修改默认分支权限的 GitHub CLI。
 
-1. 面向 `main` 提发布准备 PR。更新 [backend/template.json](../../backend/template.json) 的版本和[已有功能清单](../feature-catalog.md)。按[模板](template.md)写 `docs/releases/notes/vX.Y.Z.md`，说明兼容性、被跳过的样板变化及迁移步骤。稳定版按主、次、修订号分别表示破坏性变化、兼容新增和兼容修复。`0.x` 阶段有破坏性变化至少升次版本。
-2. 选定已验证且已进入远端 `main` 历史的提交。核对 `origin` 与模板声明的仓库一致。若已存在 `stable`，确认它包含 `backend/template.json`，新提交须在其基础上推进版本。
-3. 以 `v0.2.0` 为例，执行 `python scripts/release_template.py v0.2.0 --commit <已验证提交>`。脚本读取该提交中的声明、发布说明和功能清单，依次发布标签、GitHub Release、`stable`，再将 `stable` 设为默认分支。中途失败时使用原版本、原提交重跑。已发布的标签固定，后续修订另发新版本。
+1. 面向 `main` 提交发布准备 PR：更新 [backend/template.json](../../backend/template.json) 版本与[已有功能清单](../feature-catalog.md)，并按[发布说明模板](template.md)编写 `docs/releases/notes/vX.Y.Z.md`，说明兼容性、被跳过的受保护目录样板变化及升级注意点。版本号按主、次、修订号分别表示破坏性变化、兼容新增和兼容修复。
+2. 选定已通过验证且已进入远端 `main` 历史的提交，核对 `origin` 与模板声明一致；若已存在 `stable`，新提交须在其基础上推进版本。
+3. 以 `v1.0.0` 为例，运行 `python scripts/release_template.py v1.0.0 --commit <已验证提交>`。脚本读取该提交中的声明、发布说明与功能清单，依次发布标签、GitHub Release、更新 `stable` 并将其设为默认分支。中途失败时使用原版本和原提交重跑；已发布标签不可覆盖，后续修正另发新版本。
 
 ## 创建和升级业务应用
 
-在**业务 Git 仓库根目录**执行。准备 Python 3.13、Git 和模板仓读取权限。以下示例假设新版模板仓检出在相邻的 `../agent-service-template/`。将 `--tag` 替换为已发布的模板标签，`--from` 必须与该标签下 `backend/template.json` 中的 `repository` 完全一致。应用名使用小写字母、数字和单个连字符分隔的单词，应用版本独立编号。
+在**业务 Git 仓库根目录**执行，需准备 Python 3.13、Git 和模板仓读取权限。以下示例假设模板仓检出在相邻目录 `../agent-service-template/`，`--tag` 替换为已发布的模板标签，`--from` 必须与该标签下 `backend/template.json` 的 `repository` 完全一致。应用名使用小写字母、数字和单个连字符分隔的单词，应用版本独立编号。
 
 ```sh
 python ../agent-service-template/backend/scripts/template.py init quality-agent 1.0.0 \
-  --from https://github.com/VictorW-peng/agent-service-template --tag v0.2.0 \
+  --from https://github.com/VictorW-peng/agent-service-template --tag v1.0.0 \
   --dir agent --frontend-dir frontend/src/modules/agent
 ```
 
-- 两个目录均使用相对仓根的路径和正斜杠，必须为空或不存在，且不能重叠。默认后端挂载目录为 `agent/`。独立空仓可在 `git init` 后使用 `--dir .`，此时仓根只能有 `.git`，省略 `--frontend-dir`。
-- 提交挂载结果，包括 `agent/application.json`、`agent/template.json` 和 `agent/.env.example`。核对宿主仓的忽略规则，确保示例可提交，三个私有环境文件均被忽略。挂载、暂存和后续升级保持一致的 Git 行尾转换策略，避免整文件换行差异引发合并冲突。
-- 纯 API 接入可先省略 `--frontend-dir`。以后在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent`，按当前基线补挂，再提交模块与清单。挂载只提供源码，[路由、鉴权与代理](../business-agent.md#开发业务前端)由宿主接入。
+- 挂载路径须为相对仓根的正斜杠路径、为空或不存在且互不重叠。后端默认挂载到 `agent/`；独立空仓可在 `git init` 后使用 `--dir .`（此时仓根仅能含 `.git`）并省略 `--frontend-dir`。
+- 提交初始化结果（含 `agent/application.json`、`agent/template.json` 与 `agent/.env.example`），确认 `.gitignore` 保留示例并忽略私有环境文件、`.startup/` 与运行目录。整个仓库应保持一致的 Git 行尾转换策略，避免合并时产生整文件换行冲突。
+- 纯 API 接入可先省略 `--frontend-dir`，后续在干净工作区执行 `python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent` 按当前基线补挂。挂载仅提供白盒源码，[路由、鉴权与代理](../business-agent.md#开发业务前端)由宿主前端接入。
 
 ### 从本地副本或内网镜像拉取
 
-离线时，可在 `init`、`add-frontend` 和 `upgrade` 后加 `--fetch-from`，指定可信的本地 Git 仓库或内网镜像。相对路径以执行命令时所在的目录为准。该参数仅对本次拉取生效，省略时从权威仓库拉取，不能传空值。初始化仍用 `--from` 指定权威仓库，后续命令沿用 `application.json` 中的 `template`，不会把本地路径或镜像地址写入清单。
-
-例如，先从本地副本初始化后端，提交后再按当前基线补挂前端。两个命令都需要对应的正式版标签 `vX.Y.Z`，标签中的模板声明必须与权威仓库和版本一致。
+断网或内网环境可在 `init`、`add-frontend` 和 `upgrade` 后附加 `--fetch-from`，指向可信的本地 Git 仓库或内网镜像（相对路径以当前执行目录为准）。该参数仅对当次拉取生效，不写入 `application.json`；初始化时仍须用 `--from` 填写权威仓库地址。
 
 ```sh
 python ../agent-service-template/backend/scripts/template.py init quality-agent 1.0.0 \
-  --from https://github.com/VictorW-peng/agent-service-template --tag v0.2.0 \
+  --from https://github.com/VictorW-peng/agent-service-template --tag v1.0.0 \
   --fetch-from ../agent-service-template
-# 提交初始化结果，确认工作区干净后执行
+# 提交初始化结果，确认工作区干净后按同基线补挂前端
 python agent/scripts/template.py add-frontend --frontend-dir frontend/src/modules/agent \
   --fetch-from ../agent-service-template
 ```
 
-升级时，镜像须同时包含当前基线和目标版本的正式标签及其提交历史。例如，在下节的升级分支执行 `python agent/scripts/template.py upgrade v0.3.0 --fetch-from https://git.example.com/team/agent-service-template.git`。后续 `finish` 只使用本地数据。
+升级时，镜像仓须同时包含当前基线和目标版本的正式标签及提交历史（例如 `python agent/scripts/template.py upgrade v1.1.0 --fetch-from https://git.example.com/team/agent-service-template.git`）。后续 `finish` 只使用本地元数据。
 
 ### 升级已挂载的子树
 
-仅适用于新版布局。若旧基线跟踪了后端私有环境文件，先按[迁移旧配置](#迁移旧配置)手工迁移，不能直接运行旧版 `upgrade`。后续示例假定已有更新的 `v0.3.0` 标签，独立仓将 `agent/scripts/` 换成 `scripts/`。
+以下示例以单仓 `agent/` 升级到 `v1.1.0` 为例，独立仓将 `agent/scripts/` 替换为 `scripts/`。
 
-1. 在工作区干净的专用分支（避开 `main`、`stable`）执行 `python agent/scripts/template.py upgrade v0.3.0`。脚本把模板标签取到 `refs/template-tags/`，校验已记录的基线提交及新标签的版本和祖先关系。以基线为共同起点，将模板差异合入已挂载的后端和可选前端。
-2. 按输出查看逐版发布说明和排除的样板变化。后端 `app/business/`、`tests/business/` 和前端 `renderers/` 由业务维护。应用清单和私有环境文件也不参与三方合并。框架、界面组件、锁文件和 `.env.example` 会合并。遇到冲突，人工处理并用 `git add` 或 `git rm` 暂存结果。
-3. 核对工作区和暂存区的 `agent/template.json` 均为目标声明，按需手工适配业务代码，验证离线测试、宿主构建、历史会话与部署。保持原分支和原提交，勿手改应用清单。**提交前**执行 `python agent/scripts/template.py finish`，脚本更新并暂存 `application.json` 的 `baseline`。检查差异后将整版变更一起提交 PR。只摘取单项修复时记录来源，保留当前基线。
-4. 若需放弃未完成的升级，先另存有价值的修改，核实 `git rev-parse --git-path template-upgrade.json` 指向的本次状态和起始提交。仅撤销本次升级的工作区及索引变更，核对已恢复后再移除本次状态文件。
-
-### 首次升级到业务目录拆分版
-
-`v0.1.x` 整仓项目无法直接 `upgrade`。请按[手工迁移指南](existing-app.md)在空目录初始化新布局，迁入业务代码、配置和数据。不要单独替换升级脚本或改写旧清单来跳过迁移。
+1. 在工作区干净的专用升级分支（避开 `main` 与 `stable`）执行 `python agent/scripts/template.py upgrade v1.1.0`。脚本将目标标签拉取到 `refs/template-tags/`，校验基线祖先关系，并以基线为共同起点对已挂载的后端和可选前端子树做三方合并。
+2. 按输出的 `git show` 提示查阅目标标签说明。命令仅列出被排除的样板路径，跨版本升级须自行逐版阅读中间标签说明，并比较基线和目标标签的样板差异。
+   - `app/business/` 默认受保护，例外是 [backend/startup.json](../../backend/startup.json) 中 `upgrade.light_managed` 列出的 19 个 `app/business/light/**` 文件。直接定制受管文件可能阻断升级。`light/ledger.py`、`light_extensions.py`、`tests/business/`、`frontend-module/renderers/`、应用清单与私有环境文件仍受保护。
+   - 框架源码、界面组件、依赖锁和 `.env.example` 参与合并。有冲突时手工解决并用 `git add` 或 `git rm` 暂存。
+3. 确认工作区与暂存区的 `agent/template.json` 均为目标版本，按需适配业务代码并完成离线测试、宿主构建与核心场景验证。**提交前**运行 `python agent/scripts/template.py finish` 更新并暂存 `application.json` 中的 `baseline`（勿手改清单），核对差异后整版提交 PR。
+4. 若需放弃未完成的升级，先备份有价值的改动，查看 `git rev-parse --git-path template-upgrade.json` 记录的起始提交，仅撤销本次升级的工作区与暂存变更后再清理状态文件。
 
 ## 发布应用
 
-在 Linux 的**业务后端服务根目录**执行，单仓通常是 `agent/`，独立仓是 `.`。准备 Git 和 Python 3.13。在 `application.json` 中更新业务版本，保留模板基线，提交并验证。给该提交打业务标签，例如 `agent/v1.0.0` 或 `v1.0.0`。下文以 `quality-agent` 的 `1.0.0` 版为例。
+在 Linux 的**业务后端服务根目录**（单仓通常为 `agent/`，独立仓为 `.`）执行，需准备 Git 和 Python 3.13。先在 `application.json` 更新业务版本并提交验证，再为该提交打业务标签（如 `agent/v1.0.0` 或 `v1.0.0`）。下文以 `quality-agent` `1.0.0` 为例。
 
-检出标签提交，保持**整个业务仓**干净。两种产物可从同一标签分别生成，输出目录相对当前目录，建议放在仓外，导出归档的文件系统须支持硬链接。脚本核对应用名、版本、挂载目录和模板基线，只取标签提交中的后端文件。提示词、迁移等运行资源应提交到 `app/`。私有配置、虚拟环境、工作区、测试与宿主前端不随源码交付。业务发布不改动模板标签或分支。
+发布前须检出目标标签且保持整个业务仓工作区干净。源码包和镜像可从同一标签分别生成，建议将输出目录放在仓外（归档文件系统须支持硬链接）。脚本只打包标签提交中的后端运行时源码和资源，自动排除私有配置、虚拟环境、工作区、测试及宿主前端。
 
 ### 三环境配置
 
-`startup.json` v2 是项目化声明，[.env.example](../../backend/.env.example) 只提供公开默认值和待填项。进程与参数 `APP_ENV` 选择 local、test 或 production，默认 local。冲突、空值、未知环境均拒绝。文件不能声明选择器和一次性输入。
+后端通过 [startup.json](../../backend/startup.json)（v2）声明全部框架与业务输入项，[.env.example](../../backend/.env.example) 仅提供公开默认值和待填说明。`APP_ENV` 通过命令参数或进程环境指定（默认 `local`），两者冲突、空值或未知环境均会拒绝启动，且禁止在配置文件内声明 `APP_ENV`、`APP_ENV_FILE` 或一次性输入。
 
-| 环境 | 配置文件 | 身份认证 |
+| 环境 | 默认配置来源 | 身份认证要求 |
 | --- | --- | --- |
-| local | 默认 `.env.local` | 独立调试可用 development |
-| test | 默认 `.env.test` | required |
-| production | 通过 `APP_ENV_FILE` 显式指定 | required |
+| `local` | 服务根目录 `.env.local` | 独立单人调试可用 `development`，其余用 `required` |
+| `test` | 服务根目录 `.env.test` | 必须 `required` |
+| `production` | 进程环境变量或 `APP_ENV_FILE` 指定的单个私有文件 | 必须 `required` |
 
-进程 `APP_ENV_FILE` 指向单一私有文件。指定后不可读即停止，不叠加其他文件。未指定时生产只用进程和声明默认值。解析 UTF-8 无 BOM、LF 或 CRLF，按首个等号分割。仅整行注释，去掉外围空格、制表符和一层配对外引号，保留内部字符，不插值、不执行。拒绝非法行、重复键、跨行值及未闭合引号。优先取进程值，再取文件值、当前环境默认值。显式空值按声明处理，未填写时保留注释。私有文件、目标目录、证书、一次性输入和同步记录均不交付。
+优先级固定为**进程环境变量 > 配置文件 > 声明默认值**，显式空值按声明校验不自动回退默认值；指定 `APP_ENV_FILE` 时只读取该文件，不可读即中止。私有环境文件、`.startup/`、证书、一次性首管文件和同步记录均须被 `.gitignore` 忽略且严禁随产物交付。
 
-原生服务默认监听 `127.0.0.1:15002`，可通过 `SERVER_HOST`、`SERVER_PORT` 调整。容器内统一监听 `0.0.0.0:8000`。`AGENT_API_PREFIX` 默认 `/api`。与业务后端共用网关时可改成 `/api/agent`，宿主的 `baseUrl` 和探针随之调整。网关按原路径转发，保留鉴权头或 Cookie，关闭 SSE 缓冲。页面、静态资源和会话深链由宿主处理。
+原生服务默认监听 `127.0.0.1:15002`（可用 `SERVER_HOST`、`SERVER_PORT` 调整），容器内固定监听 `0.0.0.0:8000`。按[代理与鉴权](../business-agent.md#代理与鉴权)同步设置宿主 `baseUrl` 与探活路径，透传凭据、关闭 SSE 缓冲并隔离 `/mcp`。
 
-### 迁移旧配置
-
-本版仅面向新项目，不自动合并旧文件、导入旧连接串或接管旧版登记。保留原工程和备份，按原版本评估独立迁移。新工程检查 `git ls-files -- .env.local .env.test .env.production .startup` 无输出，另用 `git check-ignore` 逐项核对。
+- 桥接固定 `AGENT_API_PREFIX=/api`，将 `/api/agent/` 重写为 `/api/`，透传 `app_session_<id>_<env>`。仅非生产原生回环可用 HTTP，容器拒绝回环地址。
+- 轻量固定 `AGENT_API_PREFIX=/api/agent`，原样转发助手 `/api/agent/` 和应用 `/api/`，包括 `/api/auth/*`、`/api/admin/*` 和轻量业务路由。允许匿名 `POST /api/auth/login`。
+- 自定义模式按配置的助手前缀转发，默认 `/api`。
 
 ### 源码部署包
 
-另需 uv，无需 Docker 或镜像仓库。
+另需 `uv`，无需 Docker 或镜像仓库：
 
 ```sh
 python scripts/release.py agent/v1.0.0 --artifact source --output ../../delivery
 ```
 
-交付 `quality-agent-1.0.0-source.tar.gz`。包内含应用源码和资源、应用与模板清单、Python 版本、依赖锁及包源配置、`.env.example`、`service.sh` 及其 Linux 运行脚本、可选的 `deploy/source/agent.service.in` 单元模板。`release.json` 记录应用名、版本、业务提交和模板基线。包内不带解释器、wheels、Windows 脚本、测试或发布工具。
-
-应用源码包和镜像统一通过 `scripts/release.py` 从业务标签生成。直接运行已有业务源码时，可以跳过制包，使用同一套[Linux 运行命令](#部署正式源码包)。
+生成 `quality-agent-1.0.0-source.tar.gz`，包含应用源码与资源、清单、Python 版本、依赖锁与下载源配置、`.env.example`、`service.sh` 及其 Linux 脚本、可选 `deploy/source/agent.service.in` 以及记录版本和基线的 `release.json`（不含解释器、wheels、Windows 脚本、测试和发布工具）。若在目标机直接运行已验证的业务源码目录，也可跳过打包直接沿用下文的 Linux 运行命令。
 
 ### 单服务镜像
 
-另需 Docker Engine 和 Buildx。构建源依次取 `PIP_INDEX_URL`、服务根的 `build.env`、[uv.toml](../../backend/uv.toml) 默认源，使用不含凭据的地址。镜像模式可省略 `--artifact image`，须提供 `--registry`。以下命令只导出，不推送。
+另需 Docker Engine 和 Buildx，须指定 `--registry`。构建包源依次读取 `PIP_INDEX_URL`、服务根 `build.env` 和 [uv.toml](../../backend/uv.toml) 默认源（地址不含凭据）。以下命令只导出离线镜像包与编排目录，不推送：
 
 ```sh
 python scripts/release.py agent/v1.0.0 --artifact image --registry registry.example.com/team --output ../../delivery
 ```
 
-| 选项 | 应交付给现场的内容 |
+| 选项 | 交付给现场的内容 |
 | --- | --- |
-| `--output ../../delivery` | 输出目录的 `quality-agent-1.0.0.tar.gz` 和 `quality-agent-1.0.0-compose/` |
-| `--push` | 推送 `registry.example.com/team/quality-agent:1.0.0`，另交付服务根下的 `dist/quality-agent-1.0.0-compose/` |
-| 两者同时使用 | 推送镜像，并交付输出目录中的镜像包和编排目录 |
+| `--output ../../delivery` | 输出目录中的 `quality-agent-1.0.0.tar.gz` 与 `quality-agent-1.0.0-compose/` |
+| `--push` | 推送镜像 `registry.example.com/team/quality-agent:1.0.0`，并交付服务根下的 `dist/quality-agent-1.0.0-compose/` |
+| 两者同时使用 | 既推送镜像，也在输出目录导出镜像包和编排目录 |
 
-推送前登录目标仓库，建议禁止覆盖标签。重跑可复用相符的内容，同名版本冲突时先查明来源，变更内容另发新版本。编排目录包含同一标签的 `deploy.sh`、`compose.yaml` 和记录完整镜像引用、应用版本、提交与模板基线的 `release.env`。将目录整体交付，私有配置另备。已有本地镜像可独立用于[离线 Skill 制包](../package-skill.md)。
+推送前须先登录目标镜像仓库，建议禁止覆盖已有标签。编排目录包含同标签的 `deploy.sh`、`compose.yaml` 和记录镜像引用与基线的 `release.env`，交付时整体打包，私有配置单独准备。已有本地后端镜像也可直接用于[离线 Skill 制包](../package-skill.md)。
 
 ## 现场上线
 
-收到源码包或镜像后，现场无需克隆仓库。按[首次部署准备](../first-deployment.md)落实业务鉴权、模型、PostgreSQL 和持久工作区。每版用独立目录，单实例、单 worker 运行。先在新目录安装或导入，再预检，失败时保留现役进程。切换有停机窗口，先暂停入口，等待活动运行结束。上线后完成[服务核对](../first-deployment.md#启动与核对)再开放流量。
+现场无需克隆仓库。按[首次部署准备](../first-deployment.md)落实正式鉴权、模型、PostgreSQL 与持久工作区。每个版本使用独立目录，保持**单实例、单 worker** 运行；先在新目录完成安装／导入和预检，再在停机窗口内停旧启新，并通过[上线核验清单](../first-deployment.md#启动与核对)后再开放流量。
 
 ## 部署正式源码包
 
-Linux 直接运行和托管部署都用 `service.sh`。准备 Bash、Python 3.13、uv 和 flock，后台运行还需 setsid 和 curl。使用非特权账号，确保其能进入服务目录、读取代码与资源、执行 `.venv/bin/python` 并能写入 `.runtime/`。安装时还需有创建虚拟环境的权限。
-
-已有业务源码时，进入已验证版本的服务目录。收到正式源码包时，解压到新目录并核对 `release.json`。在服务根目录运行后续命令。
+Linux 源码直跑和托管运行统一使用 `service.sh`，现场需准备 Bash、Python 3.13、`uv` 和 `flock`（后台运行另需 `setsid` 和 `curl`），并使用非特权运行账号（对服务目录可读、对 `.runtime/` 与持久工作区可写）。解压正式源码包并核对 `release.json` 后在包根目录执行：
 
 ```sh
 tar -xzf quality-agent-1.0.0-source.tar.gz
@@ -132,11 +123,11 @@ cd quality-agent-1.0.0
 bash service.sh install production
 ```
 
-`install production` 仅安装锁定的运行依赖。断网时用 `bash service.sh install production --wheels /srv/wheels` 替换最后一条。使用正式环境前，先创建版本目录外的持久工作区，在生产配置中设置 `AGENT_WORKSPACE_DIR` 为该目录的绝对路径并授权运行账号读写。
+`install production` 仅按锁安装运行依赖；断网环境改用 `bash service.sh install production --wheels /srv/wheels`。正式运行前须在版本目录外创建持久工作区，通过 `AGENT_WORKSPACE_DIR` 传入绝对路径并授权运行账号读写。
 
 ### 直接启动
 
-在服务根目录按[生产配置示例](../first-deployment.md#数据库与运行身份)通过进程变量 `APP_ENV_FILE` 指定可读文件，或由部署平台直接注入配置。启动前可以单独运行 `bash service.sh check production`。`start production`、`restart production` 和 `run production` 都会自动预检。
+通过进程变量 `APP_ENV_FILE` 指向受控只读配置文件，或由部署平台直接注入环境变量。`start production`、`restart production` 和 `run production` 均会在启动前自动预检（也可先单独执行 `bash service.sh check production`）：
 
 ```sh
 bash service.sh start production
@@ -144,11 +135,11 @@ bash service.sh status
 bash service.sh logs
 ```
 
-`logs` 持续跟随后台日志，按 Ctrl+C 只退出查看。修改配置后执行 `bash service.sh restart production`，停服用 `bash service.sh stop`。若要直接在前台运行，改用 `bash service.sh run production`，按 Ctrl+C 停服。直接启动的实例由操作员管理，开机自启和故障恢复可选用下文的 systemd。
+`logs` 持续跟随后台日志（Ctrl+C 仅退出查看）；修改配置后用 `bash service.sh restart production`，停服用 `bash service.sh stop`，前台调试或平台托管使用 `bash service.sh run production`。
 
 ### 离线安装准备
 
-离线目录需同时包含锁定的运行依赖和构建所需的工具。当前锁中有 4 个阿里云依赖只提供源码分发包，需保留原始压缩包及其锁定校验信息。请在与目标系统、架构和 Python 3.13 匹配的联网环境中解开同版源码包，在包根执行以下命令，再将整个 `wheels/` 目录安全传到现场。准备机需有 uv 和 pip。
+离线目录须同时包含锁定的运行依赖和源码依赖所需的构建工具（当前依赖锁中含 4 个仅提供 sdist 的阿里云包，须保留原始归档和哈希）。在与目标系统、架构和 Python 3.13 匹配的联网机解开同版源码包，在包根目录执行以下命令并将整个 `wheels/` 传至现场：
 
 ```sh
 uv export --locked --no-default-groups --no-emit-project -o requirements.txt
@@ -156,34 +147,29 @@ python3.13 -m pip download --no-deps --require-hashes -r requirements.txt -d whe
 python3.13 -m pip download --no-deps --only-binary :all: setuptools==80.9.0 -d wheels
 ```
 
-现场安装仍按锁校验运行包，并使用目录内的 setuptools 在隔离环境中构建源码依赖。构建工具需来自可信源。更新依赖后应使用空缓存复验离线安装，并按需补齐构建工具。
+更新依赖后应以空缓存复验离线安装，按需同步补齐构建工具。
 
 ### systemd 托管
 
-需要开机自启和故障恢复时，为服务安装[单元模板](../../backend/deploy/source/agent.service.in)。先在目标版本目录完成 `install production`。模板示例用 `agent` 账号和 `/opt/quality-agent/current` 工作目录，按实际路径和账号修改。确保 systemd 环境的 `PATH` 能找到 uv 和 Python 3.13。管理员在 `/etc/quality-agent/production.env` 按上述单文件格式填写正式配置和 `AGENT_WORKSPACE_DIR`，限制读取权限。单元只传递 `APP_ENV_FILE`。纯进程注入时移除该行。
+需要开机自启和自动拉起时，基于[单元模板](../../backend/deploy/source/agent.service.in)配置 systemd 托管 `bash service.sh run production`。先在目标版本目录完成 `install production`，按实际账号与目录修改模板（确保 systemd `PATH` 包含 `uv` 与 Python 3.13），并将生产配置写入限权文件（如 `/etc/quality-agent/production.env`）通过 `APP_ENV_FILE` 传入。
 
-首次安装前检查同名服务，避免覆盖已有单元。以目标账号、实际版本目录和同一份配置预检，确认通过后停止原实例。将 `current` 指向目标版本，或直接将单元的 `WorkingDirectory` 设为目标版本目录。
+安装前先以目标账号和实际配置执行预检，确认通过后停止旧实例、切换目录并启用服务：
 
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=agent \
   --working-directory="$(pwd -P)" --setenv=APP_ENV_FILE=/etc/quality-agent/production.env \
   /bin/bash service.sh check production
-```
-
-确认预检通过并完成目录切换后，首次安装单元并启用服务。
-
-```sh
 sudo install -m 0644 deploy/source/agent.service.in /etc/systemd/system/agent-quality-agent.service
 sudoedit /etc/systemd/system/agent-quality-agent.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now agent-quality-agent.service
 ```
 
-单元托管 `bash service.sh run production`。systemd 在启动时等待健康接口返回正确的应用名、版本、就绪状态和模型配置状态。启动超过 90 秒仍未就绪，单元按失败处理并重试。用 `systemctl status agent-quality-agent.service` 和 `journalctl -u agent-quality-agent.service -f` 查看状态和日志。启停及重启用 `sudo systemctl start`、`stop`、`restart` 加单元名。
+单元启动时等待健康接口返回预期应用名、版本与就绪状态（超过 90 秒按失败重试），日常通过 `systemctl status`、`journalctl -u ... -f` 及 `start`/`stop`/`restart` 管理。
 
 ### 已有平台托管
 
-完成 `install production` 后，平台在服务根目录以服务账号注入正式配置，设置 `AGENT_WORKSPACE_DIR` 指向独立持久目录。采用相同身份和环境分别执行以下命令。
+完成 `install production` 后，由部署平台在服务根目录以服务账号注入正式配置和 `AGENT_WORKSPACE_DIR`，依次接入以下三个阶段：
 
 | 阶段 | 命令 |
 | --- | --- |
@@ -191,16 +177,14 @@ sudo systemctl enable --now agent-quality-agent.service
 | 托管前台进程 | `bash service.sh run production` |
 | 上线后探活 | `APP_ENV=production .venv/bin/python -m app.serve --check-health --expected-name quality-agent --expected-version 1.0.0` |
 
-由平台管理优雅停机、重启与日志。通过 `SERVER_HOST` 和 `SERVER_PORT` 设置实际监听地址，探活时沿用相同配置。
+### 部署正式镜像
 
-## 部署正式镜像
+现场需准备 Linux、Bash、Docker Engine 和支持 `--wait`、`--pull never` 的 Docker Compose，无需 Python 或业务源码。进入交付的 `quality-agent-1.0.0-compose/`（服务根的 [compose.yaml](../../backend/compose.yaml) 仅供开发调试）：
 
-现场需 Linux、Bash、Docker Engine 和支持 `--wait`、`--pull never` 的 Docker Compose。无需 Python、业务源码或构建工具。进入交付的 `quality-agent-1.0.0-compose/`。服务根的 [compose.yaml](../../backend/compose.yaml) 仅供调试。
-
-1. 核对 `release.env` 与发布记录。`AGENT_TARGET_DIR` 指向绝对路径的批准目录，默认编排目录上一级的 `.startup/targets/`。部署进程可注入声明字段，或设置 `APP_ENV_FILE` 为受控文件绝对路径。业务扩展通过文件或部署方补充的进程映射提供。证书通过 `AGENT_CERT_DIR` 只读挂到 `/run/certificates`，文件配置使用容器内路径。工作区卷挂到 `/service/workspace`。宿主默认 `127.0.0.1:15002`，可用 `BIND_ADDRESS`、`BACKEND_PORT` 调整。
-2. 执行 `bash deploy.sh prepare --pull`。断网改用 `bash deploy.sh prepare --load ../quality-agent-1.0.0.tar.gz`。这一步只导入并核对镜像。用 `bash deploy.sh check` 预检应用。
-3. 按[首次部署](../first-deployment.md)核准目标。默认 validate 时用 `bash deploy.sh db-migrate` 独立迁移。显式 auto 可先用 `bash deploy.sh db-prepare`。这两个前台任务使用可写目标目录。轻量应用还需单独向 `bash deploy.sh admin-init` 传递 `FIRST_ADMIN_FILE` 路径，任务完成后撤除该输入。
-4. 执行 `bash deploy.sh activate`。常驻容器只读挂载目标，重启直接执行已选策略。已绑定 auto 在开放请求前持锁检查增量，无额外启动器。停止写入并核对备份后再升级。直接调用 Compose 前导出与部署相同的 `AGENT_TARGET_DIR`，查看服务时按部署情况附加 `-f compose.file.yaml` 和 `-f compose.certificates.yaml`，保持相同项目名、绑定与变量。
+1. 核对 `release.env`，将 `AGENT_TARGET_DIR` 指向绝对路径的数据库目标批准目录（默认编排目录上一级的 `.startup/targets/`）。通过进程变量或受控绝对路径的 `APP_ENV_FILE` 传入配置；需要自定义证书时通过 `AGENT_CERT_DIR` 只读挂到 `/run/certificates`。工作区卷挂到 `/service/workspace`，宿主默认监听 `127.0.0.1:15002`（可用 `BIND_ADDRESS`、`BACKEND_PORT` 调整）。
+2. 执行 `bash deploy.sh prepare --pull`（断网改用 `bash deploy.sh prepare --load ../quality-agent-1.0.0.tar.gz`）导入并校验镜像，随后执行 `bash deploy.sh check` 预检配置。
+3. 按[首次部署准备](../first-deployment.md)完成数据库目标核准。默认 `validate` 模式下执行 `bash deploy.sh db-migrate`（显式 `auto` 时可用 `bash deploy.sh db-prepare`），这两个一次性前台任务使用可写目标目录；轻量应用另通过 `FIRST_ADMIN_FILE` 执行 `bash deploy.sh admin-init` 并在完成后撤除文件。
+4. 执行 `bash deploy.sh activate` 启动常驻容器（目标目录自动切为只读挂载）。日常直接调用 Compose 查看状态或日志时，需保持相同的项目名、`AGENT_TARGET_DIR` 及附加文件参数（如 `-f compose.file.yaml`、`-f compose.certificates.yaml`）：
 
 ```sh
 docker compose -p quality-agent --env-file release.env -f compose.yaml ps
@@ -211,8 +195,10 @@ docker compose -p quality-agent --env-file release.env -f compose.yaml start app
 
 ## 升级与回退
 
-1. 升级前确认宿主接口和数据库兼容性，备份数据库、工作区和配置。保留上一版目录及镜像，记录当前服务目录、项目名和卷名。保持应用名、`AGENT_PRINCIPAL_ID`、`AGENT_ID` 与员工编号稳定。旧共享历史须先[隔离入口](../first-deployment.md#登录与历史升级)。
-2. 新版本在独立目录预检通过后再切换。直接后台运行时，先在旧目录执行 `bash service.sh stop`，再到新目录执行 `bash service.sh start production`。systemd 托管时先停止原单元，切换工作目录后启动，修改过单元还要先执行 `sudo systemctl daemon-reload`。生产 Compose 在新版编排目录执行 `bash deploy.sh activate`。只修改配置时，预检通过后按托管方式执行 `bash service.sh restart production`、`sudo systemctl restart agent-quality-agent.service` 或 `bash deploy.sh activate`。
-3. 切换后失败，保持入口关闭，记录失败阶段、目标版本及脱敏日志。停掉失败版本，避免新旧进程同时写库。兼容时恢复匹配的旧配置，进入保留的旧目录重新检查并上线，缺少旧镜像时先重新拉取或导入。不兼容时停写并成套恢复数据库、工作区、配置和匹配版本。脚本不会自动降级数据库。再次核对身份、历史和用户隔离后恢复流量。
-
-业务发布说明须提醒调用方携带可验证的登录或用户委托。仍使用旧 `messages` 请求的客户端需改传本轮 `input` 和可选 `session_id`，收到 202 后查询运行或订阅会话。默认本地工具集合为空，业务应用须显式注册工具并按用户授权。见[调用示例](../../README.md#http-api)。
+1. **升级前准备**：核对宿主前端协议和数据库兼容性，备份数据库、持久工作区与配置，保留上一版程序目录或镜像。保持应用名、`AGENT_PRINCIPAL_ID`、`AGENT_ID` 与用户编号映射稳定，数据库变更前对照[已有环境升级](../first-deployment.md#已有环境升级)检查修订区间与锁风险。
+2. **预检与切换**：新版本在独立目录通过预检（并按需完成数据库迁移）后再切换：
+   - 直接后台运行：先在旧目录 `bash service.sh stop`，再到新目录 `bash service.sh start production`。
+   - systemd 托管：停旧单元、切换目录（改动单元文件后执行 `systemctl daemon-reload`）再启动。
+   - 生产 Compose：在新版编排目录执行 `bash deploy.sh activate`。
+   - 仅改配置时：预检通过后按托管方式执行 `restart production`、`systemctl restart` 或 `deploy.sh activate`。
+3. **故障回退**：切换失败时保持入口关闭，停掉新版本进程并记录失败阶段与脱敏日志，严禁新旧版本同时写库。若数据库向前兼容，恢复旧配置并在旧目录预检上线；若不兼容，须成套恢复同时间点的数据库、工作区、配置与旧版本（脚本不会自动降级数据库），完成[上线核验](../first-deployment.md#启动与核对)后再开放流量。

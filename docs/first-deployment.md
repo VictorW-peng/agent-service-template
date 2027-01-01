@@ -1,66 +1,59 @@
 # 首次部署准备
 
-正式部署选择 [Linux 源码运行](releases/README.md#部署正式源码包)或[生产 Compose](releases/README.md#部署正式镜像)。两条路径都要求正式访问策略、模型配置、PostgreSQL 和持久工作区。生产须提供完整的数据库分字段和目标批准。本机调试默认助手仍可[使用 SQLite](../README.md#选择存储)。独立迁移命令只处理已配置的 PostgreSQL。
+正式部署可选用 [Linux 源码部署](releases/README.md#部署正式源码包)或[生产 Compose 镜像部署](releases/README.md#部署正式镜像)。两条路径都要求接入正式身份认证、可用模型端点、专用 PostgreSQL 数据库和版本目录外的持久工作区。[生产编排](../backend/deploy/compose/compose.yaml)只启动后端服务，网页由宿主前端提供。
 
-准备一个从应用主机或容器可达的 PostgreSQL 14+ 实例，以及支持流式 Chat Completions 的模型端点、模型名和 API Key。[生产编排](../backend/deploy/compose/compose.yaml)只启动后端服务，网页由宿主前端提供。使用已有数据库实例时，在其中为本项目和环境建立独立的 UTF8 数据库。若通过 Nacos 发现 MCP 工具，另备 Nacos 配置，见[本机启动](../README.md#本机启动)。
+本机单人调试默认助手可显式选用 [SQLite](../README.md#选择存储)，但所有独立迁移命令与正式部署均仅面向 PostgreSQL。
 
-## 登录与历史升级
+## 上线前提与认证接入
 
-以下旧修订记录用于核对历史。新项目仅接受 v2 登记及[已审阅区间](../backend/app/framework/db/protocol_v2/README.md)，历史 SQL 不用于新库部署。
+部署前先落实以下前提条件：
 
-正式环境采用默认的 `AGENT_AUTH_MODE=required`。若从本地示例复制，请将 `development` 改为 `required`，在 [BusinessApp.access](business-agent.md#接入已有登录和权限) 装配身份解析与权限判定。模板默认助手未配置访问策略，直接部署无法通过预检。`test` 和 `production` 拒绝 `development` 模式。仅在本机单人调试时使用 `local` 开发示例中的共享身份。数据库账号和 AgentScope 服务主体均不能标识员工。上线前分别用两位员工验证会话列表、链接、订阅和操作隔离，核对网关不会记录凭据、查询参数或请求体。
-
-从共享历史版本升级时，先隔离入口并停止所有旧写入进程，备份数据库、工作区和匹配的源码包或镜像及配置，再执行下文的迁移和权限核对。`0005_session_access` 保留旧会话的空归属。旧记录不会分给第一个登录者，开发身份也无法访问。切勿让旧版本与新版本同时访问同一库。回退时保持入口隔离，停止新版本写入，成套恢复备份并验证访问范围。旧版本仍按应用共享历史，不能直接恢复多人访问。仅删除归属字段会丢失隔离依据。
-
-`0006_context_fragments` 合并两条迁移路径。已经运行过 `0005_context_fragments` 的库只补会话归属和授权清单，保留已有片段。已经运行过 `0005_session_access` 的库只补片段表。两者都从 `0004_run_results` 分出，升级时由 Alembic 选择缺失的迁移。不要手工改写版本号。
-
-从 `0006_context_fragments` 继续升级到 `0007_run_observation` 前，同样要停旧写者并备份。生产预检不迁移数据库。执行这项修订时会在 `agent_app` 中给 `t_run` 增加可空的 `internal_reason`，并创建下列三张表。旧运行的原因留空，不回填用量。应用账号需要三张表的 `id` 序列的 `USAGE` 或 `UPDATE` 权限，并具备下表的读写权限。
-
-| 表 | 应用权限 | 恢复与保留 |
-| --- | --- | --- |
-| `t_run_observation`、`log_run_step` | SELECT、INSERT、UPDATE、DELETE | 汇总和步骤随会话删除。恢复按已提交的运行状态收尾，未知的用量和耗时留空。 |
-| `log_tool_audit` | SELECT、INSERT、UPDATE | 会话删除后仍按 `created_by` 和 `run_no` 核查。未确认的调用需向源端核实，恢复不会自动重放。 |
-
-完成迁移、权限检查和恢复后，按[启动与核对](#启动与核对)确认就绪再放流量。运行和审计写入会增加短事务。审计含受限身份信息，部署方应限制查阅权限、预留长期存储并管理保留期限，模板不会自动过期。若需回退，先隔离入口并停写，另行保全升级后的审计，再成套恢复数据库、工作区、源码包或镜像及配置。
-
-`0008_knowledge_delivery` 在 `agent_app.t_run` 增加可空的 `knowledge_delivery`，保存核验后的正文、引用和访问原文所需的私有来源标识。旧行保留空值。升级前停写并备份。回退前先关闭检索并停服。只要存在一条知识交付记录，即使引用为空，迁移也会拒绝撤列。此时须保留新版读取逻辑，或成套恢复升级前的备份，避免旧代码读取未核验的候选正文。
-
-`0009_tool_confirmation` 扩展调用审计。运行账号对 `t_tool_confirmation`、`t_write_operation` 需要 SELECT、INSERT、UPDATE、DELETE，对独立保留的 `log_tool_confirmation` 需要 SELECT、INSERT、UPDATE，三张表的 id 序列均需 USAGE 或 UPDATE。停写、备份并核实未决操作后升级。存在确认、操作或扩展审计数据时禁止直接降级。回切代码和配套备份前须先对照源端回执，回退不会撤销业务写入。
-
-`0010_embedded_mcp_service` 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键无序列，运行账号需 SELECT、INSERT、DELETE），并放宽 `log_tool_audit` 约束允许 `owner_kind='service'`。存在 `t_mcp_confirmation_jti` 或 `owner_kind='service'` 审计记录时禁止直接降级。
-
-`0011_native_thinking` 增加 `t_thinking_segment`、`t_thinking_part` 和部分索引 `idx_session_projection`。运行账号需要正文表的读写、删除及对应序列权限。升级前先备份并核对[宿主与存储升级顺序](../.scratch/thinking-stream/design.md#7-升级与回退)。存在思考段时禁止直接降级。回退必须保留鉴权读取与到期清理。恢复备份时先隔离并清理已过期内容，确认撤权仍生效后再开放。
-
-本机 SQLite 使用格式 10。先停服并备份完整 `.storage` 目录。启动时在同一事务中升级格式 9 并校验结构。格式 8 及更早的旧文件会原样保留并拒绝启动，即使未启用检索、写入工具或内置 `/mcp` 也需要处理。停服后备份完整 `.storage` 目录，另选空工作区启动。切换数据库不搬迁历史。
+1. **强制正式认证**：`test` 和 `production` 环境仅允许 `AGENT_AUTH_MODE=required`（代码默认值），拒绝 `development` 模式。请在 [BusinessApp.access](business-agent.md#接入已有登录和权限) 中装配业务登录解析与权限判定（或按需启用内置桥接／轻量应用）。模板默认助手未装配访问策略，直接上线会在预检阶段被拦截。
+2. **明确稳定身份**：数据库账号和 AgentScope 服务主体仅代表应用运行身份，不能代表员工。每个员工须通过已验证的登录或用户委托映射到稳定用户编号；上线前须检查网关与反向代理不会记录凭据、查询参数或请求体。
+3. **模型与可选能力**：准备支持流式 Chat Completions 与工具调用的模型端点、模型名和 API Key；若需通过 Nacos 发现 MCP 工具或启用知识库检索、外部 Skill，按对应文档提前准备私有配置和外部服务连通性。
 
 ## 数据库与运行身份
 
 ### 新建应用库
 
-由 Infra 提供 PostgreSQL 14+ UTF8 专库。每项目每环境一个应用登录，迁移与常驻服务共用。禁止超级用户和跨库管理权限。需要 CONNECT，缺域时要库 CREATE，建表时需域 USAGE 和 CREATE。批准的预建应用域可归应用账号、当前库所有者或 `pg_database_owner`，对象、版本表和元数据仍核对应用属主。登录具有改表能力，锁和只读检查不能隔离同库权限。业务工具严禁开放任意 SQL。
+由 Infra 为每个应用、每个环境准备一个独立的 PostgreSQL UTF8 专库（推荐 PostgreSQL 17，最低兼容 14+）和单个应用登录账号（迁移与常驻服务共用）。禁止授予超级用户或跨库管理权限：该账号只需目标库的 `CONNECT`、缺 schema 时的库级 `CREATE`，以及目标 schema 的 `USAGE` 与 `CREATE`。预建的应用域可归应用账号、当前库所有者或 `pg_database_owner`，但元数据、受管对象与迁移历史均核对应用属主。由于运行账号具备改表能力，业务工具严禁开放任意 SQL。
 
-1. 对照 [startup.json](../backend/startup.json) 与[配置约定](releases/README.md#三环境配置)，在进程或指定的单一私有文件设置 `PROJECT_ID`、`APP_NAME`、`AGENT_ID`，模型三项、认证策略、持久工作区和 `DATABASE_TYPE=postgresql`。逐项填写 `DATABASE_HOST`、`DATABASE_PORT`、`DATABASE_NAME`、`DATABASE_USERNAME`、`DATABASE_PASSWORD` 和 `DATABASE_SSL_MODE`。口令原样传递。TLS 支持 disable、prefer、require、verify-ca、verify-full。后两者须用 `DATABASE_SSL_ROOT_CERT` 指向服务可读的 CA 文件。
-2. `DATABASE_TARGET_FILE` 指向服务私有的 `.startup/targets/<环境>.json`。按[绑定样例](../backend/app/framework/db/protocol_v2/agent-target.example.json)由批准方核对项目、环境、专库、实例、实际库名、精确路由、服务器地址端口与 OID。初次省略 `database_id`。原生和容器分别核准。仅 local、test 交互式 `prepare` 可现场核准内网专库，核实后输入 `yes`。变更路由、克隆和恢复后重新核准。
-3. `domains` 仅列本方 `agentscope`、`agent_app`、按需的 `light_app` 与审定业务域。双方均预建时，按[预留样例](../backend/app/framework/db/protocol_v2/agent-reserved.example.json)显式列出空的对端域。仅预建对端域时由对端先登记。两端复用相同登录与库标识，各自管理授权域。轻量独占登录职责，桥接依赖后端授权。
-4. 初次准备须能原子写回目标目录。只读时先在受控可写挂载执行。数据库已提交而绑定写回中断时，保留原批准，核对登记和实测证据后重跑准备。已绑定启动及重启允许只读目标目录。
+1. **填写连接分字段**：对照 [startup.json](../backend/startup.json) 与[三环境配置](releases/README.md#三环境配置)，在进程环境或 `APP_ENV_FILE` 指定的单一私有文件中配置 `PROJECT_ID`、`APP_NAME`、`AGENT_ID`、模型三项、认证策略、持久工作区（`AGENT_WORKSPACE_DIR`）与 `DATABASE_TYPE=postgresql`，并逐项填写 `DATABASE_HOST`、`DATABASE_PORT`、`DATABASE_NAME`、`DATABASE_USERNAME`、`DATABASE_PASSWORD` 和 `DATABASE_SSL_MODE`（密码原样传递；TLS 为 `verify-ca` 或 `verify-full` 时同时配置可读的 `DATABASE_SSL_ROOT_CERT`）。
+2. **核准目标文件**：将 `DATABASE_TARGET_FILE` 指向服务私有的 `.startup/targets/<环境>.json`。参照[目标绑定样例](../backend/app/framework/db/protocol_v2/agent-target.example.json)，由批准方核对项目、环境、实例、实际库名、连接路由、服务端地址端口与数据库 OID（首次绑定省略 `database_id`）。原生运行与容器运行须分别核准；仅 `local` 和 `test` 下的交互式 `prepare` 允许现场核准内网专库，路由变更、克隆或恢复后必须重新核准。
+3. **多 schema 分域与对端预留**：`domains` 仅列出本服务负责管理的 `agentscope`、`agent_app`、按需的 `light_app` 与已审定的业务域。若同库还包含业务后端域，参照[对端预留样例](../backend/app/framework/db/protocol_v2/agent-reserved.example.json)显式列出预留的对端域；两端复用同一应用账号与库标识，各自管理授权域。轻量应用独占登录职责，桥接模式依赖业务后端授权。
+4. **首次写回与只读运行**：首次准备（`prepare` 或 `db-migrate`）需要目标目录支持原子写回；绑定写回后，常驻启动与重启均允许目标目录只读挂载。若数据库提交已成功但目标文件写回中断，保留原批准核对后重跑准备即可。
 
-首次核准和 `db-inspect` 的文本输出先显示生效的连接入口（`DATABASE_HOST` 和 `DATABASE_PORT`）。如果 PostgreSQL 实际接收连接的地址或端口不同，会另列服务端，例如“连接入口 db.example.org:5442，PostgreSQL 服务端 172.18.0.2:5432”。IPv6 地址用方括号标出，如 `[::1]:5432`。请按服务可访问的入口配置，向 Infra 核实映射关系后再确认。目标绑定仍记录两端地址和端口。
+首次核准和 `db-inspect` 的输出会优先显示生效的连接入口（`DATABASE_HOST:DATABASE_PORT`）；当存在端口映射或代理导致 PostgreSQL 实际监听地址不同时，会另行列出服务端地址（IPv6 用方括号表示），请向 Infra 核实映射关系后再确认。
 
 ### 已有环境升级
 
-停写、备份并演练恢复。核对[数据库变更审阅材料](../backend/app/framework/db/protocol_v2/README.md)中的支持区间、锁、权限和业务依赖。拒绝旧版、未知对象、无归属业务库、历史漂移及缺权。禁止改历史、补授权、清库或降级。恢复时重新核准路由与归属。
+1. **停写与备份**：先暂停入口流量、等待活动运行结束，并对完整数据库、目标绑定文件、持久工作区及上一版程序／配置执行备份与恢复演练。
+2. **审阅变更区间**：核对[单账号 PostgreSQL 变更审阅](../backend/app/framework/db/protocol_v2/README.md)中的目标修订、锁行为、对象权限与业务域依赖。服务会拒绝未知对象、历史漂移、未登记库和权限缺失，禁止手工改写版本表、强行补授权或直接降级。
+3. **独立审计与回退原则**：运行观测中的 `log_tool_audit` 与 `log_tool_confirmation` 独立于用户会话保留，部署方应按合规要求限制查阅并规划存储保留期。若升级后发现不兼容故障，须保持入口隔离、停止新版本写入并留存新增审计证据，再成套恢复同时间点的数据库、工作区和上一版服务（切勿让新旧版本同时写库）。
+
+框架迁移目标 [`0011_native_thinking`](../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 增加 `t_thinking_segment`、`t_thinking_part` 和部分索引 `idx_session_projection`。先升级所有宿主并断开旧连接，再迁移存储、核实表的读写和删除权限及序列权限，最后启用[思考事件](current/agent-service.md#思考与模型配置)。已有思考段时禁止直接降级。回退时停止新写入，保留鉴权读取和到期清理。恢复备份后先在隔离环境清理过期内容并确认撤权生效。
+
+本机 SQLite 升级前停服并备份完整 `.storage`。启动事务可将格式 9 升至 10。更早的文件会原样保留并拒绝启动，可另选空工作区，切换存储不会搬迁历史。
 
 ## 启动与核对
 
-- Linux 源码完成 `bash service.sh install production` 后运行 `bash service.sh check production`，再执行 `bash service.sh db-inspect production`。前者离线核查声明、安装和配置。后者只读核对数据库。模型响应须上线前另行实测。
-- 本机默认 auto，测试、生产默认 validate。空库或落后时阻断就绪。受控执行 `bash service.sh db-migrate production`，再用 `db-validate production` 校验。仅轻量应用另行执行 `admin-init production`，按[首管说明](../backend/app/business/light/README.md)使用隐藏输入或一次性文件，完成后撤除输入并复核。迁移本身不创建成员。
-- 显式 `DATABASE_MIGRATION_MODE=auto` 使已绑定服务在每次启动及托管重启时持锁复查、补修订并重验，随后开放请求。撤除后测试和生产恢复 validate。外管显式 disabled 跳过内置版本和迁移，仍核验绑定、归属、对象、访问及首管条件，标明版本未验。禁止外管执行内置迁移。
-- 生产 Compose 按[生产镜像步骤](releases/README.md#部署正式镜像)执行。两种部署均须验证生产模型、正式身份、芯境材料、数据库与工作区。
+### 预检与迁移步骤
 
-两种部署逐项独立核对，记录平台、应用版本、验证结果与失败阶段。只保留脱敏诊断。
+- **离线预检与只读核库**：Linux 源码部署在完成 `bash service.sh install production` 后，先执行 `bash service.sh check production` 校验配置声明与依赖锁，再执行 `bash service.sh db-inspect production` 只读核对数据库与目标绑定。
+- **显式迁移与校验**：`test` 和 `production` 默认 `DATABASE_MIGRATION_MODE=validate`（空库或修订落后会阻断启动）。确认准备就绪后，按以下顺序执行：
+  1. `bash service.sh db-migrate production`：持整库锁执行受支持区间的迁移。
+  2. 仅轻量应用执行 `bash service.sh admin-init production`，按[首管初始化](../backend/app/business/light/README.md#首次迁移与首管初始化)使用隐藏输入或一次性 `FIRST_ADMIN_FILE`，完成后立即撤除输入文件。
+  3. 执行 `bash service.sh db-validate production`，核对结构、修订、运行权限和返回状态。轻量应用缺首管时会返回 `status=pending`、`next=admin-init`，即使退出码为 0 也须先开通首管再复验。
+  4. 校验就绪后执行 `bash service.sh start production` 或启动托管服务。
+- **其他迁移模式**　`auto` 允许 `prepare`、`db-prepare` 与已绑定服务启动或托管重启时持锁迁移。`disabled` 由外部管理结构，启动跳过内置修订检查，仍校验目标绑定、归属与权限。该模式禁止 `db-migrate`，显式 `db-validate` 仍严格检查内置修订。
+- **生产 Compose**：默认 `validate` 模式按[部署正式镜像](releases/README.md#部署正式镜像)依次执行 `deploy.sh prepare`、`check`、`db-migrate`（及按需的 `admin-init`）与 `activate`。
 
-1. 从启动日志确认 `Agent storage: PostgreSQL`。默认访问 `http://127.0.0.1:15002/api/health`，如配置 `AGENT_API_PREFIX=/api/agent`，改用 `/api/agent/health`。确认 HTTP 200、`status=ok`、`model_configured=true`，且 `app`、`version` 与交付记录相符。通过网关核对相同响应。
-2. 按 [HTTP API](../README.md#http-api) 验证未登录访问会话返回 401、无准入权限返回 403。员工甲用有效登录发起带标记的首问，确认 202、流式回答和最终结果。重启服务，用同一 `session_id` 追问该标记，核对历史。
-3. 用同样具有应用准入权限的员工乙查看列表，确认看不到甲的会话。直接访问甲的会话详情、订阅和运行应返回 404。升级或[回退](releases/README.md#升级与回退)后复核。
+### 上线核验清单
 
-启动错误会标出失败阶段。数据库返回 SQLSTATE 时，日志也会记录该代码。迁移遇到 `42501` 时核对目标库、schema 和已有对象的所有者。若提交后校验失败，按提示核对具体版本表、应用表及序列的权限。运行进程不会修改授权。修正配置或权限后用原命令重启，数据库错误不会触发 SQLite 兜底。
+每次正式部署或升级后，须逐项实测并记录版本、环境与脱敏诊断结果，全部通过后再放开业务流量：
+
+1. **存储与健康检查**：确认启动日志输出 `Agent storage: PostgreSQL`。访问健康接口（默认 `/api/health`，若配置 `AGENT_API_PREFIX=/api/agent` 则访问 `/api/agent/health`），核对返回 HTTP 200、`status=ok`、`model_configured=true`，且 `app`、`version` 与交付记录一致，再通过业务网关复核相同响应。
+2. **认证拦截与持久化恢复**：按 [HTTP API](../README.md#http-api) 验证未携带身份访问会话返回 401、无助手准入返回 403。使用员工甲的有效登录发起带标记的首轮提问，确认 202、流式回答与终稿；重启服务后用同一 `session_id` 追问该标记，确认历史完整接续。
+3. **双员工会话隔离**：使用同样具备应用与助手准入权限的员工乙查询会话列表，确认无法看到员工甲的会话；直接访问员工甲的会话详情、SSE 订阅与运行详情均返回 404。升级或[回退](releases/README.md#升级与回退)后同样须复核此项。
+
+启动失败时日志会明确标出失败阶段及数据库 SQLSTATE（如遇到 `42501` 权限不足，按提示核对库、schema、表及序列属主与权限）。运行进程不会自动修改授权，也不会在数据库错误时回退到 SQLite；修正配置或权限后重跑原命令即可。

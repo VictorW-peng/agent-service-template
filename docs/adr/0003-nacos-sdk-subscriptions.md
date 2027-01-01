@@ -1,8 +1,6 @@
----
-status: accepted
----
-
 # 通过 Nacos 官方 Python SDK 接入配置中心与 MCP 注册中心
+
+> **状态　现行**　Nacos 监听配置并订阅精确版本，更新 [0002](0002-mcp-service-version-binding.md) 的刷新方式。见[工具指南](../current/agent-service.md#工具接入与结果展示)。
 
 本决策取代 [ADR 0002](0002-mcp-service-version-binding.md) 中关于绑定变更在重启后生效的约定。业务方在 Nacos 页面发布配置后，运行中的 Agent 通过订阅更新可用工具。
 

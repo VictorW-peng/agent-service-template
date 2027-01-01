@@ -39,13 +39,17 @@ python scripts/package_skill.py ./src/metrology --image agent-service-template-b
 
 输出必须是新的目录，与源目录互不包含。命令不拉取镜像。使用镜像基础 Python 的 pip 安装 wheel 到空 `vendor/`，由后端 `.venv/bin/python` 校验目标系统、架构、Python 主次版本、ABI 和依赖集合。所有检查通过后才发布完整目录，生成 `skill-package.json`。整包搬运，保留旧版供回退。不要复制准备机虚拟环境或修改现场虚拟环境。每个包各自保存依赖，不同包和版本中的相同库会重复占用磁盘。
 
-**升级前检查交付清单。** 有额外依赖时，格式 1 清单中的 `files` 记录 `vendor/` 下每个文件的相对路径和字节数。执行前会对照制包时的记录检查现场副本。缺少 `files` 的旧依赖包需用新版目标镜像重新制作，回退用的版本也要提前重制。没有额外依赖的包无需为此重制。
+**升级与回退前检查清单**　含额外依赖的包必须在格式 1 清单的 `files` 中记录 `vendor/` 下每个文件的相对路径和字节数。执行前会核对现场副本，回退包也须通过同样的检查。清单缺项时用目标镜像重新制包。
 
 ## 首次挂载
 
-使用[生产 Compose](releases/README.md#部署正式镜像)时，在交付的 `compose.yaml` 中合入下方字段，保留已有工作区卷和私有配置挂载。将示例的 `./skills` 换成版本目录外的绝对路径，升级时复用。首次挂载按交付脚本执行 `check` 和 `activate`。
+### 交付的生产 Compose
 
-以下命令针对业务自行维护的编排。`./skills` 位于仓库外的部署目录，和现场的 `docker-compose.yaml` 同级。容器通过 `/service/skills` 读取这份目录。模板仓的 `backend/app/framework/agentscope/skills/` 只存放框架代码。
+使用[生产 Compose](releases/README.md#部署正式镜像)时，在交付的 `compose.yaml` 中合入下方挂载字段，保留已有工作区卷和私有配置挂载。将 `./skills` 换成版本目录外的绝对路径，升级时复用。按交付脚本执行 `check` 和 `activate`。
+
+### 业务自行维护的 Compose
+
+以下示例使用现场的 `docker-compose.yaml`，`./skills` 与该文件同级，位于仓库外的部署目录。容器通过 `/service/skills` 读取该目录。模板仓的 `backend/app/framework/agentscope/skills/` 只存放框架代码。
 
 无 Skill 时不用创建目录。按[首次部署](first-deployment.md)准备工作区、数据库和模型，导入[目标后端镜像](releases/README.md#部署正式镜像)。基于生产编排合并下述挂载，保持项目名、镜像、端口、目标目录和工作区卷。文件注入时由 `APP_ENV_FILE` 指向只读配置，不将私有文件交给 Compose 插值。
 
@@ -79,7 +83,7 @@ services:
 
 `name` 与主说明声明一致。不填 `release` 时直接使用 `skills/<name>/`。名称和版本各占单层目录，不含路径、空白或点段。名称不区分大小写判重。未列入清单的包不会启用。省略 `allow_scripts` 时只允许阅读，设为布尔值 `true` 后仍须由业务应用[注册操作规则](business-agent.md#声明本地和远程工具)，并通过脚本授权。仅在整包脚本都只读时使用示例的包级 `query`。混合包可用 `scripts` 为每个脚本分别指定 `operation` 和可选的 `result`，单项声明优先。脚本和依赖共享后端容器，未经审查的代码不得启用。
 
-首次增加挂载需要更新容器配置。确认无活动运行后，在部署目录执行
+仅自行维护 `docker-compose.yaml` 时，首次增加挂载须更新容器配置。确认无活动运行后，在部署目录执行以下命令。
 
 ```sh
 docker compose -f docker-compose.yaml config --quiet
@@ -101,7 +105,7 @@ docker compose -f docker-compose.yaml up -d --no-build --pull never --wait
 
 ## 失败和复验
 
-先检查 `docker compose -f docker-compose.yaml logs app`。清单无效时检查 JSON 和条目，单项缺失或名称不符时核对目录与主说明。脚本失败按运行 ID 和调用 ID 定位，核对工具状态，不能只凭对话结束判定成功。
+生产部署按交付编排查看 `app` 日志，自行维护编排时可执行 `docker compose -f docker-compose.yaml logs app`。清单无效时检查 JSON 和条目，单项缺失或名称不符时核对目录与主说明。脚本失败按运行 ID 和调用 ID 定位，核对工具状态，不能只凭对话结束判定成功。
 
 - `invalid_package` 表示依赖或清单不完整。核对随包清单、声明和直接、传递依赖的实际文件。即使后端或另一份包中已有同名库也应重新交付整包。
 - `incompatible_target` 时核对 Linux 架构、Python 主次版本和 ABI。目标选错时用正确镜像重新制包。`execution_failed` 是执行失败的通用记录。在匹配的测试环境复现脚本导入，确认动态库缺失后再更新镜像。

@@ -1618,6 +1618,24 @@ test("static HTML prototypes open offline without console or script errors", asy
   }
 });
 
+test("prototype links switch between a conversation deep link and embedded entries", async ({ page }) => {
+  const origin = "http://127.0.0.1:4178";
+  const prototypes = path.resolve("../docs/prototype");
+  await page.route(origin + "/**", route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const file = pathname.startsWith("/chat/") ? "web-app.html" : pathname.slice(1);
+    if (file !== "web-app.html" && file !== "chat-entries.html") return route.abort();
+    return route.fulfill({ path: path.join(prototypes, file) });
+  });
+
+  await page.goto(origin + "/chat/s_a08_flagship");
+  await page.getByRole("link", { name: "嵌入态原型 →" }).click();
+  await expect(page).toHaveURL(origin + "/chat-entries.html");
+  await page.getByRole("link", { name: "← 独立完整页原型" }).click();
+  await expect(page).toHaveURL(origin + "/web-app.html");
+  await expect(page.locator("#chatStage")).toBeVisible();
+});
+
 test("sidebar groups sessions by local day, refreshes across midnight, and blocks deleting active runs", async ({ page }) => {
   await page.clock.install({ time: new Date(2026, 11, 24, 23, 59, 0) });
   const sessions = [
