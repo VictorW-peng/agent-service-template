@@ -100,15 +100,20 @@ function Page({ home, viewer }: { home: string; viewer: Viewer }) {
       if (narrow.matches) setSide(false);
     };
     const resize = () => setSide(!narrow.matches);
+    const onVisibility = () => {
+      if (!document.hidden) loadList();
+    };
     const poll = window.setInterval(() => {
       if (!document.hidden) loadList();
-    }, 10000);
+    }, 60000);
     window.addEventListener("popstate", back);
+    document.addEventListener("visibilitychange", onVisibility);
     narrow.addEventListener("change", resize);
     return () => {
       document.title = title;
       clearInterval(poll);
       window.removeEventListener("popstate", back);
+      document.removeEventListener("visibilitychange", onVisibility);
       narrow.removeEventListener("change", resize);
     };
   }, [loadList, prefix, app.name]);

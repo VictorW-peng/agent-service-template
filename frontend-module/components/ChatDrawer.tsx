@@ -42,6 +42,7 @@ export function ChatDrawer({
         binding={binding}
         resolvedTheme={resolvedTheme}
         open={open}
+        live={open}
         onClose={close}
         closeButtonRef={closeButtonRef}
         closeTitle="收起助手"

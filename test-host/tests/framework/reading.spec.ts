@@ -27,7 +27,7 @@ async function open(page: Page, entry = "page") {
     const fetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       if (!String(input).includes("/events?")) return fetch(input, init);
-      let seq = 100;
+      let seq = Number(new URL(String(input), location.origin).searchParams.get("after")?.split(":").at(-1) ?? 100);
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           window.emit = (type, fields) => {
@@ -236,22 +236,26 @@ test("old frames cannot replace a different session after navigation", async ({ 
   await expect(answer).toHaveText("另一会话");
 });
 
-test("closing and reopening the drawer keeps its live session and host focus, while switching binding drops pending frames", async ({ page }) => {
+test("closing and reopening the drawer pauses its stream and refreshes on reopen, while switching binding drops pending frames", async ({ page }) => {
   const answer = await open(page, "drawer");
   await pause(page);
   await delta(page, "旧");
   await expect(answer).toHaveText("旧");
   await delta(page, "末段");
+  const firstEmit = await page.evaluateHandle(() => window.emit);
+  await page.route("**/api/agent/sessions/S", r => r.fulfill({
+    json: { ...snapshot, runs: [...history, { ...active, answer: "旧末段" }], cursor: "S:102" },
+  }));
   await page.getByRole("button", { name: "收起助手" }).click();
   const trigger = page.getByRole("button", { name: "Open" });
   await expect(trigger).toBeFocused();
   await expect(page.getByRole("complementary", { name: "对话助手" })).toBeHidden();
   await trigger.click();
-  await page.clock.runFor(16);
+  await page.waitForFunction(prev => window.emit !== prev, firstEmit);
   await expect(answer).toHaveText("旧末段");
   await delta(page, "待丢弃");
   await page.route("**/api/agent/sessions/S", r => r.fulfill({
-    json: { ...snapshot, runs: [{ ...active, answer: "重新打开" }], cursor: "S:102" },
+    json: { ...snapshot, runs: [{ ...active, answer: "重新打开" }], cursor: "S:103" },
   }));
   await page.getByRole("button", { name: "B", exact: true }).click();
   await page.getByRole("button", { name: "A", exact: true }).click();

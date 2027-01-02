@@ -114,17 +114,22 @@ test.describe("foundation", () => {
   });
 
   for (const entry of ["widget", "drawer"]) {
-    test(`R06 direct ${entry} waits for first open, restores focus and keeps the draft and stream`, async ({ page }) => {
+    test(`R06 direct ${entry} waits for first open, restores focus and keeps the draft${entry === "widget" ? " and stream" : " while pausing stream on close"}`, async ({ page }) => {
       const emit = await controlledStream(page);
       const requests: string[] = [];
       page.on("request", r => {
         if (r.url().includes("/api/")) requests.push(new URL(r.url()).pathname);
       });
       let opening!: Route;
+      let reads = 0;
       await page.route("**/api/agent/app", r => { opening = r; });
-      await page.route("**/sessions/S1", r => r.fulfill({ json: {
-        ...snapshot, active_run_id: "R1", runs: [{ ...run, status: "running", answer: "在用" }],
-      } }));
+      await page.route("**/sessions/S1", r => {
+        reads++;
+        return r.fulfill({ json: {
+          ...snapshot, active_run_id: "R1",
+          runs: [{ ...run, status: "running", answer: reads === 1 ? "在用" : "在用工装" }],
+        } });
+      });
       // Use the unwrapped host, including a preselected session.
       await page.goto("/embedded?" + entry + "&sid=S1");
       const trigger = entry === "widget" ? page.locator(".ag-launcher-fab") : button(page, "Open");
@@ -152,17 +157,28 @@ test.describe("foundation", () => {
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();
       await expect(close).toBeHidden();
-      if (entry === "drawer") await expect(trigger).toHaveAttribute("data-close-count", "1");
+      if (entry === "drawer") {
+        await expect(trigger).toHaveAttribute("data-close-count", "1");
+        expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([true]);
+      }
       await emit("answer.preview", { run_id: "R1", n: 1, text: "工装" });
       await trigger.click();
       await expect(close).toBeFocused();
       await expect(input(page)).toHaveValue("未发送草稿");
       await expect(page.locator(".answer")).toHaveText("在用工装");
-      expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([false]);
-      expect(requests).toEqual(["/api/agent/app", "/api/agent/sessions/S1"]);
+      if (entry === "widget") {
+        expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([false]);
+        expect(requests).toEqual(["/api/agent/app", "/api/agent/sessions/S1"]);
+      } else {
+        await expect.poll(() => page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([true, false]);
+        expect(requests).toEqual(["/api/agent/app", "/api/agent/sessions/S1", "/api/agent/sessions/S1"]);
+      }
       await close.click();
       await expect(trigger).toBeFocused();
-      if (entry === "drawer") await expect(trigger).toHaveAttribute("data-close-count", "2");
+      if (entry === "drawer") {
+        await expect(trigger).toHaveAttribute("data-close-count", "2");
+        expect(await page.evaluate(() => window.streamSignals.map(s => s.aborted))).toEqual([true, true]);
+      }
     });
 
     test(`R06 ${entry} gives nested dialogs and history the first Escape`, async ({ page }) => {
@@ -267,16 +283,19 @@ test.describe("foundation", () => {
           await page.keyboard.press("Escape");
           await expect(page.getByRole("region", { name: "历史记录" })).toHaveCount(0);
           await expect(drawer).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(drawer).toBeHidden();
+          await expect(trigger).toBeFocused();
+          await trigger.click();
         }
         await input(page).fill(run.input);
         await button(page, "发送").click();
         await expect(page.locator(".answer")).toHaveText("在用");
         await expect.poll(() => !!first).toBeTruthy();
-        if (collapsible) {
-          if (entry === "drawer") await page.keyboard.press("Escape");
-          else await button(page, "收起助手").click();
+        if (entry === "widget") {
+          await button(page, "收起助手").click();
           await expect(page.getByRole("complementary")).toBeHidden();
-          await expect(page.getByRole("button", { name: entry === "drawer" ? "Open" : /展开 AI 助手/ })).toBeFocused();
+          await expect(page.getByRole("button", { name: /展开 AI 助手/ })).toBeFocused();
         }
         // EOF after a preview. The second snapshot includes one more committed event.
         await first.fulfill({ contentType: "text/event-stream", body:
@@ -286,7 +305,7 @@ test.describe("foundation", () => {
         await expect.poll(() => !!resumed).toBeTruthy();
         const delta = 'id: S1:5\nevent: answer.delta\ndata: {"session_id":"S1","run_id":"R1","text":"清单"}\n\n';
         await resumed.fulfill({ contentType: "text/event-stream", body: delta + delta });
-        if (collapsible) await page.getByRole("button", { name: entry === "drawer" ? "Open" : /展开 AI 助手/ }).click();
+        if (entry === "widget") await page.getByRole("button", { name: /展开 AI 助手/ }).click();
         await expect(page.locator(".answer")).toHaveText("在用工装清单");
         const paths = requests.map(req => new URL(req.url()).pathname.slice(prefix.length));
         expect(paths.filter(p => p !== "sessions")).toEqual([
@@ -1073,7 +1092,7 @@ test("live preview survives inherited SSE IDs, committed batches and repeated te
   expect(live).toBe("1");
 });
 
-test("consecutive 11-second session list reads publish each result and coalesce refreshes", async ({ page }) => {
+test("consecutive 61-second session list reads publish each result and coalesce refreshes", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   const reads: Route[] = [];
@@ -1088,7 +1107,7 @@ test("consecutive 11-second session list reads publish each result and coalesce 
       window.dispatchEvent(new Event("focus"));
       window.dispatchEvent(new Event("focus"));
     });
-    await page.clock.fastForward(11000);
+    await page.clock.fastForward(61000);
     expect(reads).toHaveLength(i + 1);
     const title = "我的会话 " + (i + 1);
     await reads[i].fulfill({ json: [{ ...summary, title }] });
@@ -4312,4 +4331,234 @@ test("RichMarkdown renders sanitized href/src and enforces target/rel on trimmed
   await expect(answer.locator('img[alt="trimmed-img"]')).toHaveAttribute("src", "https://example.com/ok.png");
   await expect(answer.locator('img[alt="local-img"]')).toHaveAttribute("src", "/app/items/thumb.png");
   expect(externalRequests).toEqual([]);
+});
+
+test("ChatDrawer disconnects SSE on close and reconnects with a fresh snapshot on reopen without stale banners", async ({ page }) => {
+  const emit = await controlledStream(page);
+  let phase = 1;
+  let sessionReads = 0;
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    if (phase === 1) {
+      return r.fulfill({
+        json: {
+          ...snapshot,
+          cursor: "S1:3",
+          active_run_id: "R1",
+          runs: [{ ...run, status: "running", answer: "初版" }],
+        },
+      });
+    }
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: "S1:5",
+        active_run_id: null,
+        runs: [{ ...run, status: "completed", answer: "重新打开后已刷新" }],
+      },
+    });
+  });
+
+  await page.goto("/embedded?drawer&sid=S1");
+  const openBtn = page.getByRole("button", { name: "Open", exact: true });
+  const closeBtn = page.getByRole("button", { name: "收起助手", exact: true });
+
+  await openBtn.click();
+  await expect(page.locator(".answer")).toHaveText("初版");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: "R1", through: 0 }, undefined, 0);
+  await emit("answer.preview", { run_id: "R1", n: 1, text: "预览" }, undefined, 0);
+  await expect(page.locator(".answer")).toHaveText("初版预览");
+  expect(await page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([false]);
+
+  // Trigger paused/error banner before closing to verify reopen starts clean.
+  await emit("access.closed", { code: "access_revoked" }, undefined, 0);
+  await expect(page.getByRole("alert")).toContainText("无权继续访问");
+
+  // Closing ChatDrawer disconnects SSE and clears stale banner state.
+  await closeBtn.click();
+  await expect(page.getByRole("complementary", { name: "对话助手" })).toBeHidden();
+  expect(await page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([true]);
+  expect(sessionReads).toBe(1);
+
+  // Reopening fetches fresh snapshot, opens a new SSE stream, and shows no stale error or deleted banner.
+  phase = 2;
+  await openBtn.click();
+  await expect(page.locator(".answer")).toHaveText("重新打开后已刷新");
+  await expect.poll(() => page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([true, false]);
+  expect(sessionReads).toBe(2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "本轮问题" })).toBeVisible();
+
+  await closeBtn.click();
+  expect(await page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([true, true]);
+});
+
+test("ChatPanel active prop pauses SSE while false and connects or reconnects cleanly when toggled true", async ({ page }) => {
+  await controlledStream(page);
+  let phase = 1;
+  let sessionReads = 0;
+  let appReads = 0;
+  await page.route("**/api/agent/app", (r) => {
+    appReads++;
+    return r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } });
+  });
+  await page.route("**/api/agent/sessions/S1", (r) => {
+    sessionReads++;
+    return r.fulfill({
+      json: {
+        ...snapshot,
+        cursor: phase === 1 ? "S1:3" : "S1:6",
+        runs: [{ ...run, answer: phase === 1 ? "面板初始内容" : "面板重新激活内容" }],
+      },
+    });
+  });
+
+  await page.goto("/embedded?panel&active=0&sid=S1");
+  await expect.poll(() => appReads).toBe(1);
+  // While active=false, neither session snapshot nor SSE stream is opened.
+  expect(sessionReads).toBe(0);
+  expect(await page.evaluate(() => window.streamSignals.length)).toBe(0);
+
+  // Activating panel connects and opens stream #0.
+  await page.getByRole("button", { name: "Resume panel", exact: true }).click();
+  await expect(page.locator(".answer")).toHaveText("面板初始内容");
+  await expect.poll(() => page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([false]);
+  expect(sessionReads).toBe(1);
+
+  // Pausing panel disconnects stream #0 without showing error banners.
+  await page.getByRole("button", { name: "Pause panel", exact: true }).click();
+  expect(await page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([true]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  // Resuming panel fetches fresh snapshot and opens stream #1.
+  phase = 2;
+  await page.getByRole("button", { name: "Resume panel", exact: true }).click();
+  await expect(page.locator(".answer")).toHaveText("面板重新激活内容");
+  await expect.poll(() => page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([true, false]);
+  expect(sessionReads).toBe(2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("minimized ChatWidget keeps SSE live and updates FAB badge during active runs and pending confirmations", async ({ page }) => {
+  const emit = await controlledStream(page);
+  const completedR2 = {
+    ...run,
+    run_id: "R2",
+    original_run_id: "R2",
+    base_run_id: "R1",
+    input: "后台执行",
+    answer: "后台已完成",
+    status: "completed",
+    pending_confirmation: null,
+    confirmations: [],
+  };
+  await page.route("**/api/agent/sessions/S1", (r) => r.fulfill({ json: snapshot }));
+  await page.route("**/api/agent/runs/R2", (r) => r.fulfill({ json: completedR2 }));
+
+  await page.goto("/embedded?widget&open=1&sid=S1");
+  await expect(page.locator(".answer")).toHaveText("分步操作");
+  await emit("stream.ready", { cursor: "S1:3", active_run_id: null, through: 0 }, undefined, 0);
+
+  // Minimize ChatWidget to FAB; SSE stream must remain open.
+  await page.getByRole("button", { name: "收起助手", exact: true }).click();
+  const fab = page.locator(".ag-launcher-fab");
+  await expect(fab).toBeVisible();
+  await expect(fab).toHaveAttribute("aria-label", "展开 AI 助手");
+  await expect(fab).toHaveAttribute("data-active-runs", "0");
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+  expect(await page.evaluate(() => window.streamSignals.map((s) => s.aborted))).toEqual([false]);
+
+  // Active run arrives while minimized -> FAB shows running badge.
+  await emit(
+    "run.accepted",
+    { run_id: "R2", original_run_id: "R2", base_run_id: "R1", retry_of_run_id: null, input: "后台执行" },
+    4,
+    0,
+  );
+  await emit("run.started", { run_id: "R2" }, 5, 0);
+  await expect(fab).toHaveAttribute("data-active-runs", "1");
+  await expect(fab).toHaveAttribute("aria-label", "展开 AI 助手（运行中）");
+  await expect(fab.locator(".fab-badge-running")).toBeVisible();
+
+  // Pending confirmation arrives while minimized -> FAB switches to pending-confirmation badge.
+  const pendingConfirmation = {
+    confirmation_id: "cfm_live_1",
+    action: "提交检修工单",
+    target: "设备 A08",
+    parameters: {},
+    impact: "暂停派工",
+    requested_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 90_000).toISOString(),
+  };
+  await emit("confirmation.requested", { run_id: "R2", confirmation: pendingConfirmation }, 6, 0);
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "1");
+  await expect(fab).toHaveAttribute("aria-label", "展开 AI 助手（1 项待确认）");
+  await expect(fab.locator(".fab-badge-confirm")).toHaveText("1");
+
+  // Confirmation resolves and run finishes while minimized -> FAB badge clears.
+  await emit(
+    "confirmation.resolved",
+    {
+      run_id: "R2",
+      confirmation: {
+        confirmation_id: "cfm_live_1",
+        action: "提交检修工单",
+        target: "设备 A08",
+        impact: "暂停派工",
+        resolution: "approved",
+        execution: "succeeded",
+        resolved_at: new Date().toISOString(),
+      },
+    },
+    7,
+    0,
+  );
+  await emit("run.ended", { run_id: "R2", status: "completed" }, 8, 0);
+  await expect(fab).toHaveAttribute("data-pending-confirmations", "0");
+  await expect(fab).toHaveAttribute("data-active-runs", "0");
+  await expect(fab).toHaveAttribute("aria-label", "展开 AI 助手");
+});
+
+test("ChatPage polls session list every 60s when visible and refreshes immediately on visibilitychange", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  let listCalls = 0;
+  await page.route("**/api/agent/app", (r) =>
+    r.fulfill({ json: { model_configured: true, viewer_key: "one", name: "助手", suggestions: [], tools: [] } }),
+  );
+  await page.route("**/api/agent/sessions", (r) => {
+    listCalls++;
+    return r.fulfill({
+      json: [{ ...summary, title: `列表版本 ${listCalls}` }],
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".history-row")).toHaveText("列表版本 1");
+  expect(listCalls).toBe(1);
+
+  // Relaxed 60s fallback interval: no poll occurs before 60s (old 10s interval would have fired 5 times).
+  await page.clock.runFor(59_000);
+  expect(listCalls).toBe(1);
+
+  // At 60s, fallback poll fires once.
+  await page.clock.runFor(1_000);
+  await expect(page.locator(".history-row")).toHaveText("列表版本 2");
+  expect(listCalls).toBe(2);
+
+  // While hidden, neither visibilitychange nor the 60s interval refreshes the list.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(60_000);
+  expect(listCalls).toBe(2);
+
+  // Returning to visible triggers an immediate refresh without waiting another 60s.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.locator(".history-row")).toHaveText("列表版本 3");
+  expect(listCalls).toBe(3);
 });

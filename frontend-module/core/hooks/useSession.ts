@@ -6,7 +6,12 @@ import { createStream, events, pruneThinking, thinkingLeft } from "../stream";
 import type { Session } from "../types";
 import { createPainter } from "./paint";
 
-export function useSession(sid: string | undefined, revision: number, changed: () => void) {
+export function useSession(
+  sid: string | undefined,
+  revision: number,
+  changed: () => void,
+  enabled = true,
+) {
   const viewer = useContext(Identity)!.viewer!;
   const { getRun, getSession } = viewer;
   const notify = useEffectEvent(changed);
@@ -41,7 +46,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
     setError("");
     setDeleted(false);
     setPaused(false);
-    if (!sid) return;
+    if (!sid || !enabled) return;
     const sessionId = sid;
     let timer: number | undefined;
     let disconnect: () => void;
@@ -212,7 +217,7 @@ export function useSession(sid: string | undefined, revision: number, changed: (
       disconnect();
       window.clearTimeout(timer);
     };
-  }, [sid, revision, viewer]);
+  }, [sid, revision, viewer, enabled]);
   return {
     session: session?.session_id === sid ? session : undefined,
     error,

@@ -43,6 +43,8 @@ export function Host() {
   );
   const withContext = query.get("context") === "1";
   const showOutputPresetControls = query.has("outputType");
+  const showPanelActiveControl = query.has("active");
+  const [panelActive, setPanelActive] = useState(() => query.get("active") !== "0");
   const hostTheme = query.get("hostTheme") ?? undefined;
   const hostBrand = query.get("hostBrand") ?? undefined;
   const binding = useChatBinding({
@@ -89,9 +91,16 @@ export function Host() {
           }} />
         </>
       ) : (
-        <div style={{ width: query.get("wide") === "1" ? 480 : 340, height: query.get("wide") === "1" ? 600 : 460 }}>
-          <ChatPanel binding={binding} />
-        </div>
+        <>
+          {showPanelActiveControl && (
+            <button onClick={() => setPanelActive((prev) => !prev)}>
+              {panelActive ? "Pause panel" : "Resume panel"}
+            </button>
+          )}
+          <div style={{ width: query.get("wide") === "1" ? 480 : 340, height: query.get("wide") === "1" ? 600 : 460 }}>
+            <ChatPanel binding={binding} {...(showPanelActiveControl ? { active: panelActive } : {})} />
+          </div>
+        </>
       )}
     </div>
   );
