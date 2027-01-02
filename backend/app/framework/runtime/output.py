@@ -232,14 +232,17 @@ class RunOutput:
             await self.drain()
             return await self.store.open_confirmation(self.rid, cid, **kwargs)
 
-    async def reserve(self, size):
+    async def reserve(self, kind, size):
         if size > MAX_PENDING_BYTES:
             raise ValueError("Oversized pending fragment")
         await self.ready()
         while self.pending_parts >= MAX_PENDING_PARTS or self.pending_bytes + size > MAX_PENDING_BYTES:
             self.seal()
             await self.wait_for_progress()
-        await self.review_delivery()
+        # Answers share emit()'s first-frame review and the periodic latch.
+        # Thinking still requires a fresh review for each reserved fragment.
+        if kind != "answer.delta":
+            await self.review_delivery()
         self.pending_parts += 1
         self.pending_bytes += size
 
@@ -305,7 +308,7 @@ class RunOutput:
             return
         self.seal()
         size = len(json.dumps(block, ensure_ascii=False).encode())
-        await self.reserve(size)
+        await self.reserve(kind, size)
         self.thinking_number += 1
         code = "s" if kind == "thinking.started" else "f"
         source = f"think/{self.rid}/{code}/{self.thinking_number}"
@@ -314,7 +317,7 @@ class RunOutput:
     async def accept_text(self, data, kind="answer.delta"):
         text = data.pop("text")
         for part, size in split_text(text):
-            await self.reserve(size)
+            await self.reserve(kind, size)
             if self.batch and ((kind, data) != self.block or self.batch_bytes + size > BATCH_BYTES):
                 self.seal()
             if not self.batch:

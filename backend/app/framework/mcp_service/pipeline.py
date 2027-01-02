@@ -281,56 +281,22 @@ class MCPToolRuntime:
         tool: CompiledMCPTool,
         principal: MCPPrincipal,
         digest: str,
-        meta: Mapping[str, Any],
+        operation_id: str | None,
+        raw_conf: object,
         request_id: str,
-    ) -> tuple[str | None, CallToolResult | None, str | None]:
+    ) -> tuple[PublicErrorCode, str | None] | None:
         """Enforce write operation_id and single-use confirmation JTI."""
-        operation_id = _sanitize_operation_id(meta.get("app/operation_id"))
         if operation_id is None:
-            return (
-                None,
-                build_error_result(
-                    code=PublicErrorCode.INVALID_ARGUMENT,
-                    execution_state=UpstreamExecutionState.NOT_SENT,
-                    request_id=request_id,
-                    message="写入工具必须提供合法的 app/operation_id。",
-                ),
-                "mcp_invalid_argument",
-            )
+            return PublicErrorCode.INVALID_ARGUMENT, "写入工具必须提供合法的 app/operation_id。"
         if tool.confirmation_mode == "direct":
             if not tool.low_risk:
-                return (
-                    operation_id,
-                    build_error_result(
-                        code=PublicErrorCode.CONFIRMATION_REQUIRED,
-                        execution_state=UpstreamExecutionState.NOT_SENT,
-                        request_id=request_id,
-                    ),
-                    "mcp_confirmation_required",
-                )
-            return operation_id, None, None
+                return PublicErrorCode.CONFIRMATION_REQUIRED, None
+            return None
 
-        raw_conf = meta.get("app/confirmation")
         if raw_conf is None or (type(raw_conf) is str and not raw_conf.strip()):
-            return (
-                operation_id,
-                build_error_result(
-                    code=PublicErrorCode.CONFIRMATION_REQUIRED,
-                    execution_state=UpstreamExecutionState.NOT_SENT,
-                    request_id=request_id,
-                ),
-                "mcp_confirmation_required",
-            )
+            return PublicErrorCode.CONFIRMATION_REQUIRED, None
         if type(raw_conf) is not str or self._confirmation_consumer is None:
-            return (
-                operation_id,
-                build_error_result(
-                    code=PublicErrorCode.CONFIRMATION_INVALID,
-                    execution_state=UpstreamExecutionState.NOT_SENT,
-                    request_id=request_id,
-                ),
-                "mcp_confirmation_invalid",
-            )
+            return PublicErrorCode.CONFIRMATION_INVALID, None
         try:
             await self._confirmation_consumer.consume(
                 raw_conf,
@@ -340,32 +306,15 @@ class MCPToolRuntime:
                 args_digest=digest,
             )
         except ConfirmationError:
-            return (
-                operation_id,
-                build_error_result(
-                    code=PublicErrorCode.CONFIRMATION_INVALID,
-                    execution_state=UpstreamExecutionState.NOT_SENT,
-                    request_id=request_id,
-                ),
-                "mcp_confirmation_invalid",
-            )
+            return PublicErrorCode.CONFIRMATION_INVALID, None
         except Exception:
             logger.warning(
                 "stage=mcp_confirmation_consume result=storage_error request_id=%s tool=%s",
                 request_id,
                 tool.name,
             )
-            return (
-                operation_id,
-                build_error_result(
-                    code=PublicErrorCode.DEPENDENCY_UNAVAILABLE,
-                    execution_state=UpstreamExecutionState.NOT_SENT,
-                    request_id=request_id,
-                    message="确认防重放存储暂不可用，请求未发出。",
-                ),
-                "mcp_dependency_unavailable",
-            )
-        return operation_id, None, None
+            return PublicErrorCode.DEPENDENCY_UNAVAILABLE, "确认防重放存储暂不可用，请求未发出。"
+        return None
 
     async def call_tool(
         self,
@@ -488,8 +437,8 @@ class MCPToolRuntime:
                 message=message,
             )
 
-        if tool.is_internal_receipt_tool and isinstance(bound_args.get("operation_id"), str):
-            operation_id = _sanitize_operation_id(bound_args["operation_id"]) or operation_id
+        if tool.is_internal_receipt_tool:
+            operation_id = _sanitize_operation_id(bound_args.get("operation_id"))
 
         # Stage 3: Scopes, service account redline, and authorization bridge.
         if not set(tool.required_scopes).issubset(principal.scopes):
@@ -544,21 +493,18 @@ class MCPToolRuntime:
 
         # Stage 4: Write operation guard (operation_id + ConfirmationConsumer single-use JTI).
         if tool.effect == "write":
-            guard_op_id, guard_error, guard_reason = await self._check_write_guard(
-                tool, principal, digest, meta_map, request_id
+            guard_error = await self._check_write_guard(
+                tool, principal, digest, operation_id, meta_map.get("app/confirmation"), request_id
             )
-            if guard_op_id is not None:
-                operation_id = guard_op_id
             if guard_error is not None:
-                await audit(
+                code, message = guard_error
+                return await fail(
+                    code=code,
+                    execution_state=UpstreamExecutionState.NOT_SENT,
                     authorization="allowed",
                     basis=auth_basis,
-                    dispatch="not_sent",
-                    outcome="not_executed",
-                    reason=guard_reason or "mcp_confirmation_invalid",
-                    upstream_state=UpstreamExecutionState.NOT_SENT.value,
+                    message=message,
                 )
-                return guard_error
 
         # Stage 5: Context binding, managed HttpClient injection, and supervised execution.
         active_ctx = MCPAccessContext(

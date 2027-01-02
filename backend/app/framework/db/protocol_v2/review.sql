@@ -1469,23 +1469,25 @@ ALTER SEQUENCE light_app.member_id_seq RESTART WITH 2;
 
 UPDATE light_app.alembic_version SET version_num='light_0003' WHERE light_app.alembic_version.version_num = 'light_0002';
 
--- Grants from empty to light_0003
+-- Revision light_0004
 
+CREATE TABLE light_app.xinjing_ticket_jti (
+	app_id VARCHAR(128) NOT NULL,
+	environment VARCHAR(32) NOT NULL,
+	issuer VARCHAR(32) NOT NULL,
+	jti VARCHAR(512) NOT NULL,
+	expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	consumed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	PRIMARY KEY (app_id, environment, issuer, jti),
+	CHECK (issuer = 'xinjing'),
+	CHECK (jti ~ '\S')
+);
 
+CREATE INDEX ix_xinjing_ticket_jti_expires ON light_app.xinjing_ticket_jti (app_id, environment, expires_at);
 
+CREATE INDEX ix_login_session_expires ON light_app.login_session (app_id, environment, expires_at);
 
+UPDATE light_app.alembic_version SET version_num='light_0004' WHERE light_app.alembic_version.version_num = 'light_0003';
 
-
-
-
-
-
-
-
-
-
--- Grants from light_0001 to light_0003
-
-
-
--- Grants from light_0002 to light_0003
+-- The application owner now needs DELETE on login_session and
+-- SELECT, INSERT, DELETE on xinjing_ticket_jti for all upgrade paths.

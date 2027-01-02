@@ -890,7 +890,7 @@ test("UI06 embedded: useChatBinding({ outputType }) pre-selects format alongside
   await expect(panel.getByRole("button", { name: /携带页面：设备 B/ })).toBeVisible();
 });
 
-test("ChatDrawer keeps unsent draft and live SSE alive while closed and inherits host dark theme when opening from closed", async ({
+test("ChatDrawer pauses SSE while closed, keeps unsent draft, refreshes on reopen, and inherits host dark theme", async ({
   page,
   request,
 }) => {
@@ -918,7 +918,7 @@ test("ChatDrawer keeps unsent draft and live SSE alive while closed and inherits
     await expect(drawer).toBeVisible();
     await expect(textbox).toHaveValue("drawer keep-alive draft");
 
-    // Live SSE stream continues while ChatDrawer is closed and renders completed answer on reopen.
+    // Closing ChatDrawer pauses SSE while the backend finishes the run, then reopening refreshes the completed answer.
     await ask(page, "HOLD_STREAM");
     await expect(drawer.locator(".answer")).toHaveText("first");
     await drawer.getByRole("button", { name: "收起助手", exact: true }).click();

@@ -281,7 +281,8 @@ class TimeoutTests(unittest.TestCase):
             return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Partial())
 
         outcome = None
-        with with_model(respond, RUN_TIMEOUT_SECONDS="2", MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.5") as client:
+        with with_model(respond, single_connection=True, RUN_TIMEOUT_SECONDS="2",
+                        MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.5") as client:
             ids = client.post("/api/runs", json={"input": "first"}).json()
             sid, head = ids["session_id"], ids["run_id"]
             self.assertEqual(wait_run(client, head)["status"], "completed")
@@ -338,7 +339,8 @@ class TimeoutTests(unittest.TestCase):
                 (0.15, model_stream({"content": "visible"}, "stop").content),
             )
 
-        with with_model(respond, MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.1",
+        # Keep SQLite write contention from dropping first-response metrics.
+        with with_model(respond, single_connection=True, MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS="0.1",
                         MODEL_STREAM_IDLE_TIMEOUT_SECONDS="0.25") as client, self.assertLogs(level="INFO") as log:
             ids = client.post("/api/runs", json={"input": "hi"}).json()
             run = wait_run(client, ids["run_id"])

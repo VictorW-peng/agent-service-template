@@ -92,6 +92,7 @@ export function ChatWidget({
             binding={binding}
             resolvedTheme={resolvedTheme}
             open={open}
+            live
             layout={layout}
             onToggleLayout={handleToggleLayout}
             onClose={close}

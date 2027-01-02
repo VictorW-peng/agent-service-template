@@ -10,14 +10,14 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.business.light import schema, service, verify_xinjing_admin
-from app.business.light.db import identities, member, v1
+from app.business.light.db import identities, member, ticket_jtis, v1
 
 
 def test_identity_upgrade():
     assert schema.grants["xinjing_identity"].privileges == ("SELECT", "INSERT", "UPDATE")
     assert schema.grants["xinjing_identity"].sequences == ("id",)
     directory = ScriptDirectory(str(schema.versions.parent))
-    assert directory.get_heads() == ["light_0003"]
+    assert directory.get_heads() == ["light_0004"]
     assert directory.get_revision("light_0003").down_revision == "light_0002"
     head = directory.get_revision("light_0002")
     assert head.down_revision == "light_0001"
@@ -29,6 +29,24 @@ def test_identity_upgrade():
             assert "xinjing_identity" not in sa.inspect(conn).get_table_names()
             conn.execute(member.insert().values(username="previous", display_name="周琳", password_hash="old"))
             head.module.upgrade()
+            assert "xinjing_ticket_jti" not in sa.inspect(conn).get_table_names()
+            assert not sa.inspect(conn).get_indexes("login_session")
+            directory.get_revision("light_0004").module.upgrade()
+            inspector = sa.inspect(conn)
+            for table in ("login_session", "xinjing_ticket_jti"):
+                index, = inspector.get_indexes(table)
+                assert index["name"] == f"ix_{table}_expires"
+                assert index["column_names"] == ["app_id", "environment", "expires_at"]
+            assert inspector.get_pk_constraint("xinjing_ticket_jti")["constrained_columns"] == [
+                "app_id", "environment", "issuer", "jti",
+            ]
+            stamp = service.now()
+            insert = ticket_jtis.insert().values(app_id="demo", environment="test", issuer="xinjing",
+                                                  jti="once", expires_at=stamp, consumed_at=stamp)
+            conn.execute(insert)
+            for values in [{}, {"issuer": "other"}, {"jti": "   "}, {"jti": "\t\n"}]:
+                with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                    conn.execute(insert.values(**values))
             assert conn.scalar(sa.select(member.c.username)) == "previous"
             statement = identities.insert().values(issuer="xinjing", first_seen_at=service.now())
             conn.execute(statement.values(subject="first", member_id=1))

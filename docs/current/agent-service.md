@@ -2,266 +2,241 @@
 
 ## 职责
 
-后端让同一用户在同一应用的网页和 API 间接续对话。模板核验身份、限定会话归属，负责受理、状态查询、事件恢复和上下文选择。AgentScope Agent Service 负责排队执行、保存消息和 Agent 状态。首次部署见[登录与历史升级](../first-deployment.md#登录与历史升级)，调用示例见 [HTTP API](../../README.md#http-api)。
+Agent 后端支持同一用户在同一应用的网页端与 API 端无缝接续对话。模板负责身份核验、会话归属隔离、请求受理、状态查询、SSE 事件恢复和上下文选择；AgentScope Agent Service 负责排队执行、消息持久化与 Agent 状态管理。部署准备见[首次部署准备](../first-deployment.md)，调用示例见 [HTTP API](../../README.md#http-api)。
 
-[装配入口](../../backend/app/bootstrap.py)读取业务包导出的 `application`。业务团队通过 [BusinessApp](../business-agent.md#开发业务-agent) 接入既有登录和权限规则，声明提示词、工具、中间件、Agent 子类、保存后处理和业务路由。
+应用装配入口 [`backend/app/bootstrap.py`](../../backend/app/bootstrap.py) 加载业务包导出的 `application` 实例。业务团队通过 [`BusinessApp`](../business-agent.md#开发业务-agent) 接入业务登录与授权规则，并声明提示词、工具、系统集成资源、中间件、Agent 子类、保存后回调和业务 HTTP 路由。
 
 ### 服务入口与配置
 
-后端以服务根目录为配置边界。[环境加载器](../../backend/app/framework/config/environment.py)按命令或进程 `APP_ENV` 选择环境，进程同名值优先。生产只在指定 `APP_ENV_FILE` 时读取私有文件。原生启动默认选 `local`，镜像默认选 `production`，[调试 Compose](../../backend/compose.yaml) 默认选 `local`。各环境身份要求见[三环境配置](../releases/README.md#三环境配置)。
+后端以服务根目录为配置边界，[`environment.py`](../../backend/app/framework/config/environment.py) 依据命令参数或进程环境变量 `APP_ENV` 选择运行环境（原生启动默认 `local`，容器镜像默认 `production`，[调试 Compose](../../backend/compose.yaml) 默认 `local`）。同名进程环境变量始终优先于文件配置；生产环境仅在显式设置 `APP_ENV_FILE` 时读取单个私有文件，详见[三环境配置](../releases/README.md#三环境配置)。
 
-首次用 `prepare` 核准专库或执行 `db-inspect` 时，可核对[连接入口与 PostgreSQL 服务端](../first-deployment.md#新建应用库)。轻量应用[开通首位管理员](../../backend/app/business/light/README.md#首次迁移与首管初始化)时，终端先提示密码要求，输入不回显。密码无效时保留已填字段，只重问密码。使用一次性文件或 JSON 命令时不会转入密码交互。
-
-每次运行的用量上限由 `AGENT_RUN_TOKEN_LIMIT` 设置，未设或留空时只统计。非空时填写 1 至 9223372036854775807 之间的十进制整数，单位为 Token。修改后重启即可生效，无需重新打包。Windows 和 Linux 在停旧进程前拒绝非法值，`status` 仍可检查原实例。Linux 生产预检与应用启动共用同一校验规则。
-
-共享停机排空预算由 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 控制（默认 10 秒，范围 1 至 60 秒），应用级默认系统集成策略由 `AGENT_INTEGRATION_*` 环境变量配置（详见 [`.env.example`](../../backend/.env.example)），均在应用启动、`scripts/listener.py` 预检和 Linux `check production` 阶段按硬上限统一校验。Windows（`service.json` 的 `shutdownSeconds` 与 Job 停止窗口）和 Linux（`.runtime/<项目名>.wait-seconds` 动态等待记录）的启停脚本据此计算外层停机等待窗口，覆盖最长 60 秒排空预算。
-
-本文用默认前缀 `/api` 举例。`AGENT_API_PREFIX` 必须以 `/` 开头，每个路径段仅允许英文字母、数字、下划线和连字符，不能有空段或尾斜杠。改成 `/api/agent` 后，探针改为 `/api/agent/health`，助手与业务接口、订阅和访问控制同步切换，原路径返回 404。网页、会话深链接和静态资源由宿主提供，见[代理与鉴权](../business-agent.md#代理与鉴权)。
-
-Windows 的 `service.ps1` 和 Linux 的 `service.sh` 都从服务根目录的 `.venv` 运行 `app.serve`。[本机开发](../../README.md#启动开发服务)默认使用 `local`，也可指定 `test`。Linux 还支持 `production`。前台和后台共用监听地址和鉴权配置。
-
-- `run` 在当前终端持续输出日志，按 Ctrl+C 停服。前台进程由当前终端管理，`status` 只查询后台记录。
-- `start` 显示本次启动日志，健康检查通过后显示实际监听进程的 PID、环境和健康地址，交还终端。`status` 按启动记录核对进程归属和健康状态。同一环境和监听配置下重复 `start` 会复用健康进程。
-- `logs` 先显示后台服务最近 100 行日志，再持续输出新内容。按 Ctrl+C 只退出查看，后台服务仍在运行。日志位置见[验证与启停](../../backend/AGENTS.md#验证与启停)。
-
-切换运行方式前先结束原实例。修改配置后，前台按 Ctrl+C 再执行 `run`，后台用 `restart`，带上目标环境。变更绑定地址、端口或 API 前缀后，重复 `start` 会提示重启。
-
-Linux 的[源码部署](../releases/README.md#部署正式源码包)在业务仓和正式源码包中使用相同命令。`install production` 只安装运行依赖。`check production` 可单独预检，`run production`、`start production` 和 `restart production` 启动前自动预检。systemd 或已有平台可直接托管 `run production`。
+- **数据库与首管配置**：首次使用 `prepare` 核准专库或执行 `db-inspect` 时，脚本会显示实际生效的连接入口，并在服务端监听地址不同时另行提示（见[新建应用库](../first-deployment.md#新建应用库)）。轻量应用初始化首位管理员时，终端不回显输入并在密码不合规时保留已填字段仅重问密码；使用一次性文件或 JSON 模式时不进入交互提示（见[轻量应用首管初始化](../../backend/app/business/light/README.md#首次迁移与首管初始化)）。
+- **用量与停机预算校验**：`AGENT_RUN_TOKEN_LIMIT` 为单次运行用量上限（留空仅统计；设置时为 `1` 至 `9223372036854775807` 的十进制整数）。`AGENT_SHUTDOWN_TIMEOUT_SECONDS` 控制停机排空与优雅停机共享预算（默认 10 秒，范围 1–60 秒），`AGENT_INTEGRATION_*` 控制应用级默认集成策略（详见 [`.env.example`](../../backend/.env.example)）。以上参数在启动、`scripts/listener.py` 预检和 Linux `check production` 阶段按各项约束校验；非法值会在停止旧进程前被拒绝，不影响原实例运行。Windows（`service.json` 的 `shutdownSeconds` 与 Job 窗口）与 Linux（`.runtime/<项目名>.wait-seconds`）启停脚本均依据该预算计算外层等待时长。
+- **路由前缀**　本文以 `/api` 为例。自定义模式可配置 `AGENT_API_PREFIX`（以 `/` 开头，无空段或尾斜杠）。健康检查、助手 API、`business.router` 和 SSE 随前缀变化。静态页与深链接由宿主托管，[代理与鉴权](../business-agent.md#代理与鉴权)按模式设置。
+  - 桥接固定 `/api`，将 `/api/agent/` 重写为 `/api/` 并透传 `app_session_<id>_<env>`。仅非生产原生回环可用 HTTP，容器拒绝回环地址。
+  - 轻量固定 `/api/agent`，另外在 `/api` 挂载轻量应用。代理原样转发 `/api/agent/` 和 `/api/`，各模式都禁止向浏览器开放 `/mcp`。
+- **双端启停脚本**：Windows 的 `service.ps1` 与 Linux 的 `service.sh` 统一调用服务根目录 `.venv` 下的 `app.serve`，支持 `run`（前台）、`start`/`restart`/`stop`/`status`/`logs`（后台托管，日志路径见 [backend/AGENTS.md](../../backend/AGENTS.md#验证与启停)）。切换前台与后台前应先停止旧实例，修改配置后后台实例需用 `restart` 生效。Linux 业务源码目录与[正式源码包](../releases/README.md#部署正式源码包)共用同一套 `service.sh` 生产命令，可直接由 systemd 或平台托管 `run production`。
 
 ## 业务规则
 
-- 一个 `session_id` 标识一位用户在当前应用中的一段会话，一个 `run_id` 标识一次尝试。每次提问、重试或重新生成都会新增运行，历史保留原有尝试。
-- 普通追问沿用最近成功的状态。重试沿用原问题的 `base_run_id` 和业务对象，`retry_of_run_id` 指向直接来源，`original_run_id` 指向首次尝试。重新提交相同文字会创建新的原始运行。
-- 看到流式正文时，运行可能仍在执行。SDK 保存最终回复和状态，必要的保存后回调（普通文本兼容的 `after_saved` 或统一结果回调 `after_result`）成功后，才提交 `completed` 并推进 `context_head_run_id`。普通文本最终正文为空时跳过回调并判为失败；结构化运行必须有校验通过的对象，正文可为空。
-- 例如 A、B、C 依次成功，重新生成 B 时仍从 A 开始。若新回答 B′ 成功，下一次追问接在 B′ 后。若 B′ 失败、停止或中断，追问仍从 C 继续。
-- 同一会话最多有一个活动运行。停止请求一旦提交，在线收尾时优先判为 `stopped`。停止不会撤销已完成的工具操作，重试可能再次调用工具。
-- 只有运行中的[正文预览](../GLOSSARY.md)可先于保存显示。受理、状态、工具记录和终态都先提交再发布。正常完成、停止、超时或其他失败时，先保存已接收的正文，再发布终态。数据库暂时不可用时，终态确认可能晚于执行上限。
-- 服务重启只恢复已保存内容，未确认结束的运行标为 `interrupted`。用户可能失去已看到但未保存的末段。服务不会自动重发输入、重做工具调用或归档。见 [ADR 0006](../adr/0006-stream-before-persistence.md)。
+- **会话与尝试模型**：一个 `session_id` 标识一位用户在当前应用中的独立会话，一个 `run_id` 标识其中的一次执行尝试。每次新提问、重试或重新生成都会创建新的运行记录并保留历史尝试。
+- **追问与重试分支**：普通追问沿用该会话最近一次成功运行（`context_head_run_id`）的上下文。重试沿用原问题的 `base_run_id` 与业务对象，并以 `retry_of_run_id` 指向直接来源、`original_run_id` 指向首次尝试；重新输入相同文本会创建新的原始运行。例如 A、B、C 依次成功后重新生成 B，新尝试 B′ 仍以 A 为起点：若 B′ 成功，后续追问接在 B′ 之后；若 B′ 失败、停止或中断，追问仍接在 C 之后。
+- **交付与完成条件**：用户看到流式正文时，运行可能尚未收尾。只有当 SDK 完成消息与状态持久化、且必要的保存后回调（`after_saved` 或 `after_result`）执行成功后，后端才会提交 `completed` 并推进 `context_head_run_id`。普通文本运行若最终正文为空，则跳过回调并判为失败；结构化运行必须产出校验通过的对象，其说明正文可为空字符串。
+- **并发与停止语义**：同一会话同一时刻最多只允许一个活动运行。停止请求提交后，在线收尾优先判为 `stopped`；停止不会撤销已派发到下游的工具操作，后续重试可能再次触发工具调用。
+- **先流式预览、后异步落盘**：只有运行中的[正文预览](../GLOSSARY.md)允许早于持久化向前端展示；请求受理、运行状态、工具记录与终态全部先提交数据库再对外发布。正常结束、停止或异常失败时，后端先保存已收到的正文再提交终态。服务重启后仅恢复已持久化数据，未确认终态的运行一律标记为 `interrupted`，不会自动重发提问、重做工具调用或重复归档（见 [ADR 0006](../adr/0006-stream-before-persistence.md)）。
 
 ### 身份与会话归属
 
-随附的[应用接入](../business-agent.md#接入已有登录和权限)可通过服务端桥接复用应用登录，或在本进程提供[轻量应用](../../backend/app/business/light/README.md)。开关互斥，默认均关闭。登录引用标识某一次登录，运行、订阅与工具使用时复核该次登录和当前权限，不能用同一人的另一次登录延续旧请求。
+业务应用既可以通过[自定义认证策略](../business-agent.md#接入已有登录和权限)接入既有登录体系，也可以按需启用随附的服务端桥接或同进程[轻量应用](../../backend/app/business/light/README.md)（两者互斥且默认关闭）。一次登录对应独立的登录引用，运行、订阅和工具调用均持续复核该次登录与实时权限，不能借同一人的另一次登录延续旧请求。
 
-测试和生产环境默认使用 `AGENT_AUTH_MODE=required`，禁止使用 `development`，业务应用须装配 [AccessPolicy](../business-agent.md#接入已有登录和权限)。缺少策略时启动失败。后端从已验证的登录或用户委托取得稳定用户编号，提问正文或模型提供的用户编号无法改变执行身份。应用凭据不能单独代表员工。双用户模拟身份只在测试中提供。
+`test` 与 `production` 强制采用 `AGENT_AUTH_MODE=required`，禁止使用 `development`，业务应用必须在 `BusinessApp.access` 装配 `AccessPolicy`，否则拒绝启动。后端仅信任经认证解析出的稳定用户编号，模型输出或提问内容中的用户字段不可改变执行身份，应用级凭据也不能替代员工身份。`development` 模式仅允许在 `local` 环境单人调试使用，统一以固定开发身份 `local` 执行（若配置了策略，仍按该身份调用授权判定）；正式用户与同名开发身份的会话严格隔离。
 
-本机开发示例预设 `development`，仅限 `local` 使用，所有请求使用固定开发身份 `local`。如果装配了策略，仍以该身份执行授权判断。登录失败不会切换模式。正式用户与同名开发身份的历史互不可见。
-
-| 入口 | 准入和归属要求 |
+| 接口范围 | 准入与归属规则 |
 | --- | --- |
-| `GET /api/health` | 无须登录。返回基础信息及非敏感 `resources` 与 `mcp_service` 就绪状态；必要外部资源未就绪、已开启的内置 `/mcp` 未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。 |
-| `/mcp`（可选，默认关闭） | 仅服务间调用，物理隔离于 `AGENT_API_PREFIX` 之外，不经过 `RequestAccess` 且不解析浏览器 Cookie；由 `MCPSecurityMiddleware` 执行 Bearer、Host/Origin 防护，并全环境强制核验 `app/delegation` 与 `app/confirmation`。反向代理严禁向终端用户暴露。 |
-| `/api/business` 下的业务路由 | 核对应用准入。业务代码通过 `principal_for(request)` 取得身份，自行校验对象和字段权限。 |
-| 助手信息、会话、运行与 SSE | 同时核对应用准入和 Agent 准入。列表和搜索仅含本人会话。详情、订阅、补读、追问、停止、重试及删除均按当前应用与用户限定范围。 |
+| `GET /api/health` | 无需登录。返回应用名、版本、模型配置状态及非敏感的 `resources`、`mcp_service` 就绪状态；必要外部资源未就绪、已开启的 `/mcp` 未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。 |
+| 轻量应用 `/api/auth/*`、`/api/admin/*` 与轻量业务路由 | 由轻量应用独立认证和授权，`POST /api/auth/login` 允许匿名请求。 |
+| `/mcp`（默认关闭） | 仅服务间调用，独立于助手前缀与浏览器 Cookie。工具调用校验委托，写入须带操作号，仅需确认的写入校验 `app/confirmation`。 |
+| `/api/business/*` 业务路由 | 校验应用准入；业务处理器通过 `principal_for(request)` 获取当前身份，自行校验业务对象与字段权限。 |
+| 助手信息、会话、运行与 SSE | 同时校验应用准入与 Agent 准入。会话列表仅返回当前应用内本人的记录；详情、订阅、补读、追问、停止、重试和删除均按应用与本人归属严格过滤。 |
 
-[请求入口](../../backend/app/framework/api/access.py)在读取受保护资源前核验身份。登录无效返回 401，准入被拒返回 403，无法核验返回 503。通过准入后，访问他人的会话或运行与访问不存在的记录一样返回 404。链接、运行号和游标只用于定位。见 [ADR 0019](../adr/0019-user-owned-sessions.md)。
+[`access.py`](../../backend/app/framework/api/access.py) 在读取任何受保护资源前完成身份与准入核验：认证失败返回 401，准入被拒返回 403，鉴权依赖故障或超时返回 503；通过准入后访问他人会话或运行统一返回 404，防止探测他人记录（见 [ADR 0019](../adr/0019-user-owned-sessions.md)）。
 
 ### 撤权后的历史与追问
 
-| 变化 | 历史与后续操作 |
+| 权限变化场景 | 已交付历史与后续操作规则 |
 | --- | --- |
-| 失去应用或 Agent 准入 | 不能再读取助手历史或发起执行，旧链接和重连也受限制。仅失去 Agent 准入时，已获准的业务页面仍能使用。 |
-| 仍能使用助手，失去某项数据权限 | 本人可回看当时交付的正文、结构化终稿、公开工具结果和知识引用。可以解释旧结论，打开原文、查询当前值或重试原问题须按当前权限检查。 |
-| 正在使用的权限失效或核验异常 | 终止受影响的运行和订阅，丢弃迟到结果，不发布成功终稿或推进追问起点。恢复权限后由用户主动发起。 |
+| 失去应用或 Agent 准入 | 禁止读取助手历史、打开旧链接或重连订阅；若仅失去 Agent 准入，已获准的业务页面仍可正常使用。 |
+| 仍具备助手准入，但失去某项数据权限 | 本人仍可回看历史已交付的正文、结构化终稿、公开工具结果与知识引用，并可要求助手解释旧结论；但打开原文、查询实时数据或重试原问题须按当前权限重新核验。 |
+| 运行或订阅期间权限失效／核验异常 | 立即终止受影响的运行与 SSE 订阅，丢弃迟到结果，不交付成功终稿且不推进追问起点；权限恢复后由用户主动重新发起。 |
 
-查看已交付历史与复用模型上下文分别处理。配置授权策略后，成功快照连同[来源清单](../../backend/app/framework/runtime/manifest.py)一起提交。每次追问或重试从指定的成功起点逐项核对来源、发起方和原范围。仅供用户查看的工具明细不能自动送给模型。
+已交付历史的展示与模型上下文复用分别控制。配置了 `AccessPolicy` 后，每次成功运行都会连同[来源清单](../../backend/app/framework/runtime/manifest.py)一起持久化。追问或重试时，框架从目标成功起点逐项核对原来源、发起方和权限范围（仅供用户展示的工具结果不会送入模型）：
 
-- 所有来源仍可用且原范围全部获准时，可复用快照中的模型可见结果与摘要。
-- 某个来源被拒、下线或清单无法安全使用时，丢弃混合快照，从该成功分支的原问题、已交付正文和终稿[重建上下文](../../backend/app/framework/runtime/runs.py)。不带入工具明细、旧摘要或其他分支。超出窗口时[优先保留最近的完整轮次](../../backend/app/framework/agentscope/context/history_access.py)。
-- 核验依赖出错或超时则停止。已采用的来源在本轮继续复核，覆盖普通推理、工具返回后的推理和历史压缩。
+- 当所有来源仍可用且原范围全部获准时，直接复用该快照中的模型可见结果与历史摘要。
+- 若任一来源被拒、已下线或清单无法安全核验，则放弃混合快照，改为仅从该成功分支的原问题、已交付正文和终稿[重建上下文](../../backend/app/framework/runtime/runs.py)（不带入历史工具明细、旧摘要或其他分支），超出窗口时[优先保留最近的完整轮次](../../backend/app/framework/agentscope/context/history_access.py)。
+- 若权限复核出错或超时，直接停止本次运行。已通过校验的来源会在本轮的后续推理、工具返回及历史压缩前继续复核。
 
 ### 模型参数与分层提示词
 
-启动时分别校验业务默认值和部署配置。`MODEL_GENERATION_PARAMS` 按顶层字段覆盖默认值，`null` 取消该字段。`MODEL_MAX_TOKENS_FIELD` 决定输出长度使用哪个请求字段。回答、工具选择及工具返回后的推理共用应用参数，自动摘要沿用模型默认值。模型端点返回 400 或 422 时，运行失败并提示检查参数和工具定义，服务不会自动重发。
+后端在启动时分别校验业务声明的生成参数默认值与部署环境变量：`MODEL_GENERATION_PARAMS` 按顶层字段覆盖默认值（设为 `null` 表示取消该字段），`MODEL_MAX_TOKENS_FIELD` 指定发送输出长度时使用的字段名。业务推理、工具选择及工具返回后的推理共用当前应用参数，历史自动摘要沿用模型默认值。模型端点返回 400 或 422 时，运行直接失败并提示检查参数或工具定义，不自动重发。
 
-每次推理前，后端按 05 平台执行契约 → 10 助手通用基线（PROFILE → SOUL → AGENTS）→ 30 业务提示词（BUSINESS → WORKFLOW → OUTPUT）→ 90 任务上下文（日期、时区）组装基础正文，再依次追加本次业务要求、运行环境、知识检索与引用（启用时）和可用能力，形成唯一一条系统提示词。空的可选段会省略；工具用途和参数随本步 `tools` 提供，不在系统提示词重复列举。
+每次推理前依次组装 05 平台执行契约、10 助手通用基线（PROFILE → SOUL → AGENTS）、30 业务提示词（BUSINESS → WORKFLOW → OUTPUT）、90 任务上下文。随后追加本次业务要求、运行环境、知识检索与引用（启用时）、可用能力，形成唯一一条系统提示词。工具用途和参数随本步 `tools` 提供。
 
-基础正文来自 `backend/app/business/prompts/manifest.yaml` 显式声明的文件，清单记录优先级、贡献器、精确版本、内容摘要、必需性和启用状态，按 `BusinessPrompts(bundle=...)` 引入。一次运行在开始时绑定一份通过校验的不可变快照；运行中改文件或清单不会影响本次请求，下一次运行读取新的候选，候选无效时保留上一有效版本。业务三文件作为一组校验。任务上下文只渲染平台登记的可信变量（`current_date`、`timezone`），可用清单的启用位关闭该段。模型步骤的 `prompt_sources` 记录 `contract` / `agent` / `business` / `task_context` 与动态段版本，`prompt_bundle`、`prompt_segments`、`prompt_tokens`、`prompt_budget` 记录快照、逐段来源与预算。
+按 [ADR 0035](../adr/0035-four-layer-prompt-bundle.md)，`BusinessPrompts(bundle="manifest.yaml")` 显式声明清单。[bundle.py](../../backend/app/framework/prompts/bundle.py) 校验路径、版本、摘要和业务三文件完整性，[manager.py](../../backend/app/framework/prompts/manager.py) 渲染并检查预算，[task_context.py](../../backend/app/framework/prompts/task_context.py) 只提供 `current_date` 和 `timezone`。每次运行绑定不可变快照，候选失败保留上一有效版本。`prompt_sources` 记录 `contract`、`agent`、`business`、`task_context` 和动态段来源，版本与预算见[运行观测](../business-agent.md#按运行号排查耗时和用量)。
 
-自动模式下，后端只在有候选时提供内部发现入口。用户主动询问能力时按页浏览简介，每页最多 5 项。具体任务按需查找，下一次推理提供最多 3 个匹配候选。Skill 先给名称和用途，选择后才读说明。发现和内部阅读不进入公开事件或后续对话，执行脚本与业务工具仍须独立授权。用户问候或普通写作无需先查目录。详见 [ADR 0020](../adr/0020-intent-based-capability-discovery.md)。
+在自动能力发现模式下，后端仅在存在候选工具或 Skill 时向模型暴露内部发现入口：用户主动询问助手能力时按页浏览简介（每页最多 5 项），面对具体任务时按意图检索并在下一步提供最多 3 个匹配候选；Skill 先暴露名称与用途，被模型选中后再按需读取 `SKILL.md` 与引用资料。内部发现与文档阅读步骤不进入公开事件和后续历史，真正执行业务工具或 Skill 脚本仍须独立鉴权（见 [ADR 0020](../adr/0020-intent-based-capability-discovery.md)）。
 
-业务代码通过 [`Run.update_prompt`](../business-agent.md#提供本次要求和业务数据) 分别更新要求和获准数据，下一次推理生效。数据放在单独的临时用户消息中，仅供分析。临时要求和数据不写入历史。追问以当前授权的业务对象为准，历史材料按[复用规则](#撤权后的历史与追问)处理。重试恢复原问题、对象引用和对话起点，重新授权、获取工具并预查，使用当前指令与参数。
+业务代码在运行期可通过 [`Run.update_prompt`](../business-agent.md#提供本次要求和业务数据) 动态更新本次业务要求与获准数据（下一次推理生效）：业务数据被封装在独立的临时用户消息中，仅供当前分析而不写入长期历史。追问以当前授权的业务对象为准；重试则恢复原问题、原对象引用和原起点，按最新提示词、参数和权限重新执行。
 
-[本地请求调试](../business-agent.md#生成参数与本地调试)默认关闭。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时可追加 `--show-model-requests`，按运行代号和序号查看阶段与计数。
+[本地调试](../business-agent.md#生成参数与本地调试)默认关闭。仅在 `local` 且 `AGENT_AUTH_MODE=development` 时允许 `--show-model-requests`，只输出运行代号、调用序号、阶段和计数。
 
 ### 运行观测与用量预算
 
-用受理时返回的 `run_id` 关联控制台 JSON 日志和持久化记录。同一运行内按 `model_call_id` 区分模型请求，按 `invocation_id` 区分工具调用。每次模型请求分别记录首次有效响应耗时和请求总耗时。历史压缩的耗时已包含其中的模型请求，业务预查按实际执行计时。参见[按运行号排查耗时和用量](../business-agent.md#按运行号排查耗时和用量)。
+每次运行以 `run_id` 串联单行 JSON 日志与持久化观测记录，内部按 `model_call_id` 区分各次模型请求、按 `invocation_id` 区分各次工具调用。模型步骤分别记录首次有效响应耗时（`first_response_ms`）与请求总耗时（`elapsed_ms`）；历史压缩耗时已包含其内部的摘要模型请求，业务预查按实际执行计时（排查方法见[按运行号排查耗时和用量](../business-agent.md#按运行号排查耗时和用量)）。
 
-每次实际发出的模型请求只计一次，包括历史压缩和结构化终稿纠错。流式输出的多个片段、回复汇总和历史补读都不会重复计量。只累计模型服务明确报告的非负整数，输入和输出分开统计，零值有效。缺报时保留已知部分，不用窗口估算值补齐，也不因缺报阻止运行。
+每次实际发出的模型请求（包括历史压缩与结构化终稿纠错）均只计量一次，仅累计模型端点明确报告的非负整数输入与输出 Token（零值有效，缺报部分保持空值而不以估算值补齐）。默认仅统计不限流；当部署配置 `AGENT_RUN_TOKEN_LIMIT` 与业务钩子 `RunHooks.token_limit` 同时存在时取较小值。累计已知用量达到上限后，在途请求可自然完成：
 
-默认只统计。部署配置 `AGENT_RUN_TOKEN_LIMIT` 和[业务设置](../business-agent.md#设置单次运行的用量预算) `RunHooks.token_limit` 同时生效时取较小值。已知输入与输出之和达到上限时，允许在途请求结束，因此实际用量可能超限。
+- 若此时已获得完整正文或合规结构化终稿，则继续完成校验、持久化与必要回调后正常交付。
+- 若仍需发起新一轮推理、格式纠错或执行模型新提出的业务操作，则终止后续调用、令本次运行失败，并将 `budget_exceeded` 记入 `t_run.internal_reason`。重试会创建新运行并从零计量。
 
-- 已有完整回答或合法终稿时，继续校验、保存和必要的交付回调。全部成功后才能完成运行。
-- 仍需模型推理、格式纠错或执行模型新提出的业务工具或脚本时，停止新调用，运行失败。仅当预算导致运行失败时才将 `budget_exceeded` 写入 `t_run.internal_reason`。重试创建新运行，重新计量。
-
-普通日志或可选观测写入失败时，运行仍可交付。观测写入失败会在后续可保存的快照中标记明细缺失，已知用量仍参与预算判断。重启后只读取已保存的事实。删除会话会清理运行汇总、步骤与资源记录，保留独立的[工具调用审计](#工具调用审计)。
+普通日志或可选观测表写入失败不会阻断业务交付，只会在后续快照标记 `details_complete=false`。删除会话时会一并清理运行汇总与步骤明细，同时保留独立的[工具调用审计](#工具调用审计)。
 
 ### 模型窗口与历史回读
 
-按[模型窗口配置](../../README.md#模型窗口)从总窗口扣除输出预留，默认总窗口为 1,000,000 token。模板在业务中间件选定本步工具后[估算输入并调度压缩](../../backend/app/framework/agentscope/context/window.py)。接近上限时先减少可选能力，再整理较早的历史，按需卸载长结果。[摘要生成](../../backend/app/framework/agentscope/context/history.py)复用 AgentScope 的结构化生成和摘要配置。摘要请求也要预留输出空间。必要内容仍放不下时，本次运行失败，保留上次成功的追问起点。
+模板依据[模型窗口配置](../../README.md#模型窗口)（默认总窗口 `1,000,000` Token）先扣除输出预留，再在业务中间件选定本步工具后[估算完整输入并调度压缩](../../backend/app/framework/agentscope/context/window.py)。接近触发阈值时，系统依次缩减可选能力、对较早历史执行[结构化摘要](../../backend/app/framework/agentscope/context/history.py)（摘要请求同样预留输出空间），并按需卸载超长工具结果；若必要内容仍超出窗口，则本次运行失败并保持原追问起点不变。
 
-业务方可在 `ToolResultRule` 或 `OutputType` 的 `retain` 中声明需要精确保留的字段。模板按会话或业务对象[补入获准的原值](../../backend/app/framework/agentscope/context/retention.py)。例如切换到 B09 后，可以沿用会话级判定标准，A08 专属测量值仅在切回 A08 且授权仍有效时使用。
-
-模型可用 [`read_context`](../../backend/app/framework/agentscope/context/readback.py) 按引用和范围回读已卸载内容。后端核对会话、成功起点、来源及当前权限，回读结果仍计入本步预算。仅供用户查看的工具明细不会因此开放给模型。接入见[复核历史来源和回读权限](../business-agent.md#复核历史来源和回读权限)。
+业务方可在 `ToolResultRule` 或 `OutputType` 的 `retain` 中声明需精确保留的关键字段，框架会按会话级或业务对象级[自动补入获准原值](../../backend/app/framework/agentscope/context/retention.py)（如切换到对象 B09 时仅沿用会话级基准，A08 的专属字段只在切回 A08 且仍获准时生效）。模型可通过内部工具 [`read_context`](../../backend/app/framework/agentscope/context/readback.py) 按引用和分页范围受控回读已卸载内容；后端会核验会话归属、成功起点、来源和当前权限，回读内容计入本步预算，且绝不向模型开放仅限用户查看的工具明细。
 
 ### 外部知识检索与引用
 
-知识检索默认关闭。`AGENT_KNOWLEDGE_CONFIG` 留空时，普通对话无需知识服务。启用后，每个应用在一个环境中连接一个 WeKnora 实例，可按逻辑名绑定多个库。WeKnora 负责文档、索引、召回和重排，模板负责授权、检索与引用交付。配置无效或缺少密钥会阻止启动，外部服务故障时普通对话仍可用。首次启用前按[联调清单](../../.scratch/knowledge-retrieval/issues/10-weknora-joint-verification.md)核对目标部署。
+外部知识检索默认关闭（`AGENT_KNOWLEDGE_CONFIG` 留空时不依赖知识服务）。启用后，每个应用在每个环境中绑定一个 WeKnora 实例并按逻辑名映射多个知识库：WeKnora 负责文档解析、索引、召回与重排，模板负责访问控制、检索调度与引用核验。配置非法或密钥缺失会阻断启动，但知识服务运行时故障不影响普通对话。
 
-首次推理前的自动预查、Agent 发现并调用的 `search_knowledge` 和业务代码调用的 `run.search_knowledge` 共用[本轮检索状态](../../backend/app/framework/knowledge/run.py)。只查询已启用、本次选用且本人可读的库。仅有文件权限时只发送获准的文件 ID。返回后逐条核对来源，同一片段在本轮沿用同一编号，实际交给模型的内容计入当前窗口。
+首次推理前的自动预查、模型按需调用的 `search_knowledge` 以及业务代码调用的 `run.search_knowledge` 共享同一份[本轮检索状态](../../backend/app/framework/knowledge/run.py)。检索仅覆盖已启用、本轮选用且当前用户可读的知识库（若用户仅具备文件级权限，则只发送获准文件 ID）。返回结果经来源校验后在本轮统一编号，实际送入模型的片段计入上下文窗口。
 
-| 条件 | 正文和依据如何交付 |
+| 策略条件 | 正文展示与依据核验行为 |
 | --- | --- |
-| 指定必查库 | 每个必查库都要成功查询。正常空结果算查过并提示未命中。拒绝、超时、服务故障或矛盾响应不满足必查。必查未完成时保留进度和其他库的有效结果，暂不交付结论。 |
-| 辅助检索且必查已满足 | 普通文字实时显示。可能是引用的编号等本步核验后再交付，成对反引号内的代码保持原样。无效引用会被省略并提示。 |
-| 强制依据 | 核验前只展示进度。正文缺少有效依据时只说明原因或追问。结构化终稿按业务声明核对字段出处，无法交付合规对象时运行失败。 |
+| 指定必查库 | 所有必查库都必须成功完成查询（正常空命中视为已查）；权限拒绝、超时、服务故障或响应矛盾均不满足必查条件，此时保留进度与其他库结果但不交付结论。 |
+| 辅助检索（且必查已满足） | 普通文本实时展示；疑似引用编号待本步核验后输出，成对反引号内的代码保持原样，无效编号将被剔除并提示。 |
+| 强制依据模式 | 核验完成前只展示执行进度。普通回答缺少有效依据时仅说明原因或追问；结构化终稿按业务声明的 JSON Pointer 路径校验字段出处，无法满足要求时运行失败。 |
 
-正文中的 `[n]` 对应 `citations[].number`，结构化字段通过 `paths` 关联。仅交付本次回答实际采用且通过核验的来源。追问可以解释原回答及其公开出处，临时片段不进入后续摘要和历史回读。需要确认当前规定时重新授权并检索。
+最终交付的正文 `[n]` 与 `citations[].number` 精确对应，结构化字段通过 `paths` 关联引用；系统只交付本轮实际采用且核验通过的出处。临时检索片段不进入后续历史摘要与回读，后续追问仅可解释已公开答案及出处，如需核实最新规定须重新授权并检索。
 
-[长期记忆中间件](../business-agent.md#注册长期记忆中间件)单独启用，默认关闭。每次运行按应用、身份类型和用户绑定。业务方提供记忆后端，开启检索不会自动写入长期记忆。
+[长期记忆中间件](../business-agent.md#注册长期记忆中间件)与知识检索相互独立，默认关闭；启用后按应用、身份类型和用户隔离，由业务方提供底层存储，开启知识检索不会自动写入长期记忆。
 
 ### 本地 Skill
 
-`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。包和 `enabled.json` 在仓库外管理，目录须与 `AGENT_WORKSPACE_DIR` 分开。原生开发建议填写绝对路径，相对路径从后端服务根解析。容器部署填写[容器内挂载路径](../package-skill.md#首次挂载)。
+`AGENT_SKILLS_DIR` 留空时不启用本地 Skill。Skill 包和 `enabled.json` 清单在仓库外独立维护，且目录须与 `AGENT_WORKSPACE_DIR` 隔离（容器部署使用[只读挂载路径](../package-skill.md#首次挂载)）。
 
-每次运行开始时按 [`enabled.json` 固定启用包的副本](../../backend/app/framework/agentscope/skills/catalog.py)。在同一挂载目录内更新清单或包后，新运行读取新版本，进行中的运行继续使用原副本。
-
-服务端保留索引，按[当前任务](#模型参数与分层提示词)提供匹配项。模型选用后先读取 `SKILL.md`，再按需读取引用文件。只有显式启用 `allow_scripts` 并满足运行权限与确认要求后，才能运行包内 Python 脚本。脚本使用后端 Python 环境，仅部署可信代码。挂载、随包依赖与回退见[制作和部署 Skill 离线包](../package-skill.md)。
+每次运行启动时，框架按 [`enabled.json` 固定启用包的快照副本](../../backend/app/framework/agentscope/skills/catalog.py)；在宿主机更新清单或新版本包后，新运行立即切换至新版本，进行中的运行仍使用原副本不受干扰。服务端依据任务意图按需向模型暴露匹配项，模型选用后先读 `SKILL.md` 再按需读参考资料；只有清单显式开启 `allow_scripts` 并通过运行授权与确认策略后，才允许在隔离后端 Python 子进程中执行受信脚本（制包与部署见[离线 Skill 指南](../package-skill.md)）。
 
 ### 工具接入与结果展示
 
-通过 [静态 MCP 清单](../../README.md#按固定地址接入-mcp) 或 Nacos 接入服务。两种来源可同时启用。发现同名服务后，双方的冲突项都会停用，其他服务继续工作。静态清单在启动时读取，修改后需重启。工具输入定义发生变化时，暂停调用受影响的工具，恢复原定义后可重新启用。接受新定义需重启并重新核验。
+远程 MCP 工具支持[静态固定地址](../../README.md#按固定地址接入-mcp)与 [Nacos 动态发现](../../README.md#为业务-agent-准备-nacos-mcp-配置)两种来源，两者可同时启用；若出现同名服务，双方冲突项都会自动停用而不影响其他服务。静态清单在启动时加载，修改后重启生效。当远程工具的输入 Schema 相对进程首次核验通过的版本发生变化时，框架会冻结该工具（恢复原定义可重新启用，接受新定义须重启重新核验）。
 
-`tools` 限定业务可用的 MCP 工具，`modelTools` 限定模型能选择的子集。省略 `modelTools` 时，静态服务仅允许业务调用，Nacos 沿用 `tools`。两者显式设为 `[]` 时都只允许业务调用。Windows 上 MCP 客户端不保留空闲 HTTP 连接，后续请求重新建连。
-
-正式模式下，一次调用要同时满足应用对发起方的授权和当前用户的数据权限。业务预查在取数前用 `run.authorize_data` 核对范围。框架按实际来源、发起方、对象和最终参数判定，并在发送前和使用返回值前复核。MCP 在途及结果使用期间保留原目标和契约。Nacos 断连时保留的绑定只说明应用可用范围，每次调用仍要核验用户。
-
-受限直连及 MCP 调用须取得本次短期委托，公共调用也要显式放行。首次访问新目标被拒时，只影响本次调用，工具状态为 `denied`。只有成功返回的空集合才表示没有记录。业务应用与数据源负责限制实际行列范围，见[接入工具](../business-agent.md#接入工具)。
-
-业务代码可用 `run.call_local`、`run.call_mcp` 或 `run.call_direct` 获取完整结果，只有显式提供的 `summarize` 摘要会进入对话。供模型调用的 [HTTP／SDK 直连函数](../business-agent.md#接入工具) 须注册到 `local_tools`，并声明 `public_result`，或在工具定义的 `result` 参数或 `BusinessApp.tool_results` 中为该函数配置 `ToolResultRule`；两者都未提供时启动失败。结果声明与操作策略独立，应用映射可按目标替换默认结果规则。未启用 `ToolResultRule` 的工具沿用原有 `public_result` 和流式展示。启用规则后，模型和公开两侧分别按规则筛选、限长，模型、实时事件和历史回放只使用各自筛选后的结果；公开侧转换失败时以 `conversion_failed` 标记且不展示原值。`BusinessApp.tool_results` 与 `ToolResultRule` 的声明、`"same"`、长度限制和失败隔离见[开发指南](../business-agent.md#分别设置模型和公开工具结果)。调用记录中，直连函数的来源为 `local`，两类 MCP 工具的来源均为 `mcp`，发起方另行记录。
+- **发起方范围限制**：`tools` 定义业务代码可调用的 MCP 工具范围，`modelTools` 定义允许模型自主选择的子集；省略 `modelTools` 时静态来源仅限业务调用、Nacos 来源继承 `tools`，显式设为 `[]` 时两者均仅允许业务代码调用。Windows 环境下 MCP 客户端不复用空闲 HTTP 连接，每次请求重新建连。
+- **Nacos 授权复核**　每进程一个配置客户端，每个获准服务版本一个 AI 订阅客户端（SDK 约每 10 秒查询一次）。首次取得有效配置后，展示工具及远程调用前均复读 Data ID，调用前另核对目标版本登记。并发请求共享在途查询，健康空闲时无额外轮询。配置读取被明确拒绝时停用全部 Nacos 远程工具。
+- **发现与恢复**　启动读取配置后默认最多等待 5 秒，慢端点转后台发现。已验证端点首次刷新中断或超时可短暂沿用仍获准的绑定，连续两次失败则下线。后台默认每 30 秒检查，按 1、2、4 个周期退避，第 1、5、10 次及之后每 5 次失败告警，不自动重放业务调用。按 `stage`（`nacos_resolve`、`tcp`、`tls`、`mcp_session`、`tools/list`）和 `elapsed_ms` 排查。
+- **双层授权与委派**：正式模式下，每次工具调用须同时满足应用绑定与当前用户的数据权限。框架在发送请求前与使用返回值前都会按实际来源、发起方、对象与最终参数复核授权，受限直连与 MCP 调用须携带本次短期委托；首次访问新目标被拒仅使本次工具调用记为 `denied`，只有成功返回的空集合才代表无数据。
+- **工具结果筛选**：业务代码通过 `run.call_local`、`run.call_direct`、`run.call_mcp` 取得完整结果，默认隐藏调用明细，仅在传入 `summarize` 时向用户公开摘要。开放给模型调用的直连函数须注册到 `local_tools` 并声明 `public_result` 或 `ToolResultRule`（否则拒绝启动）。启用 `ToolResultRule` 后，模型侧与公开侧分别独立筛选、限长与隔离异常；公开侧转换失败时记录 `conversion_failed` 且绝不泄露原值（声明方式见[分别设置模型和公开工具结果](../business-agent.md#分别设置模型和公开工具结果)）。在调用记录中，本地与直连工具来源均记为 `local`，两类 MCP 工具来源均记为 `mcp`，发起方单独记录。
 
 ### 系统集成与受控外部资源
 
-模板在 [`app/framework/integrations/`](../../backend/app/framework/integrations/) 提供零 SDK、零 Web 框架、零 ORM 依赖的系统集成运行时底座，全部公开类型经 [`app.extensions`](../../backend/app/extensions.py) 导出，零数据库表结构变更，详见 [ADR 0029](../adr/0029-system-integration-runtime.md) 与[接入指南](../business-agent.md#接入受控外部资源与系统集成)。
+模板在 [`app/framework/integrations/`](../../backend/app/framework/integrations/) 提供零 SDK、零 Web 框架、零 ORM 依赖的系统集成运行时底座，全部公开类型经 [`app.extensions`](../../backend/app/extensions.py) 导出且不增加数据库表（见 [ADR 0029](../adr/0029-system-integration-runtime.md) 与[接入指南](../business-agent.md#接入受控外部资源与系统集成)）：
 
-- **应用级资源生命周期与分级就绪**：业务通过 `BusinessApp.resources` 向 `ResourceRegistry` 声明受控外部资源（`required=True/False`、`enabled=True/False`），每个应用实例独占一份 `AppResources` 与全局 `ExecutionSupervisor`。启动阶段按登记顺序探活并初始化：必要资源失败时回滚已启动资源并阻止应用启动；可选资源失败时记为 `error` 但允许主应用启动。退出阶段按逆序释放资源，单项关闭失败不阻断其余清理。工具内 `current_resource(name)`、业务路由 `resource_for(request, name)` 与运行钩子 `run.resource(name)` 共用同一资源实例。`/api/health` 返回非敏感 `resources` 状态映射；任意必要资源未就绪或服务进入停机排空时返回 HTTP 503（`status="unavailable"`）。
-- **不可变执行策略与阻塞隔离**：`ExecutionPolicy` 定义应用级默认超时、并发、排队、查询行数与响应字节硬上限，`with_overrides` 只允许合法窄化或范围内调整，拒绝越界与非法值。`CallRunner` 提供单调只缩不延的 `budget()`、有界并发与排队拒载（`CONCURRENCY_EXCEEDED` / `not_sent`）；`run_blocking` 通过有界 `BlockingExecutor` 隔离同步阻塞 SDK，超时或取消后不阻塞调用方，但并发名额一直保留至后台线程真正退出后归还，`finish_with` 支持资源在最后一个在途调用退出后延迟收尾。
-- **无状态受控 `HttpClient` 与直连守卫协同**：`HttpClient` 强制固定 Origin、禁重定向、禁自动重试、禁环境代理与无跨调用 Cookie，并对未压缩、`gzip`（含 RFC 1952 多段拼接流）与 `deflate` 响应执行流式增量解压字节硬上限拦截（不得超过 `policy.http_max_response_bytes`）。现有 `@direct_tool(http=...)` 保持向后兼容；新增 `@direct_tool(resource="...")` 直接绑定受控 `HttpClient`，在成功取得并发槽位后、紧邻发包前执行 `before_http` 守卫（复核权限/委托、校验读写标记、写工具单次 `permit.arm()`/`permit.claim()`，并在返回后按 `pause_execution_budget()` 重算传输超时），确保并发满、排队超时或排队期间撤权时零发包且不提前消费写确认。显式开启 `propagate_correlation=True` 且目标 Origin 匹配时透传 `X-Agent-Run-ID` 与 `X-Agent-Invocation-ID`。
-- **受控查询、结果元数据与异常映射**：`QueryLimits` 提供前置请求校验、`truncate`/`reject` 裁剪拒绝及游标与总数完整性校验。`ResultMeta`、`build_result_meta` 与 `ListResult[T]`（字段 `result_meta`、`page_info`、`extra="forbid"`）在活动工具调用外拒绝构建，保证公开 `request_id` 与工具审计对齐。工具抛出 `DependencyError`、`BusinessError` 或 `CapabilityUnavailableError` 时，框架按 15 项 `PublicErrorCode` 自动映射至 `log_tool_audit` 安全 `reason` 与 `upstream_state`、返回脱敏文案（绝不泄露资源名或底层异常原文），并在状态为 `unknown` 时追加“执行结果未知，请勿自动重试”提醒、触发写入工具的回执核对与本轮后续写阻断。
-- **共享停机排空**：`AgentServer` 收到停机信号后立即置 `/api/health` 为 503、停止受理并调用 `ExecutionSupervisor` 拒绝新集成调用、唤醒排队等待者；Uvicorn 优雅停机与 `lifespan` 在途排空共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算，超时后取消可取消异步任务并逆序关闭托管资源。
+- **资源生命周期**　`BusinessApp.resources` 通过 `ResourceRegistry` 注册资源。每个应用实例独占 `AppResources` 和 `ExecutionSupervisor`。已启用资源按注册顺序初始化，必要资源失败会回滚并阻断启动，可选资源失败记为 `error`。退出时逆序释放。工具 `current_resource(name)`、路由 `resource_for(request, name)` 与钩子 `run.resource(name)` 共用同一实例。
+- **就绪判断**　`/api/health` 根据注册和生命周期状态报告 `resources`，必要资源未就绪或服务排空时返回 503。它不主动逐个探测上游，不能据此断定业务请求一定成功。
+- **执行策略**　`ExecutionPolicy` 对超时、并发、行数与响应字节设置范围，队列容量和等待毫秒数只要求非负，无统一最大值。`CallRunner.budget()` 只能收紧时限。并发拒载记为 `CONCURRENCY_EXCEEDED` / `not_sent`。
+- **阻塞隔离**　`run_blocking` 通过 `BlockingExecutor` 隔离同步 SDK。超时或取消后调用方立即返回，后台线程退出才释放并发名额。`finish_with` 可延迟至最后一个调用结束后关闭资源。
+- **受控 `HttpClient` 与直连守卫协同**：`HttpClient` 强制固定 Origin、禁止重定向／自动重试／环境代理／跨调用 Cookie，并对未压缩、`gzip`（含 RFC 1952 多段流）及 `deflate` 响应实施流式增量解压字节上限拦截。`@direct_tool(resource="...")` 直接绑定受控 `HttpClient`，在拿到并发槽位后、发包前执行 `before_http` 守卫（复核权限与委托、校验读写标记、写工具单次 `permit.arm()`/`permit.claim()` 并按剩余预算重算传输超时），保证排队超时或撤权时零发包且不提前消费写确认；开启 `propagate_correlation=True` 且目标同源时透传 `X-Agent-Run-ID` 与 `X-Agent-Invocation-ID`。原有 `@direct_tool(http=...)` 保持兼容。
+- **查询与结果**　`QueryLimits` 校验分页上限与游标，支持 `truncate` 和 `reject`。`build_result_meta` 要求活动工具调用，使公开 `request_id` 对应工具审计。直接构造 `ResultMeta` 或 `ListResult[T]` 不会自动检查调用上下文。
+- **异常映射**　`DependencyError`、`BusinessError` 和 `CapabilityUnavailableError` 按 `PublicErrorCode` 映射审计 `reason` 与 `upstream_state`。`unknown` 会提示“执行结果未知，请勿自动重试”，并触发写回执核对与本轮写阻断。
+- **共享停机排空**：收到停机信号后，`AgentServer` 立即将 `/api/health` 置为 503、停止受理新请求并通过 `ExecutionSupervisor` 拒载新集成调用、唤醒排队等待者；Uvicorn 优雅停机与 `lifespan` 排空共享 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 预算，超时后取消可取消异步任务并逆序关闭托管资源。
 
 ### 内置 MCP Service 暴露端
 
-模板在 [`app/framework/mcp_service/`](../../backend/app/framework/mcp_service/) 提供默认关闭（`AGENT_MCP_SERVICE_ENABLED=false`）、零 `agentscope` 与零 ORM 依赖的服务间 `/mcp` 暴露端，基于锁定的 `mcp==2.3.0` 公开低阶 API 实现，不新增第三方依赖，详见 [ADR 0030](../adr/0030-embedded-mcp-service.md) 与[接入指南](../business-agent.md#按需对外共享工具内置-mcp)。
+模板在 [`app/framework/mcp_service/`](../../backend/app/framework/mcp_service/) 提供默认关闭（`AGENT_MCP_SERVICE_ENABLED=false`）、零 `agentscope` 与零 ORM 依赖的服务间 `/mcp` 暴露端，基于锁定版本 `mcp==2.3.0` 的公开低阶 API 实现（见 [ADR 0030](../adr/0030-embedded-mcp-service.md) 与[接入指南](../business-agent.md#按需对外共享工具内置-mcp)）：
 
-- **路径隔离与传输防护**：开启后在同一进程固定挂载精确路径 `/mcp`（位于 `AGENT_API_PREFIX` 之外，零 307 重定向），完全绕开 `RequestAccess` 与浏览器 Cookie。外层 `MCPSecurityMiddleware` 执行常量时间 Bearer 校验（401 + `WWW-Authenticate: Bearer`，仅 `APP_ENV=local` 监听回环地址时允许省略，命令行 `--host` / `--port` 同步纳入回环与端口判定）、`TransportSecuritySettings` Host（421）与 Origin（403）防护、`X-Request-ID` 清洗隔离及面向 `mcp.server.*` / `mcp.shared.*` / `httpx` / `httpcore.*` 的日志与异常堆栈脱敏。
-- **同源编译与受控注入**：通过 `BusinessApp.exposed_mcp_tools` 直接引用已声明读写策略的本地或直连函数（或 `ExposedMCPTool` 包装）。编译期自动剥离 `@direct_tool(resource=...)` 的仅位置客户端首参并在调用期注入受控 `HttpClient` 与守卫上下文，启动校验拒绝暴露旧式 `@direct_tool(http=factory)`、缺失策略、重名、保留名 `get_operation_receipt` 或非严格返回模型（须设 `extra="forbid"`、禁裸 `dict`/`Any`、顶层必含 `ResultMeta`）。
-- **全环境委托、授权桥接与写确认防重放**：所有环境（含 `local` 与 `development`）在每次 `tools/call` 强制校验 `params._meta["app/delegation"]` 紧凑 HS256 JWT（支持独立 `AGENT_MCP_DELEGATION_SECRET` 或回退 `MCP_DELEGATION_SECRET`、多 `AGENT_MCP_ALLOWED_ISSUERS`、精确 `aud == AGENT_MCP_SERVICE_NAME`、必填单数字符串数组 `"scope"`、TTL/时钟偏差，以及自定义 `mcp_delegation_verifier`）。核对 `required_scopes` 后，用户委托默认桥接 `BusinessApp.access.decide`（对齐 `Permit` 校验、`PermissionError` 拒绝与 `AGENT_ACCESS_TIMEOUT_SECONDS` 超时，工具级 `authorize` 优先）；服务账号一律禁止写入，只读仅在钩子显式批准且 `result_scope["public_only"] is True` 时放行。暴露任意 `WriteOperation` 工具必须在启动校验阶段配置 `BusinessApp.mcp_receipt_provider`，框架自动注册只读 `get_operation_receipt(operation_id)` 按 `(application_id, subject_kind, subject_id, operation_id)` 隔离查询；所有写工具强制校验 `app/operation_id`，需确认写工具按原始未转换 JSON 参数核对 `args_digest` 并经 `t_mcp_confirmation_jti` 原子消费一次性 `app/confirmation`（跨实例防重放，失败/取消不退回）。
-- **结果裁剪与 15 项错误信封**：支持同步 `OutputPolicy` 不变量复核、紧凑 UTF-8 字节计量（`AGENT_MCP_MAX_OUTPUT_BYTES`）与允许 `truncate` 的 `ListResult` 二分最长前缀裁剪（记 `size_limit`、保留可信 `total`、仅当 `page_info is not None` 时重置游标），以及超限自动丢弃的 `summary_builder`。全部失败以原生 `isError=true` 与 `_meta["app/tool_error"]` 返回 15 项 `PublicErrorCode`、`UpstreamExecutionState`、`request_id` 与 `business_code`，`unknown` 状态强制附带“执行结果未知，请勿自动重试。”提示。
-- **契约解耦、同仓 Nacos 统一与优雅停机**：对外版本由独立的 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 控制，开发期可通过 [`scripts/mcp_contract_snapshot.py`](../../backend/scripts/mcp_contract_snapshot.py) 检查契约差异（不打入运行时镜像）。开启 `AGENT_MCP_NACOS_ENABLED=true` 后复用 `NACOS_BASE_URL` 与共享 `tools/nacos_sdk.py` 发布 `mcp-streamable` 与 `/mcp` 端点元数据，同版本复用时核对完整规范化 Schema、路径与协议方案，冲突绝不覆写；默认 `AGENT_MCP_NACOS_REQUIRED=false` 下故障或冲突降级不阻断主应用，仅在 `/api/health` 报告 `mcp_service.nacos_status="error"|"conflict"`，设为 `true` 时阻断启动。停机时同步撤销就绪、拒绝新入站调用、下线 Nacos 注册并随 `ExecutionSupervisor` 在 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 内排空在途调用。
+- **请求入口**　精确路径 `/mcp` 绕开 `RequestAccess` 和浏览器 Cookie。`MCPSecurityMiddleware` 依次检查服务可用性（503）、Bearer（401，附 `WWW-Authenticate: Bearer`）和路径（404）。仅 `local` 回环监听允许省略 Bearer。
+- **传输与日志**　MCP 传输层按 `TransportSecuritySettings` 校验 Host（421）与 Origin（403）。服务清洗 `X-Request-ID`，对 `mcp.*`、`httpx`、`httpcore` 日志与堆栈脱敏。
+- **同源编译与严格契约校验**：通过 `BusinessApp.exposed_mcp_tools` 声明对外工具，编译期自动剥离 `@direct_tool(resource=...)` 的仅位置客户端首参并在调用期注入托管 `HttpClient`；启动校验拒绝暴露旧式 `@direct_tool(http=factory)`、未声明策略、重名、保留名 `get_operation_receipt` 或非严格返回模型（须设 `extra="forbid"`、禁裸 `dict`/`Any`、顶层必含 `ResultMeta`）。
+- **全环境委托、授权桥接与写确认防重放**：所有环境（包括 `local`）在每次 `tools/call` 均强制校验 `params._meta["app/delegation"]` HS256 JWT（支持独立 `AGENT_MCP_DELEGATION_SECRET` 或回退 `MCP_DELEGATION_SECRET`、多 `AGENT_MCP_ALLOWED_ISSUERS`、精确 `aud == AGENT_MCP_SERVICE_NAME`、必填字符串数组 `"scope"` 及自定义 `mcp_delegation_verifier`）。核验 `required_scopes` 后，用户委托默认桥接 `BusinessApp.access.decide`（工具级 `authorize` 优先）；服务账号一律禁写，且仅在钩子显式批准 `result_scope["public_only"] is True` 时允许只读。
+- **写入与回执**　暴露任何 `WriteOperation` 工具时必须在启动阶段提供 `BusinessApp.mcp_receipt_provider`，框架自动注册只读 `get_operation_receipt(operation_id)` 按 `(application_id, subject_kind, subject_id, operation_id)` 隔离查询；所有写调用强制校验 `app/operation_id`，需确认写操作按原始 JSON 参数核对 `args_digest` 并经 `t_mcp_confirmation_jti` 原子消费一次性 `app/confirmation`（跨实例防重放，失败或取消不退回）。
+- **结果裁剪与 15 项错误信封**：支持同步 `OutputPolicy` 复核、紧凑 UTF-8 字节计量（`AGENT_MCP_MAX_OUTPUT_BYTES`）与可截断 `ListResult` 的二分最长前缀裁剪（记 `size_limit`、保留可信 `total`、非空 `page_info` 重置游标）以及 `summary_builder`。HTTP 前置拒绝不进入工具错误信封。工具执行失败以原生 `isError=true` 与 `_meta["app/tool_error"]` 返回 15 项 `PublicErrorCode`、`UpstreamExecutionState`、`request_id` 与 `business_code`，`unknown` 状态强制附带“执行结果未知，请勿自动重试。”提示。
+- **契约版本解耦与同仓 Nacos 发布**：对外版本由独立的 `AGENT_MCP_SERVICE_NAME` 与 `AGENT_MCP_CONTRACT_VERSION` 控制，开发期可通过 [`scripts/mcp_contract_snapshot.py`](../../backend/scripts/mcp_contract_snapshot.py) 守卫契约变更（不打入运行时镜像）。
+- **注册与下线**　开启 `AGENT_MCP_NACOS_ENABLED=true` 后复用 `NACOS_BASE_URL` 与共享 `tools/nacos_sdk.py` 发布 `mcp-streamable` 元数据，同版本复用时核对规范化 Schema 与端点且冲突绝不覆写；默认 `AGENT_MCP_NACOS_REQUIRED=false` 下故障或冲突仅在 `/api/health` 报告 `mcp_service.nacos_status="error"|"conflict"` 而不阻断主应用，设为 `true` 时阻断启动。停机时同步撤销就绪、拒绝新入站调用、下线 Nacos 注册并随 `ExecutionSupervisor` 在共享预算内排空在途调用。
 
 ### 工具操作确认与写入恢复
 
-业务团队在工具定义或受信配置中显式声明读写属性和确认策略。未声明或不满足 MCP 契约的工具不会供模型选择，也不能由业务代码主动调用。应用可以收紧确认要求，不能放宽工具自身的要求。静态 MCP 和 Nacos 工具提示不代替应用声明；具体声明及签发配置见[业务开发指南](../business-agent.md#声明本地和远程工具)。
+业务团队必须在工具定义或受信配置中显式声明读写属性与确认策略；未声明策略或不满足写契约的工具既不向模型开放，也不能被业务代码调用。应用层可通过策略收紧确认要求，但不能放宽工具自身的确认级别（声明方式见[声明本地和远程工具](../business-agent.md#声明本地和远程工具)）。
 
-等待决定时运行保持 `running`。同一运行内至多有一个待确认项，业务写入串行办理，独立只读查询可并行。等待上限默认 120 秒（`AGENT_CONFIRMATION_TIMEOUT_SECONDS`），受整轮剩余时限约束，单次工具执行时限不消耗在等待上。本人可通过运行详情、会话快照中的 `runs[].pending_confirmation` 以及 SSE 取得公开摘要，再提交同意或拒绝。相同决定重复提交只返回已有决定；同意后框架重新核验运行状态、授权、实际绑定和业务条件。内容变化时不能沿用旧同意。未执行的调用不会把模型错误提示显示为工具结果。
-
-拒绝、确认到期、写入结果无法核实时，阻止本轮后续业务写入，允许获准的只读操作继续；必要归档受阻时不交付成功结果。停止不撤销已派发的操作。重试沿用同一笔业务写入的操作标识，先核实原事实，不复用确认决定或自动重发。历史分别记录决定和执行事实；会话删除时清理用户历史，独立审计保留。无回执或结算未获确认时按真实证据核实，不能以停止、失败或断线推断未写入。参见 [ADR 0025](../adr/0025-tool-operation-confirmation.md) 和 [ADR 0026](../adr/0026-write-operation-identity.md)。
+- **串行确认与超时语义**：等待用户决定期间，运行状态保持 `running`。同一运行同时最多存在一个待确认项，业务写入严格串行，独立只读查询可并行。单项确认默认限时 120 秒（`AGENT_CONFIRMATION_TIMEOUT_SECONDS`），受整轮剩余时限约束，等待时间不计入工具自身执行超时。
+- **提交决定与执行前复核**：本人通过运行详情、会话快照的 `pending_confirmation` 或 SSE 获取公开摘要后提交 `approve` 或 `reject`；相同决定重交幂等返回 200。收到同意后，框架在真正派发前重新核验运行状态、权限、绑定关系及业务 `recheck` 条件，若条件变化则拒绝沿用旧同意。未执行的调用不会把模型错误提示写入公开工具结果。
+- **阻断与跨重试恢复**：用户拒绝、确认超时或写入结果无法核实时，本轮后续业务写入立即被阻断（仍允许获准的只读查询），必要归档受阻时不交付成功结果。重试同一问题时沿用原业务写入的 `operation_id`，先核查源端回执而不复用旧确认决定或自动重发；停止、失败或断线都不能推断未写入，须以源端真实证据为准（见 [ADR 0025](../adr/0025-tool-operation-confirmation.md) 与 [ADR 0026](../adr/0026-write-operation-identity.md)）。
 
 ### 工具调用审计
 
-模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 调用、内置 `/mcp` 入站调用、运行内知识检索和 Skill 脚本执行逐次写入 `log_tool_audit`，记录可信身份、发起方、授权依据、是否派发和执行结果。入站 `/mcp` 调用固定写入 `source='mcp_inbound'` 与 `initiator='mcp_caller'`（支持 `owner_kind='service'`），由本端分配唯一 `invocation_id` 并将调用方 `app/run_id`、`app/invocation_id`、本端 `request_id` 与 `operation_id` 关联落盘，绝不写入 `t_write_operation` 或保存令牌原文。一次知识检索共用一个调用标识，审计不保存查询词或片段正文。未公开的预查、被拒绝和参数无效的调用也有记录。能力发现、阅读 Skill、历史回读和压缩只记运行观测。绕过模板直接访问数据源的操作由业务方负责审计。
+模板为本地业务工具、HTTP／SDK 直连、静态与 Nacos MCP 出站调用、内置 `/mcp` 入站调用、运行内知识检索及 Skill 脚本执行逐次落盘 `log_tool_audit`，记录可信主体、发起方、授权依据、派发状态与执行结果。入站 `/mcp` 固定写入 `source='mcp_inbound'` 与 `initiator='mcp_caller'`（支持 `owner_kind='service'`），由本端生成唯一 `invocation_id` 并关联调用方 `app/run_id`、`app/invocation_id`、本端 `request_id` 与 `operation_id`，绝不写入 `t_write_operation` 或保存令牌原文。知识检索每次共享一个调用号且不落盘查询词或原文片段；未公开预查、被拒和参数非法调用同样记入审计（能力发现、阅读 Skill、历史回读与摘要压缩仅记运行观测）。
 
-必要审计写入失败时禁止执行。写入成功后，派发前再次核验运行状态、授权、绑定和所需委托。请求发出后丢失回执或无法保存执行结果时，保留已有线索，按操作标识与调用记录向源系统核实，禁止自动重放。结果是否向用户展示不影响执行结论。入站 `/mcp` 的工具审计在阶段 7 落盘（需确认写操作已在阶段 4 强依赖数据库原子消费 `t_mcp_confirmation_jti`），若阶段 7 数据库写入异常会记录 `stage=mcp_inbound_audit result=failed` 告警日志而不吞没已完成的调用结果，生产部署应对该告警配置监控。参见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
+出站调用的必要审计预写失败时禁止派发。预写后、派发前再次复核运行状态、权限、绑定与委托。发出请求后若丢失回执或更新失败，按 `operation_id` 与调用号向源端核对，不自动重放。
 
-MCP 在 `tools/call` 的 `params._meta` 中传递 `app/run_id` 和 `app/invocation_id`，受保护的调用另带 `app/delegation`。只从本次回执的约定字段取得 MCP 工具请求号 `request_id`，不能用 HTTP 请求号代替。本地和直连函数可在执行期间用 `current_tool_call()` 读取运行号和调用号。关联标识不能用于授权或业务去重。MCP 写入另传递 `app/operation_id`，要求确认的写入还携带绑定本次参数和主体的 `app/confirmation`；回执查询有独立授权。
+入站 `/mcp` 在调用结束时写审计。需确认的写操作在执行前已事务性消费确认凭证。审计落盘失败会记录 `stage=mcp_inbound_audit result=failed`，保留已完成的调用结果。生产环境应监控该日志，见[核对工具调用和业务回执](../business-agent.md#核对工具调用和业务回执)。
+
+出站 MCP 在 `tools/call` 的 `params._meta` 中透传 `app/run_id`、`app/invocation_id`，受保护调用附加 `app/delegation`，写操作附加 `app/operation_id`，需确认写操作附加绑定原始参数与主体的 `app/confirmation`。工具请求号 `request_id` 仅取自响应约定的结构化字段，不用 HTTP 请求头替代。本地与直连函数执行期间可通过 `current_tool_call()` 读取 `run_id` 和 `invocation_id` 用于对账，二者不授予权限，也不能充当幂等键。写工具另取 `operation_id` 供源端去重和回执核验。
 
 ### 结构化终稿与工具结果状态
 
-业务应用可在 `BusinessApp.output_types` 注册可选输出类型。`GET /api/app` 的 `output_types` 按声明顺序列出 `name` 和 `description`，未注册时为 `[]`。`POST /api/runs` 可带可选的 `output_type`，省略即普通文本；未知名、空白、非字符串以及调用方传入 Schema 等未知字段返回 422，且不创建运行。`Run.output_type` 可供本次预查、提示词和保存后处理读取；重试沿用原类型名，类型已下线时返回 409。完整声明见[开发指南](../business-agent.md#结构化终稿)。
+业务应用通过 `BusinessApp.output_types` 注册结构化输出类型，`GET /api/app` 按声明顺序列出各类型的 `name` 与 `description`。`POST /api/runs` 可选传 `output_type`（省略即普通文本），未注册名称、空白、非字符串或调用方私传 Schema 等未知字段均返回 422 且不创建运行；重试沿用原类型名，原类型已下线时返回 409。
 
-启动时检查输出模型和嵌套对象的严格校验、额外字段策略及声明的默认值。嵌套 `TypedDict` 的有效配置也必须禁止宽松转换和额外字段。使用 `default_factory` 时须开启 `validate_default=True`，让 Pydantic 每次校验实际返回值。
+启动时，框架校验根模型、所有嵌套模型及嵌套 `TypedDict` 均启用严格校验（`strict=True`）与禁止额外字段（`extra="forbid"`），且使用 `default_factory` 的字段必须开启 `validate_default=True`。运行详情与会话历史始终返回 `output_type`、`answer` 与 `structured_output`：仅 `completed` 的结构化运行返回校验通过的对象（`{}` 亦有效），其余状态为 `null`；成功回答可同时含说明文字与结构化对象，纯对象回答时 `answer` 为空字符串；历史记录按保存原样返回，不按新 Schema 重验。
 
-运行详情和会话历史中的每条运行都包含 `output_type`、`answer` 和 `structured_output`。`output_type` 保留本次选择（普通文本为 `null`），失败时仍可识别；只有 `completed` 的结构化运行才返回校验通过的对象（空对象 `{}` 也是有效对象），其余情况为 `null`。正文和对象可同时存在；只有对象的成功回答 `answer` 为空字符串。历史按保存原样返回，不按当前 Schema 重验。
+公开工具记录通过 `status` 表示调用成败，通过 `output_status` 表示公开 `output` 的展示状态：`available`（可展示，含空集合）、`hidden`（按规则隐藏，`output` 为 `null`）、`truncated`（文本已截断）、`too_large`（结构化结果超限，`output` 为 `null`）、`conversion_failed`（公开侧转换失败，`output` 为 `null`）；调用失败、被拒或超时时 `output` 与 `output_status` 均为 `null`，`status` 仍记录调用状态。
 
-工具的 `status` 表示调用是否成功，`output_status` 表示公开 `output` 的展示状态：`available` 可展示（含空数组或含空数组的对象）、`hidden` 隐藏（`output` 为 `null`）、`truncated` 文本已截断、`too_large` 结构化结果超限（`null`）、`conversion_failed` 公开侧转换失败（`null`）。调用失败、拒绝或超时时两字段均为 `null`；旧记录没有展示状态时也返回 `null`。`output_status` 只说明能展示什么，不证明源数据完整。规则声明与两侧转换见[工具结果筛选](../business-agent.md#分别设置模型和公开工具结果)。
-
-回调方面，`after_result` 必须是可接收一个 `RunResult` 的 `async def`；`after_saved` 保留既有兼容契约（接收正文并返回 awaitable，可为 `async def` 或返回 Future 的同步函数）。两者只能绑定一个；结构化运行不支持 `after_saved`。冲突或不兼容在模型调用前失败，详见[开发指南](../business-agent.md#统一结果回调与-runresult)。
+回调契约方面，`after_result` 必须是接收单个 `RunResult` 的 `async def` 协程函数，`after_saved` 保留纯文本兼容契约（接收正文并返回 awaitable）；两者不可同时绑定，且结构化运行禁止绑定 `after_saved`，冲突会在模型调用前失败（详见[统一结果回调与 RunResult](../business-agent.md#统一结果回调与-runresult)）。
 
 ### 存储选择与会话历史
 
-按[选库决策](../adr/0032-project-environment.md)和[环境声明](../../backend/startup.json)配置。进程覆盖所选私有文件，重启时重新加载。独立模板可用 `service.ps1 update local` 或 `bash service.sh update local` 同步缺项。默认使用 PostgreSQL。独立本机单进程可显式设置 `DATABASE_TYPE=sqlite`，声明模板业务表、启用轻量或桥接时必须选 PostgreSQL。`DATABASE_TYPE=postgresql` 需要完整的[连接与批准](../first-deployment.md#数据库与运行身份)。显式空值、连接或迁移失败阻止启动。
+后端按 [ADR 0032](../adr/0032-project-environment.md) 与 [`startup.json`](../../backend/startup.json) 解析存储配置，默认选用 PostgreSQL。
 
-**本机调试**时，SQLite 仅用于单机单进程开发。从 `backend/` 启动时默认工作区为 `backend/.agent-workspace/`，可用 `AGENT_WORKSPACE_DIR` 指定其他目录。版本、工作区和应用身份不变时，重启后本人可查历史、补读事件并继续追问。
-
-SQLite 只保证模板自行生成且未经人工修改的表结构，暂不支持跨版本自动迁移。[文件校验](../../backend/app/framework/db/sqlite.py)失败会保留原文件。文件损坏或格式不兼容时，先停服并备份整个 `.storage` 目录，确认需要空库后移开原目录再启动。
-
-**正式部署**按[单账号规则](../../backend/app/framework/db/protocol_v2/README.md)核对归属、修订和权限。生产默认 validate，独立 `db-migrate` 与已绑定 auto 启动共用[迁移入口](../../backend/app/framework/db/upgrade.py)。开发和测试健康响应带项目、环境和服务头，生产不返回这些标识。
-
-从旧共享版本升级 PostgreSQL 时，[`0005_session_access`](../../backend/app/framework/db/alembic/versions/0005_session_access.py) 保留旧会话的空归属，正式用户和开发身份都无法读取或认领。新会话在受理时写入应用、归属类别和用户编号。
-
-[`0008_knowledge_delivery`](../../backend/app/framework/db/alembic/versions/0008_knowledge_delivery.py) 为 `t_run` 增加可空的知识交付记录。存在交付记录时，即使引用为空也会阻止撤列。[`0009_tool_confirmation`](../../backend/app/framework/db/alembic/versions/0009_tool_confirmation.py) 新增 `t_tool_confirmation`、`t_write_operation`、`log_tool_confirmation` 并扩展 `log_tool_audit`。[`0010_embedded_mcp_service`](../../backend/app/framework/db/alembic/versions/0010_embedded_mcp_service.py) 新增跨实例写确认防重放表 `t_mcp_confirmation_jti`（复合主键 `(created_by, issuer, audience, jti)`，无序列）并放宽 `log_tool_audit` 允许 `owner_kind='service'`，存在数据时拒绝降级。[0011](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 增加限期思考段、正文批次及会话投影索引。SQLite 当前使用格式 10，在启动事务中升级格式 9。更早的文件保留并拒绝启动。即使未启用检索、写入工具或内置 `/mcp`，也须按存储升级规则处理。升级、备份与回退见[登录与历史升级](../first-deployment.md#登录与历史升级)。
-
-**切换存储**时，两种存储各自保留历史，应用不会复制或同步数据。切回原存储后，须以原应用和相同归属身份访问本人会话。本地和测试环境缺少模型配置时仍可查询获准的历史。发送和重试通过身份、对象及操作授权后返回 `503 model_not_configured`。生产保留模型预检。业务团队自行管理的数据源不参与选库。
+- **PostgreSQL（正式与协作默认）**：测试、生产、轻量应用、登录桥接以及声明自定义业务表时均必须使用 PostgreSQL，并完成[单账号专库与目标核准](../first-deployment.md#数据库与运行身份)。生产默认只读校验（`validate`），独立 `db-migrate` 与已绑定 `auto` 启动共用 [`upgrade.py`](../../backend/app/framework/db/upgrade.py)，框架目标 [`0011_native_thinking`](../../backend/app/framework/db/alembic/versions/0011_native_thinking.py) 增加思考段、正文批次与会话投影索引。升级遵守[变更审阅规则](../../backend/app/framework/db/protocol_v2/README.md)。开发与测试环境的健康接口附带项目、环境和服务头标识，生产环境不返回这些标识。
+- **SQLite（仅限本机单进程调试）**：独立本机开发可显式设置 `DATABASE_TYPE=sqlite`，数据保存在工作区（默认 `backend/.agent-workspace/`，可通过 `AGENT_WORKSPACE_DIR` 覆盖）内的 `.storage/agent.sqlite3`。当前格式为 10，启动时只支持从格式 9 事务升级。[`sqlite.py`](../../backend/app/framework/db/sqlite.py) 在发现文件损坏或格式不兼容时保留原文件并拒绝启动，需停服备份并移开 `.storage` 目录后重建空库。
+- **隔离与切换**：SQLite 与 PostgreSQL 的数据各自独立，切换时不搬迁历史。本地与测试环境未配置模型时仍可查询本人已保存会话，发起提问或重试在通过鉴权后返回 `503 model_not_configured`；生产环境在启动预检阶段强制要求模型配置齐全。
 
 ## 页面与接口行为
 
-| 操作 | 调用方可观察到的结果 |
+| 操作 | 调用方可观察结果 |
 | --- | --- |
-| 受理 | `POST /api/runs` 接收 `input`、可选的 `session_id` 与可选的 `output_type`。省略 ID 创建会话，省略类型按普通文本；返回 202 和两个 ID。未知字段、空输入、未知或非法输出类型返回 422，会话不存在返回 404，已有活动运行返回 409。 |
-| 应用信息 | `GET /api/app` 返回 `viewer_key`、`model_configured`、页面展示内容、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传标记，身份不匹配返回 409 `viewer_changed`，不执行写入。该标记不授予权限。 |
-| 对象引用 | 声明 [ContextPolicy](../business-agent.md#关联页面对象) 后可传 `context`。引用无法校验或原样恢复返回 422。受理与重试均按当前权限授权，单次对象拒绝返回 403 `object_denied`，不影响其他已获准的会话。核验异常返回 503。 |
-| 查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、上下文起点和游标。运行记录包含 `output_type`、`answer`、`thinking`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 和带 `output_status` 的工具记录。可单独轮询 `GET /api/runs/{rid}`。 |
-| 知识库管理 | [连接检测、目录和试查](../business-agent.md#接入外部知识库)要求 `knowledge_manage` 授权。目录和试查还需本人阅读权限。试查不创建会话，不修改绑定。 |
-| 打开原文 | `GET /api/runs/{rid}/citations/{number}/original` 核对本人已交付的引用、当前实例和库绑定，在解析入口前后复核文档权限。未接入原文入口时返回 404，撤权返回 403，核验异常返回 503。 |
-| 订阅 | 使用快照的 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`。默认只接收已提交事件，追加 `&live=1` 可提前显示正文。重连优先使用 `Last-Event-ID`。 |
-| 操作确认 | `POST /api/runs/{rid}/confirmations/{cid}` 接收 `{"decision":"approve"}` 或 `{"decision":"reject"}`。首次有效决定或相同决定重交返回 200；相反决定或已失效请求返回 409，标识或归属错误返回 404，非法输入返回 422。决定已受理不代表业务写入成功。 |
-| 停止与重试 | 向 `/api/runs/{rid}/stop` 发送 POST 只影响指定运行。202 表示正在停止，须等待终态。向 `/api/runs/{rid}/retry` 发送不带查询参数的 POST（空请求体或空对象），获得新运行 ID，并沿用原问题、对话起点与输出类型名。历史引用无法恢复或原输出类型已下线返回 409。 |
-| 删除 | `DELETE /api/sessions/{sid}` 在有活动运行时返回 409。删除成功返回 204，两个入口都无法再读取该会话。 |
+| 受理提问 | `POST /api/runs` 接收 `input`、可选 `session_id`、`context` 与 `output_type`，返回 202、`session_id` 和 `run_id`。空输入、未知字段或非法输出类型返回 422，会话不存在返回 404，同会话已有活动运行返回 409。 |
+| 助手信息 | `GET /api/app` 返回 `viewer_key`、`model_configured`、展示配置、工具列表与 `output_types`。网页通过 `X-Chat-Viewer` 回传 `viewer_key`，身份变化时在写入前返回 409 `viewer_changed`。 |
+| 页面对象引用 | 声明 [`ContextPolicy`](../business-agent.md#关联页面对象) 后允许传入 `context`。无法校验或原样恢复返回 422，单次对象无权访问返回 403 `object_denied`（不影响其他已获准会话），核验异常返回 503。 |
+| 会话与运行查询 | `GET /api/sessions/{sid}` 返回运行列表、活动运行、追问起点和恢复游标；`GET /api/runs/{rid}` 轮询单次运行。运行记录包含 `output_type`、`answer`、`thinking`、`structured_output`、`citations`、`pending_confirmation`、`confirmations` 与带 `output_status` 的工具记录。 |
+| 知识库管理与原文 | 连接检测、目录和试查要求 `knowledge_manage` 权限（目录与试查还需本人阅读权限），试查不建会话；`GET /api/runs/{rid}/citations/{number}/original` 校验本人交付记录并实时复核文档权限后返回 `url`（无入口 404、撤权 403、依赖异常 503）。 |
+| SSE 持续订阅 | 以快照 `cursor` 请求 `GET /api/sessions/{sid}/events?after={cursor}`，默认仅推已提交事件，追加 `&live=1` 启用实时正文预览；重连优先读取请求头 `Last-Event-ID`。 |
+| 工具操作确认 | `POST /api/runs/{rid}/confirmations/{cid}` 提交 `{"decision":"approve"\|"reject"}`。首次有效决定或同决定重交返回 200，相反决定或失效返回 409，归属或标识错误返回 404，非法输入返回 422。 |
+| 停止与重试 | `POST /api/runs/{rid}/stop` 在 `stopping` 时返回 202，需等待终态，已终止则返回 200；`POST /api/runs/{rid}/retry`（空请求体或 `{}`，无查询参数）沿原问题、起点、对象和输出类型创建新运行，历史引用无法恢复或原类型下线返回 409。 |
+| 删除会话 | `DELETE /api/sessions/{sid}` 删除本人已结束会话并返回 204；存在活动运行时返回 409。 |
 
-模型未配置、受理时数据库不可用或事务提交确认丢失都可能返回 503。若无法确认是否受理，先查询本人会话历史，避免重复提交。服务会核对未确认的事务，将已提交但未派发的运行标为中断。
+当模型未配置、受理期数据库不可用或事务提交确认丢失时，接口可能返回 503。客户端在受理结果不明确时应先查询本人会话历史再决定是否重试，避免重复提交；服务恢复时会将已提交但未派发的运行标记为中断。
 
 ### 正文订阅与恢复
 
-默认订阅和实时订阅共用会话的恢复游标。每个 `answer.delta` 都是已提交的一批正文，按 SSE ID 去重后追加一次。实时订阅完成初始补读后，`stream.ready` 给出对应游标、活动运行及其已保存的末段序号 `through`。此后按运行内序号 `n` 显示 `answer.preview`。就绪帧和预览帧都没有 SSE ID。
+默认订阅与实时订阅共享会话级的连续递增游标（SSE ID 形如 `{sid}:{seq}`）。每个 `answer.delta` 携带已持久化的一批正文，客户端按 SSE ID 去重后追加一次即可。
 
-例如预览 1、2 已显示“甲乙”。确认批次 `first=1, through=1` 带回“甲”时，把“甲”计入已保存前缀，保留预览 2 的“乙”。页面仍显示“甲乙”，只有已提交事件推进游标。下一次运行的正文序号重新从 1 开始。
+在实时模式（`live=1`）下，每次运行另维护从 1 开始的正文段序号 `n`，客户端按以下顺序维护“已保存前缀 + 待确认末段”：
 
-两种订阅都在登记后先复核准入，再交付历史。权限失效时停止补读并清空待发内容。若连接可写，最后一帧为 `access.closed`，只含 `code`，没有 SSE ID，不写入历史。客户端应关闭连接、停止自动重连，根据[网页处理规则](web-chat.md#身份变化与权限提示)恢复。运行详情和会话快照可用 `error_code` 区分 `access_revoked` 和 `access_unavailable`。结构化终稿只从运行详情或会话快照读取。
+1. **初始补读与就绪对齐**：先按默认模式处理历史补读事件；追平后服务端发出 `stream.ready`（无 SSE ID），告知当前 `cursor`、`active_run_id` 以及该活动运行已持久化的末段序号 `through`。收到新运行的 `run.accepted`（含输入、`base_run_id`、`retry_of_run_id`、`original_run_id`）时，正文序号重新从 1 开始计数。
+2. **临时展示预览**：仅接收当前活动运行的 `answer.preview`（无 SSE ID），按序号 `n` 去重并暂存于待确认末段展示；识别 `stream.ready` 与 `answer.preview` 时须以事件名为准，不推进恢复游标。
+3. **批次确认与前缀抵消**：收到 `answer.delta` 时，将该批 `text` 追加到已保存前缀，并移除待确认末段中落在 `first` 至 `through`（含两端）范围内的预览，保留序号大于 `through` 的后续预览（例如已预览 1=“甲”、2=“乙”，当首批确认 `first=1, through=1` 带回“甲”时，将其归入已保存前缀并保留“乙”，界面仍连续显示“甲乙”）。
 
-收到真实的非空推理信号才发布 `thinking.started`，正常结束发布 `thinking.finished`，耗时 `duration_ms` 可省略。事件按运行、`reply_id` 和 `block_index` 关联。快照中的 `thinking` 只源于已提交事件，保留空文本，状态为 `active`、`finished` 或 `interrupted`。工具、确认和思考按首次公开事件的 `start_seq` 排序。思考不推进正文序号。先前思考事件还在等待写入时，后续正文直接随提交交付，重连也遵守这个顺序。
-
-每次业务请求独立核验实际输入、工具许可与可见结果。获准的非空推理增量经单独的正文表提交，`thinking.delta` 带连续批号 `n`。首批立即提交，其后按 100 毫秒、64 片或 4 KiB 中最先达到的条件合批。会话事件只保存引用。无许可时只发边界，旧说明不回填。正式回答、跨轮请求、估算及压缩不含原始推理。
-
-普通断线、收到 `reset` 或无法确认片段连续时，关闭旧连接、丢弃未确认末段，重新验证身份并读取快照，确认允许后再订阅。慢订阅积压超限只重置该连接。`confirmation.requested`、`confirmation.resolved` 通知确认变化；断线后以当前快照中的待确认项为准，不从旧事件重新激活请求。收到 `run.ended` 后查询运行终稿与最新会话，收到 `session.deleted` 后停止展示。具体字段和旧版兼容方式见[订阅与恢复](../../README.md#订阅与恢复)。
+两种模式均在注册后先复核准入再补读历史。权限失效时服务端停止补读并尽力发送无 SSE ID 的控制帧 `access.closed`（携带 `access_denied`、`access_revoked` 或 `access_unavailable`），发送阻塞时该帧可能丢失，重连前仍须核权。客户端收到后须立即关闭连接并停止自动重连，按[身份变化与权限提示](web-chat.md#身份变化与权限提示)处理。工具事件按 `invocation_id`（缺省时按 `reply_id` + `tool_call_id`）配对；确认状态通过 `confirmation.requested`、`confirmation.resolved` 推送，但断线重连后以权威快照为准。普通断线、收到 `reset` 或发现序号缺口时，客户端应关闭旧连接、丢弃待确认末段，重新核验身份并拉取快照后订阅，绝不自动重发提问。收到 `run.ended` 后重读运行详情与会话快照以获取终稿、结构化对象与最新追问起点；收到 `session.deleted` 后停止展示。
 
 ### 思考与模型配置
 
-模型参数、固定模板与本机测试见[原生思考流与工具进度](../business-agent.md#原生思考流与工具进度)。仅服务端决定模型请求。应用信息不再返回切换能力、预览或偏好键。提问、重试和确认携带客户端思考控制参数返回 422。旧预览头不生效。
+[思考策略](../business-agent.md#原生思考流与工具进度)由后端按运行确定。应用信息不返回开关或偏好键，提问、重试与确认携带 `thinking_enabled` 返回 422。旧预览头不生效。
 
-快照与运行详情的 `thinking[].text` 为空。段的 `body_status` 为 `available`、`status_only` 或 `expired`。可读段返回 `through` 和 UTC 毫秒 `expires_at`。快照、运行详情、正文分页及 `thinking.started`、`thinking.delta` 对可读段同时返回服务端剩余毫秒数 `remaining_ms`。用 `GET /api/runs/{rid}/thinking/{reply_id}/{block_index}?after=0&through=N` 读取到快照批号 N。每页至多 64 批或 64 KiB，`parts` 按批号返回 `n`、`seq`、`text`。下一页用 `next_after`，保持 N 不变。接口禁止缓存。分页及 SSE 发帧前均复核归属、当前策略、授权和期限。
+收到非空推理信号才发布 `thinking.started`，正常结束时发布 `thinking.finished`，可附 `duration_ms`。按 `run_id`、`reply_id` 和 `block_index` 区分多轮中的各段。步骤按 `start_seq` 排列，未结束段随终态标为 `interrupted`。兼容的 `kind=outline` 只表示处理思路，不回填原文或计入思考耗时。
 
-活动段先补齐至快照批号，再从会话游标续订。历史段展开才按页读取。过期或失权不返回正文。过期时间由首批入库时间和 `THINKING_RETENTION_DAYS` 决定，默认 30 天。清理后的旧游标触发 `reset`。先升级宿主并退出旧连接，再迁移存储和启用写入。回退保留兼容的鉴权读取与清理任务，见[升级与回退](../../.scratch/thinking-stream/design.md#7-升级与回退)。
+每次调用独立核验实际输入、工具许可和用户可见结果。受限时只提供状态与可得耗时。获准的 `thinking.delta` 以连续批号 `n` 单独落库，首批立即提交，后续按 100 毫秒、64 片或 4 KiB 先到者合批。会话事件仅存引用。思考不推进回答序号，前序思考尚未提交时后续正文随提交交付，避免预览乱序。
 
-工具通过 `tool.output` 的 `progress_text` 报告实际进度，与 `output` 互斥。按 `invocation_id` 归属，快照保留 `progress: [{seq, text}]`。完成后不追加，重连按原游标补读。进度及思考正文都不计入回答、模型历史和复制内容。
+快照与运行详情的 `thinking[].text` 为空，`status` 为 `active`、`finished` 或 `interrupted`。段的 `body_status` 为 `available`、`status_only` 或 `expired`。可读段返回 `through` 和 UTC 毫秒 `expires_at`。快照、运行详情、正文分页及 `thinking.started`、`thinking.delta` 对可读段同时返回服务端剩余毫秒数 `remaining_ms`。用 `GET /api/runs/{rid}/thinking/{reply_id}/{block_index}?after=0&through=N` 读取到快照批号 N。每页至多 64 批或 64 KiB，`parts` 按批号返回 `n`、`seq`、`text`。下一页用 `next_after`，保持 N 不变。接口禁止缓存。分页及 SSE 发帧前均复核归属、当前策略、授权和期限。
+
+先补齐活动段至快照批号，再从会话游标续订。历史段展开时按页读取。`THINKING_RETENTION_DAYS` 默认 30 天，期限从首批入库算起，过期拒读并后台清理。旧游标引用已清理内容时触发 `reset`。先升级宿主并退出旧连接，再迁移存储和启用写入，回退保留鉴权读取与清理，见[已有环境升级](../first-deployment.md#已有环境升级)。
+
+私有推理不进入回答、复制内容、SDK 持久化历史、摘要或通用窗口预算估算。模型报告的实际用量照常统计。官方直连带工具定义时按 [ADR 0034](../adr/0034-native-thinking-stream.md) 配对协议字段，跨轮仅复用同一授权分支上已成功交付的公开消息对应的短期缓存，禁止从展示库回填。
+
+工具用 `tool.output` 的 `progress_text` 报告实际进度，与 `output` 互斥。按 `invocation_id` 归属，快照保留 `progress: [{seq, text}]`。完成后不追加，重连按原游标补读。进度不进入回答、模型历史或复制内容。
 
 ### 超时与排查
 
-每个活动运行和每条订阅独立[定期复核](../../backend/app/framework/runtime/rechecks.py)，默认间隔 `AGENT_ACCESS_RECHECK_SECONDS=15`。无人订阅、连接空闲或持续出字时仍会检查。登录或准入失效会阻断同一登录的相关运行和订阅，其他登录各自核验。
+每个活动运行与每条 SSE 订阅均由 [`rechecks.py`](../../backend/app/framework/runtime/rechecks.py) 独立定期复核权限（默认间隔 `AGENT_ACCESS_RECHECK_SECONDS=15` 秒），即使无在线订阅或连接空闲也会持续巡检。单批核验共用 `AGENT_ACCESS_TIMEOUT_SECONDS`（默认 5 秒），超时即视为许可无效；直连与 MCP 发包前的权限复核单独计时并计入整轮时限。
 
-每批核验共用 `AGENT_ACCESS_TIMEOUT_SECONDS` 指定的时限，默认 5 秒。受理时包含身份解析、准入和对象校验。运行中覆盖在用范围和新增目标。超过截止时间的许可无效。直连 HTTP 和 MCP 的发送前核验单独计时，计入整轮执行时限。
+每次模型请求分别限制建连、首次有效响应和流式空闲间隔（默认 10 / 60 / 60 秒）。只有非空正文、可识别推理文本或有效工具调用增量视为进展，心跳与空帧不重置等待；执行工具期间不计模型空闲，工具返回后重新计算首次响应超时。单次 MCP 调用（`MCP_CALL_TIMEOUT_SECONDS`）与直连调用（`@direct_tool(timeout=...)`）默认限 20 秒，系统集成层受控客户端与排空另受 `AGENT_INTEGRATION_*` 和 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 约束，内层 `budget()` 只能收紧而不能延长外层剩余时限。
 
-每次请求模型分别限制连接、首次有效响应和后续流空闲，默认依次为 10、60、60 秒。非空正文、可识别的推理或有效工具调用增量算进展，心跳和空帧不延长等待。只有等待模型的时间计入空闲。工具结束后再次调用模型，重新计算首次响应时间。
-
-MCP 和 HTTP／SDK 直连的单次调用时限默认为 20 秒。MCP 通过 [`MCP_CALL_TIMEOUT_SECONDS`](../../README.md#运行与模型超时) 设置，直连函数通过 `@direct_tool(timeout=...)` 单独设置。超时或停止后，下游仍可能完成已发出的操作。未收到确认时记为结果未知，模板不会自动重放。系统集成层的受控 `HttpClient`、`CallRunner` 与停机排空另受 `AGENT_INTEGRATION_*` 与 `AGENT_SHUTDOWN_TIMEOUT_SECONDS` 约束，内层 `budget()` 只能缩短不能延长整轮或工具剩余时限。
-
-整轮执行默认上限 600 秒，覆盖工具发现、所有模型和工具调用、SDK 保存和必要的保存后处理，持续出字不重置总时限。先到的时限生效。模型或整轮执行超时均显示“本次请求超时。”，超时前接收的正文仍可查询。按 `run_id` 查看日志中的 `stage` 和 `elapsed_ms`。若同一轮先记录模型阶段超时，收尾又记录整体超时，按同一个运行排查。变量与阶段名称见[运行与模型超时](../../README.md#运行与模型超时)。
+整轮运行默认总时限 600 秒（`RUN_TIMEOUT_SECONDS`），覆盖能力发现、所有模型与工具调用、SDK 保存及必要归档，持续输出不重置总时限，先到的时限生效。整轮超时提示“本次请求超时。”并保留已保存正文，权限核验、等待确认和预算耗尽按各自阶段提示；运维可按 `run_id` 在日志中查看 `stage`（`model_connect`、`model_first_response`、`model_stream_idle`、`run` 等）和 `elapsed_ms` 快速定位阶段（配置项总表见[运行与模型超时](../../README.md#运行与模型超时)）。
 
 ## 关键数据流
 
-1. [HTTP 接口](../../backend/app/framework/api/runs.py)校验后，[运行存储](../../backend/app/framework/db/store.py)在事务内记录会话和运行。受理提交后，经[运行管理](../../backend/app/framework/runtime/runs.py)交给 [Agent Service 适配层](../../backend/app/framework/agentscope/service.py)。
-2. SDK 保存消息和状态。模板用 `t_session`、`t_run` 和 `log_session_event` 记录会话、运行和事件。SQLite 将两组表保存在同一文件中，用短事务串行写入。使用 PostgreSQL 时，SDK 和模板分别写入 `agentscope` 和 `agent_app`。模板业务表使用同库独立的业务 schema，各域独立维护迁移历史。业务写入用短事务，不在事务中等待确认；运行内的写入协调器按原始运行、业务键和操作标识核实写入，源系统仍负责实际幂等与回执。确认请求、写入身份、独立确认审计分别存储。
-3. [运行输出](../../backend/app/framework/runtime/output.py)按运行、回复和内容块合并正文。普通正文到达后即可预览，涉及必查库和强制依据时先按[交付规则](#外部知识检索与引用)核验。当前批次从首段起满 100 毫秒、达到 4 KiB 或 64 段时封批，切换内容块、遇到工具事件或收尾也会提前封批。待保存内容达到上限时暂停接收，确认后继续。提交回执丢失时按来源核对原批次，避免重复追加。
-4. [订阅分发](../../backend/app/framework/runtime/events.py)先登记订阅并捕获待确认末段，复核通过后按已提交进度补读。追平后直接分发正文和工具事件的提交回执。会话快照与补读只包含已提交的数据。SQLite 使用显式读事务，PostgreSQL 使用可重复读的只读事务，读取快照时无需等待会话行锁。预览和在线订阅保存在进程内，部署仍使用[单实例、单工作进程](../../README.md#流式输出部署与回退)。
-5. [内容合并](../../backend/app/framework/runtime/content.py)对有知识交付记录的成功运行直接读取已核验正文和引用。其他成功运行优先采用已持久化的回复块，缺失部分从事件恢复。受权限保护的运行失败、停止或中断后，[会话读取](../../backend/app/framework/runtime/sessions.py)只采用已保存的公开事件，避免从 SDK 补入迟到内容。优先用 `invocation_id` 配对同一次工具调用，旧事件按 `reply_id` 与 `tool_call_id` 配对。无法确定归属的片段单独展示，中断后缺少终态的调用标记为结果未知。
-6. [网页](web-chat.md)与 API 根据同一会话快照继续追问。后端从成功起点恢复对话状态，调用方无需回传历史消息。[ADR 0008](../adr/0008-answer-replay-window.md) 的一小时回放窗口留待存储治理阶段实施，当前没有按时回收正文增量的任务。
+1. **受理入库**：[`api/runs.py`](../../backend/app/framework/api/runs.py) 完成鉴权与参数校验后，由 [`db/store.py`](../../backend/app/framework/db/store.py) 在事务内写入会话与运行记录，提交后再由 [`runtime/runs.py`](../../backend/app/framework/runtime/runs.py) 交给 [`agentscope/service.py`](../../backend/app/framework/agentscope/service.py) 执行。
+2. **分域持久化**：AgentScope SDK 持久化消息与状态，模板记录会话、运行、事件、观测、确认、写操作与独立审计。SQLite 将全部表放在同一文件内以短事务串行写入；PostgreSQL 下分别落在 `agentscope`、`agent_app` 与可选业务 schema 中，各域维护独立迁移历史。
+3. **正文封批与背压**：[`runtime/output.py`](../../backend/app/framework/runtime/output.py) 按运行、回复与内容块聚合正文。普通文本到达即触发预览，必查库与强制依据模式先核验后交付；批次满 100 毫秒、4 KiB 或 64 段（或切换块、遇到工具事件、收尾）时立即封批落盘，待写队列达上限时自动施加背压，提交回执丢失时按批次来源核对防重。
+4. **快照读取与事件分发**：[`runtime/events.py`](../../backend/app/framework/runtime/events.py) 先登记订阅并捕获待确认末段，再按已提交进度补读；快照与补读仅包含已提交数据（SQLite 用显式读事务，PostgreSQL 用可重复读只读事务，避免阻塞会话行锁）。预览与在线订阅驻留进程内存，因此后端须保持[单实例、单 worker 部署](../../README.md#流式输出部署与回退)。
+5. **内容合并与恢复**：[`runtime/content.py`](../../backend/app/framework/runtime/content.py) 对含知识交付记录的成功运行直接返回核验后的正文与引用，其余成功运行优先取已持久化回复块并由事件补齐缺失；失败、停止或中断的受保护运行由 [`runtime/sessions.py`](../../backend/app/framework/runtime/sessions.py) 仅读取已提交公开事件，避免带入 SDK 迟到数据，中断且缺终态的工具调用标记为结果未知。
+6. **跨端接续**：[网页端](web-chat.md)与 API 端共用同一会话快照，后端自动从 `context_head_run_id` 恢复上下文，调用方无需回传历史消息。[ADR 0008](../adr/0008-answer-replay-window.md) 约定的增量回放窗口清理留待存储治理阶段实施。

@@ -14,8 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.business.light import LocalClient, api, build_router, load_settings, service, xinjing
-from app.business.light.db import identities, member, member_role, role_permission, sessions
+from app.business.light import LocalClient, api, build_router, load_settings, service, xinjing, xinjing_ticket
+from app.business.light.db import identities, member, member_role, role_permission, sessions, ticket_jtis
 from app.business.light.security import hash_password
 from .test_light_application import (
     AGENT, ENV, EXAMPLE, LOGIN, LOGOUT, ME, MEMBERS, QUERY, ROOT, WEB, audits, login, make_role, make_user, reference,
@@ -55,6 +55,7 @@ def site(key, request):
 
         v1.install(conn)
         v2.install(conn)
+        v2.install_ticket_cleanup(conn)
         conn.execute(member.insert().values(username=ROOT["username"], display_name="首管",
                                             password_hash=hash_password(ROOT["password"])))
         conn.execute(member_role.insert().values(member_id=1, role_id=1))
@@ -134,6 +135,76 @@ def provision(site, headers, rid, sub=SUB):
 
 def count(site, table):
     return site.tx(lambda c: c.scalar(sa.select(sa.func.count()).select_from(table)))
+
+
+def test_single_use_ticket_preserves_first_session(site, key, monkeypatch):
+    now = service.now().replace(microsecond=0)
+    monkeypatch.setattr(service, "now", lambda: now)
+    admin = login(site)
+    user = provision(site, admin, make_role(site, admin, [QUERY]))
+    jti = "工" * 170 + "ab"
+    token = ticket(key, jti=jti)
+    assert xinjing_ticket.verify(site.config, token, now) == SUB
+    assert xinjing_ticket.verify_ticket(site.config, token, now) == (SUB, jti, now + timedelta(seconds=60))
+    enter(site, token, "entered")
+    original = cookie(site)
+    replay = enter(site, token, "error")
+    record = audits(site)[-1]
+    assert (record.action, record.status, record.request_id) == ("xinjingEntry", 400, replay.headers["x-request-id"])
+    assert jti not in str(record) and token not in str(record)
+    enter(site, ticket(key, "different-subject", jti=jti), "error")
+    assert count(site, identities) == 1 and count(site, sessions) == 2
+    assert cookie(site) == original and site.get(ME).json()["user"]["id"] == user["id"]
+    row = site.tx(lambda c: c.execute(sa.select(ticket_jtis)).one())
+    assert (row.app_id, row.environment, row.issuer, row.jti) == (
+        site.settings.app_id, site.settings.environment, "xinjing", jti,
+    )
+    assert service._utc(row.consumed_at) == now and service._utc(row.expires_at) == now + timedelta(seconds=60)
+
+
+def test_ticket_consumed_before_denied_resolution(site, key):
+    site.config.first_visit = "prelinked"
+    token = ticket(key)
+    enter(site, token, "denied")
+    assert audits(site)[-1].status == 403
+    enter(site, token, "error")
+    assert audits(site)[-1].status == 400
+    assert count(site, ticket_jtis) == 1 and count(site, sessions) == 0
+
+
+def test_replay_waiting_past_expiry_fails_after_concurrent_cleanup(site, key, monkeypatch):
+    now = service.now().replace(microsecond=0)
+    clock = Mock(return_value=now)
+    monkeypatch.setattr(service, "now", clock)
+    token = ticket(key)
+    enter(site, token, "pending")
+    original = xinjing.transaction
+
+    async def delayed(begin, operation, *args):
+        if operation is xinjing._consume_ticket:
+            clock.return_value = now + timedelta(seconds=60)
+            await original(begin, service.purge_expired, ticket_jtis, site.settings, clock.return_value)
+        return await original(begin, operation, *args)
+
+    monkeypatch.setattr(xinjing, "transaction", delayed)
+    enter(site, token, "error")
+    assert audits(site)[-1].status == 400 and count(site, ticket_jtis) == 0
+
+
+def test_ticket_entry_purges_bounded_expired_jtis_in_scope(site, key, monkeypatch):
+    now = service.now().replace(microsecond=0)
+    monkeypatch.setattr(service, "now", lambda: now)
+    base = dict(app_id=site.settings.app_id, environment=site.settings.environment,
+                issuer="xinjing", consumed_at=now - timedelta(minutes=1), expires_at=now)
+    rows = [dict(base, jti=f"expired-{i}") for i in range(129)]
+    rows.extend([dict(base, app_id="other", jti="expired-0"), dict(base, environment="local", jti="expired-0")])
+    site.tx(lambda c: c.execute(ticket_jtis.insert(), rows))
+    enter(site, ticket(key, jti="first"), "pending")
+    assert count(site, ticket_jtis) == 1 + 2 + 1
+    enter(site, ticket(key, jti="second"), "pending")
+    assert sorted(site.tx(lambda c: c.scalars(sa.select(ticket_jtis.c.jti)).all())) == [
+        "expired-0", "expired-0", "first", "second",
+    ]
 
 
 @pytest.mark.parametrize("invalid", [LIMIT_SUB + "b", " " + SUB, SUB + "\t", "\u3000" + SUB, SUB + "\x00", ""],
@@ -505,7 +576,9 @@ def test_navigation_and_claims(site, key, caplog):
     for invalid in [
         ticket(other), ticket(key, headers={"kid": "different"}), ticket(key, headers={"typ": "JWT"}),
         ticket(key, headers={"crit": ["external"]}), ticket(key, iss="elsewhere"), ticket(key, sub=" "),
-        ticket(key, jti=""), ticket(key, exp=now), ticket(key, iat=now + 3600), ticket(key, iat=True),
+        ticket(key, jti=""), ticket(key, jti=" left"), ticket(key, jti="right\u3000"), ticket(key, jti="a\x00b"),
+        ticket(key, jti="工" * 171), ticket(key, exp=2**63 - 1), ticket(key, exp=now),
+        ticket(key, iat=now + 3600), ticket(key, iat=True),
         jwt.encode({"sub": SUB}, key, algorithm="RS256", headers={"typ": "xj-app+jwt", "kid": "workshop"}),
         ticket(key, exp=str(now + 3600)), ticket(key, aud=["workshop"]), ticket(key, aud="other"),
         ticket(key, resource_code="untrusted"), ticket(key, nbf=now + 3600), "x" * 8193,
@@ -525,7 +598,7 @@ def test_navigation_and_claims(site, key, caplog):
     for path in (ENTRY + "/", ENTRY.replace("entry", "%65ntry")):
         assert site.get(path, params={"xj_token": token}).headers["location"] == "/tools/login#xj-error"
     assert site.post(ENTRY, params={"xj_token": token}).status_code == 405
-    assert count(site, identities) == 0
+    assert count(site, identities) == count(site, ticket_jtis) == 0
     enter(site, token, "pending", headers={"Sec-Fetch-Mode": "navigate", "Origin": "https://provider.test"})
     assert count(site, identities) == 1
     assert token not in caplog.text and SUB not in str(audits(site))

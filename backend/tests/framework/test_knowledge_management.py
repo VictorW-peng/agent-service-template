@@ -12,6 +12,43 @@ from support.knowledge import configuration, deployment
 from support.runs import model_stream, replay, wait_run, with_model
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("declared", [False, True])
+async def test_knowledge_bounds_streaming_responses_and_ignores_proxy_settings(monkeypatch, declared):
+    from app.framework.knowledge import weknora
+    from app.framework.knowledge.config import KnowledgeConfig
+
+    payload = b'{"success":true,"data":[]}'
+    monkeypatch.setattr(weknora, "MAX_RESPONSE_BYTES", len(payload))
+    monkeypatch.setenv("TEST_KNOWLEDGE_API_KEY", "private-marker")
+    streams = []
+
+    class Oversized(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            assert not declared
+            yield payload
+            yield b" "
+            pytest.fail("read past the response budget")
+
+        async def aclose(self):
+            self.closed = True
+
+    async def receive(transport, request):
+        assert request.headers["Accept-Encoding"] == "identity"
+        headers = {"Content-Length": str(len(payload) + 1)} if declared else {}
+        streams.append(Oversized())
+        return httpx.Response(200, headers=headers, stream=streams[-1])
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", receive)
+    async with weknora.open_knowledge(KnowledgeConfig.model_validate(configuration())) as service:
+        assert service.client.trust_env is False
+        assert await service.directory() == ("unavailable", [])
+        assert (await service.search("safety", "A08", WholeLibrary())).status == "unavailable"
+    assert len(streams) == 2 and all(stream.closed for stream in streams)
+
+
 @pytest.mark.parametrize("key", [
     "DATABASE_PASSWORD", "TOKEN_SECRET", "AGENT_BRIDGE_TOKEN", "OPENAI_API_KEY", "AGENT_MCP_BEARER_TOKEN",
     "MCP_DELEGATION_SECRET", "MCP_CUSTOM_TOKEN", "mcp_custom_token", "database_password", "SERVER_PORT",

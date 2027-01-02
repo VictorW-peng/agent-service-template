@@ -1434,7 +1434,7 @@
           <strong class="topbar-title" id="topTitle">新对话</strong>
           <div class="topbar-right">
             <select id="modelState" aria-label="模型状态模拟" class="host-select">
-              <option value="ready">模型已配置</option>
+              <option value="ready">模型已配置（图表与权限为模拟）</option>
               <option value="missing">模型未配置</option>
               <option value="denied">无助手准入</option>
             </select>
@@ -1442,7 +1442,7 @@
             <button class="icon-btn" id="btnShare" aria-label="复制会话深链接" title="复制会话深链接">
               <svg class="ic" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
             </button>
-            <a class="lab-btn" href="chat-entries.html" style="text-decoration:none" title="切换到嵌入式侧栏与面板原型">
+            <a class="lab-btn" id="entriesLink" href="chat-entries.html" style="text-decoration:none" title="切换到嵌入式侧栏与面板原型">
               嵌入态原型 →
             </a>
           </div>
@@ -1534,6 +1534,11 @@
   <div class="toast" id="toast" role="status" hidden></div>
 
   <script>
+    // The preview server serves the same page at /chat/{sid} and /.
+    if (location.protocol !== "file:") {
+      document.getElementById("entriesLink").href = "/chat-entries.html";
+    }
+
     const OUTPUT_TYPES = [
       { name: "", label: "普通回答", description: "自由排版 Markdown 正文、公式与流程图" },
       { name: "risk_analysis", label: "设备风险评估", description: "结构化输出风险等级、受影响工序与处置建议" },
@@ -1705,7 +1710,7 @@
                 citations: [],
                 confirmations: [],
                 pending_confirmation: null,
-                answer: "已先汇总前 2 个批次的统计均值（页面按 ADR 0024 不公开任何内部 Token 数字与审计明细，仅保留已生成正文与公开提示）："
+                answer: "已汇总前 2 个批次的统计均值。"
               }
             ]
           },
@@ -2338,7 +2343,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
 
       const revokedHtml = state.revokedPaused
         ? `<div class="error-banner" role="alert" style="justify-content:space-between;align-items:center">
-             <span>收到 access.closed (access_revoked)：本轮使用的数据权限已撤回，已暂停输入与订阅。</span>
+             <span>本轮使用的数据权限已撤回，已暂停输入与订阅。</span>
              <button type="button" class="lab-btn" id="btnReloadSession">重新读取会话</button>
            </div>`
         : "";
@@ -2860,7 +2865,7 @@ slope = (<span class="tok-num">86.4</span> - <span class="tok-num">77.2</span>) 
         } else if (act === "revoke") {
           if (!currentSession()) navigateSession("s_a08_flagship");
           state.revokedPaused = true;
-          showToast("模拟运行中数据权限撤回（access_revoked）");
+          showToast("已模拟撤回本轮数据权限");
           renderStage();
         } else if (act === "reset-demo") {
           state.db = makeInitialData();

@@ -19,7 +19,7 @@ from template import application_name, tag_version, validate_path, version
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_PATHS = (
-    "app", ":(exclude,glob)app/framework/db/protocol_v1/**",
+    "app",
     *(":(exclude,glob,icase)app/**/" + pattern for pattern in ("build.env", "*.key", "*.pem", "first-admin.json")),
     ":(exclude,glob)app/**/.*", ":(exclude,glob)app/**/.*/**",
     ":(exclude,glob)app/**/__pycache__/**", ":(exclude,glob)app/**/tests/**",

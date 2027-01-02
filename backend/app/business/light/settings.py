@@ -144,4 +144,7 @@ def load_settings(environ: Mapping[str, str], *, query: BusinessQuery | None = N
         raise ValueError("AUTH_COOKIE_PERSISTENT is invalid")
     if not re.fullmatch("[0-9]{1,10}", minutes) or not 0 < int(minutes) <= 2147483647:
         raise ValueError("AUTH_EXPIRE_MINUTES is invalid")
-    return Settings(app_id, environment, origins, path, persistent == "true", int(minutes), _xinjing(environ), query)
+    xinjing = _xinjing(environ)
+    if xinjing and xinjing.entry_enabled and len(app_id) > 128:
+        raise ValueError("AGENT_ID exceeds the Xinjing ticket storage limit")
+    return Settings(app_id, environment, origins, path, persistent == "true", int(minutes), xinjing, query)

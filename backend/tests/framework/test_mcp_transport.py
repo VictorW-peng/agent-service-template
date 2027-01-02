@@ -202,6 +202,7 @@ class TransportTests(IsolatedAsyncioTestCase):
                 self.addAsyncCleanup(transport.aclose)
                 with patch.object(httpx2, "AsyncClient", wraps=httpx2.AsyncClient) as create:
                     async with transport.http_client(endpoint):
+                        self.assertIs(create.call_args.kwargs["trust_env"], False)
                         limits = create.call_args.kwargs["limits"]
                         self.assertEqual(limits.max_keepalive_connections, idle)
                         self.assertEqual(limits.keepalive_expiry, 60)

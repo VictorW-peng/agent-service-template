@@ -179,8 +179,96 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.finished.wait(), 1)
         self.store.finish.assert_awaited_once_with("r", "stopped")
 
+    async def test_stop_rollback_releases_waiting_dispatch_until_retry_commits(self):
+        from types import SimpleNamespace
+        from app.framework.runtime.contracts import BoundCall
+        from app.framework.runtime.errors import AgentStopped, StorageError
+
+        started, pending, rollback, release = (asyncio.Event() for _ in range(4))
+
+        async def execute(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return ExecutionState({})
+
+        async def fail_stop(rid):
+            pending.set()
+            await rollback.wait()
+            raise StorageError()
+
+        self.executor.execute.side_effect = execute
+        self.executor.stop.side_effect = lambda rid: release.set()
+        self.store.execution.return_value.update(status="running")
+        await self.runs.accept("hello")
+        await asyncio.wait_for(started.wait(), 1)
+        ops = self.runs.active["r"].operations
+
+        async def dispatch_tool():
+            call = BoundCall(invocation_id="inv", initiator="business", source=("local", "read"), arguments={},
+                             policy=SimpleNamespace(kind="read", confirmation="direct", recheck=None),
+                             authorize=AsyncMock(), revalidate=AsyncMock(), check_active=lambda: None)
+            async with ops.execute(call) as permit:
+                await permit.arm()
+                permit.claim(lambda: sent.append("read"))
+
+        sent = []
+        self.store.stop.side_effect = fail_stop
+        stop = asyncio.create_task(self.runs.stop("r"))
+        await asyncio.wait_for(pending.wait(), 1)
+        dispatch = asyncio.create_task(dispatch_tool())
+        await asyncio.sleep(0)
+        self.assertFalse(dispatch.done())
+        self.assertEqual(sent, [])
+        rollback.set()
+        with self.assertRaises(StorageError):
+            await stop
+        await asyncio.wait_for(dispatch, 1)
+        self.assertEqual(sent, ["read"])
+        self.assertFalse(ops.closed)
+        self.executor.stop.assert_not_awaited()
+
+        self.store.stop.side_effect = None
+        self.store.stop.return_value = "stopping"
+        self.assertEqual(await self.runs.stop("r"), "stopping")
+        with self.assertRaises(AgentStopped):
+            ops.check(True)
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.finish.assert_awaited_once_with("r", "stopped")
+
+    async def test_stop_does_not_wait_on_a_writer_that_is_waiting_for_stop(self):
+        from app.framework.runtime.errors import OperationNotExecuted
+
+        started, pending, released, finish = (asyncio.Event() for _ in range(4))
+
+        async def execute(*args, accepted, **kwargs):
+            ops = accepted.operations
+            try:
+                async with ops.transaction(readonly=False):
+                    started.set()
+                    await pending.wait()
+                    await ops.before_commit()
+            except OperationNotExecuted:
+                released.set()
+            await finish.wait()
+            return ExecutionState({})
+
+        async def stop(rid):
+            pending.set()
+            await released.wait()
+            return "stopping"
+
+        self.store.unverified_writes.return_value = []
+        self.store.stop.side_effect = stop
+        self.executor.execute.side_effect = execute
+        self.executor.stop.side_effect = lambda rid: finish.set()
+        await self.runs.accept("hello")
+        await asyncio.wait_for(started.wait(), 1)
+        self.assertEqual(await asyncio.wait_for(self.runs.stop("r"), 1), "stopping")
+        await asyncio.wait_for(self.finished.wait(), 1)
+        self.store.finish.assert_awaited_once_with("r", "stopped")
+
     async def test_lost_stop_ack_signals_executor_only_after_confirming_stop(self):
-        from app.framework.runtime.errors import StorageError
+        from app.framework.runtime.errors import ConfirmationConflict, StorageError
 
         started, release = asyncio.Event(), asyncio.Event()
 
@@ -194,13 +282,22 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.store.stop.side_effect = StorageError()
         await self.runs.accept("hello")
         await asyncio.wait_for(started.wait(), 1)
+        self.store.execution.side_effect = StorageError()
+        with self.assertRaises(StorageError):
+            await self.runs.stop("r")
+        self.assertTrue(self.runs.active["r"].operations.closed)
+        self.store.resolve_confirmation.return_value = {}
+        with self.assertRaises(ConfirmationConflict):
+            await self.runs.decide("r", "cid", "approve")
+        self.store.resolve_confirmation.assert_awaited_once_with("r", "cid", None)
+        self.store.execution.side_effect = None
         self.store.execution.return_value.update(status="running")
         with self.assertRaises(StorageError):
             await self.runs.stop("r")
         self.executor.stop.assert_not_awaited()
         self.store.execution.return_value.update(status="stopping")
         self.assertEqual(await self.runs.stop("r"), "stopping")
-        self.assertEqual(self.store.stop.await_count, 2)
+        self.assertEqual(self.store.stop.await_count, 3)
         self.executor.stop.assert_awaited_once_with("r")
         await asyncio.wait_for(self.finished.wait(), 1)
         self.store.finish.assert_awaited_once_with("r", "stopped")

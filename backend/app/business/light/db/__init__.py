@@ -3,7 +3,7 @@ from pathlib import Path
 
 from app.extensions import BusinessSchema, TableGrant
 from .v1 import audit, member, member_role, role, role_permission, sessions
-from .v2 import identities, metadata
+from .v2 import identities, metadata, ticket_jtis
 
 schema = BusinessSchema(
     name="light_app",
@@ -15,8 +15,9 @@ schema = BusinessSchema(
         "role": TableGrant(("SELECT", "INSERT", "UPDATE"), ("id",)),
         "member_role": TableGrant(("SELECT", "INSERT", "DELETE")),
         "role_permission": TableGrant(("SELECT", "INSERT", "DELETE")),
-        "login_session": TableGrant(("SELECT", "INSERT", "UPDATE")),
+        "login_session": TableGrant(("SELECT", "INSERT", "UPDATE", "DELETE")),
         "application_audit": TableGrant(("INSERT",), ("id",)),
         "xinjing_identity": TableGrant(("SELECT", "INSERT", "UPDATE"), ("id",)),
+        "xinjing_ticket_jti": TableGrant(("SELECT", "INSERT", "DELETE")),
     },
 )

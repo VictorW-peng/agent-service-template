@@ -1,0 +1,19 @@
+{
+  "dependencies": [
+    "clsx",
+    "katex",
+    "lucide-react",
+    "mdast-util-find-and-replace",
+    "mdast-util-from-markdown",
+    "mdast-util-gfm",
+    "mdast-util-math",
+    "mermaid",
+    "micromark-extension-gfm",
+    "micromark-extension-llm-math",
+    "prismjs"
+  ],
+  "devDependencies": [
+    "@types/katex",
+    "@types/prismjs"
+  ]
+}

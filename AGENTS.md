@@ -19,7 +19,7 @@ This project has a single domain context. For glossary terms and architectural d
 ## 目录边界
 
 - `backend/` 是自包含服务，配置、脚本、清单和测试只从服务目录读取。遵循[局部技术约定](backend/AGENTS.md)。`backend/template.json` 是模板版本来源。
-- `frontend-module/` 是可选挂载的对话源码。保持 `core/` 独立于界面、样式和宿主，业务工具渲染器放在 `renderers/`。
+- `frontend-module/` 是可选挂载的对话源码。保持 `core/` 独立于界面、样式和宿主，业务工具与结构化终稿渲染器放在 `renderers/`。
 - `test-host/` 用于模板联调与浏览器回归。测试宿主、根目录发布脚本、示例和本仓 SDD 规则均不随业务挂载交付。挂载和升级边界见[业务指南](docs/business-agent.md#代码归属与升级保护)。
 
 ## 开发工作流
@@ -39,5 +39,5 @@ This project has a single domain context. For glossary terms and architectural d
   - 开发验证需要 PostgreSQL 时，默认复用 `backend/.env.local` 配置的库，无需重复确认。缺少测试变量时从该配置临时注入。需隔离时优先用同一实例的专用测试库，另建实例前须说明原因并征得同意。
   - **仅在向 `main` 创建非纯文档 PR 前**（可在正式评审通过后、`/doc-sync <feature>` 关闭规格前或收尾时），PR 作者须确保拟提交代码版本已在本地通过[完整离线 Python 测试](README.md#完整离线测试)，纯文档与规格收尾提交可复用该通过结果。混合改动、复用条件和记录要求见[验证范围](docs/contributing.md#验证范围)。
 - **验收**　把规格和工单的验收项写成复选框，逐项记录验证方法和结果。通过的项勾选，失败或未执行的项保持未勾选并注明原因。所有项都已通过或由用户明确取消后，实施工单才可设为 `Status: done`。
-- **现行文档与原型**　从[现行文档索引](docs/current/README.md)按模块查找已接受的需求和对应代码。实现偏离需求时登记缺陷。涉及 UI 变更时，先用可直接打开的 HTML 确认页面行为，首次制作时创建 `docs/prototype/` 存放原型。`/prototype` 产生的一次性探索原型留在本地研究分支。
+- **现行文档与原型**　从[现行文档索引](docs/current/README.md)按模块查找已接受的需求和对应代码。实现偏离需求时登记缺陷。涉及 UI 变更时，先用可直接打开的 HTML 确认页面行为，首次制作时创建 `docs/prototype/` 存放原型。`/prototype` 产生的一次性探索原型留在本地研究分支。新需求或优化在当次对话完成实现后，直接将现行事实同步到 `docs/current/`、根 `README.md` 与[开发指南](docs/business-agent.md)，不在正式文档中堆叠任务编号、`.scratch/` 过程链接或已被取代的旧方案。
 - **收尾**　正式评审通过后，在当前特性分支完成合入前验证，运行 `/doc-sync <feature>`，核对评审与验收，同步受影响的模块文档和已有 UI 原型，将规格设为 `Status: done` 并一并归档本特性的 `review.md`，随后随特性通过同一个 PR 合入目标分支。特性目录留在原位供追溯，新需求或缺陷另开特性。多人并行修改共享文档易冲突时，也可在合入后再另提纯文档收尾 PR。

@@ -20,11 +20,13 @@ from app.business.light.security import hash_password
 def test_schema_and_revision():
     assert schema.name == "light_app"
     assert set(schema.grants) == {"member", "role", "member_role", "role_permission", "login_session",
-                                  "application_audit", "xinjing_identity"}
+                                  "application_audit", "xinjing_identity", "xinjing_ticket_jti"}
     assert {t.name for t in schema.metadata.tables.values()} == set(schema.grants)
     for table in schema.metadata.sorted_tables:
         assert "light_app." in str(CreateTable(table).compile(dialect=postgresql.dialect()))
     assert schema.grants["application_audit"].privileges == ("INSERT",)
+    assert schema.grants["login_session"].privileges == ("SELECT", "INSERT", "UPDATE", "DELETE")
+    assert schema.grants["xinjing_ticket_jti"].privileges == ("SELECT", "INSERT", "DELETE")
     assert schema.grants["member"].sequences == ("id",)
     directory = ScriptDirectory(str(schema.versions.parent))
     assert len(directory.get_heads()) == 1
@@ -33,7 +35,7 @@ def test_schema_and_revision():
     assert {k for k, g in schema.grants.items() if g.sequences} == {
         "member", "role", "application_audit", "xinjing_identity"
     }
-    assert head.revision == "light_0003" and head.down_revision == "light_0002"
+    assert head.revision == "light_0004" and head.down_revision == "light_0003"
     assert not (schema.versions.parent / "initialize_admin.sql").exists()
     assert not (schema.versions.parent / "link_admin.sql").exists()
 

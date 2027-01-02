@@ -217,7 +217,18 @@ def _configure_offline_env(workspace: Path, model_base_url: str) -> None:
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     os.environ["APP_ENV"] = "local"
     os.environ["AGENT_AUTH_MODE"] = "development"
-    os.environ["POSTGRESQL_DATABASE_URL"] = ""
+    for key in (
+        "POSTGRESQL_DATABASE_URL",
+        "APP_ENV_FILE",
+        "AGENT_BRIDGE_ENABLED",
+        "AGENT_LIGHT_ENABLED",
+        "DATABASE_TARGET_FILE",
+    ):
+        os.environ.pop(key, None)
+    os.environ["DATABASE_TYPE"] = "sqlite"
+    os.environ["AGENT_API_PREFIX"] = "/api"
+    os.environ["AGENT_MCP_SERVICE_ENABLED"] = "false"
+    os.environ["AGENT_MCP_NACOS_ENABLED"] = "false"
     os.environ["AGENT_STATIC_MCP_FILE"] = ""
     os.environ["NACOS_MCP_POLICY_DATA_ID"] = ""
     os.environ["AGENT_KNOWLEDGE_CONFIG"] = ""

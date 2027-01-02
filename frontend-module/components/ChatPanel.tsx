@@ -27,6 +27,7 @@ export interface EmbeddedSurfaceProps {
   binding: ChatBinding;
   resolvedTheme: ResolvedTheme;
   open?: boolean;
+  live?: boolean;
   className?: string;
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
@@ -37,7 +38,12 @@ export interface EmbeddedSurfaceProps {
   onAppNameChange?: (name: string) => void;
 }
 
-export function ChatPanel({ binding }: { binding: ChatBinding }) {
+export interface ChatPanelProps {
+  binding: ChatBinding;
+  active?: boolean;
+}
+
+export function ChatPanel({ binding, active = true }: ChatPanelProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const resolvedTheme = useEmbeddedTheme(hostRef);
   return (
@@ -45,6 +51,7 @@ export function ChatPanel({ binding }: { binding: ChatBinding }) {
       <EmbeddedSurface
         binding={binding}
         resolvedTheme={resolvedTheme}
+        live={active}
         className="emb-panel-card"
       />
     </div>
@@ -55,6 +62,7 @@ export function EmbeddedSurface({
   binding,
   resolvedTheme,
   open = true,
+  live = true,
   className,
   layout,
   onToggleLayout,
@@ -87,6 +95,7 @@ export function EmbeddedSurface({
           binding={binding}
           resolvedTheme={resolvedTheme}
           open={open}
+          live={live}
           className={className}
           layout={layout}
           onToggleLayout={onToggleLayout}
@@ -158,6 +167,7 @@ function EmbeddedWorkspace({
   binding,
   resolvedTheme,
   open = true,
+  live = true,
   className,
   layout,
   onToggleLayout,
@@ -171,6 +181,7 @@ function EmbeddedWorkspace({
   binding: ChatBinding;
   resolvedTheme: ResolvedTheme;
   open?: boolean;
+  live?: boolean;
   className?: string;
   layout?: WidgetLayout;
   onToggleLayout?: () => void;
@@ -285,6 +296,7 @@ function EmbeddedWorkspace({
         key={sessionKey}
         app={app}
         binding={binding}
+        live={live}
         copy={copy}
         onNotice={notify}
         onChanged={handleChanged}
@@ -308,6 +320,7 @@ function EmbeddedWorkspace({
 function EmbeddedSession({
   binding,
   app,
+  live = true,
   copy,
   onNotice,
   onChanged,
@@ -316,6 +329,7 @@ function EmbeddedSession({
 }: {
   binding: ChatBinding;
   app: Viewer["app"];
+  live?: boolean;
   copy: (text: string) => void;
   onNotice: (message: string, tone?: NoticeTone) => void;
   onChanged: () => void;
@@ -323,7 +337,7 @@ function EmbeddedSession({
   onActivityChange?: (status: EmbeddedActivity) => void;
 }) {
   const [revision, setRevision] = useState(0);
-  const { session, error, deleted, paused, onAccepted } = useSession(binding.sid, revision, onChanged);
+  const { session, error, deleted, paused, onAccepted } = useSession(binding.sid, revision, onChanged, live);
 
   useEffect(() => {
     if (deleted) binding.invalidate();

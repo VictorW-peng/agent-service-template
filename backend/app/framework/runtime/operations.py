@@ -71,17 +71,20 @@ class DispatchPermit:
         self.restored = False
         self.result = None
 
-    def check(self):
-        self.ops.check(self.write)
+    def _check_call(self):
         self.call.check_active()
         if self.closed or self.bound_digest != digest(self.call.source, self.call.version, self.call.arguments):
             raise OperationNotExecuted("changed")
 
     async def revalidate(self):
-        self.check()
+        await self.ready()
         value = await self.call.revalidate()
-        self.check()
+        await self.ready()
         return value
+
+    async def ready(self):
+        await self.ops.ready(self.write)
+        self._check_call()
 
     async def arm(self):
         if self.armed or self.restored:
@@ -99,7 +102,8 @@ class DispatchPermit:
 
     def claim(self, dispatch):
         with self.ops.lock:
-            self.check()
+            self.ops.check(self.write)
+            self._check_call()
             if not self.armed or self.claimed:
                 raise OperationNotExecuted("verification_failed")
             dispatch()
@@ -148,22 +152,55 @@ class DispatchPermit:
         return await self.restore(self.evidence)
 
     async def lookup(self, row):
-        self.check()
+        await self.ready()
         if self.call.lookup is None:
             return None
         try:
             async with access_timeout(min(self.ops.access_limit, self.ops.deadline - monotonic())):
                 evidence = await self.call.lookup(self.call, row, self.namespace)
         except Exception:
-            self.check()
+            await self.ready()
             return None
-        self.check()
+        await self.ready()
         return evidence
+
+
+class DispatchGate:
+    """Fence even a worker-thread claim while a stop commit is unresolved."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self._pending = asyncio.Lock()
+        self.closed = False
+
+    @asynccontextmanager
+    async def stopping(self):
+        async with self._pending:
+            with self.lock:
+                self.closed = True
+            yield
+
+    def reopen(self):
+        with self.lock:
+            self.closed = False
+
+    async def wait(self):
+        if self._pending.locked():
+            async with self._pending:
+                pass
+
+    def check(self):
+        if self.closed:
+            # A synchronous claim cannot await a rollback. Deny just this
+            # operation until the stop has been confirmed.
+            if self._pending.locked():
+                raise OperationNotExecuted("verification_failed")
+            raise AgentStopped()
 
 
 class RunOperations:
     def __init__(self, store, access, rid, original, context, deadline, timeout, access_limit, interval,
-                 stopped, notify, open_confirmation):
+                 stopped, notify, open_confirmation, *, gate=None):
         self.store = store
         self.access = access
         self.rid = rid
@@ -176,10 +213,11 @@ class RunOperations:
         self.stopped = stopped
         self.notify = notify
         self.open_confirmation = open_confirmation
-        self.lock = Lock()
+        self.gate = gate or DispatchGate()
+        self.lock = self.gate.lock
         self.queue = asyncio.Lock()
         self.waiting = {}
-        self.blocked = self.closed = False
+        self.blocked = False
         self.current = ContextVar("current_call", default=None)
         self.in_transaction = ContextVar("transaction", default=False)
 
@@ -206,18 +244,25 @@ class RunOperations:
         if when is not None or summary is not None:
             return ConfirmationResult(executed_at=when, result_summary=summary)
 
-    def stop(self):
-        with self.lock:
-            self.closed = True
+    @property
+    def closed(self):
+        return self.gate.closed
 
     def check(self, write):
         self.access.check_active()
-        if self.closed or self.stopped():
+        self.gate.check()
+        if self.stopped():
             raise AgentStopped()
         if monotonic() >= self.deadline:
             raise TimeoutError
         if write and self.blocked:
             raise OperationNotExecuted("write_blocked")
+
+    async def ready(self, write):
+        # A transaction may already hold the SQLite writer needed by stop().
+        if not self.in_transaction.get():
+            await self.gate.wait()
+        self.check(write)
 
     async def hook(self, callback, *args):
         try:
@@ -229,6 +274,7 @@ class RunOperations:
             raise OperationNotExecuted("verification_failed") from None
 
     async def confirm(self, permit, item):
+        await permit.ready()
         try:
             fields = preview_fields(item)
         except Exception:
@@ -256,7 +302,7 @@ class RunOperations:
                 except TimeoutError:
                     pass
                 event.clear()
-                self.check(False)
+                await self.ready(False)
                 view = await self.store.resolve_confirmation(self.rid, cid)
                 state = view.get("resolution")
                 if state:
@@ -294,7 +340,7 @@ class RunOperations:
             raise
 
     async def verify_pending(self, permit):
-        permit.check()
+        await permit.ready()
         verified = {}
         for previous in await self.unverified_writes():
             verified[previous["operation_id"]] = await permit.lookup(previous)
@@ -366,7 +412,7 @@ class RunOperations:
         if serial and (self.current.get() or self.in_transaction.get()):
             raise OperationNotExecuted("nested")
         async with self.queue if serial else nullcontext():
-            self.check(write)
+            await self.ready(write)
             ctx = OperationContext(
                 principal=self.access.principal, app_id=self.access.owner.app_id, run_id=self.rid,
                 original_run_id=self.original, initiator=call.initiator, invocation_id=call.invocation_id,
@@ -376,9 +422,9 @@ class RunOperations:
             token = self.current.set((asyncio.current_task(), permit))
             try:
                 await call.authorize()
-                permit.check()
+                await permit.ready()
                 await self.prepare(permit)
-                permit.check()
+                await permit.ready()
                 yield permit
             except BaseException as exc:
                 if call.on_error:
@@ -402,7 +448,7 @@ class RunOperations:
                     or permit.reconciling or permit.closed):
                 raise OperationNotExecuted("nested")
         async with self.queue if not readonly and not current else nullcontext():
-            self.check(not readonly)
+            await self.ready(not readonly)
             if not readonly and not current and await self.unverified_writes():
                 self.blocked = True
                 raise OperationNotExecuted("unknown")

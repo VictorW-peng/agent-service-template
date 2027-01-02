@@ -1,5 +1,6 @@
 """One WeKnora connection pool and binding state per application lifespan."""
 import asyncio
+import json
 import os
 import re
 from contextlib import asynccontextmanager
@@ -13,6 +14,8 @@ import httpx
 from ..runtime.contracts import Documents, KnowledgeSource as Source, SearchStatus, WholeLibrary
 from ..runtime.errors import valid_public_text
 from .config import KnowledgeConfig, valid_name
+
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 def _citation_text(value):
@@ -101,6 +104,21 @@ class WeKnora:
     def contains_key(self, text: str) -> bool:
         return self.client.headers["X-API-Key"] in text
 
+    async def _request(self, method, path, **kwargs):
+        async with asyncio.timeout(self.config.timeout_seconds), self.client.stream(method, path, **kwargs) as response:
+            # Request identity encoding so a decoder cannot expand one chunk
+            # beyond the budget before the byte counter sees it.
+            if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                raise ValueError("Unexpected knowledge response encoding")
+            if int(response.headers.get("content-length", "0")) > MAX_RESPONSE_BYTES:
+                raise ValueError("Knowledge response too large")
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Knowledge response too large")
+                data.extend(chunk)
+            return response, data
+
     async def search(self, name: str, query: str, scope: WholeLibrary | Documents) -> LibraryResult:
         if (binding := self.status(name)) != "enabled":
             return LibraryResult(binding)
@@ -108,14 +126,13 @@ class WeKnora:
         target = ({"knowledge_base_ids": [library_id]} if isinstance(scope, WholeLibrary)
                   else {"knowledge_ids": sorted(scope.ids)})
         try:
-            async with asyncio.timeout(self.config.timeout_seconds):
-                response = await self.client.post("knowledge-search", json={
-                    **target, "query": query, "match_count": self.config.match_count,
-                    "vector_threshold": self.config.vector_threshold,
-                })
+            response, data = await self._request("POST", "knowledge-search", json={
+                **target, "query": query, "match_count": self.config.match_count,
+                "vector_threshold": self.config.vector_threshold,
+            })
             if response.status_code == 410:
                 # Explicit deployment signal only. Stock WeKnora errors are ambiguous.
-                body = response.json()
+                body = json.loads(data)
                 error = body.get("error") if isinstance(body, dict) else None
                 if (isinstance(error, dict) and body.get("success") is False
                         and error.get("code") == "KNOWLEDGE_BASE_DELETED"
@@ -123,7 +140,7 @@ class WeKnora:
                     self.invalid.add(name)
                     return LibraryResult("invalid_binding")
             response.raise_for_status()
-            body = response.json()
+            body = json.loads(data)
         except (TimeoutError, httpx.TimeoutException):
             return LibraryResult("timeout")
         except (httpx.NetworkError, httpx.RemoteProtocolError):
@@ -150,12 +167,11 @@ class WeKnora:
 
     async def directory(self) -> tuple[str, list[tuple[str, str, str | None]]]:
         try:
-            async with asyncio.timeout(self.config.timeout_seconds):
-                response = await self.client.get("knowledge-bases")
+            response, data = await self._request("GET", "knowledge-bases")
             if response.status_code in (401, 403):
                 return "authentication_failed", []
             response.raise_for_status()
-            body = response.json()
+            body = json.loads(data)
         except (TimeoutError, httpx.TimeoutException):
             return "timeout", []
         except (httpx.HTTPError, ValueError, RecursionError):
@@ -218,6 +234,6 @@ async def open_knowledge(config: KnowledgeConfig | None):
     if config is None:
         yield None
         return
-    async with httpx.AsyncClient(base_url=config.base_url, timeout=config.timeout_seconds,
-                                 headers={"X-API-Key": os.environ[config.key_env]}) as client:
+    async with httpx.AsyncClient(base_url=config.base_url, timeout=config.timeout_seconds, trust_env=False,
+                                 headers={"X-API-Key": os.environ[config.key_env], "Accept-Encoding": "identity"}) as client:
         yield WeKnora(config, client)

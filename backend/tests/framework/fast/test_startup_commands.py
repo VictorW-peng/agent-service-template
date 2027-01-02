@@ -98,7 +98,8 @@ def test_startup_manifest():
     for key, scope in (("FIRST_ADMIN_FILE", "first_admin"),):
         assert inputs[key]["scope"] == scope and inputs[key]["sensitive"]
         assert key not in CONFIG_KEYS and key not in example
-    assert len(manifest["upgrade"]["light_managed"]) == 19
+    light = manifest["upgrade"]["light_managed"]
+    assert len(light) == 20 and "app/business/light/db/versions/0004_xinjing_jti_and_session_cleanup.py" in light
     structures = json.loads((ROOT / "app/framework/db/protocol_v2/structure.json").read_text("utf-8"))
     assert {(item["domain"], item["from"], item["to"]) for item in manifest["database"]["revisions"]} == {
         (name, start, list(structures[name])[-1]) for name in ("agentscope", "agent_app", "light_app")
@@ -145,6 +146,17 @@ def test_url_round_trip():
     url = database_url(dict(DATABASE_HOST="::1", DATABASE_PORT="5432", DATABASE_USERNAME=text,
                             DATABASE_PASSWORD=text, DATABASE_NAME=text, DATABASE_SSL_MODE="require"))
     assert (url.username, url.password, url.host, url.database) == (text, text, "::1", text)
+
+
+def test_postgres_pool_checks_stale_connections_before_reuse(monkeypatch):
+    from unittest.mock import Mock
+    from app.framework.db import connection
+
+    create = Mock()
+    monkeypatch.setattr(connection, "create_async_engine", create)
+    connection.create_engine("postgresql+asyncpg://db.invalid/test")
+    assert create.call_args.kwargs["pool_pre_ping"] is True
+    assert create.call_args.kwargs["pool_recycle"] == 1800
 
 
 def test_light_check_needs_no_live_target():

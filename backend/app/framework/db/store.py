@@ -589,6 +589,18 @@ class _OwnerStore(_Database):
                 status=NAMES[row["status"]],
             )
 
+    @storage_operation
+    async def structured_manifests(self, sid, run_ids):
+        # execution() already validated the immutable base chain. Each parent's
+        # access_manifest is its direct successor's base_manifest.
+        stmt = sa.select(r.c.run_no, r.c.access_manifest).join_from(r, s, r.c.session_id == s.c.id).where(
+            self._visible, s.c.session_no == sid, r.c.created_by == self.app_id, r.c.is_deleted == 0,
+            r.c.run_no.in_(run_ids), r.c.status == STATUS["completed"],
+            r.c.structured_output.is_not(None), r.c.success_state.is_not(None),
+        )
+        async with self.engine.connect() as conn:
+            return dict((await conn.execute(stmt)).all())
+
     def _reader(self, rid):
         return sa.select(r.c.id, r.c.session_id, r.c.base_run_id).join_from(r, s, r.c.session_id == s.c.id).where(
             r.c.run_no == rid, r.c.created_by == self.app_id, r.c.is_deleted == 0, self._visible,

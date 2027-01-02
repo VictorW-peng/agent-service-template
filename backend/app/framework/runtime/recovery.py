@@ -27,7 +27,12 @@ class Recovery:
 
     async def restore(self):
         for sid in await self.store.pending_deletions():
-            await self.purge(sid)
+            try:
+                await self.purge(sid)
+            except OSError:
+                # Workspace cleanup precedes DB purge. Retry the tombstone next boot.
+                emit("session.purge", level="WARNING", session_id=sid, stage="startup",
+                     status="deferred", reason="workspace_cleanup_failed")
         await self.store.recover()
 
     async def admit(self, admission, finish):

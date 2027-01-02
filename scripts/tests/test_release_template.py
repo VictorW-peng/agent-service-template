@@ -28,7 +28,7 @@ def test_template_checkout_has_separate_delivery_roots():
     assert {
         "dev.ps1", "dev.sh", "scripts/template_dev.py",
         "backend/template.json", "backend/.env.example", "backend/tests/business/__init__.py",
-        "frontend-module/index.ts", "frontend-module/renderers/index.ts",
+        "frontend-module/dependencies.json", "frontend-module/index.ts", "frontend-module/renderers/index.ts",
         "test-host/package.json", "test-host/vite.config.ts", "test-host/.env.example",
     } <= files
     assert any(path.startswith("backend/app/business/db/versions/") for path in files)

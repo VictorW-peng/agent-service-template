@@ -41,7 +41,7 @@ def decode(manifest, branch) -> tuple[Source, ...] | None:
                 or type(manifest["version"]) is not int or manifest["version"] != 1
                 or not isinstance(manifest["sources"], list)):
             raise ValueError
-        ancestors = set(branch)
+        ancestors = branch if isinstance(branch, set) else set(branch)
         sources = []
         for item in manifest["sources"]:
             if not isinstance(item, dict) or not isinstance(item["source"], list):

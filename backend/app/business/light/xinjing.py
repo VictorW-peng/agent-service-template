@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
 from . import management, service, xinjing_schemas as s, xinjing_ticket
-from .db import identities, member, member_role, role, role_permission
+from .db import identities, member, member_role, role, role_permission, ticket_jtis
 from .schemas import MemberResponse
 from .service import NO_PASSWORD, Denied, transaction
 
@@ -201,14 +201,30 @@ def _issue(conn, access, candidate, digest, *, subject):
     return service.issue_session(conn, access, current, digest)
 
 
+def _consume_ticket(conn, settings, jti, expires_at, current_now):
+    service.purge_expired(conn, ticket_jtis, settings, current_now)
+    inserted = conn.scalar(insert(ticket_jtis).values(
+        app_id=settings.app_id, environment=settings.environment, issuer=ISSUER,
+        jti=jti, expires_at=expires_at, consumed_at=current_now,
+    ).on_conflict_do_nothing(index_elements=ticket_jtis.primary_key.columns).returning(ticket_jtis.c.jti))
+    # A concurrent purge could have removed the original row while this request waited.
+    if inserted is not None and expires_at <= service.now():
+        raise Denied(400)
+    return inserted is not None
+
+
 async def enter(begin, access, token):
     config = access.settings.xinjing
     if not config.entry_enabled:
         raise Denied(400)
     try:
-        subject = xinjing_ticket.verify(config, token, service.now())
+        current_now = service.now()
+        subject, jti, expires_at = xinjing_ticket.verify_ticket(config, token, current_now)
     except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError, RecursionError):
         raise Denied(400) from None
+    # Consume even when identity resolution or session issuance subsequently rolls back.
+    if not await transaction(begin, _consume_ticket, access.settings, jti, expires_at, current_now):
+        raise Denied(400)
     try:
         row = await transaction(begin, _resolve, access, subject)
     except Denied as exc:

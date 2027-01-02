@@ -18,11 +18,11 @@ from ..integrations import (
     TruncationReason,
     UpstreamExecutionState,
 )
-from ..integrations.errors import UNKNOWN_RETRY_WARNING
+from ..integrations.errors import MAX_PUBLIC_MESSAGE_LENGTH, format_public_message
 from ..runtime.errors import valid_public_text
 from .declarations import OutputContext, OutputPolicy
 
-MAX_ERROR_TEXT_LENGTH = 300
+MAX_ERROR_TEXT_LENGTH = MAX_PUBLIC_MESSAGE_LENGTH
 
 DEFAULT_ERROR_MESSAGES: dict[PublicErrorCode, str] = {
     PublicErrorCode.UNAUTHENTICATED: "缺少或无效的调用方委托凭据。",
@@ -50,30 +50,7 @@ def _safe_error_text(
     execution_state: UpstreamExecutionState,
 ) -> str:
     base = message.strip() if valid_public_text(message) else DEFAULT_ERROR_MESSAGES[code]
-    if execution_state is UpstreamExecutionState.UNKNOWN and UNKNOWN_RETRY_WARNING not in base:
-        for suffix in ("，执行结果未知。", "。执行结果未知。", "，执行结果未知", "。执行结果未知", "执行结果未知。", "执行结果未知"):
-            if base.endswith(suffix):
-                trimmed = base[: -len(suffix)].rstrip()
-                if trimmed:
-                    base = f"{trimmed}，" if suffix.startswith("，") else f"{trimmed}。"
-                else:
-                    base = ""
-                break
-        if not base:
-            return UNKNOWN_RETRY_WARNING[:MAX_ERROR_TEXT_LENGTH]
-        sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
-        budget = MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)
-        if budget <= 0:
-            return UNKNOWN_RETRY_WARNING[:MAX_ERROR_TEXT_LENGTH]
-        if len(base) > budget:
-            base = base[:budget].rstrip()
-            sep = "" if base.endswith(("。", "！", "？", "，", ".", "!", "?", ",")) else "。"
-            if len(base) + len(sep) + len(UNKNOWN_RETRY_WARNING) > MAX_ERROR_TEXT_LENGTH:
-                base = base[: MAX_ERROR_TEXT_LENGTH - len(sep) - len(UNKNOWN_RETRY_WARNING)]
-        return f"{base}{sep}{UNKNOWN_RETRY_WARNING}"
-    if len(base) <= MAX_ERROR_TEXT_LENGTH:
-        return base
-    return base[:MAX_ERROR_TEXT_LENGTH]
+    return format_public_message(base, execution_state)
 
 
 def build_error_result(

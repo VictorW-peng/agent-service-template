@@ -29,7 +29,7 @@ export type {
   OutputRenderer,
 } from "./core";
 export { ChatPage } from "./components/ChatPage";
-export { ChatPanel } from "./components/ChatPanel";
+export { ChatPanel, type ChatPanelProps } from "./components/ChatPanel";
 export { ChatDrawer } from "./components/ChatDrawer";
 export { ChatWidget, type ChatWidgetProps } from "./components/ChatWidget";
 export { businessToolRenderers, businessOutputRenderers } from "./renderers";

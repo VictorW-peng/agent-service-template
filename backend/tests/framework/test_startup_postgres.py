@@ -268,7 +268,8 @@ def test_route_proof_with_peer_and_loopback_alias(fixture_db, with_peer):
     asyncio.run(exercise())
 
 
-def test_incremental_concurrent_recovery(fixture_db, monkeypatch, tmp_path):
+@pytest.mark.parametrize("light_origin", ["light_0002", "light_0003"])
+def test_incremental_concurrent_recovery(fixture_db, monkeypatch, tmp_path, light_origin):
     from dataclasses import replace
     from unittest.mock import patch
 
@@ -282,7 +283,7 @@ def test_incremental_concurrent_recovery(fixture_db, monkeypatch, tmp_path):
     target = json.loads(path.read_text())
     sdk = sdk_schema()
     selected = {p.schema: p for p in plans(sdk, schema)}
-    previous = {"agentscope": "0004_sops", "agent_app": "0009_tool_confirmation", "light_app": "light_0002"}
+    previous = {"agentscope": "0004_sops", "agent_app": "0009_tool_confirmation", "light_app": light_origin}
     old = {name: replace(plan, head=previous[name], structure=plan.at(previous[name]))
            for name, plan in selected.items()}
 
@@ -860,7 +861,7 @@ def test_command_diagnostics(fixture_db, monkeypatch, capsys):
     for alteration, restore, expected in (
         ("REVOKE SELECT ON light_app.member FROM {role}", "GRANT SELECT ON light_app.member TO {role}", "permission"),
         ("UPDATE light_app.alembic_version SET version_num='future'",
-         "UPDATE light_app.alembic_version SET version_num='light_0003'", "history"),
+         "UPDATE light_app.alembic_version SET version_num='light_0004'", "history"),
     ):
         asyncio.run(change(alteration))
         try:

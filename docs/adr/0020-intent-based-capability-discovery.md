@@ -1,12 +1,10 @@
----
-status: accepted
----
-
 # 按用户意图向模型提供工具和 Skill
+
+> **状态　部分修订**　保留按意图发现工具和 Skill。[0035](0035-four-layer-prompt-bundle.md) 以四层基础正文取代 [0027](0027-context-prompt-architecture.md) 六段式中的静态部分，可用能力仍是最后一个动态段。见[提示词指南](../current/agent-service.md#模型参数与分层提示词)。
 
 普通问候也会让模型看到工具参数和每个已启用 Skill 的用途。模型可能据此主动推介业务能力，目录越大，每轮携带的无关内容越多。只要求模型少介绍工具，仍会发送这些内容。
 
-本决策取代 [ADR 0012](0012-system-prompt-ownership.md) 中每次推理列出全部获准工具的约定，以及 [ADR 0018](0018-local-skills-per-run.md) 中首次推理提供完整 Skill 索引的约定，补充 [ADR 0017](0017-context-window-and-retention.md) 的计量范围。保留五段式系统提示词、运行开始时的版本固定和执行前授权检查。
+本决策取代 [ADR 0012](0012-system-prompt-ownership.md) 中每次推理列出全部获准工具的约定，以及 [ADR 0018](0018-local-skills-per-run.md) 中首次推理提供完整 Skill 索引的约定，补充 [ADR 0017](0017-context-window-and-retention.md) 的计量范围。运行开始时固定版本，执行前检查授权。能力说明位于系统提示词的最后一个动态段。
 
 ## 由当前对话模型判断是否需要发现
 
@@ -25,5 +23,3 @@ status: accepted
 普通对话仍可一次推理完成，入口大小不随目录增长。需要查找的任务通常多一次模型往返，多步骤任务可能再次查找。运行开始时仍要固定 Skill 副本、复核 MCP 策略，不能据此推断后端准备时间缩短。
 
 沿用 AgentScope 的工具调用和 Skill 阅读。仅按工具组切换仍需向模型列出分组。另设分类模型会让每轮多一次判断，问候关键词也难以处理“你好，查一下 A08”。首版采用当前模型判断意图和本地匹配。框架负责限制可见范围，语义误判由真实模型验收检查。
-
-决策已接受，实施与验证见[规格](../../.scratch/capability-discovery/spec.md)和[设计](../../.scratch/capability-discovery/design.md)。

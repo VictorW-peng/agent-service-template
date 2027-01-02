@@ -558,7 +558,7 @@ def test_light_release_update_and_finish(untagged_repos, mount):
     parent = source / "backend"
     settings = read(SCRIPT.parents[1] / "startup.json")
     light = settings["upgrade"]["light_managed"]
-    assert len(light) == 19
+    assert len(light) == 20
     for relative in light:
         put(parent / relative, "released")
     private = "app/business/light/ledger.py"

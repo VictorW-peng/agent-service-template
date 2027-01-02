@@ -1,6 +1,6 @@
 # 四数据源系统集成防腐层参考示例（`examples/equipment-integration/`）
 
-本示例展示如何基于模板的[系统集成运行时底座](../../docs/adr/0029-system-integration-runtime.md)与[内置 MCP Service 暴露端](../../docs/adr/0030-embedded-mcp-service.md)，将 **HTTP 接口**、**异步 SDK**、**同步阻塞 SDK** 与 **受控只读查询视图** 四类厂内源系统统一收敛在单一领域防腐层（`EquipmentGateway`）之后，并由 **Agent 进程内工具**、**内置 `/mcp` 服务间暴露** 与 **普通业务路由（`business.router`）** 共用同一套受控外部资源和同一组工具函数。
+四种适配器把 HTTP、异步 SDK、同步阻塞 SDK 和只读查询视图统一到 `EquipmentGateway`。Agent 本地工具与[入站 MCP](../../docs/adr/0030-embedded-mcp-service.md) 复用三个工具函数。普通 HTTP 路由直接调用网关，与工具共用[系统集成运行时](../../docs/adr/0029-system-integration-runtime.md)托管的资源实例。
 
 > 本目录位于仓库根级 `examples/`，**不注册**到默认 `backend/app/business/agent.py`，也不随模板子树挂载、升级、源码发布包或容器上下文进入业务仓库。
 
@@ -27,22 +27,15 @@ examples/equipment-integration/
 
 ### 核心设计原则
 
-1. **单一公共导入面**：所有示例代码仅从 `app.extensions` 导入框架能力，绝不导入 `app.framework.*`。
+1. **导入边界**　示例业务代码仅通过 `app.extensions` 使用框架能力。验证器另导入默认业务实例和 `create_app`，用于装配和检查。
 2. **源系统零感知**：四种适配器统一实现 `EquipmentGateway` 领域协议，外部 MES / FDC / PLC / 数仓视图无需了解大模型、Agent 或 MCP。
 3. **跨层资源共用**：`BusinessApp.resources` 在应用启动时统一初始化资源、停机时逆序释放；Agent 工具通过 `current_resource` / `@direct_tool(resource="equipment.http")` 访问，普通业务路由通过 `resource_for(request, ...)` 访问，指向同一份连接池与适配器实例。
 4. **安全与可靠性内建**：
-   - 厂区归属越界直接抛出 `DependencyError(QUERY_SCOPE_DENIED, NOT_SENT)`，自动写入审计 `authorization=denied, reason=access_denied`；
-   - 列表查询经 `QueryLimits` 统一校验条数与游标，`truncate` 输出 `ListResult` 截断事实，`reject` 拒绝为 `QUERY_LIMIT_EXCEEDED`；
-   - 慢阻塞 SDK 经 `CallRunner.run_blocking` 隔离，超时后返回 `DEPENDENCY_TIMEOUT(unknown)` 并提示“执行结果未知，请勿自动重试”，后台晚结束线程在真正退出前持续占用并发名额以防线程雪崩；
-   - 告警确认写操作使用 `@direct_tool(resource="equipment.http", operation=WriteOperation(...))`，先读后写、人工确认批准后单次派发，发生超时歧义时经 `AckAlarmReceipt.lookup` 自动向源端回执接口核对并恢复结果。
-5. **同源内置 `/mcp` 暴露与回执隔离**：
-   - `BusinessApp.exposed_mcp_tools` 直接复用上述同一组三个 `@direct_tool` 函数（`get_equipment_status`、`list_equipment_alarms`、`acknowledge_equipment_alarm`），默认 `AGENT_MCP_SERVICE_ENABLED=false` 时零影响，按需开启后在同一进程 `/mcp` 路径对外提供服务间共享；
-   - 工具内部通过 `current_mcp_access_context()` 自动识别入站 `/mcp` 调用并应用委托员工的授权厂区范围（进程内直连保持原行为不变）；
-   - `BusinessApp.mcp_receipt_provider`（`EquipmentMCPReceiptProvider`）直接复用同一 `HttpEquipmentAdapter`，按 `(application_id, subject_kind, subject_id, operation_id)` 严格隔离回执查询，并由框架自动注册只读 `get_operation_receipt` 工具。
+4. **工具与回执**　`get_equipment_status`、`list_equipment_alarms` 和 `acknowledge_equipment_alarm` 同时注册为本地与入站工具。告警写操作使用 `WriteOperation`，获批后单次派发，结果不明时由 `AckAlarmReceipt.lookup` 核对。`EquipmentMCPReceiptProvider` 复用 HTTP 适配器，按 `(application_id, subject_kind, subject_id, operation_id)` 隔离回执。
 
 ## 离线一键验证
 
-无需配置真实大模型 Key、PostgreSQL 或外部厂内系统，在仓库根目录直接运行：
+在模板仓（已安装后端锁定依赖）运行以下任一命令。验证器隔离私有配置文件与继承的桥接、轻量和旧数据库设置，显式选择 `DATABASE_TYPE=sqlite`。它只需本地回环模拟服务和临时工作区，无需真实模型、PostgreSQL 或厂内系统。在 `backend/` 下也可执行 `uv run --locked python ../examples/equipment-integration/verify.py`。
 
 ```powershell
 # Windows PowerShell（仓库根目录）
@@ -54,21 +47,24 @@ examples/equipment-integration/
 ./backend/.venv/bin/python -X utf8 examples/equipment-integration/verify.py
 ```
 
-脚本会离线启动本地回环模拟 OpenAI SSE 服务与临时 SQLite 工作区，依次验证：
+成功时输出 `ALL 8 EQUIPMENT INTEGRATION VERIFICATION CHECKS PASSED.`。以下编号对应 [verify.py](verify.py) 中的检查组。
 
-1. 四种数据源模式（`http` / `async_sdk` / `sync_sdk` / `query`）经统一 `EquipmentGateway` 与工具契约返回合法 `ResultMeta` / `ListResult` 及对账头透传；
-2. 厂区归属越权拒绝（`QUERY_SCOPE_DENIED` → 审计 `denied` / `access_denied` 与脱敏反馈）；
-3. `QueryLimits` 裁剪模式（`ListResult` 截断事实）与拒绝模式（`QUERY_LIMIT_EXCEEDED` → `limit_exceeded`）；
-4. 慢阻塞 SDK 超时隔离（`DEPENDENCY_TIMEOUT` + 晚结束线程持续占槽触发 `CONCURRENCY_EXCEEDED` + 线程退出后自动恢复）；
-5. 写入确认闭环与超时歧义后的源端回执自动核对（`WriteOperation` + `lookup_receipt`）；
-6. `/api/health` 非敏感资源状态与普通业务路由（`business.router`）和 Agent 工具共用完全相同的受控资源实例；
-7. 静态导入边界（零 `app.framework.*`）与默认 `backend/app/business/agent.py` 纯净性；
-8. 开启 `AGENT_MCP_SERVICE_ENABLED=true` 后的同源 `/mcp` 暴露闭环：双用户厂区隔离查询（`ACCESS_DENIED`）、带 `app/operation_id` + `app/confirmation` 的确认写告警、确认凭证 `jti` 防重放（`CONFIRMATION_INVALID`）以及 `get_operation_receipt` 按 `(application_id, subject_kind, subject_id, operation_id)` 归属隔离查询。
+| 场景 | 预期结果 | 断言位置 |
+| --- | --- | --- |
+| 四类数据源 | 返回合法 `ResultMeta` / `ListResult`，HTTP 对账头透传 | Check 1 |
+| 跨厂区查询或写入 | `QUERY_SCOPE_DENIED` 记为 `denied` / `access_denied`，并校验路径转义 | Check 2 |
+| 列表超限 | `truncate` 标注截断，`reject` 返回 `QUERY_LIMIT_EXCEEDED` 并记录 `limit_exceeded` | Check 3 |
+| 慢阻塞 SDK | 超时后仍占槽，下一调用触发 `CONCURRENCY_EXCEEDED`，线程退出后恢复 | Check 4 |
+| 告警确认与超时 | 批准后写入并返回回执，超时歧义时核对源端结果 | Check 5a、5b |
+| 健康检查和 HTTP 路由 | 只公开资源状态，路由与 Agent 工具解析到同一实例 | Check 6 |
+| 导入与默认装配 | 业务代码只依赖公开扩展面，默认应用未注册示例资源或工具 | Check 7a、7b |
+| 入站 `/mcp` | 跨厂区访问返回 `ACCESS_DENIED`，确认写携带 `app/operation_id` 与 `app/confirmation`，重放返回 `CONFIRMATION_INVALID`，回执按归属隔离 | Check 8 |
 
 ## 迁移到真实业务项目
 
-在已挂载模板的业务仓库中，`backend/app/business/` 受模板升级保护，按如下步骤落地真实系统集成：
+从对应版本的模板仓取回本示例。以下路径相对实际服务根目录（业务单仓通常为 `agent/`，独立后端仓为 `.`）。
 
-1. 将本示例的 `integrations/` 复制为 `backend/app/business/integrations/`，把 `mock/` 替换为真实厂内地址、凭据与厂商 SDK 客户端（凭据从环境变量读取，绝不硬编码）。
-2. 将 `tools/` 复制为 `backend/app/business/tools/`，将示例中的 `from integrations...` / `from tools...` 调整为 `from app.business.integrations...` / `from app.business.tools...`，并将 `DEFAULT_ALLOWED_SITES` 替换为从 `current_tool_principal()` / `principal_for(request)` 解析的真实业务权限范围。
-3. 在 `backend/app/business/agent.py` 的 `BusinessApp(...)` 中接入 `resources=...`、`local_tools=(...)` 与 `router=...`。
+1. 把 `integrations/` 和 `tools/` 放入 `app/business/`，导入路径改为 `app.business.integrations` 和 `app.business.tools`。用真实客户端替换模拟实现。将自定义变量登记在 `startup.json` 的 `business_inputs` 并同步 `.env.example`，真实凭据只通过私有配置或进程注入。
+2. 将示例固定的 `DEFAULT_ALLOWED_SITES` 和 `MCP_USER_SITES` 换为业务授权查询。普通路由用 `principal_for(request)` 获取身份，进程内工具用 `current_tool_principal()`，入站工具从 `current_mcp_access_context()` 取委托主体和获准的 `result_scope`。分别校验厂区、对象和操作权限。
+3. 参考 [application.py](application.py)，在 `app/business/agent.py` 的 `BusinessApp` 中装配 `resources`、`local_tools` 与 `router`。只需本地调用时保持 `AGENT_MCP_SERVICE_ENABLED=false`。
+4. 如需对外共享，按[内置 MCP 接入指南](../../docs/business-agent.md#按需对外共享工具内置-mcp)配置 `exposed_mcp_tools`、委托、服务认证与允许的来源。暴露任何写工具时还须配置 `mcp_receipt_provider`，供框架注册只读 `get_operation_receipt`。禁止向浏览器代理 `/mcp`。
