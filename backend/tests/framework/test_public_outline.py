@@ -287,6 +287,7 @@ def test_reverse_completion_keeps_progress_with_original_invocation():
     import asyncio
     from app.extensions import ReadOnly, report_tool_progress, tool_policy
     from support.runs import find_response
+    from support.store_fixture import instrument_development_runs
 
     done = asyncio.Event()
     calls = []
@@ -297,9 +298,6 @@ def test_reverse_completion_keeps_progress_with_original_invocation():
         await report_tool_progress("page", page)
         if page == 1:
             await asyncio.wait_for(done.wait(), 2)
-            await asyncio.sleep(.05)
-        else:
-            done.set()
         calls.append(page)
         return f"页{page}"
 
@@ -317,6 +315,16 @@ def test_reverse_completion_keeps_progress_with_original_invocation():
         return streamed_reply({"content": "完成"})
 
     with with_model(model, business=replace(application, local_tools=(load_page,)), **ROUTE) as client:
+        store = instrument_development_runs(client.app.state.runs).store
+        append = store.append
+
+        async def observe(rid, kind, data, **kwargs):
+            result = await append(rid, kind, data, **kwargs)
+            if kind == "tool.finished" and data["tool_call_id"] == "load1":
+                done.set()
+            return result
+
+        store.append = observe
         run = ask(client)
         assert calls == [2, 1]
         assert [t["output"] for t in run["tools"]] == ["页1", "页2"]

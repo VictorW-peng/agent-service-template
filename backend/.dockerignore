@@ -25,5 +25,4 @@ scripts/**
 **/build.env
 **/*.key
 **/*.pem
-app/framework/db/protocol_v1/
 **/first-admin.json

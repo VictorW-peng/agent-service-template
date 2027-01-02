@@ -219,6 +219,7 @@ class MCPTransport:
                     request.extensions["trace"] = timing.trace
 
             client = httpx2.AsyncClient(
+                trust_env=False,
                 headers=endpoint.headers, event_hooks={"request": [check_origin]},
                 timeout=timeout or httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
                 # Windows Proactor can raise WinError 10054 when closing a stale idle socket.

@@ -288,11 +288,12 @@ class ArchiveTests(TestCase):
              patch("app.framework.tools.runtime.RunTools.call") as tool:
             engine = client.app.state.runs.service.engine
 
-            @event.listens_for(engine.sync_engine, "connect")
-            def observe(connection, _):
+            # Include pooled connections without disposing the pool while the
+            # startup expiry sweep still owns a SQLite connection.
+            @event.listens_for(engine.sync_engine, "checkout")
+            def observe(connection, _record, _proxy):
                 connection.create_function("observe_business_entry", 0, lambda: entries.append("sql"))
 
-            client.portal.call(engine.dispose)
             with self.assertLogs("app.framework.runtime.observation_log", "WARNING") as log:
                 ids = client.post("/api/runs", json={"input": "report"}).json()
                 run = wait_run(client, ids["run_id"])

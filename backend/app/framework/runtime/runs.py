@@ -1,6 +1,6 @@
 import asyncio
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 from .access import access_timeout
@@ -15,7 +15,7 @@ from .events import Events
 from .manifest import decode, encode
 from .observation import RunObservation
 from .observation_log import emit as log_event
-from .operations import RunOperations
+from .operations import DispatchGate, RunOperations
 from .output import UnconfirmedOutput
 from .recovery import Recovery, commit_with_retry
 from .sessions import Sessions
@@ -34,6 +34,7 @@ class Active:
     executing: bool = False
     interrupt: asyncio.Task | None = None
     operations: RunOperations | None = None
+    gate: DispatchGate = field(default_factory=DispatchGate)
 
 
 class Runs:
@@ -272,7 +273,10 @@ class UserRuns:
             return info["base_state"]
         access.check_active()
         turns = []
+        manifests = None
+        ancestors = set()
         for index, rid in enumerate(branch):
+            ancestors.add(rid)
             run = await self.history.run(rid)
             access.check_active()
             # Rebuilding drops the manifest. Do not reintroduce these answers
@@ -282,12 +286,15 @@ class UserRuns:
             if run["structured_output"] is not None:
                 # A structured-only result may have acquired a scope after
                 # run.started without ever emitting a protected event. Its
-                # direct successor carries that exact successful manifest.
+                # direct successor's base branch ends at this run, inclusive.
                 original = sources
                 if index + 1 < len(branch):
-                    child = await self.store.execution(branch[index + 1])
-                    access.check_active()
-                    original = decode(child["base_manifest"], child["base_branch"])
+                    if manifests is None:
+                        manifests = await self.store.structured_manifests(info["session_id"], branch[index:-1])
+                        access.check_active()
+                    if rid not in manifests:
+                        raise StorageError("Invalid run starting point")
+                    original = decode(manifests[rid], ancestors)
                 if original is None or requires_reuse(original):
                     continue
             turns.append(DeliveredTurn(run_id=rid, question=run["input"], answer=run["answer"],
@@ -339,7 +346,7 @@ class UserRuns:
                             self.store, access, rid, info["original_run_id"], saved, expires,
                             self.manager.confirmation_timeout, self.access.timeout, self.access.recheck_seconds,
                             lambda: stopping.is_set() or self.closing, partial(self.events.notify, sid),
-                            self.events.outputs[sid, rid].open_confirmation,
+                            self.events.outputs[sid, rid].open_confirmation, gate=active.gate,
                         )
                         accepted = replace(accepted, operations=active.operations)
                         active.executing = True
@@ -411,9 +418,11 @@ class UserRuns:
 
     async def decide(self, rid, cid, decision):
         active = self._active_for_login(rid, ConfirmationConflict())
+        if active:
+            await active.gate.wait()
         # A retry may race finalization after a failed dispatch review. Read
         # the existing decision, but never accept a new one in that window.
-        command = None if active and active.access.failure else decision
+        command = None if active and (active.access.failure or active.gate.closed) else decision
         try:
             view = await self.store.resolve_confirmation(rid, cid, command)
         except StorageError:
@@ -433,16 +442,17 @@ class UserRuns:
         active = self._active_for_login(rid, Busy(rid))
         if active and active.access.failure:
             raise Busy(rid)
-        if active and active.operations:
-            active.operations.stop()
-        try:
-            status = await self.store.stop(rid)
-        except StorageError:
-            # The stop may already be committed. Read through this owner's
-            # store before signalling the executor, without issuing it twice.
-            status = (await self.store.execution(rid))["status"]
-            if status in ("accepted", "running"):
-                raise
+        async with active.gate.stopping() if active else nullcontext():
+            try:
+                status = await self.store.stop(rid)
+            except StorageError:
+                # Only a confirmed rollback may reopen dispatch. A lost
+                # acknowledgement or a failed read-back must stay fenced.
+                status = (await self.store.execution(rid))["status"]
+                if status in ("accepted", "running"):
+                    if active:
+                        active.gate.reopen()
+                    raise
         if status == "stopping" and (active := self.active.get(rid)):
             sid = active.sid
             active.stopping.set()

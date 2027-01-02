@@ -63,6 +63,8 @@ def create_engine(url):
     return create_async_engine(
         parsed,
         hide_parameters=True,
+        pool_pre_ping=True,
+        pool_recycle=1800,
         connect_args={
             "ssl": tls_options(tls, os.getenv("DATABASE_SSL_ROOT_CERT")),
             "server_settings": {"search_path": "agentscope", "timezone": "Asia/Shanghai"},

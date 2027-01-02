@@ -196,10 +196,8 @@ _DEPENDENCY_ERROR_MAP: dict[
 }
 
 
-def _format_public_message(message: str, execution_state: UpstreamExecutionState) -> str:
-    if execution_state is not UpstreamExecutionState.UNKNOWN:
-        return message
-    if UNKNOWN_RETRY_WARNING in message:
+def format_public_message(message: str, execution_state: UpstreamExecutionState) -> str:
+    if execution_state is not UpstreamExecutionState.UNKNOWN or UNKNOWN_RETRY_WARNING in message:
         return message[:MAX_PUBLIC_MESSAGE_LENGTH]
     base = message
     for suffix in ("，执行结果未知。", "。执行结果未知。", "，执行结果未知", "。执行结果未知", "执行结果未知。", "执行结果未知"):
@@ -246,7 +244,7 @@ def classify_integration_error(exc: BaseException) -> IntegrationFailure | None:
             audit_reason="business_error",
             direct_kind="failed",
             upstream_state=state,
-            public_message=_format_public_message(exc.public_message, state),
+            public_message=format_public_message(exc.public_message, state),
             business_code=exc.business_code,
         )
     if isinstance(exc, DependencyError):
@@ -266,7 +264,7 @@ def classify_integration_error(exc: BaseException) -> IntegrationFailure | None:
             audit_reason=audit_reason,
             direct_kind=direct_kind,
             upstream_state=state,
-            public_message=_format_public_message(exc.public_message, state),
+            public_message=format_public_message(exc.public_message, state),
         )
     return None
 

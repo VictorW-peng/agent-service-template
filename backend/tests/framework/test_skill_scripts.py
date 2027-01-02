@@ -13,6 +13,25 @@ from .test_context_window import ask
 from .test_local_skills import batch, enable, names, package
 
 
+def test_windows_job_releases_both_handles_if_assignment_fails(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.framework.agentscope.skills.process import windows_job
+
+    api, jobs = Mock(), Mock(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=1)
+    jobs.QueryInformationJobObject.return_value = {"BasicLimitInformation": {"LimitFlags": 0}}
+    jobs.AssignProcessToJobObject.side_effect = OSError("process exited")
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace(PROCESS_SET_QUOTA=1, PROCESS_TERMINATE=2))
+    monkeypatch.setitem(sys.modules, "win32job", jobs)
+
+    with pytest.raises(OSError, match="process exited"):
+        windows_job(123)
+    api.OpenProcess.return_value.Close.assert_called_once_with()
+    jobs.CreateJobObject.return_value.Close.assert_called_once_with()
+
+
 def test_script_declarations_and_receipts_are_frozen():
     from app.extensions import RunResult, ScriptReceipt, SkillScripts
 

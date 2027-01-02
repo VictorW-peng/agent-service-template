@@ -86,6 +86,48 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(column=column), self.assertRaises(StorageError):
                 await self.store.execution(rid)
 
+    async def test_restore_defers_locked_workspace_but_recovers_other_runs_and_retries(self):
+        from app.framework.runtime.runs import Runs
+
+        reader = AsyncMock(spec=ReplyReader)
+        manager = Runs(self.app_store, AsyncMock(spec=Executor), reader)
+        for _ in range(2):
+            ids = await self.store.accept("remove")
+            await self.store.finish(ids["run_id"], "failed")
+            await self.store.delete(ids["session_id"])
+        locked, other = await self.app_store.pending_deletions()
+        active = await self.store.accept("interrupted")
+
+        async def remove(sid, *, legacy):
+            if sid == locked:
+                raise PermissionError("private workspace path")
+
+        reader.delete_session.side_effect = remove
+        with self.assertLogs("app.framework.runtime.observation_log", level="WARNING") as logs:
+            await manager.restore()
+        self.assertIn(locked, logs.output[0])
+        self.assertNotIn("private workspace path", logs.output[0])
+        reader.delete_session.assert_any_await(other, legacy=False)
+        self.assertEqual(await self.app_store.pending_deletions(), [locked])
+        self.assertEqual((await self.store.execution(active["run_id"]))["status"], "interrupted")
+
+        reader.delete_session.side_effect = None
+        await manager.restore()
+        self.assertEqual(await self.app_store.pending_deletions(), [])
+
+    async def test_restore_propagates_database_purge_failure(self):
+        from app.framework.runtime.errors import StorageError
+        from app.framework.runtime.runs import Runs
+
+        ids = await self.store.accept("remove")
+        await self.store.finish(ids["run_id"], "failed")
+        await self.store.delete(ids["session_id"])
+        manager = Runs(self.app_store, AsyncMock(spec=Executor), AsyncMock(spec=ReplyReader))
+        self.app_store.purge = AsyncMock(side_effect=StorageError())
+        with self.assertRaises(StorageError):
+            await manager.restore()
+        self.assertEqual(await self.app_store.pending_deletions(), [ids["session_id"]])
+
     async def _write_accepted(self, rid, change):
         from app.framework.db.schema import events as event_table, runs as run_table
         async with self.engine.begin() as conn:
@@ -475,6 +517,49 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         view = await self.history.run(ids["run_id"])
         self.assertIsNone(view["output_type"])
         self.assertIsNone(view["structured_output"])
+
+    async def test_structured_rebuild_reads_manifests_once_and_respects_each_branch_prefix(self):
+        from types import SimpleNamespace
+        from app.framework.db.schema import runs
+        from app.framework.runtime.contracts import Owner
+        from app.framework.runtime.runs import UserRuns
+
+        sid, branch = None, []
+        for label in ("public", "protected", "future", "last"):
+            ids = await self.store.accept(label, sid, output_type="risk")
+            sid, rid = ids["session_id"], ids["run_id"]
+            branch.append(rid)
+            await self.store.bind(rid, reply_id=label)
+            await self.store.stage_output(rid, label, {"label": label})
+            source = dict(kind="data", source=["reading"], initiator="business", origin_run_id=rid,
+                          public=label != "protected", scope_ref="private" if label == "protected" else None)
+            await self.store.finish(rid, "completed", state={"private": label},
+                                    manifest={"version": 1, "sources": [source]})
+        # A later origin must not make the third turn's malformed manifest valid.
+        async with self.engine.begin() as conn:
+            await conn.execute(runs.update().where(runs.c.run_no == branch[2]).values(
+                access_manifest={"version": 1, "sources": [source]}))
+        current = await self.store.accept("next", sid)
+        info = await self.store.execution(current["run_id"])
+        other = self.app_store.for_owner(Owner(app_id="test", kind="user", user_id="other"))
+        self.assertEqual(await other.structured_manifests(sid, tuple(branch)), {})
+
+        queries = []
+
+        @sa.event.listens_for(self.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement.lower())
+
+        service = SimpleNamespace(can_restore=lambda _: False, rebuild=lambda sid, turns: turns)
+        bound = SimpleNamespace(store=self.store, service=service, history=self.history)
+        turns = await UserRuns._starting_point(bound, info, SimpleNamespace(check_active=lambda: None))
+        self.assertEqual([(t.run_id, t.question, t.structured_output) for t in turns], [
+            (branch[0], "public", {"label": "public"}), (branch[3], "last", {"label": "last"}),
+        ])
+        query, = [sql for sql in queries if "access_manifest" in sql]
+        self.assertNotIn("success_state", query.partition("from")[0])
+        self.assertNotIn("for update", query)
+        self.assertFalse(any("recursive" in sql for sql in queries))
 
     async def test_structured_output_is_public_only_for_completed_typed_runs(self):
         from app.framework.db.schema import runs as run_table

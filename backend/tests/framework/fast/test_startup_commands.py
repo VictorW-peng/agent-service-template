@@ -147,6 +147,17 @@ def test_url_round_trip():
     assert (url.username, url.password, url.host, url.database) == (text, text, "::1", text)
 
 
+def test_postgres_pool_checks_stale_connections_before_reuse(monkeypatch):
+    from unittest.mock import Mock
+    from app.framework.db import connection
+
+    create = Mock()
+    monkeypatch.setattr(connection, "create_async_engine", create)
+    connection.create_engine("postgresql+asyncpg://db.invalid/test")
+    assert create.call_args.kwargs["pool_pre_ping"] is True
+    assert create.call_args.kwargs["pool_recycle"] == 1800
+
+
 def test_light_check_needs_no_live_target():
     light = dict(AGENT_LIGHT_ENABLED="true", AGENT_ID="fixture-agent", PROJECT_ID="fixture",
                  AGENT_API_PREFIX="/api/agent", AGENT_AUTH_MODE="required", AUTH_LOGIN_MODE="local",

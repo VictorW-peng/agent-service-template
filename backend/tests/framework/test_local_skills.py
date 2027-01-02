@@ -7,6 +7,11 @@ from support.tool_audit import audit_rows
 from .test_context_window import ask
 
 
+# Fit the four prompt layers and tool schemas, leaving room for one large page.
+SKILL_INPUT_TOKENS = 5400
+SKILL_WINDOW = dict(MODEL_CONTEXT_WINDOW=str(SKILL_INPUT_TOKENS + 1000), MODEL_OUTPUT_RESERVE="1000")
+
+
 def package(root, name, *, release="", body=None):
     folder = root / name / release
     folder.mkdir(parents=True)
@@ -266,7 +271,7 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
     assert "use-one" in str(initial) and "use-two" not in str(requests)
     assert "body-" not in str(initial)
     assert names(selected) == {"discover_capabilities", "Skill", "read_skill_file", "calculate"}
-    assert "body-one" in str(selected) and "规则" not in str(selected)
+    assert "body-one" in str(selected) and "规则-one" not in str(selected)
     assert tool_result(page) == dict(status="ok", data="规则-one", start=1, returned=6, partial=True, next=7, total=14)
     for request in (page, result):
         for marker in ("body-one", "规则-one"):
@@ -274,7 +279,7 @@ def test_only_requested_pages_from_selected_version_enter_model(tmp_path):
     assert "computed-value" in str(result["messages"])
     assert all(marker not in str(requests) for marker in ("secret", "body-two", "replacement", tmp_path.name))
     assert names(follow) == {"discover_capabilities"} and "computed-value" in str(follow)
-    assert all(marker not in str(follow) for marker in ("use-one", "body-", "规则"))
+    assert all(marker not in str(follow) for marker in ("use-one", "body-", "规则-one"))
 
 
 def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(tmp_path):
@@ -307,8 +312,7 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
 
     business = replace(application, local_tools=(calculate,))
     with with_model(respond, business=business, AGENT_SKILLS_DIR=str(tmp_path),
-                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000",
-                    MODEL_COMPRESSION_TRIGGER_RATIO="0.6") as client:
+                    MODEL_COMPRESSION_TRIGGER_RATIO="0.6", **SKILL_WINDOW) as client:
         run = ask(client, "choose")
         assert run["status"] == "completed", run
         summary, steps = run_metrics(client, run["run_id"])
@@ -327,7 +331,7 @@ def test_small_window_removes_read_pairs_only_and_allows_rereading_the_run_copy(
         results = [m for m in messages if m["role"] == "tool"]
         assert [c["function"]["name"] for c in calls] == ["calculate", "read_skill_file"]
         assert [c["id"] for c in calls] == [r["tool_call_id"] for r in results]
-        assert "computed-value" in results[0]["content"] and request_size(request) <= 4 * 3000
+        assert "computed-value" in results[0]["content"] and request_size(request) <= 4 * SKILL_INPUT_TOKENS
 
 
 def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
@@ -353,7 +357,7 @@ def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
     agent = application.agent.model_copy(deep=True)
     agent.chat_config.context_config.tool_result_limit = 3000
     with with_model(respond, business=replace(application, agent=agent), AGENT_SKILLS_DIR=str(tmp_path),
-                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000") as client:
+                    **SKILL_WINDOW) as client:
         first = ask(client, "choose")
         assert first["status"] == "completed", first
     offset = 0
@@ -361,7 +365,7 @@ def test_long_main_and_continuation_fit_tool_and_remaining_window(tmp_path):
         page = tool_result(request)
         assert page["partial"] and page["start"] == offset < page["next"] == offset + page["returned"]
         assert page["data"] == body[offset:page["next"]]
-        assert request_size(request) <= 4 * 3000
+        assert request_size(request) <= 4 * SKILL_INPUT_TOKENS
         offset = page["next"]
     assert 0 < offset < len(body)
 
@@ -386,7 +390,7 @@ def test_skill_without_a_delivered_page_does_not_enable_scripts(tmp_path):
     agent = application.agent.model_copy(deep=True)
     agent.chat_config.context_config.tool_result_limit = 3000
     with with_model(respond, business=replace(application, agent=agent), AGENT_SKILLS_DIR=str(tmp_path),
-                    MODEL_CONTEXT_WINDOW="4000", MODEL_OUTPUT_RESERVE="1000") as client:
+                    **SKILL_WINDOW) as client:
         run = ask(client, "choose")
         assert run["status"] == "completed", run["error"]
         _, steps = run_metrics(client, run["run_id"])

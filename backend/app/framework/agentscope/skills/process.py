@@ -38,14 +38,18 @@ def windows_job(pid):
     import win32job
 
     job = win32job.CreateJobObject(None, "")
-    info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-    info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
-    handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, pid)
     try:
-        win32job.AssignProcessToJobObject(job, handle)
-    finally:
-        handle.Close()
+        info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
+        handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, pid)
+        try:
+            win32job.AssignProcessToJobObject(job, handle)
+        finally:
+            handle.Close()
+    except BaseException:
+        job.Close()
+        raise
     return job
 
 
@@ -57,14 +61,14 @@ async def drain(stream):
 async def stop_tree(start, job, pipes):
     # A cancelled caller can leave creation in flight. Do not lose the returned handle.
     await asyncio.gather(start, return_exceptions=True)
+    if job is not None:
+        job.Close()
     if start.cancelled() or start.exception() is not None:
         return
     process = start.result()
     process.stdin.close()
-    if job is not None:
-        job.Close()
-    elif os.name == "nt":
-        if process.returncode is None:
+    if os.name == "nt":
+        if job is None and process.returncode is None:
             process.kill()
     else:
         with suppress(ProcessLookupError):

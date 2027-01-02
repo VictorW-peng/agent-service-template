@@ -633,7 +633,10 @@ class RunTests(unittest.TestCase):
         from sqlalchemy import event, func, select
         from app.framework.db.schema import events, runs, sessions
 
-        with with_model(lambda _: self.fail("model reached")) as client:
+        # Each fault needs a fresh pool. A concurrent startup sweep could
+        # return a checked-out SQLite connection to an already disposed pool.
+        with (patch("app.framework.db.thinking.sweep", return_value=False),
+              with_model(lambda _: self.fail("model reached")) as client):
             from app.framework.runtime.runs import UserRuns
             coordinator = client.app.state.runs
             engine = coordinator.store.engine

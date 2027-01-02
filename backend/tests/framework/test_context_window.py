@@ -175,7 +175,8 @@ def test_summary_failure_preserves_successful_start_and_does_not_retry(outcome):
         return model_stream({"content": "ok"}, "stop")
 
     options = {"MODEL_FIRST_RESPONSE_TIMEOUT_SECONDS": "0.3"} if outcome == "timeout" else {}
-    with with_model(respond, **SMALL, **options) as client:
+    # Serialize optional step metrics with the terminal write on SQLite.
+    with with_model(respond, single_connection=True, **SMALL, **options) as client:
         first = ask(client, "first")
         sid = first["session_id"]
         rid = client.post("/api/runs", json={"input": "lost-attempt", "session_id": sid}).json()["run_id"]
