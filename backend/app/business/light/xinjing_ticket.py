@@ -2,11 +2,12 @@
 """Only deployment settings select the key, audience and resource."""
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 
 import jwt
 
 MAX_SUBJECT_BYTES = 1024  # Application storage limit, independent of the wire ticket size.
+MAX_JTI_BYTES = 512
 
 
 def _unique(pairs: list[tuple]) -> dict:
@@ -23,13 +24,23 @@ def confirmation(value: str) -> str:
     return value
 
 
+def _valid_identifier(value: object, limit: int) -> bool:
+    if not isinstance(value, str) or not value or value != value.strip() or "\x00" in value:
+        return False
+    return len(value.encode("utf-8")) <= limit
+
+
 def subject(value: str) -> str:
-    if not value or value != value.strip() or "\x00" in value or len(value.encode("utf-8")) > MAX_SUBJECT_BYTES:
+    if not _valid_identifier(value, MAX_SUBJECT_BYTES):
         raise ValueError("invalid subject")
     return value
 
 
 def verify(config, token: str, now: datetime) -> str:
+    return verify_ticket(config, token, now)[0]
+
+
+def verify_ticket(config, token: str, now: datetime) -> tuple[str, str, datetime]:
     if len(token) > 8192 or not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, flags=re.ASCII):
         raise ValueError("invalid ticket")
     header, payload, _ = token.split(".")
@@ -58,15 +69,18 @@ def verify(config, token: str, now: datetime) -> str:
         },
     )
     json.loads(jwt.utils.base64url_decode(payload).decode("utf-8"), object_pairs_hook=_unique)
+    jti = claims["jti"]
     if (
         claims["resource_code"] != config.resource_code
-        or not isinstance(claims["jti"], str)
-        or not claims["jti"].strip()
-        or not isinstance(claims["sub"], str)
+        or not _valid_identifier(jti, MAX_JTI_BYTES)
         or any(type(claims[k]) is not int for k in ("iat", "exp", "nbf") if k in claims)
         or any(not -(2**63) <= claims[k] < 2**63 for k in ("iat", "exp"))
         or not claims["iat"] <= now.timestamp() < claims["exp"]
         or claims.get("nbf", claims["iat"]) > now.timestamp()
     ):
         raise ValueError("invalid claims")
-    return subject(claims["sub"])
+    try:
+        expires_at = datetime.fromtimestamp(claims["exp"], UTC)
+    except (OverflowError, OSError) as exc:
+        raise ValueError("invalid expiry") from exc
+    return subject(claims["sub"]), jti, expires_at

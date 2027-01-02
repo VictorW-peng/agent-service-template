@@ -3174,7 +3174,7 @@
       {
         "domain": "light_app",
         "from": "empty",
-        "to": "light_0003",
+        "to": "light_0004",
         "requires": []
       },
       {
@@ -3198,13 +3198,19 @@
       {
         "domain": "light_app",
         "from": "light_0001",
-        "to": "light_0003",
+        "to": "light_0004",
         "requires": []
       },
       {
         "domain": "light_app",
         "from": "light_0002",
-        "to": "light_0003",
+        "to": "light_0004",
+        "requires": []
+      },
+      {
+        "domain": "light_app",
+        "from": "light_0003",
+        "to": "light_0004",
         "requires": []
       }
     ],
@@ -3238,6 +3244,7 @@
       "app/business/light/db/versions/0002_xinjing.py",
       "app/business/light/bootstrap_admin.py",
       "app/business/light/db/versions/0003_reserve_member_id.py",
+      "app/business/light/db/versions/0004_xinjing_jti_and_session_cleanup.py",
       "app/business/light/README.md"
     ],
     "business_roots": [

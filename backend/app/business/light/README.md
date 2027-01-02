@@ -13,13 +13,13 @@
 | 表 | 表权限 | `id` 序列权限 |
 | --- | --- | --- |
 | `member`、`role`、`xinjing_identity` | `SELECT`、`INSERT`、`UPDATE`（行锁） | `USAGE` |
-| `member_role`、`role_permission` | `SELECT`、`INSERT`、`DELETE` | 无 |
-| `login_session` | `SELECT`、`INSERT`、`UPDATE` | 无 |
+| `member_role`、`role_permission`、`xinjing_ticket_jti` | `SELECT`、`INSERT`、`DELETE` | 无 |
+| `login_session` | `SELECT`、`INSERT`、`UPDATE`、`DELETE` | 无 |
 | `application_audit` | `INSERT` | `USAGE` |
 
 ## 首次迁移与首管初始化
 
-1. **核准与迁移**：本机在服务根目录执行 `.\service.ps1 prepare local` 或 `bash service.sh prepare local`，核对连接入口、实际库名与 OID（若存在端口映射，一并核对服务端地址）。批准后完成结构校验与 `light_0001..light_0003` 迁移（预留成员编号 1 给首位管理员，不预置默认账号）。云端或容器场景由部署方提供受控目标文件。
+1. **核准与迁移**：本机在服务根目录执行 `.\service.ps1 prepare local` 或 `bash service.sh prepare local`，核对连接入口、实际库名与 OID（若存在端口映射，一并核对服务端地址）。批准后完成结构校验与 `light_0001..light_0004` 迁移（预留成员编号 1 给首位管理员，不预置默认账号）。云端或容器场景由部署方提供受控目标文件。
 2. **交互式开通首管**：按终端提示依次输入首位管理员用户名、显示名、按需的芯境主体及密码（终端不回显）。密码须为 8 至 256 字符且 UTF-8 编码不超过 72 字节，不能全为空白、含 NUL 或使用占位值；密码不合规时仅提示原因并重问密码，取消后可用 `admin-init` 继续。
 3. **非交互式开通首管**：仅向 `python -m app.bootstrap_admin` 或 `service.* admin-init` 进程提供一次性 `FIRST_ADMIN_FILE`（UTF-8 JSON，含 `username`、`display_name`、`password` 及可选 `xinjing_subject`）。部署方负责限制文件权限并在开通后立即撤除，严禁写入长期配置或命令参数。
 4. **生产顺序**：生产环境独立迁移完成后，以运行身份依次执行 `admin-init`、`db-validate` 与启服。已存在有效首管时重跑不会再次询问输入，普通成员自编号 2 起分配；异常停用或错绑须单独核查，开通命令不会重置口令或重授权限。
@@ -29,6 +29,10 @@
 ## 可选芯境首管通道
 
 首跳登记、成员预关联与 DBA 预关联统一采用非空完整 `sub` 校验（UTF-8 不超过 1024 字节，不含 NUL 或首尾空白，不截断不修剪；独立于 8192 字符票据上限）。待授权确认传入的 `expected_sub` 与原记录精确比对，不一致返回 409。
+
+启用芯境入口时，`AGENT_ID` 最多 128 个字符。芯境票据的 `jti` 必须非空，UTF-8 不超过 512 字节，且不含 NUL 或首尾空白。验票通过后，服务在解析成员身份前独立提交消费记录。同一应用和环境内，重复使用有效票据会跳转至 `login#xj-error`，不会签发 Cookie。待授权、拒绝或登录失败后，请从芯境获取新票据。
+
+每次验票通过后最多清理 128 条已过期的消费记录，签发和退出会话时各清理最多 128 条已过期的登录会话。清理范围限于当前应用和环境。
 
 `AUTH_LOGIN_MODE=local` 使用本地登录；`AUTH_LOGIN_MODE=xinjing` 时，`local` 环境仍保留本地登录，而 `test` 与 `production` 仅允许 `XJ_LOCAL_MEMBER_IDS` 名单内且已设本地口令的成员本地登录。启动前至少须为首管落实以下一种通道：
 

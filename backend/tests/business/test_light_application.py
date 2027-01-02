@@ -95,6 +95,32 @@ def test_login_channels_and_logout_body(site):
     assert site.post(LOGOUT).status_code == 401
 
 
+def test_login_and_logout_purge_only_expired_sessions_in_scope(site, monkeypatch):
+    now = service.now()
+    monkeypatch.setattr(service, "now", lambda: now)
+    base = dict(app_id=site.settings.app_id, environment=site.settings.environment,
+                channel="api", member_id=1, session_version=1,
+                created_at=now - service.timedelta(hours=1), expires_at=now)
+    rows = [dict(base, token_hash=f"expired-{i}", session_ref=str(i)) for i in range(257)]
+    rows.extend([
+        dict(base, app_id="other", token_hash="other", session_ref="other"),
+        dict(base, environment="local", token_hash="local", session_ref="local"),
+        dict(base, expires_at=now + service.timedelta(seconds=1), token_hash="active", session_ref="active"),
+    ])
+    site.tx(lambda c: c.execute(sessions.insert(), rows))
+
+    def remaining():
+        return set(site.tx(lambda c: c.scalars(sa.select(sessions.c.token_hash)).all()))
+
+    headers = login(site)
+    assert len(remaining()) == 129 + 3 + 1
+    assert site.post(LOGOUT, headers=headers).status_code == 204
+    assert len(remaining()) == 1 + 3 + 1
+    assert site.post(LOGOUT, headers=headers).status_code == 204
+    assert remaining() == {"other", "local", "active", service.token_hash(headers["Authorization"].split()[1])}
+    assert site.get(ME, headers=headers).status_code == 401
+
+
 def make_user(site, headers, name, roles, status=200):
     body = {**ROOT, "username": name, "display_name": name, "role_ids": roles}
     response = site.post(MEMBERS, headers=headers, json=body)

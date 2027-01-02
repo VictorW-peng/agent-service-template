@@ -98,7 +98,8 @@ def test_startup_manifest():
     for key, scope in (("FIRST_ADMIN_FILE", "first_admin"),):
         assert inputs[key]["scope"] == scope and inputs[key]["sensitive"]
         assert key not in CONFIG_KEYS and key not in example
-    assert len(manifest["upgrade"]["light_managed"]) == 19
+    light = manifest["upgrade"]["light_managed"]
+    assert len(light) == 20 and "app/business/light/db/versions/0004_xinjing_jti_and_session_cleanup.py" in light
     structures = json.loads((ROOT / "app/framework/db/protocol_v2/structure.json").read_text("utf-8"))
     assert {(item["domain"], item["from"], item["to"]) for item in manifest["database"]["revisions"]} == {
         (name, start, list(structures[name])[-1]) for name in ("agentscope", "agent_app", "light_app")

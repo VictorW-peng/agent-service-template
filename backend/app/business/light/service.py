@@ -230,10 +230,23 @@ def _issue(conn, access, candidate, digest):
     return issue_session(conn, access, current, digest)
 
 
+def purge_expired(conn, table, settings, cutoff):
+    keys = tuple(table.primary_key.columns)
+    expired = sa.select(*keys).where(
+        table.c.app_id == settings.app_id, table.c.environment == settings.environment,
+        table.c.expires_at <= cutoff,
+    ).order_by(table.c.expires_at).limit(128)
+    if table is sessions:
+        # Session lookups can hold row locks while issuing or revoking another login.
+        expired = expired.with_for_update(skip_locked=True)
+    conn.execute(table.delete().where(sa.tuple_(*keys).in_(expired)))
+
+
 def issue_session(conn, access, current, digest):
     user = profile(conn, current)
     issued = now()
     deadline = issued + timedelta(minutes=access.settings.expire_minutes)
+    purge_expired(conn, sessions, access.settings, issued)
     conn.execute(sessions.insert().values(
         token_hash=digest, session_ref=str(uuid4()), member_id=user.id, session_version=current.session_version,
         app_id=access.settings.app_id, environment=access.settings.environment,
@@ -245,6 +258,7 @@ def issue_session(conn, access, current, digest):
 
 
 def logout(conn, access):
+    purge_expired(conn, sessions, access.settings, now())
     try:
         access.lookup(conn, lock=True)
     except Denied:

@@ -57,6 +57,10 @@ def test_opt_in(environment):
 
 def test_settings(enabled, key):
     assert light.load_settings(ENV).xinjing is None
+    assert light.load_settings(dict(enabled, AGENT_ID="a" * 128)).xinjing.entry_enabled
+    with pytest.raises(ValueError, match="^AGENT_ID "):
+        light.load_settings(dict(enabled, AGENT_ID="a" * 129))
+    assert not light.load_settings(dict(CLOSED, AGENT_ID="a" * 129)).xinjing.entry_enabled
     assert light.load_settings(dict(ENV, XJ_CUSTOM="unrelated")).xinjing is None
     with pytest.raises(ValueError, match="^AUTH_LOGIN_MODE "):
         light.load_settings({k: v for k, v in ENV.items() if k != "AUTH_LOGIN_MODE"})
@@ -208,6 +212,7 @@ def application(env, model=deterministic_model):
                 async with engine.begin() as conn:
                     await conn.run_sync(v1.install)
                     await conn.run_sync(v2.install)
+                    await conn.run_sync(v2.install_ticket_cleanup)
                     await conn.execute(member.insert().values(username=ROOT["username"], display_name="首管",
                                                               password_hash=hash_password(ROOT["password"])))
                     await conn.execute(member_role.insert().values(member_id=1, role_id=1))
